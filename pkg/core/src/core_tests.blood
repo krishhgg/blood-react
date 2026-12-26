@@ -1,0 +1,10 @@
+namespace breact.core
+
+test "protocol version is positive and node id sentinel checks work" {
+    assert PROTOCOL_VERSION == 1u32
+    assert NO_NODE.is_none()
+    assert !NO_NODE.is_valid()
+    let id = NodeId { raw: 42u32 }
+    assert id.is_valid()
+    assert !id.is_none()
+}
