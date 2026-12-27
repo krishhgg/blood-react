@@ -1,11 +1,17 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 # Repository hygiene checks for Blood React.
-set -eu
+set -euo pipefail
 
 EXPECTED_BLOOD_VERSION="0.0.23"
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
+
+tmp_dir=$(mktemp -d)
+cleanup() {
+  rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
 
 failed=0
 
@@ -15,33 +21,29 @@ fail() {
 }
 
 # 1. Check shell script syntax for scripts/*.sh.
-if ! command -v bash >/dev/null 2>&1; then
-  fail "bash is required to validate scripts/*.sh syntax"
-else
-  script_count=0
-  for script in scripts/*.sh; do
-    [ -e "$script" ] || continue
-    script_count=$((script_count + 1))
-    if ! bash -n "$script"; then
-      fail "bash syntax check failed for $script"
-    fi
-    IFS= read -r shebang < "$script" || shebang=""
-    case "$shebang" in
-      "#!/bin/sh"|"#!/bin/sh "*|"#!/usr/bin/env sh"|"#!/usr/bin/env sh "*)
-        if ! sh -n "$script"; then
-          fail "POSIX sh syntax check failed for $script"
-        fi
-        ;;
-    esac
-  done
-  if [ "$script_count" -eq 0 ]; then
-    fail "no shell scripts found under scripts/*.sh"
-  else
-    printf 'ok: validated syntax for %s script(s) under scripts/*.sh\n' "$script_count"
+script_count=0
+for script in scripts/*.sh; do
+  [ -e "$script" ] || continue
+  script_count=$((script_count + 1))
+  if ! bash -n "$script"; then
+    fail "bash syntax check failed for $script"
   fi
+  IFS= read -r shebang < "$script" || shebang=""
+  case "$shebang" in
+    "#!/bin/sh"|"#!/bin/sh "*|"#!/usr/bin/env sh"|"#!/usr/bin/env sh "*)
+      if ! sh -n "$script"; then
+        fail "POSIX sh syntax check failed for $script"
+      fi
+      ;;
+  esac
+done
+if [ "$script_count" -eq 0 ]; then
+  fail "no shell scripts found under scripts/*.sh"
+else
+  printf 'ok: validated syntax for %s script(s) under scripts/*.sh\n' "$script_count"
 fi
 
-# 2. Confirm workspace.blood pins the expected Blood toolchain version.
+# 2. Confirm workspace.blood and CI workflow pin the expected Blood toolchain version.
 if [ ! -f workspace.blood ]; then
   fail "workspace.blood is missing"
 else
@@ -61,62 +63,72 @@ else
   fi
 fi
 
-find_forbidden_files() {
-  while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    base=${file##*/}
-    case "$base" in
-      .env.example|.env.sample|.env.template)
-        ;;
-      .env|.env.*)
-        printf '%s\n' "$file"
-        ;;
-      *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.ppk|id_rsa|id_ed25519|id_ecdsa|id_dsa)
-        printf '%s\n' "$file"
-        ;;
-    esac
-  done
-}
+# 3. Verify no tracked .env* or private key files (NUL-safe for non-ASCII, quoted, or space paths).
+tracked_list="${tmp_dir}/tracked-files.bin"
+git ls-files -z > "$tracked_list"
 
-# 3. Verify no tracked .env* or private key files.
-tracked_files=$(git ls-files)
-forbidden_files=$(printf '%s\n' "$tracked_files" | find_forbidden_files)
-if [ -n "$forbidden_files" ]; then
+forbidden_files=()
+while IFS= read -r -d '' file; do
+  [ -n "$file" ] || continue
+  base=${file##*/}
+  case "$base" in
+    .env.example|.env.sample|.env.template)
+      ;;
+    .env|.env.*)
+      forbidden_files+=("$file")
+      ;;
+    *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.ppk|id_rsa|id_ed25519|id_ecdsa|id_dsa)
+      forbidden_files+=("$file")
+      ;;
+  esac
+done < "$tracked_list"
+
+if [ "${#forbidden_files[@]}" -gt 0 ]; then
   fail "tracked .env* or private key files found:"
-  printf '%s\n' "$forbidden_files" >&2
+  for file in "${forbidden_files[@]}"; do
+    printf '  %q\n' "$file" >&2
+  done
 else
   printf 'ok: no tracked .env* or private key files\n'
 fi
 
 # 4. Verify no embedded private keys or local home-path leaks in tracked files.
+# Prints filenames only (-l -z) so sensitive content is never echoed into CI logs.
+scan_tracked_files() {
+  local label=$1
+  local pattern=$2
+  local match_list="${tmp_dir}/grep-matches.bin"
+  local rc=0
+
+  set +e
+  git grep -lI -z -E -e "$pattern" -- . > "$match_list"
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ]; then
+    fail "${label} found in tracked files (filenames only; matching content redacted):"
+    while IFS= read -r -d '' matched_file; do
+      [ -n "$matched_file" ] || continue
+      printf '  %q\n' "$matched_file" >&2
+    done < "$match_list"
+  elif [ "$rc" -gt 1 ]; then
+    fail "git grep failed while scanning for ${label} (exit ${rc})"
+  else
+    printf 'ok: no %s in tracked files\n' "$label"
+  fi
+}
+
 # Split literals so this script does not match its own regex definitions.
 private_key_pattern='-----BEGIN'' ([A-Z0-9 ]+ )?PRIVATE KEY-----'
-set +e
-key_matches=$(git grep -nI -E -e "$private_key_pattern" -- .)
-key_rc=$?
-set -e
-if [ "$key_rc" -eq 0 ]; then
-  fail "private key material found in tracked files:"
-  printf '%s\n' "$key_matches" >&2
-elif [ "$key_rc" -gt 1 ]; then
-  fail "git grep failed while scanning for private key material (exit $key_rc)"
-else
-  printf 'ok: no private key headers in tracked files\n'
-fi
+scan_tracked_files "private key headers" "$private_key_pattern"
 
-home_path_pattern='(/Us''ers/[A-Za-z0-9._-]+/|/ho''me/[A-Za-z0-9._-]+/|C:\\{1,2}Us''ers\\{1,2}[A-Za-z0-9._-]+\\{1,2})'
-set +e
-path_matches=$(git grep -nI -E -e "$home_path_pattern" -- .)
-path_rc=$?
-set -e
-if [ "$path_rc" -eq 0 ]; then
-  fail "forbidden local home-path leaks found in tracked files:"
-  printf '%s\n' "$path_matches" >&2
-elif [ "$path_rc" -gt 1 ]; then
-  fail "git grep failed while scanning for local home-path leaks (exit $path_rc)"
-else
-  printf 'ok: no local home-path leaks in tracked files\n'
-fi
+# Anchor before /Users/ or /home/ to avoid flagging ordinary URLs such as
+# https://example.com/Users/foo/, while still catching file:/// home URIs and
+# Windows paths whose usernames contain spaces.
+unix_home_pattern='(^|file://|[^A-Za-z0-9._:/-])(/(Us''ers|ho''me)/[A-Za-z0-9._-]+/)'
+win_home_pattern='(^|[^A-Za-z0-9_])[A-Za-z]:(\\{1,2}|/)Us''ers(\\{1,2}|/)[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*(\\{1,2}|/)'
+home_path_pattern="${unix_home_pattern}|${win_home_pattern}"
+scan_tracked_files "local home-path leaks" "$home_path_pattern"
 
 if [ "$failed" -ne 0 ]; then
   exit 1
