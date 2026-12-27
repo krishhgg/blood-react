@@ -1,0 +1,320 @@
+/// Exhaustive buffer pool ownership state machine stress tests (`JsOwned -> DetachingForCommit ->
+/// InFlightToUi -> UiOwned -> Recycled`) under GC, `ArrayBuffer.prototype.transfer`, queue
+/// saturation, cancellation, and shutdown. Designed to run cleanly under normal, ASan, and TSan.
+namespace breact.js
+
+test "GC reclamation and transfer(0) return JsOwned buffers to Recycled without transferring to UI" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        // 1. Acquire a pool buffer, write bytes, drop JS reference, and force GC.
+        let gc_res = breact.JsRuntime.eval_script(
+            rt,
+            "gc_reclaim.js",
+            r#"
+            (function() {
+                let ab = __breact_acquire_buffer(0);
+                if (!ab || ab.byteLength !== 65536) return 'acquire-failed';
+                const u8 = new Uint8Array(ab);
+                u8[0] = 0xAA;
+                u8[1] = 0xBB;
+                ab = null;
+                return 'dropped';
+            })();
+            "#
+        )?
+        assert gc_res == "dropped"
+
+        breact.JsRuntime.run_gc(rt)?
+        let st1 = breact.JsRuntime.stats(rt)?
+        assert st1.total_acquires == 1u64
+        assert st1.total_gc_reclaims == 1u64
+        assert st1.total_commits == 0u64
+        assert st1.total_detach_commits == 0u64
+        assert st1.total_invalid_state_events == 0u64
+        assert st1.all_recycled()
+        assert breact.JsRuntime.poll_event(rt, 0u32)? is .None
+
+        // 2. Acquire a pool buffer and call ArrayBuffer.prototype.transfer(0) while JsOwned.
+        // QuickJS calls JS_DetachArrayBuffer -> realloc_func(..., 0) while state == JsOwned.
+        // Must recycle cleanly and NEVER transfer ownership to UI; committing detached buffer fails.
+        let t0_res = breact.JsRuntime.eval_script(
+            rt,
+            "transfer0.js",
+            r#"
+            (function() {
+                const ab = __breact_acquire_buffer(0);
+                if (!ab) return 'no-ab';
+                const empty = ab.transfer(0);
+                if (!ab.detached || empty.byteLength !== 0) return 'bad-transfer0';
+                try {
+                    __breact_commit_apply(1, 1, 1, ab, 4);
+                    return 'commit-should-have-thrown';
+                } catch (e) {
+                    return e.name;
+                }
+            })();
+            "#
+        )?
+        assert t0_res == "TypeError"
+
+        let st2 = breact.JsRuntime.stats(rt)?
+        assert st2.total_acquires == 2u64
+        assert st2.total_gc_reclaims == 2u64
+        assert st2.total_commits == 0u64
+        assert st2.total_detach_commits == 0u64
+        assert st2.total_invalid_state_events == 0u64
+        assert st2.all_recycled()
+        assert breact.JsRuntime.poll_event(rt, 0u32)? is .None
+
+        // 3. transfer(different_len) rejects cleanly via realloc_func returning NULL (uncatchable OOM
+        // in QuickJS-ng) without corrupting slot ownership; GC reclaims the un-detached JsOwned slot.
+        let resize_res = try breact.JsRuntime.eval_script(
+            rt,
+            "transfer_resize.js",
+            "(function() { const ab = __breact_acquire_buffer(0); return ab.transfer(128); })();"
+        )
+        assert resize_res is .Err(.JsException { .. })
+        breact.JsRuntime.run_gc(rt)?
+        let st_after_resize = breact.JsRuntime.stats(rt)?
+        assert st_after_resize.total_gc_reclaims == 3u64
+        assert st_after_resize.total_invalid_state_events == 0u64
+        assert st_after_resize.all_recycled()
+
+        // 4. Same-length transfer() moves backing memory to new ArrayBuffer; committing it succeeds.
+        let t_same = breact.JsRuntime.eval_script(
+            rt,
+            "transfer_same.js",
+            r#"
+            (function() {
+                const ab = __breact_acquire_buffer(0);
+                const moved = ab.transfer();
+                if (!ab.detached || moved.detached) return 'bad-move';
+                const u8 = new Uint8Array(moved);
+                u8[0] = 0xDE; u8[1] = 0xAD; u8[2] = 0xBE; u8[3] = 0xEF;
+                __breact_commit_apply(7, 1, 1, moved, 4);
+                if (!moved.detached || u8.byteLength !== 0) return 'not-neutered';
+                return 'ok';
+            })();
+            "#
+        )?
+        assert t_same == "ok"
+
+        let ev = breact.JsRuntime.poll_event(rt, 500u32)?
+        let .Some(.ApplyCommit { slot_id, generation, byte_len, .. }) = ev else {
+            std.test.fail_msg("expected ApplyCommit event after same-length transfer")
+            return
+        }
+        assert byte_len == 4u32
+        let bytes = breact.JsRuntime.read_commit_buffer(rt, slot_id, generation, byte_len)?
+        assert bytes.len() == 4u64
+        assert bytes[0u64] == 222u8 && bytes[1u64] == 173u8 && bytes[2u64] == 190u8 && bytes[3u64] == 239u8
+        breact.JsRuntime.recycle_commit_buffer(rt, slot_id, generation)?
+
+        // Double recycle and read-after-recycle must be rejected as InvalidState.
+        assert (try breact.JsRuntime.recycle_commit_buffer(rt, slot_id, generation)) is .Err(.InvalidState { .. })
+        assert (try breact.JsRuntime.read_commit_buffer(rt, slot_id, generation, 4u32)) is .Err(.InvalidState { .. })
+
+        let st3 = breact.JsRuntime.stats(rt)?
+        assert st3.total_commits == 1u64
+        assert st3.total_detach_commits == 1u64
+        assert st3.total_recycles == 1u64
+        assert st3.total_invalid_state_events == 0u64
+        assert st3.all_recycled()
+    }
+}
+
+test "3-buffer pool saturation, TypedArray neutering, GC storm, and concurrent backpressure stress" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        // Phase 1: Saturate all 3 slots into InFlightToUi and prove 4th non-blocking acquire returns null.
+        let sat = breact.JsRuntime.eval_script(
+            rt,
+            "saturate.js",
+            r#"
+            (function() {
+                for (let i = 0; i < 3; i++) {
+                    const ab = __breact_acquire_buffer(0);
+                    if (!ab) return 'missing-slot-' + i;
+                    const u8 = new Uint8Array(ab);
+                    const dv = new DataView(ab);
+                    u8[0] = i + 1;
+                    u8[1] = 0x55;
+                    __breact_commit_apply(1, 1, i + 1, ab, 2);
+                    if (!ab.detached || ab.byteLength !== 0 || u8.byteLength !== 0) {
+                        return 'not-detached-' + i;
+                    }
+                    let dvThrew = false;
+                    try { dv.getUint8(0); } catch (_e) { dvThrew = true; }
+                    if (!dvThrew) return 'dv-not-neutered-' + i;
+                }
+                const fourth = __breact_acquire_buffer(0);
+                return fourth === null ? 'saturated' : 'unexpected-fourth';
+            })();
+            "#
+        )?
+        assert sat == "saturated"
+
+        let st_sat = breact.JsRuntime.stats(rt)?
+        assert st_sat.slot0 == .InFlightToUi
+        assert st_sat.slot1 == .InFlightToUi
+        assert st_sat.slot2 == .InFlightToUi
+        assert st_sat.total_pool_exhausted == 1u64
+
+        // Pop all 3 (moving InFlightToUi -> UiOwned), verify payloads, recycle in LIFO order.
+        let owned_slots: Vec<u32> = Vec.new<u32>()
+        let owned_gens: Vec<u64> = Vec.new<u64>()
+        for i in 0..3 {
+            let ev = breact.JsRuntime.poll_event(rt, 500u32)?
+            let .Some(.ApplyCommit { commit_seq, slot_id, generation, byte_len, .. }) = ev else {
+                std.test.fail_msg("expected ApplyCommit #$i")
+                return
+            }
+            assert commit_seq == (i + 1u64)
+            let data = breact.JsRuntime.read_commit_buffer(rt, slot_id, generation, byte_len)?
+            assert data.len() == 2u64
+            assert data[0u64] == (i.to_u8() + 1u8)
+            assert data[1u64] == 85u8
+            owned_slots.push(slot_id)
+            owned_gens.push(generation)
+        }
+        let st_ui = breact.JsRuntime.stats(rt)?
+        assert st_ui.slot0 == .UiOwned && st_ui.slot1 == .UiOwned && st_ui.slot2 == .UiOwned
+
+        // Recycle in reverse order (2, 1, 0).
+        breact.JsRuntime.recycle_commit_buffer(rt, owned_slots[2u64], owned_gens[2u64])?
+        breact.JsRuntime.recycle_commit_buffer(rt, owned_slots[1u64], owned_gens[1u64])?
+        breact.JsRuntime.recycle_commit_buffer(rt, owned_slots[0u64], owned_gens[0u64])?
+
+        // Phase 2: Async producer storm under backpressure + interspersed GC drops + transfer(0).
+        let _ = breact.JsRuntime.eval_script(
+            rt,
+            "storm.js",
+            r#"
+            __breact_set_message_handler((kind, rootId, epoch, count) => {
+                if (kind !== 200) return;
+                for (let i = 0; i < count; i++) {
+                    if (i % 5 === 0) {
+                        // Drop without committing + force GC to exercise JsOwned -> Recycled.
+                        let waste = __breact_acquire_buffer(2000);
+                        if (waste) {
+                            new Uint8Array(waste)[0] = 0xFF;
+                            waste = null;
+                            __breact_run_gc();
+                        }
+                    } else if (i % 7 === 0) {
+                        // Exercise transfer(0) while JsOwned.
+                        const tmp = __breact_acquire_buffer(2000);
+                        if (tmp) tmp.transfer(0);
+                    }
+                    const ab = __breact_acquire_buffer(2000);
+                    if (!ab) throw new Error('timed out acquiring buffer at ' + i);
+                    const dv = new DataView(ab);
+                    dv.setUint32(0, i, true);
+                    dv.setUint32(4, (i * 2654435761) >>> 0, true);
+                    __breact_commit_apply(rootId, epoch, i + 1, ab, 8);
+                }
+                __breact_emit_trace('storm-done', rootId, epoch, count);
+            });
+            'ready'
+            "#
+        )?
+
+        let total_iters = 90u64
+        breact.JsRuntime.post_message(rt, 200u32, 1u32, 1u64, total_iters, Vec.new<u8>())?
+
+        let received = 0u64
+        let done_seen = false
+        while !done_seen {
+            let ev = breact.JsRuntime.poll_event(rt, 5000u32)?
+            let .Some(e) = ev else {
+                std.test.fail_msg("timed out waiting for storm progress at $received")
+                return
+            }
+            match e {
+                .ApplyCommit { commit_seq, slot_id, generation, byte_len, .. } => {
+                    assert byte_len == 8u32
+                    let data = breact.JsRuntime.read_commit_buffer(rt, slot_id, generation, byte_len)?
+                    let idx = data[0u64].to_u32()
+                        | (data[1u64].to_u32() << 8u32)
+                        | (data[2u64].to_u32() << 16u32)
+                        | (data[3u64].to_u32() << 24u32)
+                    assert idx.to_u64() + 1u64 == commit_seq
+                    assert commit_seq == received + 1u64
+                    breact.JsRuntime.recycle_commit_buffer(rt, slot_id, generation)?
+                    received = received + 1u64
+                },
+                .Trace { tag, .. } => {
+                    if tag == "storm-done" { done_seen = true }
+                },
+                .JsException { message } => {
+                    std.test.fail_msg("JS exception during stress storm: $message")
+                },
+                _ => {},
+            }
+        }
+        assert received == total_iters
+
+        breact.JsRuntime.run_gc(rt)?
+        let st_end = breact.JsRuntime.stats(rt)?
+        assert st_end.total_commits == 3u64 + total_iters
+        assert st_end.total_detach_commits == 3u64 + total_iters
+        assert st_end.total_recycles == 3u64 + total_iters
+        assert st_end.total_gc_reclaims >= 25u64
+        assert st_end.total_invalid_state_events == 0u64
+        assert st_end.all_recycled()
+    }
+}
+
+test "shutdown unblocks JS thread waiting on saturated buffer pool cleanly with zero leaks" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        errdefer breact.JsRuntime.close(move rt)
+        let _ = breact.JsRuntime.eval_script(
+            rt,
+            "block_pool.js",
+            r#"
+            __breact_set_message_handler((kind) => {
+                if (kind !== 201) return;
+                for (let i = 0; i < 3; i++) {
+                    const ab = __breact_acquire_buffer(0);
+                    __breact_commit_apply(1, 1, i + 1, ab, 4);
+                }
+                __breact_emit_trace('all-three-in-flight', 1, 1, 3);
+                // Block up to 5 seconds waiting for a 4th slot; shutdown must wake us immediately.
+                const fourth = __breact_acquire_buffer(5000);
+                __breact_emit_trace(fourth === null ? 'unblocked-null' : 'unexpected', 1, 1, 4);
+            });
+            'ok'
+            "#
+        )?
+
+        breact.JsRuntime.post_message(rt, 201u32, 1u32, 1u64, 0u64, Vec.new<u8>())?
+
+        // Wait until all 3 commits are queued (pop 1 to UiOwned, leave 2 InFlightToUi).
+        let saw_marker = false
+        let popped_one = false
+        while !saw_marker {
+            let .Some(ev) = breact.JsRuntime.poll_event(rt, 2000u32)? else {
+                std.test.fail_msg("timed out waiting for pool saturation marker")
+                break
+            }
+            match ev {
+                .ApplyCommit { .. } => { popped_one = true },
+                .Trace { tag, .. } => {
+                    if tag == "all-three-in-flight" { saw_marker = true }
+                },
+                _ => {},
+            }
+        }
+        assert popped_one
+        assert saw_marker
+
+        // Close runtime while 1 slot is UiOwned, 2 are InFlightToUi, and JS thread is waiting on pool_cv.
+        // Must wake JS thread, join cleanly, and free every buffer exactly once (verified by ASan/TSan).
+        breact.JsRuntime.close(move rt)
+    }
+}

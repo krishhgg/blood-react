@@ -1,0 +1,45 @@
+Package {
+    name: "breact.js"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "breact.core" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["breact_qjs_*"]
+        common: Link {
+            c_sources: [
+                "c/breact_qjs.c",
+                "c/qjs_quickjs.c",
+                "c/qjs_dtoa.c",
+                "c/qjs_libregexp.c",
+                "c/qjs_libunicode.c",
+            ]
+            include_dirs: ["c"]
+            c_flags: [
+                "-std=c11",
+                "-D_GNU_SOURCE",
+                "-DQUICKJS_NG_BUILD",
+                "-Os",
+                "-Wno-sign-compare",
+                "-Wno-missing-field-initializers",
+                "-Wno-unused-parameter",
+                "-Wno-implicit-fallthrough",
+                "-Wno-unused-but-set-variable",
+            ]
+        }
+        macos: Link {
+            libs: ["m"]
+            ld_flags: ["-pthread"]
+        }
+        linux: Link {
+            libs: ["m"]
+            ld_flags: ["-pthread"]
+        }
+        windows: Link {
+            c_flags: ["-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601"]
+        }
+    } }
+}

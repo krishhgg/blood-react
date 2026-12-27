@@ -1,0 +1,154 @@
+/// Core runtime, dedicated-thread stack, event-loop, bytecode, and buffer pool tests for `breact.js`.
+namespace breact.js
+
+test "engine version is QuickJS-ng 0.19.0 and dedicated JS thread gets at least 2 MB OS stack" {
+    provide { QjsHost, QuickJs } {
+        let ver = breact.JsRuntime.engine_version()
+        assert ver.major == 0u32
+        assert ver.minor == 19u32
+        assert ver.patch == 0u32
+
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let st = breact.JsRuntime.stats(rt)?
+        assert st.actual_os_stack_bytes >= DEFAULT_STACK_BYTES
+        assert st.js_max_stack_bytes == DEFAULT_STACK_BYTES
+        assert st.js_thread_id != 0u64
+        assert st.all_recycled()
+        assert st.total_invalid_state_events == 0u64
+
+        let out = breact.JsRuntime.eval_script(rt, "smoke.js", "globalThis.__breact_version() + ':' + (21 * 2)")?
+        assert out == "0.19.0:42"
+    }
+}
+
+test "deep recursion succeeds on 2 MB JS stack and infinite recursion catches RangeError cleanly" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        // Deep JS recursion (500 frames fits within 2 MB even with ASan stack redzones).
+        let deep_res = breact.JsRuntime.eval_script(
+            rt,
+            "deep.js",
+            "function descend(d, acc) { if (d === 0) return acc; return descend(d - 1, acc + 1); } descend(500, 0)"
+        )?
+        assert deep_res == "500"
+
+        // Unbounded recursion throws a catchable JS RangeError rather than crashing the OS stack.
+        let caught = breact.JsRuntime.eval_script(
+            rt,
+            "overflow.js",
+            "try { (function bomb(n) { return bomb(n + 1) + 1; })(0); 'no-throw' } catch (e) { e.name }"
+        )?
+        assert caught == "RangeError"
+    }
+}
+
+test "host event loop enforces microtasks before true macrotask MessageChannel, timers, rAF, and console" {
+    provide { QjsHost, QuickJs } {
+        let cfg = RuntimeConfig { raf_interval_ms: RAF_MANUAL_ONLY, ..RuntimeConfig.default() }
+        let rt = breact.JsRuntime.open(cfg)?
+        defer breact.JsRuntime.close(move rt)
+
+        let script = r#"
+            const log = [];
+            const t0 = performance.now();
+            const ch = new MessageChannel();
+            const port = ch.port2;
+            ch.port1.onmessage = (ev) => {
+                log.push('mc:' + ev.data);
+                queueMicrotask(() => log.push('mc-micro'));
+            };
+            port.postMessage('first');
+            queueMicrotask(() => {
+                log.push('micro-1');
+                Promise.resolve().then(() => log.push('promise-micro'));
+            });
+            const cancelledTimer = setTimeout(() => log.push('cancelled-timer'), 0);
+            clearTimeout(cancelledTimer);
+            setTimeout((tag) => log.push('timer:' + tag), 5, 'ok');
+            const cancelledRaf = requestAnimationFrame(() => log.push('cancelled-raf'));
+            cancelAnimationFrame(cancelledRaf);
+            requestAnimationFrame((ts) => log.push('raf:' + (ts >= 0 ? 'ts' : 'bad')));
+            console.log('hello', 123);
+            console.error('err-line');
+            globalThis.__testLog = log;
+            globalThis.__t0 = t0;
+            'armed'
+        "#
+        let armed = breact.JsRuntime.eval_script(rt, "loop.js", script)?
+        assert armed == "armed"
+
+        // Drain MessageChannel macrotask and verify ordering before timer/rAF.
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let before_raf = breact.JsRuntime.eval_script(rt, "check1.js", "globalThis.__testLog.join(',')")?
+        assert before_raf.starts_with("micro-1,promise-micro,mc:first,mc-micro")
+
+        // Post explicit vsync to fire rAF and wait for 5ms timer.
+        breact.JsRuntime.post_vsync(rt, 16.66)?
+        let seen_log = false
+        let seen_err = false
+        for _ in 0..8 {
+            if breact.JsRuntime.poll_event(rt, 20u32)? is .Some(ev) {
+                match ev {
+                    .Console { level, text } => {
+                        if level == .Log && text == "hello 123" { seen_log = true }
+                        if level == .Error && text == "err-line" { seen_err = true }
+                    },
+                    .JsException { message } => {
+                        std.test.fail_msg("unexpected JS exception: $message")
+                    },
+                    _ => {},
+                }
+            }
+        }
+        assert seen_log
+        assert seen_err
+
+        // Drain once more after 20ms+ elapsed so 5ms timer has fired.
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let final_log = breact.JsRuntime.eval_script(rt, "check2.js", "globalThis.__testLog.join(',')")?
+        assert final_log.contains("micro-1,promise-micro,mc:first,mc-micro")
+        assert final_log.contains("raf:ts")
+        assert final_log.contains("timer:ok")
+        assert !final_log.contains("cancelled-timer")
+        assert !final_log.contains("cancelled-raf")
+
+        let mono_ok = breact.JsRuntime.eval_script(rt, "mono.js", "String(performance.now() >= globalThis.__t0)")?
+        assert mono_ok == "true"
+    }
+}
+
+test "precompiled bytecode round-trips and rejects engine version mismatch or corruption" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let bc = breact.JsRuntime.compile_bytecode(rt, "calc.js", "const a = 19; const b = 23; String(a + b)")?
+        assert bc.len() > 20u64
+
+        // Valid bytecode runs cleanly.
+        let out = breact.JsRuntime.eval_bytecode(rt, bc)?
+        assert out == "42"
+
+        // Tamper engine minor version tag (byte 6: 19 -> 18) -> must reject with BytecodeVersionMismatch.
+        let bad_ver = bc.clone()
+        bad_ver[6u64] = 18u8
+        let ver_res = try breact.JsRuntime.eval_bytecode(rt, bad_ver)
+        assert ver_res is .Err(.BytecodeVersionMismatch { .. })
+
+        // Tamper payload byte -> must reject with BytecodeInvalid before JS_ReadObject.
+        let bad_crc = bc.clone()
+        let last_idx = bad_crc.len() - 1u64
+        bad_crc[last_idx] = bad_crc[last_idx] ^ 1u8
+        let crc_res = try breact.JsRuntime.eval_bytecode(rt, bad_crc)
+        assert crc_res is .Err(.BytecodeInvalid { .. })
+
+        // Truncated envelope -> must reject with BytecodeInvalid.
+        let short_bc = bc.view_of()[0u64..10u64].to_vec()
+        let short_res = try breact.JsRuntime.eval_bytecode(rt, short_bc)
+        assert short_res is .Err(.BytecodeInvalid { .. })
+    }
+}

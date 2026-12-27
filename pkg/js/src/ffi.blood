@@ -1,0 +1,161 @@
+/// Low-level C FFI declarations for the vendored QuickJS-ng v0.19.0 dedicated-thread runtime.
+namespace breact.js
+
+pub const BREACT_OK: i32 = 0i32
+pub const BREACT_ERR_INVALID_ARG: i32 = -1i32
+pub const BREACT_ERR_OOM: i32 = -2i32
+pub const BREACT_ERR_THREAD_START: i32 = -3i32
+pub const BREACT_ERR_CLOSED: i32 = -4i32
+pub const BREACT_ERR_JS_EXCEPTION: i32 = -5i32
+pub const BREACT_ERR_TIMEOUT: i32 = -6i32
+pub const BREACT_ERR_INVALID_STATE: i32 = -7i32
+pub const BREACT_ERR_BYTECODE_VERSION: i32 = -8i32
+pub const BREACT_ERR_BYTECODE_INVALID: i32 = -9i32
+pub const BREACT_ERR_BUFFER_TOO_SMALL: i32 = -10i32
+pub const BREACT_ERR_NOT_FOUND: i32 = -11i32
+
+pub const BUF_STATE_RECYCLED: u32 = 0u32
+pub const BUF_STATE_JS_OWNED: u32 = 1u32
+pub const BUF_STATE_DETACHING_FOR_COMMIT: u32 = 2u32
+pub const BUF_STATE_IN_FLIGHT_TO_UI: u32 = 3u32
+pub const BUF_STATE_UI_OWNED: u32 = 4u32
+
+pub const BUFFER_POOL_SIZE: u32 = 3u32
+
+pub const EV_NONE: u32 = 0u32
+pub const EV_APPLY_COMMIT: u32 = 1u32
+pub const EV_MEASURE_REQUEST: u32 = 2u32
+pub const EV_PRESENT_AUTH: u32 = 3u32
+pub const EV_CONSOLE: u32 = 4u32
+pub const EV_TRACE: u32 = 5u32
+pub const EV_EXCEPTION: u32 = 6u32
+pub const EV_SHUTDOWN: u32 = 7u32
+
+pub const MEASURE_OK: u32 = 0u32
+pub const MEASURE_CLOSED: u32 = 1u32
+pub const MEASURE_CANCELLED: u32 = 2u32
+
+pub const CONSOLE_LOG: u64 = 0u64
+pub const CONSOLE_WARN: u64 = 1u64
+pub const CONSOLE_ERROR: u64 = 2u64
+
+pub const MSG_ROOT_CANCELLED: u32 = 1u32
+
+@repr(C) @derive(Copy)
+pub struct RawConfig {
+    pub os_stack_bytes: u64 = 0u64
+    pub js_max_stack_bytes: u64 = 0u64
+    pub memory_limit_bytes: u64 = 0u64
+    pub buffer_capacity: u32 = 0u32
+    pub raf_interval_ms: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct RawEvent {
+    pub kind: u32 = 0u32
+    pub root_id: u32 = 0u32
+    pub epoch: u64 = 0u64
+    pub commit_seq: u64 = 0u64
+    pub request_id: u64 = 0u64
+    pub node_id: u32 = 0u32
+    pub slot_id: u32 = 0u32
+    pub generation: u64 = 0u64
+    pub byte_len: u32 = 0u32
+    pub reserved: u32 = 0u32
+}
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct LayoutMetrics {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+}
+
+@repr(C)
+pub struct RawStats {
+    pub actual_os_stack_bytes: u64 = 0u64
+    pub js_max_stack_bytes: u64 = 0u64
+    pub js_thread_id: u64 = 0u64
+    pub total_acquires: u64 = 0u64
+    pub total_commits: u64 = 0u64
+    pub total_recycles: u64 = 0u64
+    pub total_gc_reclaims: u64 = 0u64
+    pub total_detach_commits: u64 = 0u64
+    pub total_pool_exhausted: u64 = 0u64
+    pub total_invalid_state_events: u64 = 0u64
+    pub total_macrotasks_run: u64 = 0u64
+    pub total_microtasks_drained: u64 = 0u64
+    pub total_measures_requested: u64 = 0u64
+    pub total_measures_completed: u64 = 0u64
+    pub total_measures_cancelled: u64 = 0u64
+    pub qjs_memory_used_bytes: u64 = 0u64
+    pub qjs_malloc_size_bytes: u64 = 0u64
+    pub qjs_obj_count: u64 = 0u64
+    pub slot_states: [u32; 3] = [0u32; 3]
+    pub pending_ui_events: u32 = 0u32
+}
+
+pub extern service QjsHost {
+    fn open(config: RawConfig, @ptr mut out_err: [i32]) -> u64 = "breact_qjs_open"
+    fn close(handle: u64) = "breact_qjs_close"
+    fn eval_script(
+        handle: u64,
+        filename: [u8],
+        source: [u8],
+        mut out_buf: [u8],
+        @ptr mut out_len: [u64],
+    ) -> i32 = "breact_qjs_eval_script"
+    fn compile_bytecode(
+        handle: u64,
+        filename: [u8],
+        source: [u8],
+        mut out_buf: [u8],
+        @ptr mut out_len: [u64],
+    ) -> i32 = "breact_qjs_compile_bytecode"
+    fn eval_bytecode(
+        handle: u64,
+        bytecode: [u8],
+        mut out_buf: [u8],
+        @ptr mut out_len: [u64],
+    ) -> i32 = "breact_qjs_eval_bytecode"
+    fn take_overflow(
+        handle: u64,
+        mut out_buf: [u8],
+        @ptr mut out_len: [u64],
+    ) -> i32 = "breact_qjs_take_overflow"
+    fn post_message(
+        handle: u64,
+        kind: u32,
+        root_id: u32,
+        epoch: u64,
+        seq: u64,
+        payload: [u8],
+    ) -> i32 = "breact_qjs_post_message"
+    fn post_vsync(handle: u64, timestamp_ms: f64) -> i32 = "breact_qjs_post_vsync"
+    fn poll_event(
+        handle: u64,
+        timeout_ms: u32,
+        mut out_ev: RawEvent,
+        mut out_text: [u8],
+        @ptr mut out_text_len: [u64],
+    ) -> i32 = "breact_qjs_poll_event"
+    fn read_ui_buffer(
+        handle: u64,
+        slot_id: u32,
+        generation: u64,
+        mut out_buf: [u8],
+        @ptr mut out_len: [u64],
+    ) -> i32 = "breact_qjs_read_ui_buffer"
+    fn recycle_buffer(handle: u64, slot_id: u32, generation: u64) -> i32 = "breact_qjs_recycle_buffer"
+    fn reply_measure(handle: u64, request_id: u64, status: u32, metrics: LayoutMetrics) -> i32 = "breact_qjs_reply_measure"
+    fn cancel_root(handle: u64, root_id: u32, epoch: u64) -> i32 = "breact_qjs_cancel_root"
+    fn run_gc(handle: u64) -> i32 = "breact_qjs_run_gc"
+    fn drain_idle(handle: u64, timeout_ms: u32) -> i32 = "breact_qjs_drain_idle"
+    fn stats(handle: u64, mut out_stats: RawStats) -> i32 = "breact_qjs_stats"
+    fn engine_version(
+        @ptr mut out_major: [u32],
+        @ptr mut out_minor: [u32],
+        @ptr mut out_patch: [u32],
+    ) -> u32 = "breact_qjs_engine_version"
+}
