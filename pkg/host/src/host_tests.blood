@@ -133,6 +133,20 @@ test "gpu resource retirer distinguishes unsupported linux fence from supported 
     assert sup.stats().retired_total == 2u64
     assert sup.stats().pending_count == 0u64
 
+    // 2b. Dropped present with unchanged nonzero fence token 42 must preserve fence 42.
+    let id2b = ui.ImageId { raw: 4u32 }
+    sup.track_image(id2b)
+    sup.note_present(0u64, 42u64)
+    sup.note_present(42u64, 42u64)
+    assert sup.schedule_release(id2b)
+    assert sup.take_ready { tok => tok }.len() == 0u64
+    assert sup.stats().deferred_by_fence == 2u64
+    assert sup.stats().pending_count == 1u64
+    let done2b = sup.take_ready { _ => 0u64 }
+    assert done2b.len() == 1u64 && done2b[0u64] == id2b
+    assert sup.stats().retired_total == 3u64
+    assert sup.stats().pending_count == 0u64
+
     // 3. Unsupported Linux fence returning 0 unconditionally: MUST NOT retire immediately!
     let unsup = ResourceRetirer.new(linux_probe)
     let id3 = ui.ImageId { raw: 3u32 }
@@ -446,7 +460,12 @@ test "visible window creation resize poll_live and close reopen lifecycle" {
                 ui.SurfaceMode.Standard { min_w_pt: 240.0, min_h_pt: 160.0 },
             )
             assert win.is_open()
-            assert win.fence_probe().support == FenceSupport.Supported
+            let expected_support = if std.os.target_os() == 0u8 {
+                FenceSupport.UnsupportedConservative
+            } else {
+                FenceSupport.Supported
+            }
+            assert win.fence_probe().support == expected_support
 
             let img = win.upload_image(quad_px.view_of(), 48u64, 48u64)
             assert !img.is_none()

@@ -125,7 +125,18 @@ priv fn parse_size_flags(args: Vec<str>, def_w: f32, def_h: f32) -> (f32, f32) {
     (def_w, def_h)
 }
 
-priv fn run_wakeup_bench(win: Window, samples: u64) -> (u64, u64, u64, u64) needs { ui.WindowHost, EventWake, std.tasks.Tasks } {
+@derive(Copy, Eq, Show)
+priv struct WakeupBenchResult {
+    requested: u64
+    succeeded: u64
+    failed: u64
+    min_us: u64
+    med_us: u64
+    p95_us: u64
+    max_us: u64
+}
+
+priv fn run_wakeup_bench(win: Window, samples: u64) -> WakeupBenchResult needs { ui.WindowHost, EventWake, std.tasks.Tasks } {
     let evs: [ui.engine.HostEvent; 16] = [
         ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 16
     ]
@@ -135,6 +146,7 @@ priv fn run_wakeup_bench(win: Window, samples: u64) -> (u64, u64, u64, u64) need
 
     let handle = win.host_handle()
     let lats = Vec.with_capacity<u64>(samples)
+    let failed: u64 = 0u64
     for iter in 0u64..samples {
         let posted_ns = std.sync.Atomic.new<u64>(0u64)
         let go = std.sync.WaitFlag.new()
@@ -164,23 +176,43 @@ priv fn run_wakeup_bench(win: Window, samples: u64) -> (u64, u64, u64, u64) need
                 }
                 if n == 0u64 { break }
             }
-            let _ = std.tasks.Task.join_ok(move sender)
+            let sent_ok = std.tasks.Task.join_ok(move sender)
             let t0 = posted_ns.load(std.sync.Ordering.Acquire)
-            if got && t0 > 0u64 && recv_ns >= t0 {
+            if sent_ok && got && t0 > 0u64 && recv_ns >= t0 {
                 lats.push((recv_ns - t0) / 1000u64)
+            } else {
+                failed = failed + 1u64
             }
         }
         std.sync.WaitFlag.close(move go)
     }
-    if lats.len() == 0u64 { return (0u64, 0u64, 0u64, 0u64) }
-    lats.sort()
     let n = lats.len()
+    if n == 0u64 {
+        return WakeupBenchResult {
+            requested: samples
+            succeeded: 0u64
+            failed
+            min_us: 0u64
+            med_us: 0u64
+            p95_us: 0u64
+            max_us: 0u64
+        }
+    }
+    lats.sort()
     let min_us = lats[0u64]
     let med_us = lats[n / 2u64]
     let p95_ix = if n >= 20u64 { (n * 95u64) / 100u64 } else { n - 1u64 }
     let p95_us = lats[p95_ix]
     let max_us = lats[n - 1u64]
-    (min_us, med_us, p95_us, max_us)
+    WakeupBenchResult {
+        requested: samples
+        succeeded: n
+        failed
+        min_us
+        med_us
+        p95_us
+        max_us
+    }
 }
 
 /// Standalone spike and profiling runner.
@@ -256,8 +288,12 @@ pub fn main() -> u8 {
         }
 
         if bench_n > 0u64 {
-            let (min_us, med_us, p95_us, max_us) = run_wakeup_bench(win, bench_n)
-            let bench_line = "wakeup_bench mode=${if visible { "visible" } else { "headless" }} samples=$bench_n min_us=$min_us median_us=$med_us p95_us=$p95_us max_us=$max_us\n"
+            let b = run_wakeup_bench(win, bench_n)
+            if b.succeeded == 0u64 {
+                let _ = std.sys.Stdio.eprintln("breact.host: wakeup_bench collected 0/${b.requested} samples (failed=${b.failed})")
+                return 6u8
+            }
+            let bench_line = "wakeup_bench mode=${if visible { "visible" } else { "headless" }} requested=${b.requested} samples=${b.succeeded} failed=${b.failed} min_us=${b.min_us} median_us=${b.med_us} p95_us=${b.p95_us} max_us=${b.max_us}\n"
             let bench_bytes = std.bytes.of_str(bench_line)
             std.sys.Stdio.write_out(bench_bytes.view_of()) catch { std.sys.IoError { .. } => return 5u8 }
         }

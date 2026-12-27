@@ -149,18 +149,17 @@ pub fn ResourceRetirer.track_image(mut r: ResourceRetirer, id: ui.ImageId) {
     }
 }
 
-/// Records one completed `present_frame` submission with pre- and post-submit `gpu_fence(host, 0)` tokens.
+/// Records one `present_frame` submission with pre- and post-submit `gpu_fence(host, 0)` tokens.
+///
+/// On supported hosts (`Metal`, `D3D12`), `gpu_fence(host, 0)` returns the latest in-flight fence
+/// token or `0` once all submitted GPU work has completed. Preserving `post_token` ensures a
+/// dropped present (`post_token == prev_token != 0`) never discards an outstanding fence.
 @budget(max_heap_allocs: 0)
-pub fn ResourceRetirer.note_present(mut r: ResourceRetirer, prev_token: u64, post_token: u64) {
+pub fn ResourceRetirer.note_present(mut r: ResourceRetirer, _prev_token: u64, post_token: u64) {
     r.epoch = r.epoch + 1u64
     match r.probe.support {
         .Supported => {
-            if post_token != 0u64 && post_token != prev_token {
-                r.last_fence_token = post_token
-            } else {
-                // Supported fence returned 0 (e.g. synchronous headless submit) or frame dropped.
-                r.last_fence_token = 0u64
-            }
+            r.last_fence_token = post_token
         }
         .UnsupportedConservative | .Hostless => {
             // Never interpret a zero fence token on unsupported hosts as immediate GPU completion.
