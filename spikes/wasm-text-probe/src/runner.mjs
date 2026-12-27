@@ -22,6 +22,8 @@ function parseArgs(argv) {
     wasmPath: path.join(spikeDir, "build", "web_text_probe.wasm"),
     fontDirs: [],
     jsonOut: null,
+    allowMissingFonts: false,
+    noSystemFonts: false,
   };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === "--wasm" && argv[i + 1]) {
@@ -30,6 +32,10 @@ function parseArgs(argv) {
       opts.fontDirs.push(path.resolve(argv[++i]));
     } else if (argv[i] === "--json-out" && argv[i + 1]) {
       opts.jsonOut = path.resolve(argv[++i]);
+    } else if (argv[i] === "--allow-missing-fonts") {
+      opts.allowMissingFonts = true;
+    } else if (argv[i] === "--no-system-fonts") {
+      opts.noSystemFonts = true;
     }
   }
   if (process.env.SPIKE_FONT_DIR) {
@@ -37,7 +43,9 @@ function parseArgs(argv) {
       if (d) opts.fontDirs.push(path.resolve(d));
     }
   }
-  opts.fontDirs.push("/usr/share/fonts");
+  if (!opts.noSystemFonts) {
+    opts.fontDirs.push("/usr/share/fonts");
+  }
   return opts;
 }
 
@@ -97,59 +105,95 @@ function findFontFile(fontDirs, filenames) {
 }
 
 function discoverFonts(fontDirs) {
+  // Exact reference shaping fonts required for meaningful cross-script measurements.
+  // Do NOT silently substitute DejaVu when shaping fonts are missing.
   const specs = [
     {
+      id: "latin",
       family: "ProbeLatin",
       route: "/fonts/latin.ttf",
-      files: ["NotoSans-Regular.ttf", "DejaVuSans.ttf"],
+      files: ["NotoSans-Regular.ttf"],
       deferred: false,
+      webFont: true,
     },
     {
+      id: "garamond",
       family: "ProbeGaramond",
       route: "/fonts/garamond.otf",
-      files: ["EBGaramond12-Regular.otf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
+      files: ["EBGaramond12-Regular.otf"],
       deferred: false,
+      webFont: true,
     },
     {
+      id: "dynamic_garamond",
       family: "DynamicEBGaramond",
       route: "/fonts/dynamic-garamond.otf",
-      files: ["EBGaramond12-Regular.otf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
+      files: ["EBGaramond12-Regular.otf"],
       deferred: true,
+      webFont: true,
     },
     {
+      id: "arabic",
       family: "ProbeArabic",
       route: "/fonts/arabic.ttf",
-      files: ["NotoSansArabic-Regular.ttf", "DejaVuSans.ttf"],
+      files: ["NotoSansArabic-Regular.ttf"],
       deferred: false,
+      webFont: true,
     },
     {
+      id: "devanagari",
       family: "ProbeDevanagari",
       route: "/fonts/devanagari.ttf",
       files: ["NotoSansDevanagari-Regular.ttf"],
       deferred: false,
+      webFont: true,
     },
     {
+      id: "cjk",
+      family: "Noto Sans CJK JP",
+      route: null, // Loaded via Fontconfig (.ttc collection)
+      files: [
+        "NotoSansCJK-Regular.ttc",
+        "NotoSansCJKjp-Regular.otf",
+        "NotoSansJP-Regular.otf",
+        "NotoSansJP-Regular.ttf",
+      ],
+      deferred: false,
+      webFont: false,
+    },
+    {
+      id: "emoji",
       family: "ProbeEmoji",
       route: "/fonts/emoji.ttf",
       files: ["NotoColorEmoji.ttf"],
       deferred: false,
+      webFont: true,
     },
   ];
 
   const found = [];
+  const missing = [];
   for (const s of specs) {
     const filePath = findFontFile(fontDirs, s.files);
     if (filePath) {
       found.push({
+        id: s.id,
         family: s.family,
         url: s.route,
         filePath,
         fileName: path.basename(filePath),
         deferred: s.deferred,
+        webFont: s.webFont,
+      });
+    } else {
+      missing.push({
+        id: s.id,
+        family: s.family,
+        expectedFiles: s.files,
       });
     }
   }
-  return found;
+  return { found, missing };
 }
 
 function createTempFontconfig(fontDirs) {
@@ -163,6 +207,7 @@ function createTempFontconfig(fontDirs) {
   const xml = `<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
 ${dirTags}
   <cachedir>${cacheDir}</cachedir>
 </fontconfig>
@@ -177,8 +222,22 @@ async function main() {
     throw new Error(`Wasm file not found: ${opts.wasmPath}`);
   }
   const wasmBytes = fs.readFileSync(opts.wasmPath);
-  const discoveredFonts = discoverFonts(opts.fontDirs);
-  const fontRouteMap = new Map(discoveredFonts.map((f) => [f.url, f]));
+  const { found: discoveredFonts, missing: missingFonts } = discoverFonts(opts.fontDirs);
+
+  if (missingFonts.length > 0 && !opts.allowMissingFonts) {
+    const details = missingFonts
+      .map((m) => `  - ${m.family} (${m.id}): expected one of [${m.expectedFiles.join(", ")}]`)
+      .join("\n");
+    throw new Error(
+      `Missing required reference shaping fonts (fail-closed):\n${details}\n` +
+        `Provide font directories via --font-dir / SPIKE_FONT_DIR (e.g. fonts-noto-core, fonts-noto-cjk, fonts-noto-color-emoji, fonts-ebgaramond), ` +
+        `or pass --allow-missing-fonts to mark affected script metrics unavailable instead of failing.`
+    );
+  }
+
+  const fontRouteMap = new Map(
+    discoveredFonts.filter((f) => f.url).map((f) => [f.url, f])
+  );
 
   const html = `<!doctype html>
 <html>
@@ -261,25 +320,40 @@ async function main() {
     await page.waitForFunction(() => typeof window.__runSuite === "function");
 
     const clientFonts = discoveredFonts.map((f) => ({
+      id: f.id,
       family: f.family,
       url: f.url,
       fileName: f.fileName,
       deferred: f.deferred,
+      webFont: f.webFont,
     }));
+    const missingFontIds = missingFonts.map((m) => m.id);
 
     const results = await page.evaluate(
-      async ({ wasmUrl, availableFonts }) => {
-        return await window.__runSuite({ wasmUrl, availableFonts });
+      async ({ wasmUrl, availableFonts, missingFontIds, allowMissingFonts }) => {
+        return await window.__runSuite({
+          wasmUrl,
+          availableFonts,
+          missingFontIds,
+          allowMissingFonts,
+        });
       },
-      { wasmUrl: "/web_text_probe.wasm", availableFonts: clientFonts }
+      {
+        wasmUrl: "/web_text_probe.wasm",
+        availableFonts: clientFonts,
+        missingFontIds,
+        allowMissingFonts: opts.allowMissingFonts,
+      }
     );
 
     results.browserEngine = `Chromium ${browserVersion}`;
     results.discoveredFontFiles = clientFonts.map((f) => ({
+      id: f.id,
       family: f.family,
       fileName: f.fileName,
       deferred: f.deferred,
     }));
+    results.missingReferenceFonts = missingFonts;
 
     if (opts.jsonOut) {
       fs.mkdirSync(path.dirname(opts.jsonOut), { recursive: true });
@@ -298,6 +372,10 @@ async function main() {
     }
     console.log("\n=== Summed-Segment vs Whole-Line Shaping Error (px) ===");
     for (const row of results.shapingErrors) {
+      if (row.status === "unavailable") {
+        console.log(`  ${row.script}: [UNAVAILABLE: ${row.reason}]`);
+        continue;
+      }
       const wFlag = row.wordExceeds05Px ? " [>0.5px!]" : "";
       const gFlag = row.graphemeExceeds05Px ? " [>0.5px!]" : "";
       const cFlag = row.codepointExceeds05Px ? " [>0.5px!]" : "";
@@ -317,6 +395,10 @@ async function main() {
     console.log(JSON.stringify(results.memoryGrowSafety, null, 2));
     console.log("\n=== Browser Rendering Parity ===");
     for (const row of results.renderingParity) {
+      if (row.status === "unavailable") {
+        console.log(`  ${row.script}: [UNAVAILABLE: ${row.reason}]`);
+        continue;
+      }
       console.log(
         `  ${row.script}: adv=${row.measureTextAdvancePx}px, bboxW=${row.measureTextInkBoxWidthPx}px, rasterW=${row.rasterizedInkWidthPx}px (delta=${row.inkVsMeasureDeltaPx}px), mainVsOff=${row.htmlVsOffscreenDiffPixels}px, webgpu=${row.webgpuAvailable ? row.webgpuDiffPixels + "px" : row.webgpuReason}, webgl2=${row.webgl2Available ? row.webgl2DiffPixels + "px" : "n/a"}, wholeVsNaiveInkDelta=${row.wholeVsNaiveInkDeltaPx}px`
       );

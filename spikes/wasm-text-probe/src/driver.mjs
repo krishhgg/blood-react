@@ -44,6 +44,7 @@ export const OUT_FLAG_INVALIDATED_BY_WIDTH = 2;
 export const OUT_FLAG_WHOLE_LINE_VERIFIED = 4;
 export const OUT_FLAG_FALLBACK_USED = 8;
 export const OUT_FLAG_CACHE_REUSED = 16;
+export const OUT_FLAG_ROUND_CAP_EXHAUSTED = 32;
 
 export const READ_TOO_SMALL_BIT = 0x80000000;
 
@@ -282,10 +283,11 @@ export class WasmTextProbeDriver {
     const dpiScaleMilli = dv.getUint32(off + 8, true);
     const count = dv.getUint32(off + 12, true);
     const totalBytes = dv.getUint32(off + 16, true);
+    const batchId = dv.getUint32(off + 20, true);
     if (totalBytes > byteLen) {
       throw new Error(`Request batch truncated: need ${totalBytes}, have ${byteLen}`);
     }
-    off += 20;
+    off += 24;
     const requests = new Array(count);
     for (let i = 0; i < count; i++) {
       const requestId = dv.getUint32(off, true);
@@ -310,7 +312,7 @@ export class WasmTextProbeDriver {
         text,
       };
     }
-    return { fontEpoch, dpiScaleMilli, requests };
+    return { fontEpoch, dpiScaleMilli, batchId, requests };
   }
 
   /**
@@ -352,22 +354,25 @@ export class WasmTextProbeDriver {
 
   /**
    * Measures a batch of requests in the browser and supplies them to Wasm.
+   * Returns a copy of the serialized supply buffer so tests can verify replay rejection.
    */
-  fulfillPendingBatch(overrideEpoch = null) {
+  fulfillPendingBatch({ overrideEpoch = null, overrideBatchId = null } = {}) {
     const needLen = this.exports.probe_req_buf_size(this.handle) >>> 0;
     const batch = this.decodeRequestBatch(Math.max(needLen, this.reqBufCap));
     const count = batch.requests.length;
-    const supplyBytes = 8 + count * 32;
+    const supplyBytes = 12 + count * 32;
     const supplyPtr = this.alloc(supplyBytes);
     try {
-      const { dv } = this.views();
+      const { dv, u8 } = this.views();
+      const supplyBatchId = overrideBatchId !== null ? overrideBatchId : batch.batchId;
       dv.setUint32(supplyPtr, MAGIC_METR, true);
       dv.setUint32(supplyPtr + 4, count >>> 0, true);
+      dv.setUint32(supplyPtr + 8, supplyBatchId >>> 0, true);
       const supplyEpoch = overrideEpoch !== null ? overrideEpoch : batch.fontEpoch;
       for (let i = 0; i < count; i++) {
         const req = batch.requests[i];
         const m = this.measureWithCanvas(req, batch.dpiScaleMilli);
-        const entryOff = supplyPtr + 8 + i * 32;
+        const entryOff = supplyPtr + 12 + i * 32;
         dv.setUint32(entryOff, req.requestId >>> 0, true);
         dv.setUint32(entryOff + 4, supplyEpoch >>> 0, true);
         dv.setInt32(entryOff + 8, m.advanceMilli | 0, true);
@@ -377,6 +382,8 @@ export class WasmTextProbeDriver {
         dv.setInt32(entryOff + 24, m.bboxRightMilli | 0, true);
         dv.setUint32(entryOff + 28, 0, true);
       }
+      const supplyCopy = new Uint8Array(supplyBytes);
+      supplyCopy.set(u8.subarray(supplyPtr, supplyPtr + supplyBytes));
       const accepted =
         this.exports.probe_supply_metrics(
           this.handle,
@@ -385,13 +392,36 @@ export class WasmTextProbeDriver {
         ) >>> 0;
       this.views();
       return {
+        batchId: batch.batchId,
         batchCount: count,
         accepted,
         fontEpoch: batch.fontEpoch,
         requests: batch.requests,
+        supplyCopy,
       };
     } finally {
       this.free(supplyPtr, supplyBytes);
+    }
+  }
+
+  /**
+   * Sends a raw `MAGIC_METR` byte buffer directly to `probe_supply_metrics`
+   * (used to verify stale/replayed response rejection).
+   */
+  supplyRawMetrics(rawBytes) {
+    const ptr = this.alloc(rawBytes.length);
+    try {
+      this.views().u8.set(rawBytes, ptr);
+      const accepted =
+        this.exports.probe_supply_metrics(
+          this.handle,
+          ptr >>> 0,
+          rawBytes.length >>> 0
+        ) >>> 0;
+      this.views();
+      return accepted;
+    } finally {
+      this.free(ptr, rawBytes.length);
     }
   }
 

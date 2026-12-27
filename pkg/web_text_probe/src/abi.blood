@@ -3,6 +3,17 @@
 /// Compiled with `blood build pkg/web_text_probe --target wasm32-unknown-unknown --emit cdylib`,
 /// this module exports pure-Blood layout & pre-layout batching functions with
 /// `WebAssembly.Module.imports(mod).length === 0`.
+///
+/// ## Trusted Host-Runtime Pointer Contract
+/// Transfer-buffer exports (`probe_alloc`, `probe_free`, and slice-accepting ABI
+/// functions) follow the standard trusted host-runtime C/Wasm ABI contract:
+/// - The JS runtime driver must only pass `(ptr, len)` pairs to `probe_free` that were
+///   previously returned by `probe_alloc(len)` and have not already been freed.
+/// - `ptr == 0` or `len == 0` are guarded as safe no-ops in `probe_free`, and `probe_alloc(0)`
+///   returns `0`.
+/// - The host must reacquire TypedArray / DataView views on `memory.buffer` after any
+///   allocating export call (`probe_alloc`, `probe_set_node_*`, `probe_prepare`, `probe_layout`)
+///   because linear memory may grow and detach prior `ArrayBuffer` instances.
 namespace breact.web_text_probe
 
 /// Internal binding to Blood's own runtime allocator (resolved within the cdylib with 0 Wasm imports).
@@ -39,6 +50,10 @@ pub fn probe_alloc(len: u32) -> u32 {
 }
 
 /// Frees a transfer buffer previously returned by `probe_alloc`.
+///
+/// Trusted host-runtime contract: callers must pass only a live `(ptr, len)` pair
+/// previously returned by `probe_alloc(len)`. Zero pointers and zero lengths are
+/// guarded as safe no-ops.
 @export("probe_free")
 pub fn probe_free(ptr: u32, len: u32) {
     if ptr == 0u32 || len == 0u32 {

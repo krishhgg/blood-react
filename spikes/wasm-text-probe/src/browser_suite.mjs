@@ -9,6 +9,8 @@
 
 import {
   WasmTextProbeDriver,
+  STATUS_NEED_TEXT,
+  STATUS_OK,
   NODE_KIND_FLEX_ROW,
   NODE_KIND_FLEX_COL,
   NODE_KIND_GRID,
@@ -107,9 +109,16 @@ function tokenizeLikeWasm(text) {
   return tokens;
 }
 
-async function loadProbeFonts(availableFonts) {
+async function loadProbeFonts(availableFonts, allowMissingFonts) {
   const loaded = [];
+  const loadedIds = new Set();
   for (const item of availableFonts) {
+    if (!item.webFont) {
+      // System/Fontconfig collection (e.g., NotoSansCJK-Regular.ttc) verified separately in Canvas.
+      loaded.push({ id: item.id, family: item.family, url: null, status: "fontconfig" });
+      loadedIds.add(item.id);
+      continue;
+    }
     if (item.deferred) continue; // Loaded later during document.fonts epoch-bump test
     try {
       const face = new FontFace(item.family, `url(${item.url})`, {
@@ -118,18 +127,27 @@ async function loadProbeFonts(availableFonts) {
       });
       await face.load();
       document.fonts.add(face);
-      loaded.push({ family: item.family, url: item.url, status: face.status });
+      loaded.push({ id: item.id, family: item.family, url: item.url, status: face.status });
+      if (face.status === "loaded") {
+        loadedIds.add(item.id);
+      } else if (!allowMissingFonts) {
+        throw new Error(`FontFace ${item.family} loaded with unexpected status: ${face.status}`);
+      }
     } catch (err) {
       loaded.push({
+        id: item.id,
         family: item.family,
         url: item.url,
         status: "error",
         error: String(err),
       });
+      if (!allowMissingFonts) {
+        throw new Error(`Failed to load required reference font ${item.family}: ${err}`);
+      }
     }
   }
   await document.fonts.ready;
-  return loaded;
+  return { loaded, loadedIds };
 }
 
 function scanInkBounds(imageData, width, height) {
@@ -287,8 +305,28 @@ function readbackViaWebGL2(sourceCanvas) {
   return { available: true, rgba };
 }
 
-export async function runBrowserSuite({ wasmUrl, availableFonts }) {
-  const loadedFonts = await loadProbeFonts(availableFonts);
+export async function runBrowserSuite({
+  wasmUrl,
+  availableFonts,
+  missingFontIds = [],
+  allowMissingFonts = false,
+}) {
+  const { loaded: loadedFonts, loadedIds } = await loadProbeFonts(
+    availableFonts,
+    allowMissingFonts
+  );
+  const missingSet = new Set(missingFontIds);
+  const hasRefFont = (id) => !missingSet.has(id) && loadedIds.has(id);
+
+  // Map fontId -> required reference font id (for fail-closed / unavailable gating).
+  const fontIdToRefId = {
+    1: "latin",
+    2: "garamond",
+    3: "arabic",
+    4: "devanagari",
+    5: "cjk",
+    6: "emoji",
+  };
 
   const fontMap = {
     1: '"ProbeLatin", "Noto Sans", "DejaVu Sans", sans-serif',
@@ -538,6 +576,175 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
         lines: snapMid.lineCount,
         notes: `broken into ${snapMid.lineCount} grapheme-safe slices`,
       });
+
+      // 300-character unbroken word regression test (verifies zero silent truncation past 256 graphemes)
+      {
+        const drv300 = await makeDriver();
+        try {
+          const word300 = "abcdefghij".repeat(30);
+          check(word300.length === 300, "300-char test fixture length must be 300");
+          drv300.setNodeText(33, word300, { fontId: 1, sizePx: 16, maxLines: 0, flags: 0 });
+          const r300 = drv300.runLayout(33, 90);
+          const snap300 = drv300.readLayout(33);
+          check(
+            (snap300.flagsOut & OUT_FLAG_TRUNCATED) === 0,
+            "300-char unbroken word with max_lines=0 must NOT set OUT_FLAG_TRUNCATED"
+          );
+          check(snap300.lineCount >= 20, `300-char word at 90px expected >=20 lines, got ${snap300.lineCount}`);
+          let curB = 0;
+          let curU16 = 0;
+          for (const line of snap300.lines) {
+            check(line.byteStart === curB, `Line byte gap at ${curB} vs ${line.byteStart}`);
+            check(line.utf16Start === curU16, `Line utf16 gap at ${curU16} vs ${line.utf16Start}`);
+            check(line.byteEnd > line.byteStart, "300-char mid-word line must be non-empty");
+            curB = line.byteEnd;
+            curU16 = line.utf16End;
+          }
+          check(curB === 300 && curU16 === 300, `300-char word must cover 0..300 completely, got ${curB}/${curU16}`);
+
+          results.roundCountsTable.push({
+            caseName: "300-char unbroken word mid-word break (zero text loss past 256)",
+            rounds: r300.rounds,
+            segmentsMeasured: r300.totalSegmentsMeasured,
+            lines: snap300.lineCount,
+            notes: `covered exact 0..300 bytes across ${snap300.lineCount} lines`,
+          });
+        } finally {
+          drv300.destroy();
+        }
+      }
+
+      // Stale same-epoch response replay rejection test against compiled Wasm
+      {
+        const drvStale = await makeDriver();
+        try {
+          drvStale.setNodeText(40, "a", { fontId: 1, sizePx: 16 });
+          const p1 =
+            drvStale.exports.probe_prepare(
+              drvStale.handle,
+              40,
+              drvStale.reqBufPtr >>> 0,
+              drvStale.reqBufCap >>> 0
+            ) >>> 0;
+          drvStale.views();
+          check(p1 === STATUS_NEED_TEXT, "Batch 1 prepare must return STATUS_NEED_TEXT");
+          const b1 = drvStale.fulfillPendingBatch();
+          check(b1.accepted === b1.batchCount && b1.batchCount > 0, "Batch 1 supply must accept");
+          const l1 =
+            drvStale.exports.probe_layout(
+              drvStale.handle,
+              40,
+              200000,
+              drvStale.reqBufPtr >>> 0,
+              drvStale.reqBufCap >>> 0
+            ) >>> 0;
+          drvStale.views();
+          check(l1 === STATUS_OK, "Batch 1 layout must succeed");
+
+          // Start batch 2 for a wider word in the SAME font_epoch!
+          drvStale.setNodeText(41, "wider", { fontId: 1, sizePx: 16 });
+          const p2 =
+            drvStale.exports.probe_prepare(
+              drvStale.handle,
+              41,
+              drvStale.reqBufPtr >>> 0,
+              drvStale.reqBufCap >>> 0
+            ) >>> 0;
+          drvStale.views();
+          check(p2 === STATUS_NEED_TEXT, "Batch 2 prepare must return STATUS_NEED_TEXT");
+
+          // Replay batch 1's exact response -> MUST be rejected (0 accepted)!
+          const replayedAccepted = drvStale.supplyRawMetrics(b1.supplyCopy);
+          check(
+            replayedAccepted === 0,
+            `Stale same-epoch batch 1 replay must be rejected (0 accepted), got ${replayedAccepted}`
+          );
+
+          // Now supply real batch 2 metrics and verify exact Canvas width of "wider"
+          const b2 = drvStale.fulfillPendingBatch();
+          check(b2.accepted === b2.batchCount, "Real batch 2 supply must succeed");
+          const l2 =
+            drvStale.exports.probe_layout(
+              drvStale.handle,
+              41,
+              200000,
+              drvStale.reqBufPtr >>> 0,
+              drvStale.reqBufCap >>> 0
+            ) >>> 0;
+          drvStale.views();
+          check(l2 === STATUS_OK, "Batch 2 layout must succeed");
+          const snapWider = drvStale.readLayout(41);
+          ctx.font = `400 16px ${fontMap[1]}`;
+          ctx.direction = "ltr";
+          ctx.letterSpacing = "0px";
+          const expectedWiderPx = ctx.measureText("wider").width;
+          check(
+            Math.abs(snapWider.maxContentPx - expectedWiderPx) <= 0.01,
+            `"wider" width ${snapWider.maxContentPx}px != Canvas ${expectedWiderPx}px (cache polluted?)`
+          );
+        } finally {
+          drvStale.destroy();
+        }
+      }
+
+      // Terminal LF / CRLF / bare newline trailing empty line, caret & ancestor height test
+      {
+        const drvNl = await makeDriver();
+        try {
+          drvNl.setNodeText(50, "a", { fontId: 1, sizePx: 16, flags: TEXT_FLAG_COMPUTE_CARETS });
+          drvNl.setNodeText(51, "a\n", { fontId: 1, sizePx: 16, flags: TEXT_FLAG_COMPUTE_CARETS });
+          drvNl.setNodeText(52, "a\r\n", { fontId: 1, sizePx: 16, flags: TEXT_FLAG_COMPUTE_CARETS });
+          drvNl.setNodeText(53, "\n", { fontId: 1, sizePx: 16, flags: TEXT_FLAG_COMPUTE_CARETS });
+          drvNl.setNodeContainer(54, { kind: NODE_KIND_FLEX_COL, children: [51] });
+
+          drvNl.runLayout(50, 200);
+          drvNl.runLayout(54, 200);
+          drvNl.runLayout(52, 200);
+          drvNl.runLayout(53, 200);
+
+          const sA = drvNl.readLayout(50);
+          const sLf = drvNl.readLayout(51);
+          const sParent = drvNl.readLayout(54);
+          const sCrlf = drvNl.readLayout(52);
+          const sBare = drvNl.readLayout(53);
+
+          check(sA.lineCount === 1, `"a" expected 1 line, got ${sA.lineCount}`);
+          check(sLf.lineCount === 2, `"a\\n" expected 2 lines, got ${sLf.lineCount}`);
+          check(
+            Math.abs(sLf.heightPx - sA.heightPx * 2) <= 0.01,
+            `"a\\n" height (${sLf.heightPx}px) must equal 2x "a" height (${sA.heightPx * 2}px)`
+          );
+          check(
+            Math.abs(sParent.heightPx - sLf.heightPx) <= 0.01,
+            `FlexCol parent height (${sParent.heightPx}px) must reflect trailing empty line (${sLf.heightPx}px)`
+          );
+          check(
+            sLf.carets.length === 3 &&
+              sLf.carets[2].byteOffset === 2 &&
+              sLf.carets[2].utf16Offset === 2 &&
+              sLf.carets[2].lineIndex === 1 &&
+              sLf.carets[2].xPx === 0,
+            `"a\\n" missing trailing caret on line 1: ${JSON.stringify(sLf.carets)}`
+          );
+          check(
+            sCrlf.lineCount === 2 &&
+              sCrlf.carets.length === 3 &&
+              sCrlf.carets[2].byteOffset === 3 &&
+              sCrlf.carets[2].utf16Offset === 3 &&
+              sCrlf.carets[2].lineIndex === 1,
+            `"a\\r\\n" missing trailing empty line / caret`
+          );
+          check(
+            sBare.lineCount === 2 &&
+              sBare.carets.length === 2 &&
+              sBare.carets[1].byteOffset === 1 &&
+              sBare.carets[1].lineIndex === 1,
+            `"\\n" must produce 2 empty lines and 2 carets`
+          );
+        } finally {
+          drvNl.destroy();
+        }
+      }
 
       // Combined mid-word break on line 1 pushing overflow into max_lines=2 + ellipsis -> 3 rounds on cold cache!
       const drvThree = await makeDriver();
@@ -863,6 +1070,15 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
     ];
 
     for (const mc of matrixCases) {
+      const refId = fontIdToRefId[mc.fontId];
+      if (refId && !hasRefFont(refId)) {
+        results.shapingErrors.push({
+          script: mc.script,
+          status: "unavailable",
+          reason: `missing reference font (${refId})`,
+        });
+        continue;
+      }
       const wholePx = measureRaw(mc.text, mc.fontId, mc.sizePx, mc.rtl, mc.letterSpacingPx);
       const wordTokens = tokenizeLikeWasm(mc.text);
       const wordSumPx = wordTokens.reduce(
@@ -886,6 +1102,7 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
 
       check(wholePx > 0, `Whole-line measurement must be >0 for ${mc.script}`);
       results.shapingErrors.push({
+        status: "measured",
         script: mc.script,
         wholeLinePx: Number(wholePx.toFixed(4)),
         wordTokenCount: wordTokens.length,
@@ -924,7 +1141,7 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
       // Load DynamicEBGaramond via document.fonts API
       const deferredFont = availableFonts.find((f) => f.deferred);
       let dynamicLoaded = false;
-      if (deferredFont) {
+      if (deferredFont && deferredFont.url) {
         const face = new FontFace("DynamicEBGaramond", `url(${deferredFont.url})`, {
           weight: "400",
           style: "normal",
@@ -934,7 +1151,9 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
         await document.fonts.ready;
         dynamicLoaded = face.status === "loaded";
       }
-      check(dynamicLoaded, "DynamicEBGaramond FontFace must load cleanly via document.fonts");
+      if (!allowMissingFonts || deferredFont) {
+        check(dynamicLoaded, "DynamicEBGaramond FontFace must load cleanly via document.fonts");
+      }
 
       // Bump font epoch for webfont arrival
       const epoch2 = drv.bumpFontEpoch(1.0);
@@ -946,10 +1165,12 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
       const rAfter = drv.runLayout(1, 1000);
       const snapAfter = drv.readLayout(1);
       check(rAfter.rounds === 1, `Post-font-load layout expected 1 round, got ${rAfter.rounds}`);
-      check(
-        Math.abs(snapAfter.maxContentPx - snapBefore.maxContentPx) > 1.0,
-        `Width must change after webfont loads (before=${snapBefore.maxContentPx}px, after=${snapAfter.maxContentPx}px)`
-      );
+      if (dynamicLoaded) {
+        check(
+          Math.abs(snapAfter.maxContentPx - snapBefore.maxContentPx) > 1.0,
+          `Width must change after webfont loads (before=${snapBefore.maxContentPx}px, after=${snapAfter.maxContentPx}px)`
+        );
+      }
 
       // Fallback font stack test (multi-script with missing primary family)
       const fallbackSample = "Hello مرحبا नमस्ते 日本語 👨‍👩‍👧‍👦";
@@ -999,6 +1220,8 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
       { label: "Latin + NFD combining (Cafe\\u0301)", fontId: 1, text: "Cafe\u0301!" },
       { label: "Emoji ZWJ family + flag", fontId: 6, text: "A👨‍👩‍👧‍👦🇺🇸B" },
       { label: "Devanagari conjunct क्षत्रिय", fontId: 4, text: "क्षत्रिय" },
+      { label: "Devanagari Virama+ZWJ (क + ् + ZWJ + ष)", fontId: 4, text: "\u0915\u094D\u200D\u0937" },
+      { label: "Devanagari Virama+ZWNJ (क + ् + ZWNJ + ष)", fontId: 4, text: "\u0915\u094D\u200C\u0937" },
       { label: "Arabic مرحبا", fontId: 3, rtl: true, text: "مرحبا" },
       { label: "CJK 日本語テスト", fontId: 5, text: "日本語テスト" },
       {
@@ -1032,15 +1255,32 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
         ctx.direction = cs.rtl ? "rtl" : "ltr";
         ctx.letterSpacing = "0px";
 
+        const isArabicJoinCp = (cp) =>
+          (cp >= 0x0620 && cp <= 0x064a) ||
+          (cp >= 0x066e && cp <= 0x06d3) ||
+          cp === 0x06d5 ||
+          (cp >= 0x0750 && cp <= 0x077f) ||
+          (cp >= 0x08a0 && cp <= 0x08ff);
+
         let maxXErrPx = 0;
         let roundTripMismatches = 0;
-        for (const caret of snap.carets) {
+        for (let ci = 0; ci < snap.carets.length; ci++) {
+          const caret = snap.carets[ci];
           const decodedFromUtf8 = decoder.decode(utf8All.subarray(0, caret.byteOffset));
           const slicedFromUtf16 = cs.text.slice(0, caret.utf16Offset);
           if (decodedFromUtf8 !== slicedFromUtf16) {
             roundTripMismatches++;
           }
-          const expectedX = caret.utf16Offset === 0 ? 0 : ctx.measureText(slicedFromUtf16).width;
+          let measureStr = slicedFromUtf16;
+          if (ci > 0 && ci + 1 < snap.carets.length) {
+            const prevU16 = snap.carets[ci - 1].utf16Offset;
+            const prevCp = cs.text.codePointAt(prevU16) || 0;
+            const nextCp = cs.text.codePointAt(caret.utf16Offset) || 0;
+            if (isArabicJoinCp(prevCp) && isArabicJoinCp(nextCp)) {
+              measureStr = slicedFromUtf16 + "\u200D";
+            }
+          }
+          const expectedX = caret.utf16Offset === 0 ? 0 : ctx.measureText(measureStr).width;
           const xErr = Math.abs(caret.xPx - expectedX);
           if (xErr > maxXErrPx) maxXErrPx = xErr;
         }
@@ -1049,6 +1289,10 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
           intlUtf16Bounds.length === wasmUtf16Bounds.length &&
           intlUtf16Bounds.every((v, idx) => v === wasmUtf16Bounds[idx]);
 
+        check(
+          intlExactMatch,
+          `${cs.label}: Wasm grapheme boundaries ${JSON.stringify(wasmUtf16Bounds)} != ICU Intl.Segmenter ${JSON.stringify(intlUtf16Bounds)}`
+        );
         check(
           roundTripMismatches === 0,
           `${cs.label}: UTF-8 <-> UTF-16 caret round-trip mismatches: ${roundTripMismatches}`
@@ -1066,23 +1310,58 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
           `${cs.label}: final caret utf16Offset must equal JS string length`
         );
 
-        // Hit-test round trip: pick each caret's xPx, find nearest caret, verify substring match
-        let hitTestOk = true;
-        for (const target of snap.carets) {
-          let nearest = snap.carets[0];
-          let bestDist = Infinity;
-          for (const c of snap.carets) {
-            const d = Math.abs(c.xPx - target.xPx);
+        // Non-trivial caret hit-test: verify monotonic offsets and probe quarter-span &
+        // out-of-bounds coordinates rather than self-matching exact caret x positions.
+        const hitTestNearest = (probeX) => {
+          let best = snap.carets[0];
+          let bestDist = Math.abs(best.xPx - probeX);
+          for (let ci = 1; ci < snap.carets.length; ci++) {
+            const d = Math.abs(snap.carets[ci].xPx - probeX);
             if (d < bestDist) {
               bestDist = d;
-              nearest = c;
+              best = snap.carets[ci];
             }
           }
-          if (Math.abs(nearest.xPx - target.xPx) > 0.002) {
-            hitTestOk = false;
+          return best;
+        };
+        for (let ci = 0; ci + 1 < snap.carets.length; ci++) {
+          const left = snap.carets[ci];
+          const right = snap.carets[ci + 1];
+          check(
+            right.byteOffset > left.byteOffset && right.utf16Offset > left.utf16Offset,
+            `${cs.label}: caret offsets must strictly increase at index ${ci}`
+          );
+          check(
+            right.xPx >= left.xPx,
+            `${cs.label}: caret xPx regressed (${left.xPx} -> ${right.xPx})`
+          );
+          const span = right.xPx - left.xPx;
+          if (span > 0.05) {
+            const hitLeft = hitTestNearest(left.xPx + span * 0.25);
+            const hitRight = hitTestNearest(left.xPx + span * 0.75);
+            check(
+              hitLeft.byteOffset === left.byteOffset && hitLeft.utf16Offset === left.utf16Offset,
+              `${cs.label}: 25% span probe between ${left.utf16Offset}..${right.utf16Offset} snapped to ${hitLeft.utf16Offset}`
+            );
+            check(
+              hitRight.byteOffset === right.byteOffset && hitRight.utf16Offset === right.utf16Offset,
+              `${cs.label}: 75% span probe between ${left.utf16Offset}..${right.utf16Offset} snapped to ${hitRight.utf16Offset}`
+            );
+            check(
+              decoder.decode(utf8All.subarray(0, hitRight.byteOffset)) ===
+                cs.text.slice(0, hitRight.utf16Offset),
+              `${cs.label}: hit-test UTF-8/UTF-16 substring mismatch`
+            );
           }
         }
-        check(hitTestOk, `${cs.label}: caret hit-test round trip failed`);
+        const hitBefore = hitTestNearest(-10);
+        check(hitBefore.byteOffset === 0 && hitBefore.utf16Offset === 0, `${cs.label}: x=-10 must snap to start caret`);
+        const lastCaret = snap.carets[snap.carets.length - 1];
+        const hitAfter = hitTestNearest(lastCaret.xPx + 25);
+        check(
+          hitAfter.byteOffset === utf8All.length && hitAfter.utf16Offset === cs.text.length,
+          `${cs.label}: x=end+25 must snap to final caret`
+        );
 
         results.caretRoundTrips.push({
           label: cs.label,
@@ -1241,6 +1520,15 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
     const originY = 52;
 
     for (const ps of paritySamples) {
+      const refId = fontIdToRefId[ps.fontId];
+      if (refId && !hasRefFont(refId)) {
+        results.renderingParity.push({
+          script: ps.script,
+          status: "unavailable",
+          reason: `missing reference font (${refId})`,
+        });
+        continue;
+      }
       const fontCss = `400 ${ps.sizePx}px ${fontMap[ps.fontId]}`;
       const dir = ps.rtl ? "rtl" : "ltr";
 
@@ -1375,6 +1663,7 @@ export async function runBrowserSuite({ wasmUrl, availableFonts }) {
       const inkNaive = scanInkBounds(imgNaive, W, H);
 
       results.renderingParity.push({
+        status: "measured",
         script: ps.script,
         measureTextAdvancePx: Number(tmMain.width.toFixed(3)),
         measureTextInkBoxWidthPx: Number(measuredInkWidth.toFixed(3)),

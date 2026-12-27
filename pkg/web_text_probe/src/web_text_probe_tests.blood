@@ -17,11 +17,13 @@ priv fn fulfill_requests_with(
     let .Some(_dpi) = r.u32_le() else { return (0u32, []) }
     let .Some(count) = r.u32_le() else { return (0u32, []) }
     let .Some(total_len) = r.u32_le() else { return (0u32, []) }
+    let .Some(batch_id) = r.u32_le() else { return (0u32, []) }
     assert total_len.to_u64() == req_bytes.len()
 
-    let w = std.bytes.Writer.with_capacity(8u64 + count.to_u64() * 32u64)
+    let w = std.bytes.Writer.with_capacity(12u64 + count.to_u64() * 32u64)
     w.push_u32_le(MAGIC_METR)
     w.push_u32_le(count)
+    w.push_u32_le(batch_id)
 
     for _ in 0u32..count {
         let .Some(req_id) = r.u32_le() else { break }
@@ -209,10 +211,11 @@ test "warm cache uses 0 rounds, cold simple wrap uses 1 round, and font_epoch bu
     assert state.total_evictions > 0u32
 
     // Stale-epoch supply must be rejected (0 accepted).
-    let stale_w = std.bytes.Writer.with_capacity(40u64)
+    let stale_w = std.bytes.Writer.with_capacity(44u64)
     stale_w.push_u32_le(MAGIC_METR)
     stale_w.push_u32_le(1u32)
-    stale_w.push_u32_le(0u32)
+    stale_w.push_u32_le(state.current_batch_id)
+    stale_w.push_u32_le(1u32)
     stale_w.push_u32_le(1u32) // stale epoch 1 != 2
     stale_w.push_u32_le(50000u32)
     stale_w.push_u32_le(12000u32)
@@ -366,4 +369,234 @@ test "invalid UTF-8 and invalid handles fail safely without trapping" {
     assert probe_bump_font_epoch(0u64, 1000u32) == 0u32
     let dummy: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
     assert probe_prepare(0u64, 1u32, mut dummy) == STATUS_ERR
+}
+
+test "300-character unbroken word covers all bytes across bounded mid-word batches with zero silent loss" {
+    // Part A: 300-char ASCII word at 50px (5 chars/line -> 60 lines covering 0..300).
+    let state = ProbeState.new()
+    let long_ascii = std.text.repeat("abcdefghij", 30u64)
+    assert long_ascii.len() == 300u64
+    assert state.set_node_text(1u32, long_ascii, default_style(), 0u32, 0u32) == STATUS_OK
+
+    let (rounds, _) = run_protocol(mut state, 1u32, 50000i32, mock_width_10px_per_grapheme)?
+    assert rounds == 2u32
+    let .Some(.Text(t)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert (t.layout.flags_out & OUT_FLAG_TRUNCATED) == 0u32
+    assert t.layout.lines.len() == 60u64
+    let cursor_b: u32 = 0u32
+    let cursor_u16: u32 = 0u32
+    for line in t.layout.lines {
+        assert line.byte_start == cursor_b
+        assert line.utf16_start == cursor_u16
+        assert line.byte_end > line.byte_start
+        cursor_b = line.byte_end
+        cursor_u16 = line.utf16_end
+    }
+    assert cursor_b == 300u32
+    assert cursor_u16 == 300u32
+
+    // Part B: 300 DISTINCT Latin Extended-A characters (> MAX_MID_WORD_GRAPHEMES = 256)
+    // must page across bounded rounds and still cover 100% of all 300 graphemes.
+    let s2 = ProbeState.new()
+    let distinct_word = std.text.with_capacity(600u64)
+    for k in 0u32..300u32 {
+        // U+0100..U+022B: 300 distinct Latin Extended letters (no spaces/CJK/emoji, 1 token).
+        distinct_word.push_scalar(0x0100u32 + k)
+    }
+    assert distinct_word.len() == 600u64
+    assert s2.set_node_text(2u32, distinct_word, default_style(), 0u32, 0u32) == STATUS_OK
+    let (rounds_d, _) = run_protocol(mut s2, 2u32, 50000i32, mock_width_10px_per_grapheme)?
+    assert rounds_d == 3u32 // R1=word, R2=first 256 unique graphemes, R3=remaining 44 unique graphemes
+    let .Some(.Text(t2)) = s2.nodes.get_view(2u32) else { assert false; return }
+    assert (t2.layout.flags_out & OUT_FLAG_TRUNCATED) == 0u32
+    assert t2.layout.lines.len() == 60u64
+    assert t2.layout.lines[0u64].byte_start == 0u32
+    assert t2.layout.lines[59u64].byte_end == 600u32
+    assert t2.layout.lines[59u64].utf16_end == 300u32
+}
+
+test "monotonic request_id and batch_id reject replayed stale same-epoch responses without corrupting cache" {
+    let state = ProbeState.new()
+    assert state.set_node_text(1u32, "a", default_style(), 0u32, 0u32) == STATUS_OK
+    assert state.prepare(1u32) == STATUS_NEED_TEXT
+    let batch1_reqs = state.last_req_bytes.clone()
+    let (cnt1, batch1_supply) = fulfill_requests_with(batch1_reqs.view_of()) { (_s: str, _f: u16) -> i32 => 10000i32 }?
+    assert cnt1 == 1u32
+    assert state.supply_metrics(batch1_supply.view_of()) == 1u32
+    assert state.layout(1u32, 200000i32) == STATUS_OK
+
+    // Replaying batch 1 after layout completed must be rejected (0 accepted).
+    assert state.supply_metrics(batch1_supply.view_of()) == 0u32
+
+    // Prepare batch 2 for a different word "wider" in the SAME font_epoch!
+    assert state.set_node_text(2u32, "wider", default_style(), 0u32, 0u32) == STATUS_OK
+    assert state.prepare(2u32) == STATUS_NEED_TEXT
+    let batch2_id = state.current_batch_id
+    let batch2_reqs = state.last_req_bytes.clone()
+
+    // 1. Replaying batch 1's exact response (old batch_id + old req_id=1) must be rejected.
+    assert state.supply_metrics(batch1_supply.view_of()) == 0u32
+
+    // 2. Even forging batch 2's batch_id with batch 1's stale request_id (1) must be rejected
+    // because request_id is strictly monotonic and never restarts at 0!
+    let forged = std.bytes.Writer.with_capacity(44u64)
+    forged.push_u32_le(MAGIC_METR)
+    forged.push_u32_le(1u32)
+    forged.push_u32_le(batch2_id)
+    forged.push_u32_le(1u32) // stale req_id from batch 1
+    forged.push_u32_le(state.font_epoch)
+    forged.push_u32_le(10000u32)
+    forged.push_u32_le(12000u32)
+    forged.push_u32_le(4000u32)
+    forged.push_u32_le(0u32)
+    forged.push_u32_le(10000u32)
+    forged.push_u32_le(0u32)
+    assert state.supply_metrics(forged.into_vec().view_of()) == 0u32
+
+    // Verify "wider" is NOT polluted in cache; supply legitimate 50px response and verify.
+    let key_wider = MeasureKey.from_text("wider", default_style(), state.font_epoch)
+    assert state.cache_lookup_exact(key_wider, "wider").is_none()
+
+    let (cnt2, batch2_supply) = fulfill_requests_with(batch2_reqs.view_of()) { (_s: str, _f: u16) -> i32 => 50000i32 }?
+    assert cnt2 == 1u32
+    assert state.supply_metrics(batch2_supply.view_of()) == 1u32
+    assert state.layout(2u32, 200000i32) == STATUS_OK
+    let .Some(.Text(t2)) = state.nodes.get_view(2u32) else { assert false; return }
+    assert t2.layout.max_content_milli == 50000i32
+}
+
+test "terminal LF, CRLF, CR, and bare newline emit trailing empty line, caret, and ancestor height" {
+    let state = ProbeState.new()
+    assert state.set_node_text(1u32, "a", default_style(), 0u32, TEXT_FLAG_COMPUTE_CARETS) == STATUS_OK
+    assert state.set_node_text(2u32, "a\n", default_style(), 0u32, TEXT_FLAG_COMPUTE_CARETS) == STATUS_OK
+    assert state.set_node_text(3u32, "a\r\n", default_style(), 0u32, TEXT_FLAG_COMPUTE_CARETS) == STATUS_OK
+    assert state.set_node_text(4u32, "\n", default_style(), 0u32, TEXT_FLAG_COMPUTE_CARETS) == STATUS_OK
+    assert state.set_node_text(5u32, "a\r", default_style(), 0u32, TEXT_FLAG_COMPUTE_CARETS) == STATUS_OK
+    assert state.set_node_container(10u32, NODE_KIND_FLEX_COL, -1i32, 0u32, 0u32, 1u32, 1000u32, [2u32]) == STATUS_OK
+
+    let _ = run_protocol(mut state, 1u32, 200000i32, mock_width_10px_per_grapheme)?
+    let _ = run_protocol(mut state, 10u32, 200000i32, mock_width_10px_per_grapheme)?
+    let _ = run_protocol(mut state, 3u32, 200000i32, mock_width_10px_per_grapheme)?
+    let _ = run_protocol(mut state, 4u32, 200000i32, mock_width_10px_per_grapheme)?
+    let _ = run_protocol(mut state, 5u32, 200000i32, mock_width_10px_per_grapheme)?
+
+    let .Some(.Text(ta)) = state.nodes.get_view(1u32) else { assert false; return }
+    let .Some(.Text(tlf)) = state.nodes.get_view(2u32) else { assert false; return }
+    let .Some(.Container(parent)) = state.nodes.get_view(10u32) else { assert false; return }
+    let .Some(.Text(tcrlf)) = state.nodes.get_view(3u32) else { assert false; return }
+    let .Some(.Text(tbare)) = state.nodes.get_view(4u32) else { assert false; return }
+    let .Some(.Text(tcr)) = state.nodes.get_view(5u32) else { assert false; return }
+
+    // "a" has 1 line; "a\n", "a\r\n", "\n", "a\r" all have 2 lines and 2x height!
+    assert ta.layout.lines.len() == 1u64
+    assert tlf.layout.lines.len() == 2u64
+    assert tlf.layout.computed_height_milli == ta.layout.computed_height_milli * 2i32
+    assert parent.layout.computed_height_milli == tlf.layout.computed_height_milli
+    assert tlf.layout.lines[1u64].byte_start == 2u32 && tlf.layout.lines[1u64].byte_end == 2u32
+    assert tlf.layout.lines[1u64].utf16_start == 2u32 && tlf.layout.lines[1u64].utf16_end == 2u32
+    assert tlf.layout.carets.len() == 3u64
+    assert tlf.layout.carets[2u64].byte_offset == 2u32
+    assert tlf.layout.carets[2u64].utf16_offset == 2u32
+    assert tlf.layout.carets[2u64].line_index == 1u32
+    assert tlf.layout.carets[2u64].x_milli == 0i32
+
+    assert tcrlf.layout.lines.len() == 2u64
+    assert tcrlf.layout.lines[1u64].byte_start == 3u32 && tcrlf.layout.lines[1u64].utf16_start == 3u32
+    assert tcrlf.layout.carets.len() == 3u64
+    assert tcrlf.layout.carets[2u64].byte_offset == 3u32 && tcrlf.layout.carets[2u64].line_index == 1u32
+
+    assert tbare.layout.lines.len() == 2u64
+    assert tbare.layout.computed_height_milli == ta.layout.computed_height_milli * 2i32
+    assert tbare.layout.carets.len() == 2u64
+    assert tbare.layout.carets[0u64].byte_offset == 0u32 && tbare.layout.carets[0u64].line_index == 0u32
+    assert tbare.layout.carets[1u64].byte_offset == 1u32 && tbare.layout.carets[1u64].line_index == 1u32
+
+    assert tcr.layout.lines.len() == 2u64
+    assert tcr.layout.carets.len() == 3u64
+    assert tcr.layout.carets[2u64].byte_offset == 2u32 && tcr.layout.carets[2u64].line_index == 1u32
+}
+
+test "Devanagari Virama ZWJ joins conjunct and ZWNJ breaks cluster matching ICU Intl.Segmenter" {
+    // क + ् + ZWJ + ष -> 1 grapheme cluster: UTF-16 bounds [0, 4], UTF-8 bounds [0, 12].
+    let zwj_conjunct = "\u{0915}\u{094D}\u{200D}\u{0937}"
+    let b_zwj = grapheme_boundaries(zwj_conjunct)
+    assert b_zwj.len() == 2u64
+    assert b_zwj[0u64].utf16_offset == 0u32
+    assert b_zwj[1u64].utf16_offset == 4u32
+    assert b_zwj[1u64].byte_offset == 12u32
+
+    // क + ् + ZWNJ + ष -> 2 grapheme clusters: UTF-16 bounds [0, 3, 4], UTF-8 bounds [0, 9, 12].
+    let zwnj_split = "\u{0915}\u{094D}\u{200C}\u{0937}"
+    let b_zwnj = grapheme_boundaries(zwnj_split)
+    assert b_zwnj.len() == 3u64
+    assert b_zwnj[0u64].utf16_offset == 0u32
+    assert b_zwnj[1u64].utf16_offset == 3u32 && b_zwnj[1u64].byte_offset == 9u32
+    assert b_zwnj[2u64].utf16_offset == 4u32 && b_zwnj[2u64].byte_offset == 12u32
+
+    // क + ZWJ + ् + ष -> [0, 4] (InCB=Extend preserves consonant before Virama).
+    let pre_zwj = "\u{0915}\u{200D}\u{094D}\u{0937}"
+    let b_pre_zwj = grapheme_boundaries(pre_zwj)
+    assert b_pre_zwj.len() == 2u64 && b_pre_zwj[1u64].utf16_offset == 4u32
+
+    // क + ZWNJ + ् + ष -> [0, 3, 4] (ZWNJ terminates Indic consonant context).
+    let pre_zwnj = "\u{0915}\u{200C}\u{094D}\u{0937}"
+    let b_pre_zwnj = grapheme_boundaries(pre_zwnj)
+    assert b_pre_zwnj.len() == 3u64 && b_pre_zwnj[1u64].utf16_offset == 3u32 && b_pre_zwnj[2u64].utf16_offset == 4u32
+}
+
+test "MAX_ROUNDS cap exhaustion sets ROUND_CAP_EXHAUSTED, omits WHOLE_LINE_VERIFIED, and stays dirty" {
+    // 8 words that sum to 115px (all fit on 1 line at 120px by token sum),
+    // but synthetic multi-word shaping expands every >=2-word line to 150px (>120px),
+    // forcing 1 token popped per round and exhausting MAX_ROUNDS = 6 before converging.
+    let state = ProbeState.new()
+    assert state.set_node_text(1u32, "a b c d e f g h", default_style(), 0u32, TEXT_FLAG_VERIFY_LINES) == STATUS_OK
+
+    let (rounds, _) = run_protocol(mut state, 1u32, 120000i32) { (text: str, _flags: u16) -> i32 =>
+        if text.contains(" ") && text != " " {
+            150000i32
+        } else {
+            mock_width_10px_per_grapheme(text, 0u16)
+        }
+    }?
+
+    assert rounds == MAX_ROUNDS
+    let .Some(.Text(t)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert (t.layout.flags_out & OUT_FLAG_FALLBACK_USED) != 0u32
+    assert (t.layout.flags_out & OUT_FLAG_ROUND_CAP_EXHAUSTED) != 0u32
+    assert (t.layout.flags_out & OUT_FLAG_WHOLE_LINE_VERIFIED) == 0u32
+    assert t.dirty
+
+    // Subsequent layout pass must NOT silently reuse the unverified cap-exhausted snapshot.
+    let st_next = state.layout(1u32, 120000i32)
+    assert st_next == STATUS_OK || st_next == STATUS_NEED_TEXT
+    let .Some(.Text(t_after)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert (t_after.layout.flags_out & OUT_FLAG_CACHE_REUSED) == 0u32
+}
+
+test "collision-safe cache stores distinct texts sharing the same MeasureKey bucket without cross-talk" {
+    let state = ProbeState.new()
+    let style = default_style()
+    let forced_key = MeasureKey {
+        text_hash: 0xDEADBEEF12345678u64
+        text_len: 5u32
+        font_id: style.font_id
+        size_milli: style.size_milli
+        weight: style.weight
+        features: style.features
+        letter_spacing_milli: style.letter_spacing_milli
+        font_epoch: state.font_epoch
+        rtl: false
+    }
+    let m_alpha = TextMetrics { advance_milli: 10000i32, ascent_milli: 12000i32, descent_milli: 4000i32, bbox_left_milli: 0i32, bbox_right_milli: 10000i32 }
+    let m_omega = TextMetrics { advance_milli: 90000i32, ascent_milli: 12000i32, descent_milli: 4000i32, bbox_left_milli: 0i32, bbox_right_milli: 90000i32 }
+
+    state.cache_insert(forced_key, "alpha", m_alpha)
+    state.cache_insert(forced_key, "omega", m_omega)
+
+    assert state.cache_entry_count == 2u32
+    let .Some(got_a) = state.cache_lookup_exact(forced_key, "alpha") else { assert false; return }
+    let .Some(got_o) = state.cache_lookup_exact(forced_key, "omega") else { assert false; return }
+    assert got_a.advance_milli == 10000i32
+    assert got_o.advance_milli == 90000i32
+    assert state.cache_lookup_exact(forced_key, "gamma").is_none()
 }

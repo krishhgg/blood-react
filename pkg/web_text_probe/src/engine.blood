@@ -9,14 +9,17 @@ pub fn ProbeState.new() -> ProbeState {
         font_epoch: 1u32
         dpi_scale_milli: 1000u32
         frame_rounds: 0u32
+        next_req_id: 1u32
+        current_batch_id: 0u32
+        cache_entry_count: 0u32
         total_hits: 0u32
         total_misses: 0u32
         total_evictions: 0u32
         nodes: Map.new<u32, NodeEntry>()
-        cache: Map.new<MeasureKey, TextMetrics>()
+        cache: Map.new<MeasureKey, Vec<CacheEntry>>()
         pending_requests: []
-        pending_key_set: Set.new<MeasureKey>()
-        pending_keys: []
+        pending_dedup: Map.new<MeasureKey, Vec<str>>()
+        pending_key_map: Map.new<u32, PendingEntry>()
         last_req_bytes: []
     }
 }
@@ -134,18 +137,18 @@ pub fn ProbeState.set_node_container(
 }
 
 /// Increments `font_epoch`, updates DPI scale, evicts stale-epoch cache entries,
+/// advances `current_batch_id` (invalidating any in-flight responses),
 /// and marks every node dirty so layout recomputes against newly loaded fonts / DPI.
 pub fn ProbeState.bump_font_epoch(mut state: ProbeState, scale_milli: u32) -> u32 {
     state.font_epoch = state.font_epoch + 1u32
+    state.current_batch_id = state.current_batch_id + 1u32
     if scale_milli > 0u32 {
         state.dpi_scale_milli = scale_milli
     }
-    let evicted = state.cache.len().to_u32()
-    state.total_evictions = state.total_evictions + evicted
-    state.cache = Map.new<MeasureKey, TextMetrics>()
-    state.pending_requests.clear()
-    state.pending_key_set = Set.new<MeasureKey>()
-    state.pending_keys.clear()
+    state.total_evictions = state.total_evictions + state.cache_entry_count
+    state.cache_entry_count = 0u32
+    state.cache = Map.new<MeasureKey, Vec<CacheEntry>>()
+    clear_pending(mut state)
     state.last_req_bytes.clear()
 
     // Mark every node dirty so the next prepare/layout recomputes with the new epoch.
@@ -169,11 +172,78 @@ pub fn ProbeState.bump_font_epoch(mut state: ProbeState, scale_milli: u32) -> u3
     state.font_epoch
 }
 
-/// Resets per-attempt pending measurement request buffers.
+/// Resets per-attempt pending measurement request buffers (never resetting monotonic `next_req_id`).
 priv fn clear_pending(mut state: ProbeState) {
     state.pending_requests.clear()
-    state.pending_key_set = Set.new<MeasureKey>()
-    state.pending_keys.clear()
+    state.pending_dedup = Map.new<MeasureKey, Vec<str>>()
+    state.pending_key_map = Map.new<u32, PendingEntry>()
+}
+
+/// Inserts or updates a collision-safe `(key, text) -> metrics` entry in `state.cache`.
+pub fn ProbeState.cache_insert(mut state: ProbeState, key: MeasureKey, text: str, metrics: TextMetrics) {
+    match state.cache.remove(key) {
+        .Some(bucket) => {
+            let replaced = for i in 0u64..bucket.len() {
+                if bucket[i].text == text {
+                    bucket[i].metrics = metrics
+                    break true
+                }
+            } else {
+                false
+            }
+            if !replaced {
+                bucket.push(CacheEntry { text: text.clone(), metrics })
+                state.cache_entry_count = state.cache_entry_count + 1u32
+            }
+            state.cache.insert(key, move bucket)
+        }
+        .None => {
+            let bucket: Vec<CacheEntry> = []
+            bucket.push(CacheEntry { text: text.clone(), metrics })
+            state.cache.insert(key, move bucket)
+            state.cache_entry_count = state.cache_entry_count + 1u32
+        }
+    }
+}
+
+/// Looks up an exact `(key, text)` entry in `state.cache`, verifying full UTF-8 byte equality
+/// so hash collisions can never return wrong metrics.
+pub fn ProbeState.cache_lookup_exact(state: ProbeState, key: MeasureKey, text: str) -> Option<TextMetrics> {
+    if state.cache.get_view(key) is .Some(bucket) {
+        for entry in bucket.view_of() {
+            if entry.text == text {
+                return .Some(entry.metrics)
+            }
+        }
+    }
+    .None
+}
+
+/// Checks if `(key, text)` is already queued in the current pending batch (collision-safe).
+priv fn pending_contains_exact(state: ProbeState, key: MeasureKey, text: str) -> bool {
+    if state.pending_dedup.get_view(key) is .Some(bucket) {
+        for item in bucket.view_of() {
+            if item == text {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Records `(key, text)` in the current pending batch dedup table.
+priv fn pending_mark_exact(mut state: ProbeState, key: MeasureKey, text: str) {
+    match state.pending_dedup.remove(key) {
+        .Some(bucket) => {
+            bucket.push(text.clone())
+            state.pending_dedup.insert(key, move bucket)
+        }
+        .None => {
+            let bucket: Vec<str> = []
+            bucket.push(text.clone())
+            state.pending_dedup.insert(key, move bucket)
+        }
+    }
 }
 
 /// Looks up `text[start..end]` in the metric cache without queuing on a miss.
@@ -181,12 +251,13 @@ priv fn lookup_cached_range(state: ProbeState, text: str, start: u64, end: u64, 
     if end <= start {
         return .Some(TextMetrics.zero())
     }
-    let key = MeasureKey.from_text(text[start..end], style, state.font_epoch)
-    state.cache.lookup(key)
+    let slice = text[start..end]
+    let key = MeasureKey.from_text(slice, style, state.font_epoch)
+    state.cache_lookup_exact(key, slice)
 }
 
-/// Looks up `text[start..end]` in the metric cache, queuing a deduplicated request on a miss.
-/// Avoids cloning on cache hits.
+/// Looks up `text[start..end]` in the metric cache, queuing a deduplicated request
+/// with a strictly monotonic `request_id` on a miss. Avoids cloning on cache hits.
 priv fn lookup_or_queue_range(
     mut state: ProbeState
     text: str
@@ -200,23 +271,28 @@ priv fn lookup_or_queue_range(
     }
     let slice = text[start..end]
     let key = MeasureKey.from_text(slice, style, state.font_epoch)
-    match state.cache.lookup(key) {
+    match state.cache_lookup_exact(key, slice) {
         .Some(m) => {
             state.total_hits = state.total_hits + 1u32
             .Some(m)
         }
         .None => {
             state.total_misses = state.total_misses + 1u32
-            if !state.pending_key_set.contains(key) {
-                let req_id = state.pending_keys.len().to_u32()
-                state.pending_key_set.insert(key)
-                state.pending_keys.push(key)
+            if !pending_contains_exact(state, key, slice) {
+                let req_id = state.next_req_id
+                state.next_req_id = state.next_req_id + 1u32
+                let owned = slice.clone()
+                pending_mark_exact(mut state, key, owned)
+                state.pending_key_map.insert(req_id, PendingEntry {
+                    key
+                    text: owned.clone()
+                })
                 let flags = if style.rtl { req_flags | REQ_FLAG_RTL } else { req_flags }
                 state.pending_requests.push(MeasureRequest {
                     request_id: req_id
                     key
                     flags
-                    text: slice.clone()
+                    text: move owned
                 })
             }
             .None
@@ -306,32 +382,37 @@ pub fn ProbeState.prepare(mut state: ProbeState, root_id: u32) -> u32 {
         return STATUS_ERR
     }
     if state.pending_requests.is_empty() {
+        state.current_batch_id = state.current_batch_id + 1u32
         STATUS_OK
     } else {
         state.frame_rounds = 1u32
+        state.current_batch_id = state.current_batch_id + 1u32
         state.last_req_bytes = encode_requests(
             state.pending_requests.view_of()
             state.font_epoch
             state.dpi_scale_milli
+            state.current_batch_id
         )
         STATUS_NEED_TEXT
     }
 }
 
-/// Inserts browser-measured text metrics into the cache, rejecting stale-epoch responses.
+/// Inserts browser-measured text metrics into the cache, rejecting stale-batch,
+/// stale-epoch, duplicate, and unknown `request_id` responses cleanly.
 pub fn ProbeState.supply_metrics(mut state: ProbeState, metrics_bytes: [u8]) -> u32 {
-    let .Some(entries) = decode_metrics(metrics_bytes) else {
+    let .Some(batch) = decode_metrics(metrics_bytes) else {
         return SUPPLY_ERR
     }
+    if batch.batch_id != state.current_batch_id {
+        return 0u32
+    }
     let accepted: u32 = 0u32
-    for entry in entries {
+    for entry in batch.entries {
         if entry.font_epoch != state.font_epoch {
             continue
         }
-        let idx = entry.request_id.to_u64()
-        if idx < state.pending_keys.len() {
-            let key = state.pending_keys[idx]
-            state.cache.insert(key, entry.metrics)
+        if state.pending_key_map.remove(entry.request_id) is .Some(pending) {
+            state.cache_insert(pending.key, pending.text, entry.metrics)
             accepted = accepted + 1u32
         }
     }
@@ -608,9 +689,15 @@ priv fn layout_text_node(
         let line_pending_space_w: i32 = 0i32
         let line_lh: i32 = default_lh
         let line_flags: u32 = 0u32
+        let ended_with_newline = false
+        let trailing_nl_end_b: u32 = 0u32
+        let trailing_nl_end_u16: u32 = 0u32
 
         for tok in tokens {
             if tok.kind is .Newline {
+                ended_with_newline = true
+                trailing_nl_end_b = tok.byte_end
+                trailing_nl_end_u16 = tok.utf16_end
                 if line_active {
                     lines.push(finish_line(
                         state, node.text, node.style,
@@ -634,6 +721,7 @@ priv fn layout_text_node(
                     })
                 }
             } else if tok.kind is .Space {
+                ended_with_newline = false
                 let s = tok.byte_start.to_u64()
                 let e = tok.byte_end.to_u64()
                 let sp_w: i32 = 0i32
@@ -658,6 +746,7 @@ priv fn layout_text_node(
                     line_pending_space_w = line_pending_space_w + sp_w
                 }
             } else {
+                ended_with_newline = false
                 let s = tok.byte_start.to_u64()
                 let e = tok.byte_end.to_u64()
                 let tok_w: i32 = 0i32
@@ -706,17 +795,31 @@ priv fn layout_text_node(
                         let tok_slice = node.text[s..e]
                         let gbounds = grapheme_boundaries(tok_slice)
                         if gbounds.len() > 2u64 {
-                            let g_count = std.num.min(gbounds.len() - 1u64, MAX_MID_WORD_GRAPHEMES)
-                            let g_widths = Vec.with_capacity<i32>(g_count)
+                            // Process every grapheme across the entire token (zero silent truncation past 256),
+                            // while bounding new uncached probes queued per round to `MAX_MID_WORD_GRAPHEMES`.
+                            let total_g = gbounds.len() - 1u64
+                            let g_widths = Vec.with_capacity<i32>(total_g)
                             let g_missing = false
-                            for gi in 0u64..g_count {
+                            let new_probes: u64 = 0u64
+                            let fallback_g_w = std.num.max(1000i32, node.style.size_milli.to_i32())
+                            for gi in 0u64..total_g {
                                 let gb0 = s + gbounds[gi].byte_offset.to_u64()
                                 let gb1 = s + gbounds[gi + 1u64].byte_offset.to_u64()
-                                match lookup_or_queue_range(mut state, node.text, gb0, gb1, node.style, REQ_FLAG_GRAPHEME) {
-                                    .Some(gm) => { g_widths.push(gm.advance_milli) }
+                                match lookup_cached_range(state, node.text, gb0, gb1, node.style) {
+                                    .Some(gm) => {
+                                        state.total_hits = state.total_hits + 1u32
+                                        g_widths.push(gm.advance_milli)
+                                    }
                                     .None => {
                                         g_missing = true
-                                        g_widths.push(0i32)
+                                        if new_probes < MAX_MID_WORD_GRAPHEMES {
+                                            let before_len = state.pending_requests.len()
+                                            let _ = lookup_or_queue_range(mut state, node.text, gb0, gb1, node.style, REQ_FLAG_GRAPHEME)
+                                            if state.pending_requests.len() > before_len {
+                                                new_probes = new_probes + 1u64
+                                            }
+                                        }
+                                        g_widths.push(fallback_g_w)
                                     }
                                 }
                             }
@@ -732,14 +835,17 @@ priv fn layout_text_node(
                                 line_lh = tok_lh
                                 line_flags = LINE_FLAG_MID_WORD_BREAK
                             } else {
-                                // Break token across lines on grapheme boundaries.
+                                if g_missing {
+                                    missing_any = true
+                                }
+                                // Break the full token across lines on grapheme boundaries.
                                 let seg_g: u64 = 0u64
-                                while seg_g < g_count {
+                                while seg_g < total_g {
                                     let seg_b0 = tok.byte_start + gbounds[seg_g].byte_offset
                                     let seg_u0 = tok.utf16_start + gbounds[seg_g].utf16_offset
                                     let cur_w = g_widths[seg_g]
                                     let end_g = seg_g + 1u64
-                                    while end_g < g_count {
+                                    while end_g < total_g {
                                         let next_sum = cur_w + g_widths[end_g]
                                         let cand_b1 = tok.byte_start + gbounds[end_g + 1u64].byte_offset
                                         let eff = next_sum
@@ -754,7 +860,7 @@ priv fn layout_text_node(
                                     }
                                     let seg_b1 = tok.byte_start + gbounds[end_g].byte_offset
                                     let seg_u1 = tok.utf16_start + gbounds[end_g].utf16_offset
-                                    if end_g < g_count {
+                                    if end_g < total_g {
                                         lines.push(finish_line(
                                             state, node.text, node.style,
                                             seg_b0, seg_b1,
@@ -810,6 +916,18 @@ priv fn layout_text_node(
                 line_start_u16, line_vis_end_u16,
                 line_summed_w, line_lh, line_flags
             ))
+        } else if ended_with_newline {
+            // Terminal LF / CR / CRLF produces a trailing empty line and end caret boundary.
+            lines.push(LineResult {
+                byte_start: trailing_nl_end_b
+                byte_end: trailing_nl_end_b
+                utf16_start: trailing_nl_end_u16
+                utf16_end: trailing_nl_end_u16
+                summed_width_milli: 0i32
+                shaped_width_milli: 0i32
+                line_height_milli: default_lh
+                flags: 0u32
+            })
         }
     }
 
@@ -949,7 +1067,28 @@ priv fn layout_text_node(
                     let rel_b = gbounds[gi].byte_offset.to_u64()
                     let rel_u16 = gbounds[gi].utf16_offset
                     let x_val: i32 = 0i32
-                    match lookup_or_queue_range(mut state, node.text, ls, ls + rel_b, node.style, REQ_FLAG_CARET_PREFIX) {
+
+                    // Preserve Arabic medial joining context for interior caret prefixes so
+                    // slicing off the right-hand neighbor does not force wide final-form glyphs.
+                    let needs_zwj_join = false
+                    if gi + 1u64 < gbounds.len() {
+                        let prev_b = gbounds[gi - 1u64].byte_offset.to_u64()
+                        let prev_cp = std.text.decode_char(line_slice, prev_b).c
+                        let next_cp = std.text.decode_char(line_slice, rel_b).c
+                        if is_arabic_joining_letter(prev_cp) && is_arabic_joining_letter(next_cp) {
+                            needs_zwj_join = true
+                        }
+                    }
+
+                    let probe_res = if needs_zwj_join {
+                        let joined = line_slice[0u64..rel_b].clone()
+                        joined.push("\u{200D}")
+                        lookup_or_queue(mut state, joined, node.style, REQ_FLAG_CARET_PREFIX)
+                    } else {
+                        lookup_or_queue_range(mut state, node.text, ls, ls + rel_b, node.style, REQ_FLAG_CARET_PREFIX)
+                    }
+
+                    match probe_res {
                         .Some(pm) => { x_val = pm.advance_milli }
                         .None => {
                             missing_any = true
@@ -978,6 +1117,17 @@ priv fn layout_text_node(
     }
 
     if commit && (!missing_any || force_finalize) {
+        let cap_exhausted = force_finalize && missing_any
+        let all_lines_verified = verify_lines && !cap_exhausted
+        if all_lines_verified {
+            for line in lines {
+                if line.byte_end > line.byte_start && (line.flags & LINE_FLAG_WHOLE_LINE_MEASURED) == 0u32 {
+                    all_lines_verified = false
+                    break
+                }
+            }
+        }
+
         let flags_out: u32 = 0u32
         if truncated {
             flags_out = flags_out | OUT_FLAG_TRUNCATED
@@ -985,11 +1135,11 @@ priv fn layout_text_node(
         if width_changed {
             flags_out = flags_out | OUT_FLAG_INVALIDATED_BY_WIDTH
         }
-        if verify_lines {
+        if all_lines_verified {
             flags_out = flags_out | OUT_FLAG_WHOLE_LINE_VERIFIED
         }
-        if force_finalize && missing_any {
-            flags_out = flags_out | OUT_FLAG_FALLBACK_USED
+        if cap_exhausted {
+            flags_out = flags_out | OUT_FLAG_FALLBACK_USED | OUT_FLAG_ROUND_CAP_EXHAUSTED
         }
 
         let next_gen = node.layout.layout_generation + 1u32
@@ -1011,7 +1161,9 @@ priv fn layout_text_node(
             carets
         }
         node.has_layout = true
-        node.dirty = false
+        // Keep `dirty = true` when round cap stopped before full verification so
+        // subsequent warm layouts do not silently reuse an unverified fallback.
+        node.dirty = cap_exhausted
         node.last_epoch = state.font_epoch
         node.last_avail_width_milli = avail_width_milli
     }
@@ -1157,12 +1309,13 @@ priv fn layout_subtree(
                     } else {
                         updated_c.layout.layout_generation
                     }
+                    let cap_exhausted = force_finalize && missing_any
                     let flags_out: u32 = 0u32
                     if width_changed {
                         flags_out = flags_out | OUT_FLAG_INVALIDATED_BY_WIDTH
                     }
-                    if force_finalize && missing_any {
-                        flags_out = flags_out | OUT_FLAG_FALLBACK_USED
+                    if cap_exhausted {
+                        flags_out = flags_out | OUT_FLAG_FALLBACK_USED | OUT_FLAG_ROUND_CAP_EXHAUSTED
                     }
                     updated_c.layout = LayoutSnapshot {
                         node_id
@@ -1182,7 +1335,7 @@ priv fn layout_subtree(
                         carets: []
                     }
                     updated_c.has_layout = true
-                    updated_c.dirty = false
+                    updated_c.dirty = cap_exhausted
                     updated_c.last_epoch = state.font_epoch
                     updated_c.last_avail_width_milli = avail_width_milli
                     state.nodes.insert(node_id, .Container(move updated_c))
@@ -1210,10 +1363,12 @@ pub fn ProbeState.layout(mut state: ProbeState, root_id: u32, avail_width_milli:
 
     if !state.pending_requests.is_empty() && state.frame_rounds < MAX_ROUNDS {
         state.frame_rounds = state.frame_rounds + 1u32
+        state.current_batch_id = state.current_batch_id + 1u32
         state.last_req_bytes = encode_requests(
             state.pending_requests.view_of()
             state.font_epoch
             state.dpi_scale_milli
+            state.current_batch_id
         )
         return STATUS_NEED_TEXT
     }
@@ -1221,6 +1376,7 @@ pub fn ProbeState.layout(mut state: ProbeState, root_id: u32, avail_width_milli:
     // Commit final layout (using deterministic fallback if `MAX_ROUNDS` was reached).
     let force_finalize = probe_outcome.missing || !state.pending_requests.is_empty()
     clear_pending(mut state)
+    state.current_batch_id = state.current_batch_id + 1u32
     let _ = layout_subtree(mut state, root_id, avail_width_milli, 0i32, 0i32, true, force_finalize)
     STATUS_OK
 }
@@ -1248,7 +1404,7 @@ pub fn ProbeState.read_layout_bytes(state: ProbeState, node_id: u32) -> Option<V
 /// `[cache_len, font_epoch, dpi_scale_milli, total_hits, total_misses, total_evictions, frame_rounds]`.
 pub fn ProbeState.encode_stats(state: ProbeState) -> Vec<u8> {
     let w = std.bytes.Writer.with_capacity(28u64)
-    w.push_u32_le(state.cache.len().to_u32())
+    w.push_u32_le(state.cache_entry_count)
     w.push_u32_le(state.font_epoch)
     w.push_u32_le(state.dpi_scale_milli)
     w.push_u32_le(state.total_hits)

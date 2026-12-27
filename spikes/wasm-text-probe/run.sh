@@ -21,8 +21,9 @@ echo "=== 2. Compile zero-import wasm32-unknown-unknown cdylib builds ==="
 )
 
 if command -v wasm-opt >/dev/null 2>&1; then
-  wasm-opt -Oz --all-features "${BUILD_DIR}/web_text_probe_opts.wasm" -o "${BUILD_DIR}/web_text_probe_opts_wasmopt_Oz.wasm"
-  wasm-opt -Oz --all-features "${BUILD_DIR}/web_text_probe_optz_lto.wasm" -o "${BUILD_DIR}/web_text_probe_optz_lto_wasmopt_Oz.wasm"
+  WASMOPT_FLAGS=(--enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals)
+  wasm-opt -Oz "${WASMOPT_FLAGS[@]}" "${BUILD_DIR}/web_text_probe_opts.wasm" -o "${BUILD_DIR}/web_text_probe_opts_wasmopt_Oz.wasm"
+  wasm-opt -Oz "${WASMOPT_FLAGS[@]}" "${BUILD_DIR}/web_text_probe_optz_lto.wasm" -o "${BUILD_DIR}/web_text_probe_optz_lto_wasmopt_Oz.wasm"
   cp "${BUILD_DIR}/web_text_probe_optz_lto_wasmopt_Oz.wasm" "${BUILD_DIR}/web_text_probe.wasm"
 else
   cp "${BUILD_DIR}/web_text_probe_opts.wasm" "${BUILD_DIR}/web_text_probe.wasm"
@@ -59,4 +60,4 @@ if [ -n "${SPIKE_JSON_OUT:-}" ]; then
   EXTRA_ARGS+=(--json-out "${SPIKE_JSON_OUT}")
 fi
 
-node "${SCRIPT_DIR}/src/runner.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" "${EXTRA_ARGS[@]}"
+node "${SCRIPT_DIR}/src/runner.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" "${EXTRA_ARGS[@]}" "$@"
