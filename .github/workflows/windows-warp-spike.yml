@@ -6,12 +6,14 @@ on:
     branches: [main]
     paths:
       - "workspace.blood"
+      - "package.lock"
       - "pkg/**"
       - ".github/workflows/windows-warp-spike.yml"
   pull_request:
     branches: [main]
     paths:
       - "workspace.blood"
+      - "package.lock"
       - "pkg/**"
       - ".github/workflows/windows-warp-spike.yml"
 
@@ -173,6 +175,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           blood --version
+          if (Test-Path -LiteralPath "package.lock") {
+            blood pkg fetch
+            if ($LASTEXITCODE -ne 0) { throw "blood pkg fetch failed ($LASTEXITCODE)" }
+          }
           blood check
           if ($LASTEXITCODE -ne 0) { throw "blood check failed ($LASTEXITCODE)" }
 
@@ -182,6 +188,6 @@ jobs:
           blood test
           if ($LASTEXITCODE -ne 0) { throw "blood test (native) failed ($LASTEXITCODE)" }
 
-          # Also verify VM engine parity on Windows.
-          blood test --engine vm
-          if ($LASTEXITCODE -ne 0) { throw "blood test --engine vm failed ($LASTEXITCODE)" }
+          # Also verify pure VM engine parity on pkg/core (pkg/host tests require native host effects).
+          blood test --engine vm pkg/core/
+          if ($LASTEXITCODE -ne 0) { throw "blood test --engine vm pkg/core/ failed ($LASTEXITCODE)" }
