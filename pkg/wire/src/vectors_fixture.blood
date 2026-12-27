@@ -472,5 +472,13 @@ pub fn malformed_vector_fixtures() -> Vec<MalformedVectorFixture> {
         expected_err: 9u16
         expected_op_index: 4294967295u32
     })
+    out.push(MalformedVectorFixture {
+        name: "precedence_control_sub_flags_over_payload_limit"
+        hex: "42525731010002000502000001000001"
+        byte_len: 16u64
+        fnv64: 0xa3de0491b2b22f1bu64
+        expected_err: 4u16
+        expected_op_index: 4294967295u32
+    })
     out
 }

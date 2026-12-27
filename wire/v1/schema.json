@@ -386,12 +386,12 @@
       { "name": "CLOSE_REASON_SYSTEM_SHUTDOWN", "type": "u8", "value": 3, "doc": "OS or runtime shutdown." }
     ],
     "control_kinds": [
-      { "name": "CTRL_COMMIT_ACCEPTED", "type": "u8", "value": 1, "doc": "Host acknowledges atomic commit and deletion reuse watermark." },
-      { "name": "CTRL_COMMIT_REJECTED", "type": "u8", "value": 2, "doc": "Host rejects commit with typed ErrorCode and requires_resync=1." },
-      { "name": "CTRL_MEASURE_REQ", "type": "u8", "value": 3, "doc": "JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id)." },
-      { "name": "CTRL_MEASURE_REPLY", "type": "u8", "value": 4, "doc": "Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch." },
-      { "name": "CTRL_PRESENT_AUTH", "type": "u8", "value": 5, "doc": "JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq)." },
-      { "name": "CTRL_FONT_EPOCH", "type": "u8", "value": 6, "doc": "Host notifies font_epoch and dpi_scale_milli update." }
+      { "name": "CTRL_COMMIT_ACCEPTED", "type": "u8", "value": 1, "payload_bytes": 44, "doc": "Host acknowledges atomic commit and deletion reuse watermark." },
+      { "name": "CTRL_COMMIT_REJECTED", "type": "u8", "value": 2, "payload_bytes": 36, "doc": "Host rejects commit with typed ErrorCode and requires_resync=1." },
+      { "name": "CTRL_MEASURE_REQ", "type": "u8", "value": 3, "payload_bytes": 52, "doc": "JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id)." },
+      { "name": "CTRL_MEASURE_REPLY", "type": "u8", "value": 4, "payload_bytes": 72, "doc": "Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch." },
+      { "name": "CTRL_PRESENT_AUTH", "type": "u8", "value": 5, "payload_bytes": 36, "doc": "JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq)." },
+      { "name": "CTRL_FONT_EPOCH", "type": "u8", "value": 6, "payload_bytes": 16, "doc": "Host notifies font_epoch and dpi_scale_milli update." }
     ],
     "measure_statuses": [
       { "name": "MEASURE_STATUS_OK", "type": "u8", "value": 0, "doc": "Measurement succeeded with valid milli-px rect." },
@@ -513,12 +513,16 @@
     { "order": 9, "check": "COMMIT: tx_group_id != 0", "error": "ERR_UNSUPPORTED_TX_GROUP", "failed_op_index": "NO_OP_INDEX" },
     { "order": 10, "check": "COMMIT: root_id==0 || root_incarnation==0 || structural_epoch==0 || commit_seq==0", "error": "ERR_INVALID_HEADER_FIELD", "failed_op_index": "NO_OP_INDEX" },
     { "order": 11, "check": "COMMIT: chunk_count==0 || chunk_count>MAX_CHUNKS_PER_COMMIT || chunk_index>=chunk_count", "error": "ERR_INVALID_CHUNK_HEADER", "failed_op_index": "NO_OP_INDEX" },
-    { "order": 12, "check": "COMMIT: op_count>MAX_OPS_PER_COMMIT || payload_len>MAX_CHUNK_PAYLOAD_BYTES; OTHER: reserved!=0 -> ERR_RESERVED_BITS_NON_ZERO, unknown kind -> ERR_UNKNOWN_OPCODE, payload_len>MAX_FRAME_PAYLOAD_BYTES -> ERR_LIMIT_EXCEEDED", "error": "ERR_LIMIT_EXCEEDED", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 12, "check": "COMMIT: op_count>MAX_OPS_PER_COMMIT || payload_len>MAX_CHUNK_PAYLOAD_BYTES", "error": "ERR_LIMIT_EXCEEDED", "failed_op_index": "NO_OP_INDEX" },
     { "order": 13, "check": "COMMIT: chunk_count > 1 && payload_len == 0", "error": "ERR_INVALID_CHUNK_HEADER", "failed_op_index": "NO_OP_INDEX" },
-    { "order": 14, "check": "frame_len < header_bytes + payload_len", "error": "ERR_PAYLOAD_LENGTH_MISMATCH", "failed_op_index": "NO_OP_INDEX" },
-    { "order": 15, "check": "frame_len > header_bytes + payload_len", "error": "ERR_TRAILING_BYTES", "failed_op_index": "NO_OP_INDEX" },
-    { "order": 16, "check": "Body decode sequentially in wire order (ops 0..op_count-1): Truncated / UnknownOpcode / BadNodeId / InvalidEnumValue / ReservedBitsNonZero / ConflictingFlags / InvalidPropKey / LimitExceeded / InvalidUtf8", "error": "FIRST_WIRE_ORDER_BODY_ERROR", "failed_op_index": "op_index_or_NO_OP_INDEX" },
-    { "order": 17, "check": "cursor < header_bytes + payload_len after full body decode", "error": "ERR_TRAILING_BYTES", "failed_op_index": "NO_OP_INDEX" },
-    { "order": 18, "check": "Stateful chunk staging, commit_seq monotonicity, retained-tree & allocator semantics, scheduler transitions", "error": "SEMANTIC_OR_SCHEDULER_ERROR", "failed_op_index": "op_index_or_NO_OP_INDEX" }
+    { "order": 14, "check": "EVENT/CONTROL/TEXT_MEASURE: reserved (u16 at offset 10) != 0", "error": "ERR_RESERVED_BITS_NON_ZERO", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 15, "check": "EVENT/CONTROL/TEXT_MEASURE: kind (u8 at offset 8) unrecognized for this frame class", "error": "ERR_UNKNOWN_OPCODE", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 16, "check": "EVENT/CONTROL/TEXT_MEASURE: sub_flags (u8 at offset 9) has reserved bits set (non-zero, or (sub_flags & PRESENT_FLAG_RESERVED_MASK) != 0 for CTRL_PRESENT_AUTH)", "error": "ERR_RESERVED_BITS_NON_ZERO", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 17, "check": "EVENT/CONTROL/TEXT_MEASURE: payload_len > MAX_FRAME_PAYLOAD_BYTES", "error": "ERR_LIMIT_EXCEEDED", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 18, "check": "frame_len < header_bytes + payload_len", "error": "ERR_PAYLOAD_LENGTH_MISMATCH", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 19, "check": "frame_len > header_bytes + payload_len", "error": "ERR_TRAILING_BYTES", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 20, "check": "Body decode sequentially in wire order (ops 0..op_count-1): Truncated / UnknownOpcode / BadNodeId / InvalidEnumValue / ReservedBitsNonZero / ConflictingFlags / InvalidPropKey / InvalidHeaderField / LimitExceeded / InvalidUtf8", "error": "FIRST_WIRE_ORDER_BODY_ERROR", "failed_op_index": "op_index_or_NO_OP_INDEX" },
+    { "order": 21, "check": "cursor < header_bytes + payload_len after full body decode", "error": "ERR_TRAILING_BYTES", "failed_op_index": "NO_OP_INDEX" },
+    { "order": 22, "check": "Stateful chunk staging, commit_seq monotonicity, retained-tree & allocator semantics, scheduler transitions", "error": "SEMANTIC_OR_SCHEDULER_ERROR", "failed_op_index": "op_index_or_NO_OP_INDEX" }
   ]
 }

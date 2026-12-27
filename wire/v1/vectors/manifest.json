@@ -3,7 +3,7 @@
   "wire_version": 1,
   "magic": "BRW1",
   "valid_count": 31,
-  "malformed_count": 29,
+  "malformed_count": 30,
   "multichunk_groups": [
     {
       "group": "commit_multichunk_seq10",
@@ -1549,6 +1549,17 @@
       "fnv1a64": "0x191ede2a3cae1b06",
       "expected_error_code": 9,
       "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_control_sub_flags_over_payload_limit",
+      "relPath": "malformed/precedence_control_sub_flags_over_payload_limit.bin",
+      "description": "Header precedence (Control): CTRL_PRESENT_AUTH with reserved sub_flags=0x02 and oversized payload_len=0x01000001 MUST fail ERR_RESERVED_BITS_NON_ZERO (before ERR_LIMIT_EXCEEDED).",
+      "byte_len": 16,
+      "sha256": "baa1336accf9e3b87775d21047408de156304cac444bff880e2e84fefba394f6",
+      "fnv1a64": "0xa3de0491b2b22f1b",
+      "expected_error_code": 4,
+      "expected_error_name": "ERR_RESERVED_BITS_NON_ZERO",
       "expected_failed_op_index": 4294967295
     }
   ]

@@ -1281,6 +1281,29 @@ export function buildAllArtifacts() {
     );
   }
 
+  // 5.30 Header precedence (CONTROL): reserved sub_flags (0x02) on CTRL_PRESENT_AUTH beats oversized payload_len!
+  {
+    const w = new WireWriter(C.ENVELOPE_HEADER_BYTES);
+    w.u32(C.WIRE_MAGIC_U32);
+    w.u16(C.WIRE_VERSION);
+    w.u16(C.FRAME_KIND_CONTROL);
+    w.u8(C.CTRL_PRESENT_AUTH);
+    w.u8(0x02); // reserved bit in PRESENT_FLAG_RESERVED_MASK (0xFE)
+    w.u16(0);
+    w.u32(C.MAX_FRAME_PAYLOAD_BYTES + 1); // 0x01000001
+    const frame = w.finish();
+    if (bytesToHex(frame) !== '42525731010002000502000001000001') {
+      throw new Error(`Unexpected bytes for precedence_control_sub_flags_over_payload_limit: ${bytesToHex(frame)}`);
+    }
+    addMalformed(
+      'precedence_control_sub_flags_over_payload_limit',
+      'Header precedence (Control): CTRL_PRESENT_AUTH with reserved sub_flags=0x02 and oversized payload_len=0x01000001 MUST fail ERR_RESERVED_BITS_NON_ZERO (before ERR_LIMIT_EXCEEDED).',
+      frame,
+      C.ERR_RESERVED_BITS_NON_ZERO,
+      C.NO_OP_INDEX
+    );
+  }
+
   // =========================================================================
   // 6. MANIFEST
   // =========================================================================

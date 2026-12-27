@@ -83,7 +83,78 @@ function verifySchemaAndGeneratedConstants() {
     }
   }
 
-  // Verify EVERY field (order, check, error, failed_op_index) of all 18 error_precedence entries.
+  // Verify ASCII magic fields match little-endian u32 constants directly from schema.json
+  // (catches drift in magic_ascii or canonical_tree_magic_ascii without needing codegen).
+  function ascii4ToLeU32(s, fieldName) {
+    assert.equal(typeof s, 'string', `${fieldName} must be a string`);
+    assert.equal(s.length, 4, `${fieldName} must be exactly 4 ASCII bytes`);
+    for (let i = 0; i < 4; i++) {
+      assert.ok(s.charCodeAt(i) <= 0x7f, `${fieldName}[${i}] must be ASCII`);
+    }
+    return (
+      (s.charCodeAt(0) |
+        (s.charCodeAt(1) << 8) |
+        (s.charCodeAt(2) << 16) |
+        (s.charCodeAt(3) << 24)) >>>
+      0
+    );
+  }
+  assert.equal(schema.magic_ascii, 'BRW1', 'schema.magic_ascii must be "BRW1"');
+  assert.equal(
+    ascii4ToLeU32(schema.magic_ascii, 'schema.magic_ascii'),
+    C.WIRE_MAGIC_U32,
+    'schema.magic_ascii does not match WIRE_MAGIC_U32'
+  );
+  assert.equal(
+    String.fromCharCode(C.WIRE_MAGIC_B0, C.WIRE_MAGIC_B1, C.WIRE_MAGIC_B2, C.WIRE_MAGIC_B3),
+    schema.magic_ascii,
+    'WIRE_MAGIC_B0..B3 do not match schema.magic_ascii'
+  );
+  assert.equal(schema.canonical_tree_magic_ascii, 'BRCT', 'schema.canonical_tree_magic_ascii must be "BRCT"');
+  assert.equal(
+    ascii4ToLeU32(schema.canonical_tree_magic_ascii, 'schema.canonical_tree_magic_ascii'),
+    C.CANONICAL_TREE_MAGIC_U32,
+    'schema.canonical_tree_magic_ascii does not match CANONICAL_TREE_MAGIC_U32'
+  );
+
+  // Verify control_kinds schema metadata: exact payload_bytes AND structural_epoch fencing docs
+  // (catches removal of structural_epoch or payload size drift even if constants are regenerated).
+  const controlEntries = new Map(schema.groups.control_kinds.map((e) => [e.name, e]));
+  const expectedControlMeta = [
+    { name: 'CTRL_COMMIT_ACCEPTED', payload_bytes: 44, requireStructuralEpochDoc: false },
+    { name: 'CTRL_COMMIT_REJECTED', payload_bytes: 36, requireStructuralEpochDoc: false },
+    { name: 'CTRL_MEASURE_REQ', payload_bytes: 52, requireStructuralEpochDoc: true },
+    { name: 'CTRL_MEASURE_REPLY', payload_bytes: 72, requireStructuralEpochDoc: true },
+    { name: 'CTRL_PRESENT_AUTH', payload_bytes: 36, requireStructuralEpochDoc: true },
+    { name: 'CTRL_FONT_EPOCH', payload_bytes: 16, requireStructuralEpochDoc: false },
+  ];
+  assert.equal(controlEntries.size, expectedControlMeta.length, 'control_kinds count drifted');
+  for (const meta of expectedControlMeta) {
+    const entry = controlEntries.get(meta.name);
+    assert.ok(entry, `Missing ${meta.name} in schema.groups.control_kinds`);
+    assert.equal(
+      entry.payload_bytes,
+      meta.payload_bytes,
+      `${meta.name} payload_bytes drifted: expected ${meta.payload_bytes}, got ${entry.payload_bytes}`
+    );
+    if (meta.requireStructuralEpochDoc) {
+      assert.ok(
+        typeof entry.doc === 'string' && entry.doc.includes('structural_epoch'),
+        `${meta.name} schema doc must explicitly document structural_epoch`
+      );
+      assert.ok(
+        bloodSrc.includes(`/// ${entry.doc}\npub const ${meta.name}:`),
+        `pkg/wire/src/constants.blood doc for ${meta.name} drifted from schema.json`
+      );
+      assert.ok(
+        tsSrc.includes(`/** ${entry.doc} */\nexport const ${meta.name}:`),
+        `wire/v1/constants.ts doc for ${meta.name} drifted from schema.json`
+      );
+    }
+  }
+
+  // Verify EVERY field (order, check, error, failed_op_index) of all 22 error_precedence entries
+  // (1:1 parity with docs/architecture/wire-v1-spec.md §2.4).
   const expectedPrecedence = [
     { order: 1, check: 'frame_len < 4', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
     { order: 2, check: 'magic != WIRE_MAGIC_U32 ("BRW1")', error: 'ERR_BAD_MAGIC', failed_op_index: 'NO_OP_INDEX' },
@@ -96,13 +167,17 @@ function verifySchemaAndGeneratedConstants() {
     { order: 9, check: 'COMMIT: tx_group_id != 0', error: 'ERR_UNSUPPORTED_TX_GROUP', failed_op_index: 'NO_OP_INDEX' },
     { order: 10, check: 'COMMIT: root_id==0 || root_incarnation==0 || structural_epoch==0 || commit_seq==0', error: 'ERR_INVALID_HEADER_FIELD', failed_op_index: 'NO_OP_INDEX' },
     { order: 11, check: 'COMMIT: chunk_count==0 || chunk_count>MAX_CHUNKS_PER_COMMIT || chunk_index>=chunk_count', error: 'ERR_INVALID_CHUNK_HEADER', failed_op_index: 'NO_OP_INDEX' },
-    { order: 12, check: 'COMMIT: op_count>MAX_OPS_PER_COMMIT || payload_len>MAX_CHUNK_PAYLOAD_BYTES; OTHER: reserved!=0 -> ERR_RESERVED_BITS_NON_ZERO, unknown kind -> ERR_UNKNOWN_OPCODE, payload_len>MAX_FRAME_PAYLOAD_BYTES -> ERR_LIMIT_EXCEEDED', error: 'ERR_LIMIT_EXCEEDED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 12, check: 'COMMIT: op_count>MAX_OPS_PER_COMMIT || payload_len>MAX_CHUNK_PAYLOAD_BYTES', error: 'ERR_LIMIT_EXCEEDED', failed_op_index: 'NO_OP_INDEX' },
     { order: 13, check: 'COMMIT: chunk_count > 1 && payload_len == 0', error: 'ERR_INVALID_CHUNK_HEADER', failed_op_index: 'NO_OP_INDEX' },
-    { order: 14, check: 'frame_len < header_bytes + payload_len', error: 'ERR_PAYLOAD_LENGTH_MISMATCH', failed_op_index: 'NO_OP_INDEX' },
-    { order: 15, check: 'frame_len > header_bytes + payload_len', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
-    { order: 16, check: 'Body decode sequentially in wire order (ops 0..op_count-1): Truncated / UnknownOpcode / BadNodeId / InvalidEnumValue / ReservedBitsNonZero / ConflictingFlags / InvalidPropKey / LimitExceeded / InvalidUtf8', error: 'FIRST_WIRE_ORDER_BODY_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
-    { order: 17, check: 'cursor < header_bytes + payload_len after full body decode', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
-    { order: 18, check: 'Stateful chunk staging, commit_seq monotonicity, retained-tree & allocator semantics, scheduler transitions', error: 'SEMANTIC_OR_SCHEDULER_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
+    { order: 14, check: 'EVENT/CONTROL/TEXT_MEASURE: reserved (u16 at offset 10) != 0', error: 'ERR_RESERVED_BITS_NON_ZERO', failed_op_index: 'NO_OP_INDEX' },
+    { order: 15, check: 'EVENT/CONTROL/TEXT_MEASURE: kind (u8 at offset 8) unrecognized for this frame class', error: 'ERR_UNKNOWN_OPCODE', failed_op_index: 'NO_OP_INDEX' },
+    { order: 16, check: 'EVENT/CONTROL/TEXT_MEASURE: sub_flags (u8 at offset 9) has reserved bits set (non-zero, or (sub_flags & PRESENT_FLAG_RESERVED_MASK) != 0 for CTRL_PRESENT_AUTH)', error: 'ERR_RESERVED_BITS_NON_ZERO', failed_op_index: 'NO_OP_INDEX' },
+    { order: 17, check: 'EVENT/CONTROL/TEXT_MEASURE: payload_len > MAX_FRAME_PAYLOAD_BYTES', error: 'ERR_LIMIT_EXCEEDED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 18, check: 'frame_len < header_bytes + payload_len', error: 'ERR_PAYLOAD_LENGTH_MISMATCH', failed_op_index: 'NO_OP_INDEX' },
+    { order: 19, check: 'frame_len > header_bytes + payload_len', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
+    { order: 20, check: 'Body decode sequentially in wire order (ops 0..op_count-1): Truncated / UnknownOpcode / BadNodeId / InvalidEnumValue / ReservedBitsNonZero / ConflictingFlags / InvalidPropKey / InvalidHeaderField / LimitExceeded / InvalidUtf8', error: 'FIRST_WIRE_ORDER_BODY_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
+    { order: 21, check: 'cursor < header_bytes + payload_len after full body decode', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
+    { order: 22, check: 'Stateful chunk staging, commit_seq monotonicity, retained-tree & allocator semantics, scheduler transitions', error: 'SEMANTIC_OR_SCHEDULER_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
   ];
   assert.deepEqual(schema.error_precedence, expectedPrecedence, 'schema.json error_precedence table drifted');
   for (const step of schema.error_precedence) {
@@ -441,6 +516,11 @@ function verifyBinaryVectors() {
 
   const expectedDiskFiles = new Set();
 
+  const schema = loadSchema();
+  const controlPayloadByKind = new Map(
+    schema.groups.control_kinds.map((e) => [e.value, e.payload_bytes])
+  );
+
   for (const entry of manifest.valid) {
     expectedDiskFiles.add(entry.relPath);
     const fullPath = path.join(VECTORS_DIR, entry.relPath);
@@ -452,6 +532,14 @@ function verifyBinaryVectors() {
 
     const decoded = decodeFrame(bytes);
     assert.equal(decoded.frame_kind, entry.frame_kind, `frame_kind mismatch for ${entry.name}`);
+    if (decoded.frame_kind === C.FRAME_KIND_CONTROL) {
+      const expectedPayloadBytes = controlPayloadByKind.get(decoded.ctrl_kind);
+      assert.equal(
+        bytes.length - C.ENVELOPE_HEADER_BYTES,
+        expectedPayloadBytes,
+        `Control vector ${entry.name} payload byte length != schema payload_bytes (${expectedPayloadBytes})`
+      );
+    }
 
     if (decoded.frame_kind === C.FRAME_KIND_COMMIT && decoded.header.chunk_count > 1) {
       assert.deepEqual(
@@ -531,6 +619,40 @@ function verifyBinaryVectors() {
       caught.failedOpIndex,
       entry.expected_failed_op_index,
       `failed_op_index mismatch for ${entry.name}: got ${caught.failedOpIndex}, expected ${entry.expected_failed_op_index}`
+    );
+  }
+
+  // Explicitly verify reserved sub_flags precedence (step 16) vs payload_len limit (step 17)
+  // on both the committed golden malformed vector AND its clean sub_flags=0x00 counterpart.
+  {
+    const reservedSubFlagsPath = path.join(
+      VECTORS_DIR,
+      'malformed',
+      'precedence_control_sub_flags_over_payload_limit.bin'
+    );
+    const reservedSubFlagsBytes = new Uint8Array(fs.readFileSync(reservedSubFlagsPath));
+    assert.equal(
+      Buffer.from(reservedSubFlagsBytes).toString('hex'),
+      '42525731010002000502000001000001',
+      'Golden vector precedence_control_sub_flags_over_payload_limit.bin bytes drifted'
+    );
+    assert.throws(
+      () => decodeFrame(reservedSubFlagsBytes),
+      (err) =>
+        err instanceof WireDecodeError &&
+        err.code === C.ERR_RESERVED_BITS_NON_ZERO &&
+        err.failedOpIndex === C.NO_OP_INDEX
+    );
+
+    const cleanSubFlagsBytes = new Uint8Array(
+      Buffer.from('42525731010002000500000001000001', 'hex')
+    );
+    assert.throws(
+      () => decodeFrame(cleanSubFlagsBytes),
+      (err) =>
+        err instanceof WireDecodeError &&
+        err.code === C.ERR_LIMIT_EXCEEDED &&
+        err.failedOpIndex === C.NO_OP_INDEX
     );
   }
 
@@ -753,7 +875,7 @@ function main() {
   const traceCount = verifySchedulerTraces();
   verifyGeneratedFixtureDrift();
   console.log(
-    `ok: verified ${constCount} Blood+TS schema constants + 18-step precedence table, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, and Blood fixture parity`
+    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, and Blood fixture parity`
   );
 }
 

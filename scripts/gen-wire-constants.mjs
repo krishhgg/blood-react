@@ -148,6 +148,19 @@ function validateSchema(schema) {
   if (magicLe !== seen.get('WIRE_MAGIC_U32').bigVal) {
     throw new Error(`WIRE_MAGIC_U32 mismatch: expected ${magicLe}`);
   }
+  if (typeof schema.canonical_tree_magic_ascii !== 'string' || schema.canonical_tree_magic_ascii.length !== 4) {
+    throw new Error(`canonical_tree_magic_ascii must be a 4-byte ASCII string`);
+  }
+  const canonicalMagicLe =
+    BigInt(schema.canonical_tree_magic_ascii.charCodeAt(0)) |
+    (BigInt(schema.canonical_tree_magic_ascii.charCodeAt(1)) << 8n) |
+    (BigInt(schema.canonical_tree_magic_ascii.charCodeAt(2)) << 16n) |
+    (BigInt(schema.canonical_tree_magic_ascii.charCodeAt(3)) << 24n);
+  if (canonicalMagicLe !== seen.get('CANONICAL_TREE_MAGIC_U32').bigVal) {
+    throw new Error(
+      `CANONICAL_TREE_MAGIC_U32 (${seen.get('CANONICAL_TREE_MAGIC_U32').bigVal}) != canonical_tree_magic_ascii (${schema.canonical_tree_magic_ascii} -> ${canonicalMagicLe})`
+    );
+  }
   const maxChunkFrame = seen.get('MAX_CHUNK_FRAME_BYTES').bigVal;
   const commitHeader = seen.get('COMMIT_HEADER_BYTES').bigVal;
   const maxChunkPayload = seen.get('MAX_CHUNK_PAYLOAD_BYTES').bigVal;

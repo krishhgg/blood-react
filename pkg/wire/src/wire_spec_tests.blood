@@ -231,12 +231,13 @@ test "oversized >64 KiB atomic multi-chunk commit pair validates, matches disk F
     assert validate_commit_ops(joined.view_of(), info0.op_count) == .Ok { op_count: 2u32 }
 }
 
-test "all 29 adversarial malformed Wire V1 vectors fail with exact ErrorCode and failed_op_index" {
+test "all 30 adversarial malformed Wire V1 vectors fail with exact ErrorCode and failed_op_index" {
     let fixtures = malformed_vector_fixtures()
-    assert fixtures.len() == 29u64
+    assert fixtures.len() == 30u64
     let saw_ce1 = false
     let saw_tx_group = false
     let saw_ime_bom = false
+    let saw_sub_flags_prec = false
     let saw_precedence_count: u32 = 0u32
     for i in 0u64..fixtures.len() {
         let f = fixtures[i]
@@ -264,6 +265,12 @@ test "all 29 adversarial malformed Wire V1 vectors fail with exact ErrorCode and
                     assert err.code == ERR_INVALID_HEADER_FIELD
                     saw_ime_bom = true
                 }
+                if f.name == "precedence_control_sub_flags_over_payload_limit" {
+                    assert f.hex == "42525731010002000502000001000001"
+                    assert err.code == ERR_RESERVED_BITS_NON_ZERO
+                    assert err.failed_op_index == NO_OP_INDEX
+                    saw_sub_flags_prec = true
+                }
                 if f.name.starts_with("precedence_") {
                     saw_precedence_count = saw_precedence_count + 1u32
                 }
@@ -273,7 +280,16 @@ test "all 29 adversarial malformed Wire V1 vectors fail with exact ErrorCode and
     assert saw_ce1
     assert saw_tx_group
     assert saw_ime_bom
-    assert saw_precedence_count == 8u32
+    assert saw_sub_flags_prec
+    assert saw_precedence_count == 9u32
+}
+
+test "control reserved sub_flags beats payload_len limit while sub_flags=0 counterpart hits ERR_LIMIT_EXCEEDED" {
+    let bad_sub_flags = hex_to_bytes("42525731010002000502000001000001")
+    assert validate_frame(bad_sub_flags.view_of()) == .Err(Error { code: ERR_RESERVED_BITS_NON_ZERO, failed_op_index: NO_OP_INDEX })
+
+    let clean_sub_flags = hex_to_bytes("42525731010002000500000001000001")
+    assert validate_frame(clean_sub_flags.view_of()) == .Err(Error { code: ERR_LIMIT_EXCEEDED, failed_op_index: NO_OP_INDEX })
 }
 
 test "truncated prefix precedence 0..7 bytes returns deterministic errors" {

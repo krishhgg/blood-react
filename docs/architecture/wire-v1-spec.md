@@ -75,30 +75,28 @@ Decoders MUST enforce all limits BEFORE heap allocation (`ERR_LIMIT_EXCEEDED = 8
 
 ### 2.4 Deterministic Error Precedence Ordering
 
-When a malformed input triggers multiple error conditions simultaneously, EVERY conformant decoder (Blood, TypeScript, Wasm) MUST report the **exact first failing error** in the ordered cascade below. Frame-level and header-level failures report `failed_op_index = NO_OP_INDEX (0xFFFF_FFFF)`.
+When a malformed input triggers multiple error conditions simultaneously, EVERY conformant decoder (Blood, TypeScript, Wasm) MUST report the **exact first failing error** in the 22-step ordered cascade below (mirrored 1:1 by `error_precedence` in [`wire/v1/schema.json`](../../wire/v1/schema.json)). Frame-level and header-level failures report `failed_op_index = NO_OP_INDEX (0xFFFF_FFFF)`.
 
 1. `frame.len() < 4` -> `ERR_TRUNCATED (1)`
-2. `magic != "BRW1"` -> `ERR_BAD_MAGIC (2)`
+2. `magic != WIRE_MAGIC_U32 ("BRW1")` -> `ERR_BAD_MAGIC (2)`
 3. `frame.len() < 6` -> `ERR_TRUNCATED (1)`
-4. `version != 1` -> `ERR_UNSUPPORTED_VERSION (3)`
+4. `version != WIRE_VERSION (1)` -> `ERR_UNSUPPORTED_VERSION (3)`
 5. `frame.len() < 8` -> `ERR_TRUNCATED (1)`
-6. `(flags & 0xFFF0) != 0` -> `ERR_RESERVED_BITS_NON_ZERO (4)`
-7. `(flags & 0x000F) > 3` (or mismatched expected frame kind on a typed entry point) -> `ERR_UNKNOWN_FRAME_KIND (5)`
+6. `(flags & FRAME_FLAGS_RESERVED_MASK) != 0` (`(flags & 0xFFF0) != 0`) -> `ERR_RESERVED_BITS_NON_ZERO (4)`
+7. `(flags & FRAME_KIND_MASK) > 3` (or mismatched expected frame kind on a typed entry point) -> `ERR_UNKNOWN_FRAME_KIND (5)`
 8. `frame.len() < header_bytes` (`60` for `COMMIT`, `16` for `EVENT` / `CONTROL` / `TEXT_MEASURE`) -> `ERR_TRUNCATED (1)`
-9. **Commit header checks** (strictly in order):
-   - `tx_group_id != 0` -> `ERR_UNSUPPORTED_TX_GROUP (10)`
-   - `root_id == 0 || root_incarnation == 0 || structural_epoch == 0 || commit_seq == 0` -> `ERR_INVALID_HEADER_FIELD (9)`
-   - `chunk_count == 0 || chunk_count > MAX_CHUNKS_PER_COMMIT || chunk_index >= chunk_count` -> `ERR_INVALID_CHUNK_HEADER (11)`
-   - `op_count > MAX_OPS_PER_COMMIT || payload_len > MAX_CHUNK_PAYLOAD_BYTES` -> `ERR_LIMIT_EXCEEDED (8)`
-   - `chunk_count > 1 && payload_len == 0` -> `ERR_INVALID_CHUNK_HEADER (11)`
-   **Event / Control / TextMeasure 16-byte header checks** (strictly in order):
-   - `reserved (u16 at offset 10) != 0` -> `ERR_RESERVED_BITS_NON_ZERO (4)`
-   - `kind (u8 at offset 8)` unrecognized for this frame class -> `ERR_UNKNOWN_OPCODE (20)`
-   - `sub_flags (u8 at offset 9)` has any reserved bit set for this `kind` -> `ERR_RESERVED_BITS_NON_ZERO (4)`
-   - `payload_len > MAX_FRAME_PAYLOAD_BYTES` -> `ERR_LIMIT_EXCEEDED (8)`
-10. `frame.len() < header_bytes + payload_len` -> `ERR_PAYLOAD_LENGTH_MISMATCH (7)`
-11. `frame.len() > header_bytes + payload_len` -> `ERR_TRAILING_BYTES (6)`
-12. **Body decode in strict sequential field-by-field wire order** (for `COMMIT`, `op_index = 0 .. op_count - 1`, reported in `failed_op_index`; for non-commit frames, `failed_op_index = NO_OP_INDEX`):
+9. **`COMMIT` only:** `tx_group_id != 0` -> `ERR_UNSUPPORTED_TX_GROUP (10)`
+10. **`COMMIT` only:** `root_id == 0 || root_incarnation == 0 || structural_epoch == 0 || commit_seq == 0` -> `ERR_INVALID_HEADER_FIELD (9)`
+11. **`COMMIT` only:** `chunk_count == 0 || chunk_count > MAX_CHUNKS_PER_COMMIT || chunk_index >= chunk_count` -> `ERR_INVALID_CHUNK_HEADER (11)`
+12. **`COMMIT` only:** `op_count > MAX_OPS_PER_COMMIT || payload_len > MAX_CHUNK_PAYLOAD_BYTES` -> `ERR_LIMIT_EXCEEDED (8)`
+13. **`COMMIT` only:** `chunk_count > 1 && payload_len == 0` -> `ERR_INVALID_CHUNK_HEADER (11)`
+14. **`EVENT` / `CONTROL` / `TEXT_MEASURE` only:** `reserved (u16 at offset 10) != 0` -> `ERR_RESERVED_BITS_NON_ZERO (4)`
+15. **`EVENT` / `CONTROL` / `TEXT_MEASURE` only:** `kind (u8 at offset 8)` unrecognized for this frame class -> `ERR_UNKNOWN_OPCODE (20)`
+16. **`EVENT` / `CONTROL` / `TEXT_MEASURE` only:** `sub_flags (u8 at offset 9)` has any reserved bit set for this `kind` (`sub_flags != 0`, or `(sub_flags & PRESENT_FLAG_RESERVED_MASK) != 0` for `CTRL_PRESENT_AUTH`) -> `ERR_RESERVED_BITS_NON_ZERO (4)`
+17. **`EVENT` / `CONTROL` / `TEXT_MEASURE` only:** `payload_len > MAX_FRAME_PAYLOAD_BYTES` -> `ERR_LIMIT_EXCEEDED (8)`
+18. `frame.len() < header_bytes + payload_len` -> `ERR_PAYLOAD_LENGTH_MISMATCH (7)`
+19. `frame.len() > header_bytes + payload_len` -> `ERR_TRAILING_BYTES (6)`
+20. **Body decode in strict sequential field-by-field wire order** (for `COMMIT`, `op_index = 0 .. op_count - 1`, reported in `failed_op_index`; for non-commit frames, `failed_op_index = NO_OP_INDEX`):
     - Decoders MUST NEVER batch-check remaining bytes across multiple distinct fields before validating earlier already-available fields. For each single field in ascending byte order, check availability for **that field only** (`ERR_TRUNCATED (1)` if insufficient bytes remain — `NodeId` is treated as one indivisible 8-byte primitive; fixed `reserved: u16`/`u32` as one 2-byte/4-byte primitive; `reserved: [u8; N]` byte-by-byte), then immediately validate **that field's** constraints before advancing to the next field:
       - opcode / kind unknown -> `ERR_UNKNOWN_OPCODE (20)`
       - `NodeId` invalid (`gen == 0 && index != 0`, or `{0, 0}` where non-null is required) -> `ERR_BAD_NODE_ID (21)`
@@ -110,8 +108,8 @@ When a malformed input triggers multiple error conditions simultaneously, EVERY 
       - count or `byte_len` exceeds limit -> `ERR_LIMIT_EXCEEDED (8)`
       - remaining payload bytes < `byte_len` -> `ERR_TRUNCATED (1)`
       - UTF-8 bytes invalid -> `ERR_INVALID_UTF8 (22)`
-13. After decoding all `op_count` ops (or the complete single body record): if `cursor < header_bytes + payload_len` -> `ERR_TRAILING_BYTES (6)` (`failed_op_index = NO_OP_INDEX`).
-14. **Stateful validation (only after full wire decode succeeds):** chunk staging (`ERR_CHUNK_HEADER_MISMATCH`, `ERR_CHUNK_OUT_OF_ORDER`, `ERR_DUPLICATE_CHUNK`, `ERR_LIMIT_EXCEEDED`), root/epoch/resync checks (`ERR_UNKNOWN_ROOT`, `ERR_ROOT_CLOSED`, `ERR_STALE_INCARNATION`, `ERR_RESYNC_REQUIRED`, `ERR_STALE_STRUCTURAL_EPOCH`), commit sequence monotonicity (`ERR_DUPLICATE_COMMIT_SEQ`, `ERR_COMMIT_SEQ_GAP`), and atomic tree/allocator semantics (`ERR_SLOT_RETIRED`, `ERR_REUSE_BEFORE_ACK`, `ERR_GENERATION_MISMATCH`, `ERR_NODE_ALREADY_EXISTS`, `ERR_NODE_NOT_FOUND`, `ERR_ALREADY_ATTACHED`, `ERR_CYCLE_DETECTED`, `ERR_INVALID_SIBLING`, `ERR_NOT_CHILD_OF_PARENT`, `ERR_NODE_KIND_MISMATCH`).
+21. After decoding all `op_count` ops (or the complete single body record): if `cursor < header_bytes + payload_len` -> `ERR_TRAILING_BYTES (6)` (`failed_op_index = NO_OP_INDEX`).
+22. **Stateful validation (only after full wire decode succeeds):** chunk staging (`ERR_CHUNK_HEADER_MISMATCH`, `ERR_CHUNK_OUT_OF_ORDER`, `ERR_DUPLICATE_CHUNK`, `ERR_LIMIT_EXCEEDED`), root/epoch/resync checks (`ERR_UNKNOWN_ROOT`, `ERR_ROOT_CLOSED`, `ERR_STALE_INCARNATION`, `ERR_RESYNC_REQUIRED`, `ERR_STALE_STRUCTURAL_EPOCH`), commit sequence monotonicity (`ERR_DUPLICATE_COMMIT_SEQ`, `ERR_COMMIT_SEQ_GAP`), and atomic tree/allocator semantics (`ERR_SLOT_RETIRED`, `ERR_REUSE_BEFORE_ACK`, `ERR_GENERATION_MISMATCH`, `ERR_NODE_ALREADY_EXISTS`, `ERR_NODE_NOT_FOUND`, `ERR_ALREADY_ATTACHED`, `ERR_CYCLE_DETECTED`, `ERR_INVALID_SIBLING`, `ERR_NOT_CHILD_OF_PARENT`, `ERR_NODE_KIND_MISMATCH`).
 
 ---
 
