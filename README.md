@@ -22,17 +22,17 @@ Engineering targets tracked under our predeclared decimal-MB measurement contrac
 
 ## Measured feasibility status (Phase 0 probes)
 
-Baseline measurements collected against Blood `v0.0.23` across the Phase 0 spikes before the full Phase 1 layout engine and application reconciler land:
+Baseline measurements collected against Blood `v0.0.23` across the Phase 0 spikes ahead of Phase 1 (Wire Protocol V1, retained tree, authoritative scheduler, formal verification, dual-version React reconciler, and zero-import Wasm core), Phase 2 (CSS layout engine and Tailwind compiler), and Phase 3+ (native GPU rendering and full performance validation):
 
 | Probe / baseline | Current measurement | Target budget | Phase 0 status |
 | --- | --- | --- | --- |
 | Native `pkg/ui` macOS counter baseline memory | `~33 MB` `phys_footprint` / `~84 MB` RSS *(pre-JS baseline)*; `breact.host.main` settles at `20 MB` headless 1x and `47 MB` visible 2x Retina | `< 20 MB` idle | **Unmet on visible Retina macOS** (requires GPU pool, glyph atlas, and allocator slimming) |
 | Stock Linux `wgpu-native` `v29.0.1.1` (`libwgpu_native.so`) | `9.33 MB` raw `x86_64` (`7.68 MB` stripped; `2.30 MB` raw `xz -9`) / `9.50 MB` raw `arm64` (`7.02 MB` stripped) | `<= 5 MB` total app | **Unmet (blocker)**: stock `libwgpu_native.so` alone exceeds the `5 MB` ceiling |
 | Minimized custom `wgpu-native` `v29.0.1.1` (`vulkan,wgsl`, `opt-level=z`, fat LTO, `panic=abort`, `arm64`) | `2.46 MB` stripped (`0.93 MB` `xz -9`, `1.10 MB` `zstd -19`) | `<= 5 MB` total app | **Tight (~49% of budget)**: viable only as a temporary bring-up bridge |
-| Direct minimal Linux Vulkan 1.1 prototype (`arm64`, Blood `v0.0.23` C23 Vulkan core + `60.3 KB` offline SPIR-V; 7 unresolved Android surface/text hooks) | `0.126 MB` stripped (`0.041 MB` `xz -9`) + `0.120 MB` Linux shell/text | `<= 5 MB` total app | **Size probe feasible (selected Linux direction)**: desktop WSI, text, memory, and startup remain to be proven in Phase 3 |
+| Direct minimal Linux Vulkan 1.1 prototype (`arm64`, Blood `v0.0.23` C23 Vulkan core + `60.3 KB` offline SPIR-V; 7 unresolved Android surface/text hooks) | `0.126 MB` stripped (`0.041 MB` `xz -9`) + `0.120 MB` Linux shell/text | `<= 5 MB` total app | **Size probe feasible (preferred Linux direction)**: conditional on Phase 3 desktop WSI, readback, `VkFence`, text, memory, and startup validation |
 | Stripped macOS Metal host and QuickJS React spikes | `breact.host.main`: `0.71 MB` stripped (`--opt=z --lto=full`, `0.91 MB` `--release`); `breact.js.spike.main`: `1.83 MB` stripped (`--opt s --lto full`, `2.00 MB` packaged with React 19.3.1 `.brbc` bytecode) | `<= 5 MB` total app | **Within probe budget** (headroom remains for Blood layout and style packages) |
 | Zero-import Wasm text probe (`pkg/web_text_probe`) & `pkg/ui/web` baseline | `pkg/web_text_probe`: `84.9 KB` raw / `38.2 KB` gzipped (`0` Wasm imports); `pkg/ui/web` baseline: `726 KB` raw / `267 KB` gzipped | `< 1 MB` raw Wasm | **Within probe budget** (pre-reconciler and full layout) |
-| Cold startup (`p50`) & 120 FPS end-to-end app | Spike binaries measured on macOS arm64: `breact.host.main` `28.4 ms` median headless (`N = 10`, `158.0 ms` visible 2x Retina); `breact.js.spike.main` React 19.3.1 bytecode `27.99 ms` wall `p50` / `21.36 ms` in-process `p50` headless (`N = 35`) | `< 30 ms` `p50` / `120 FPS` | **Spike measured; release benchmark pending**: `>= 100`-run startup and 120 FPS full-app checks move to Phase 1 |
+| Cold startup (`p50`) & 120 FPS end-to-end app | Spike binaries measured on macOS arm64: `breact.host.main` `28.4 ms` median headless (`N = 10`, `158.0 ms` visible 2x Retina); `breact.js.spike.main` React 19.3.1 bytecode `27.99 ms` wall `p50` / `21.36 ms` in-process `p50` headless (`N = 35`) | `< 30 ms` `p50` / `120 FPS` | **Spike measured; release benchmark pending**: `>= 100`-run startup and 120 FPS full-app checks move to Phase 3+ |
 
 See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibility.md), [docs/architecture/phase0-windowhost-spike.md](docs/architecture/phase0-windowhost-spike.md), [docs/architecture/phase0-wasm-text-spike.md](docs/architecture/phase0-wasm-text-spike.md), and [docs/architecture/phase0-quickjs-spike.md](docs/architecture/phase0-quickjs-spike.md) for exact sample counts, ranges, and limiters.
 
@@ -66,7 +66,9 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 blood check
 blood lint
 blood test
-blood test --engine vm pkg/core/
+blood test --engine vm pkg/core/ pkg/wire/
+node scripts/gen-wire-constants.mjs --check
+node scripts/verify-wire-vectors.mjs
 ```
 
 Hygiene, no-webview, and benchmark harness self-tests (portable across macOS and Linux):
@@ -81,6 +83,7 @@ node benchmarks/harness/run-startup.mjs --runs 10 -- node -e "process.exit(0)"
 
 ## Documentation
 
+- [Wire Protocol V1 Canonical Specification](docs/architecture/wire-v1-spec.md)
 - [Pre-Lock Architecture Research](docs/architecture/research.md)
 - [Phase 0 Feasibility Decision (Linux GPU & Windows WARP)](docs/architecture/phase0-feasibility.md)
 - [Phase 0 WindowHost Capability & Resource-Lifetime Spike](docs/architecture/phase0-windowhost-spike.md)

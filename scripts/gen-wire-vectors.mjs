@@ -1,0 +1,1671 @@
+#!/usr/bin/env node
+/**
+ * Deterministically generates all Wire V1 golden binary vectors (`wire/v1/vectors/`),
+ * manifest (`wire/v1/vectors/manifest.json`), stateful scheduler traces
+ * (`wire/v1/traces/scheduler_traces.json`), and pure-Blood test fixtures
+ * (`pkg/wire/src/vectors_fixture.blood`).
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  C,
+  REPO_ROOT,
+  WireWriter,
+  decodeFrame,
+  decodeCommitOps,
+  encodeCommitBatch,
+  encodeCommitChunk,
+  encodeControlFrame,
+  encodeEventFrame,
+  encodeOpsPayload,
+  encodeTextMeasureFrame,
+  fnv1a64Hex,
+} from './wire-v1-codec.mjs';
+
+const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
+const VALID_DIR = path.join(VECTORS_DIR, 'valid');
+const MALFORMED_DIR = path.join(VECTORS_DIR, 'malformed');
+const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
+const TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'scheduler_traces.json');
+const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
+
+const NULL_ID = { index: 0, gen: 0 };
+// Deterministic > 2^53 64-bit counters proving zero lossy IEEE-754 Number truncation.
+const BIG_INCARNATION = 0x0001_0000_0000_0007n; // 281474976710663 > 2^53? Let's use > 2^53!
+const BIG_U64_INC = 9007199254740995n; // 2^53 + 3
+const BIG_U64_SEQ = 9007199254741234n; // 2^53 + 242
+const BIG_U64_REV = 9007199254745678n; // 2^53 + 4686
+const BIG_U64_BATCH = 18014398509481987n; // 2^54 + 3
+const BIG_U64_REQ = 18014398509482001n;
+const BIG_U64_EPOCH = 9007199254740999n;
+
+function sha256Hex(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+function bytesToHex(bytes) {
+  return Buffer.from(bytes).toString('hex');
+}
+
+export function buildAllArtifacts() {
+  const validSpecs = [];
+  const malformedSpecs = [];
+
+  function addValid(name, description, bytes, extra = {}) {
+    const decoded = decodeFrame(bytes);
+    validSpecs.push({
+      name,
+      relPath: `valid/${name}.bin`,
+      description,
+      bytes,
+      byte_len: bytes.length,
+      sha256: sha256Hex(bytes),
+      fnv1a64: fnv1a64Hex(bytes),
+      frame_kind: decoded.frame_kind,
+      expected: extra.expected ?? decoded,
+      ...extra.meta,
+    });
+  }
+
+  function addMalformed(name, description, bytes, expectedErrCode, expectedOpIndex = C.NO_OP_INDEX) {
+    let caught = null;
+    try {
+      decodeFrame(bytes);
+    } catch (err) {
+      caught = err;
+    }
+    if (!caught || caught.code !== expectedErrCode || caught.failedOpIndex !== expectedOpIndex) {
+      throw new Error(
+        `Malformed vector ${name} failed self-check: expected (${C.ERROR_NAMES[expectedErrCode]}, op=${expectedOpIndex}), got (${caught?.errorName}, op=${caught?.failedOpIndex})`
+      );
+    }
+    malformedSpecs.push({
+      name,
+      relPath: `malformed/${name}.bin`,
+      description,
+      bytes,
+      byte_len: bytes.length,
+      sha256: sha256Hex(bytes),
+      fnv1a64: fnv1a64Hex(bytes),
+      expected_error_code: expectedErrCode,
+      expected_error_name: C.ERROR_NAMES[expectedErrCode],
+      expected_failed_op_index: expectedOpIndex,
+    });
+  }
+
+  // =========================================================================
+  // 1. VALID COMMIT VECTORS
+  // =========================================================================
+
+  // 1.1 Empty commit
+  addValid(
+    'commit_empty',
+    'Empty single-chunk commit batch (0 ops, 0 payload bytes, exact 60-byte header).',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n },
+      []
+    )
+  );
+
+  // 1.2 Single create + insert
+  addValid(
+    'commit_create_insert',
+    'Create a focusable View node {1,1} and append it to the root container.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: BIG_U64_INC, structural_epoch: 1n, commit_seq: 1n },
+      [
+        {
+          opcode: C.OP_CREATE_NODE,
+          node_id: { index: 1, gen: 1 },
+          node_kind: C.NODE_KIND_VIEW,
+          initial_flags: C.NODE_FLAG_FOCUSABLE,
+        },
+        {
+          opcode: C.OP_INSERT_BEFORE,
+          parent: NULL_ID,
+          child: { index: 1, gen: 1 },
+          before_sibling: NULL_ID,
+        },
+      ]
+    )
+  );
+
+  // 1.3 Ordered InsertBefore + MoveBefore + RemoveChild
+  addValid(
+    'commit_insert_move_order',
+    'Create nodes, insert before explicit sibling, reorder via OP_MOVE_BEFORE, and unlink via OP_REMOVE_CHILD.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n },
+      [
+        { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+        { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_TEXT, initial_flags: 0 },
+        { opcode: C.OP_CREATE_NODE, node_id: { index: 3, gen: 1 }, node_kind: C.NODE_KIND_TEXT_SPAN, initial_flags: 0 },
+        { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 1, gen: 1 }, before_sibling: NULL_ID },
+        { opcode: C.OP_INSERT_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 2, gen: 1 }, before_sibling: NULL_ID },
+        { opcode: C.OP_INSERT_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 3, gen: 1 }, before_sibling: { index: 2, gen: 1 } },
+        { opcode: C.OP_MOVE_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 2, gen: 1 }, before_sibling: { index: 3, gen: 1 } },
+        { opcode: C.OP_REMOVE_CHILD, parent: { index: 1, gen: 1 }, child: { index: 3, gen: 1 } },
+      ]
+    )
+  );
+
+  // 1.4 OP_SET_PROPS exercising PatchProps + ReplaceAllProps + all 6 PropValKinds
+  addValid(
+    'commit_props_all_modes',
+    'OP_SET_PROPS exercising ReplaceAllProps and PatchProps across String, Int64, Float64, Bool, Null, and RemoveProp.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 3n },
+      [
+        {
+          opcode: C.OP_SET_PROPS,
+          node_id: { index: 1, gen: 1 },
+          mode_flags: C.PROPS_MODE_REPLACE_ALL,
+          entries: [
+            { key: 'title', val_kind: C.PROP_VAL_SET_STRING, value: 'Blood React 🚀' },
+            { key: 'rowCount', val_kind: C.PROP_VAL_SET_INT64, value: '-9007199254740999' },
+            { key: 'ratio', val_kind: C.PROP_VAL_SET_FLOAT64, value: 1.5 },
+            { key: 'enabled', val_kind: C.PROP_VAL_SET_BOOL, value: true },
+            { key: 'placeholder', val_kind: C.PROP_VAL_SET_NULL },
+          ],
+        },
+        {
+          opcode: C.OP_SET_PROPS,
+          node_id: { index: 1, gen: 1 },
+          mode_flags: C.PROPS_MODE_PATCH,
+          entries: [
+            { key: 'placeholder', val_kind: C.PROP_VAL_REMOVE },
+            { key: 'enabled', val_kind: C.PROP_VAL_SET_BOOL, value: false },
+          ],
+        },
+      ]
+    )
+  );
+
+  // 1.5 OP_SET_STYLE with static Tailwind table + all dynamic override types including Unset
+  addValid(
+    'commit_style_table_and_overrides',
+    'OP_SET_STYLE with static Tailwind style_table_version/id plus all 8 dynamic override kinds.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 4n },
+      [
+        {
+          opcode: C.OP_SET_STYLE,
+          node_id: { index: 1, gen: 1 },
+          style_flags: C.STYLE_FLAG_APPLY_TABLE | C.STYLE_FLAG_CLEAR_OVERRIDES,
+          style_table_version: 3,
+          style_table_id: 42,
+          overrides: [
+            { prop_id: C.STYLE_PROP_WIDTH, val_kind: C.STYLE_VAL_MILLI_PX, value: 320500 },
+            { prop_id: C.STYLE_PROP_HEIGHT, val_kind: C.STYLE_VAL_PERCENT_MILLI, value: 100000 },
+            { prop_id: C.STYLE_PROP_DISPLAY, val_kind: C.STYLE_VAL_ENUM, value: 2 },
+            { prop_id: C.STYLE_PROP_BACKGROUND_COLOR, val_kind: C.STYLE_VAL_COLOR_RGBA8, value: [24, 30, 44, 255] },
+            { prop_id: C.STYLE_PROP_OPACITY, val_kind: C.STYLE_VAL_FLOAT64, value: 0.75 },
+            { prop_id: C.STYLE_PROP_Z_INDEX, val_kind: C.STYLE_VAL_INT32, value: 10 },
+            { prop_id: C.STYLE_PROP_FONT_FAMILY, val_kind: C.STYLE_VAL_STRING, value: 'Noto Sans' },
+            { prop_id: C.STYLE_PROP_MIN_WIDTH, val_kind: C.STYLE_VAL_UNSET },
+          ],
+        },
+      ]
+    )
+  );
+
+  // 1.6 OP_SET_TEXT (plain + ack_edit_rev) + OP_SET_EDIT_STATE
+  addValid(
+    'commit_text_and_edit_state',
+    'OP_SET_TEXT (multi-script UTF-8 with and without ack_edit_rev) and OP_SET_EDIT_STATE with dual UTF-8/UTF-16 offsets.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 5n },
+      [
+        {
+          opcode: C.OP_SET_TEXT,
+          node_id: { index: 2, gen: 1 },
+          text_flags: 0,
+          ack_edit_rev: 0n,
+          text: 'Cafe\u0301 日本語 مرحبا',
+        },
+        {
+          opcode: C.OP_SET_TEXT,
+          node_id: { index: 4, gen: 1 },
+          text_flags: C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV,
+          ack_edit_rev: BIG_U64_REV,
+          text: 'A👨‍👩‍👧‍👦B',
+        },
+        {
+          opcode: C.OP_SET_EDIT_STATE,
+          node_id: { index: 4, gen: 1 },
+          ack_edit_rev: BIG_U64_REV,
+          sel_start_utf8: 1,
+          sel_end_utf8: 26,
+          sel_start_utf16: 1,
+          sel_end_utf16: 12,
+          ime_behavior: C.IME_BEHAVIOR_COMMIT_COMPOSITION,
+          edit_flags: C.EDIT_FLAG_HAS_SELECTION,
+        },
+      ]
+    )
+  );
+
+  // 1.7 OP_SET_HIDDEN (Suspense hide and unhide)
+  addValid(
+    'commit_suspense_hidden',
+    'OP_SET_HIDDEN toggling Suspense hidden state on and off.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 6n },
+      [
+        { opcode: C.OP_SET_HIDDEN, node_id: { index: 1, gen: 1 }, hidden: true },
+        { opcode: C.OP_SET_HIDDEN, node_id: { index: 2, gen: 1 }, hidden: false },
+      ]
+    )
+  );
+
+  // 1.8 OP_SET_EVENT_MASK + OP_EVENT_ACK (> 2^53 event_seq)
+  addValid(
+    'commit_event_mask_and_ack',
+    'OP_SET_EVENT_MASK (capture/bubble/passive/preventDefault) and OP_EVENT_ACK with >2^53 event_seq.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 7n },
+      [
+        {
+          opcode: C.OP_SET_EVENT_MASK,
+          node_id: { index: 4, gen: 1 },
+          capture_mask: C.EVENT_MASK_POINTER_DOWN,
+          bubble_mask: C.EVENT_MASK_KEY_DOWN | C.EVENT_MASK_TEXT_INPUT,
+          passive_mask: C.EVENT_MASK_SCROLL | C.EVENT_MASK_WHEEL,
+          prevent_default_mask: C.EVENT_MASK_KEY_DOWN | C.EVENT_MASK_CONTEXT_MENU,
+        },
+        {
+          opcode: C.OP_EVENT_ACK,
+          node_id: { index: 4, gen: 1 },
+          event_seq: BIG_U64_SEQ,
+          event_bit: C.EVENT_MASK_KEY_DOWN,
+          prevented: true,
+        },
+      ]
+    )
+  );
+
+  // 1.9 OP_SET_A11Y with all 4 relation NodeIds + ClearAll
+  addValid(
+    'commit_a11y_relations_and_clear',
+    'OP_SET_A11Y setting ARIA role, label, value, description, state flags, and all 4 generation-safe relation NodeIds, followed by A11Y_OP_CLEAR_ALL.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 8n },
+      [
+        {
+          opcode: C.OP_SET_A11Y,
+          node_id: { index: 4, gen: 2 },
+          a11y_flags: 0,
+          role: C.A11Y_ROLE_COMBOBOX,
+          present_mask:
+            C.A11Y_FIELD_ROLE |
+            C.A11Y_FIELD_STATE_FLAGS |
+            C.A11Y_FIELD_LABEL |
+            C.A11Y_FIELD_VALUE |
+            C.A11Y_FIELD_DESCRIPTION |
+            C.A11Y_FIELD_LABELLED_BY |
+            C.A11Y_FIELD_DESCRIBED_BY |
+            C.A11Y_FIELD_CONTROLS |
+            C.A11Y_FIELD_ACTIVE_DESCENDANT,
+          clear_mask: 0,
+          state_flags: C.A11Y_STATE_EXPANDED | C.A11Y_STATE_REQUIRED | C.A11Y_STATE_FOCUSED,
+          label: 'Command Palette',
+          value: 'Open File',
+          description: 'Type to filter workspace commands',
+          labelled_by: { index: 2, gen: 1 },
+          described_by: { index: 3, gen: 1 },
+          controls: { index: 5, gen: 1 },
+          active_descendant: { index: 6, gen: 3 },
+        },
+        {
+          opcode: C.OP_SET_A11Y,
+          node_id: { index: 7, gen: 1 },
+          a11y_flags: C.A11Y_OP_CLEAR_ALL,
+          role: 0,
+          present_mask: 0,
+          clear_mask: 0,
+          state_flags: 0,
+        },
+      ]
+    )
+  );
+
+  // 1.10 OP_DELETE_SUBTREE
+  addValid(
+    'commit_delete_subtree',
+    'OP_DELETE_SUBTREE targeting subtree root {5, 1}.',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 9n },
+      [{ opcode: C.OP_DELETE_SUBTREE, node_id: { index: 5, gen: 1 } }]
+    )
+  );
+
+  // 1.11 Oversized (>64 KiB) multi-chunk commit pair with boundary-spanning OP_SET_TEXT!
+  // Build deterministic 69,500-byte text payload so total op payload = 69,538 bytes (> 65,476 chunk limit),
+  // split cleanly into chunk 0 (65,476 bytes payload -> exact 65,536-byte frame!) and chunk 1 (4,062 bytes payload).
+  const MULTICHUNK_TEXT_LEN = 69500;
+  const multiTextChars = [];
+  for (let i = 0; i < MULTICHUNK_TEXT_LEN; i++) {
+    multiTextChars.push(String.fromCharCode(65 + (i % 26))); // deterministic 'A'..'Z' cycle
+  }
+  const multiText = multiTextChars.join('');
+  const multiOps = [
+    {
+      opcode: C.OP_CREATE_NODE,
+      node_id: { index: 10, gen: 1 },
+      node_kind: C.NODE_KIND_TEXT,
+      initial_flags: 0,
+    },
+    {
+      opcode: C.OP_SET_TEXT,
+      node_id: { index: 10, gen: 1 },
+      text_flags: 0,
+      ack_edit_rev: 0n,
+      text: multiText,
+    },
+  ];
+  const multiPayload = encodeOpsPayload(multiOps);
+  if (multiPayload.length <= C.MAX_CHUNK_PAYLOAD_BYTES) {
+    throw new Error('Multi-chunk payload must exceed MAX_CHUNK_PAYLOAD_BYTES');
+  }
+  const part0Payload = multiPayload.subarray(0, C.MAX_CHUNK_PAYLOAD_BYTES);
+  const part1Payload = multiPayload.subarray(C.MAX_CHUNK_PAYLOAD_BYTES);
+  const multiPart0 = encodeCommitChunk({
+    root_id: 1,
+    root_incarnation: 1n,
+    structural_epoch: 1n,
+    commit_seq: 10n,
+    chunk_index: 0,
+    chunk_count: 2,
+    op_count: multiOps.length,
+    payload: part0Payload,
+  });
+  const multiPart1 = encodeCommitChunk({
+    root_id: 1,
+    root_incarnation: 1n,
+    structural_epoch: 1n,
+    commit_seq: 10n,
+    chunk_index: 1,
+    chunk_count: 2,
+    op_count: multiOps.length,
+    payload: part1Payload,
+  });
+  addValid(
+    'commit_multichunk_part0',
+    'Chunk 0/2 (exact 65,536-byte frame) of an oversized >64 KiB atomic multi-chunk commit with OP_SET_TEXT spanning the chunk boundary.',
+    multiPart0,
+    {
+      expected: {
+        frame_kind: C.FRAME_KIND_COMMIT,
+        header: {
+          frame_kind: C.FRAME_KIND_COMMIT,
+          root_id: 1,
+          root_incarnation: '1',
+          structural_epoch: '1',
+          commit_seq: '10',
+          tx_group_id: '0',
+          chunk_index: 0,
+          chunk_count: 2,
+          op_count: 2,
+          payload_len: part0Payload.length,
+        },
+        chunk_payload_len: part0Payload.length,
+      },
+      meta: { multichunk_group: 'commit_multichunk_seq10', is_oversized_fixture: true },
+    }
+  );
+  addValid(
+    'commit_multichunk_part1',
+    'Chunk 1/2 (final chunk) of an oversized >64 KiB atomic multi-chunk commit completing the boundary-spanning OP_SET_TEXT.',
+    multiPart1,
+    {
+      expected: {
+        frame_kind: C.FRAME_KIND_COMMIT,
+        header: {
+          frame_kind: C.FRAME_KIND_COMMIT,
+          root_id: 1,
+          root_incarnation: '1',
+          structural_epoch: '1',
+          commit_seq: '10',
+          tx_group_id: '0',
+          chunk_index: 1,
+          chunk_count: 2,
+          op_count: 2,
+          payload_len: part1Payload.length,
+        },
+        chunk_payload_len: part1Payload.length,
+      },
+      meta: { multichunk_group: 'commit_multichunk_seq10', is_oversized_fixture: true },
+    }
+  );
+
+  // =========================================================================
+  // 2. VALID HOST-TO-JS EVENT VECTORS
+  // =========================================================================
+
+  addValid(
+    'event_pointer_right_click',
+    'EV_POINTER right mouse button down with milli-px coordinates, Shift modifier, and >2^53 event_seq.',
+    encodeEventFrame({
+      event_kind: C.EV_POINTER,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      event_seq: BIG_U64_SEQ,
+      timestamp_us: 1700000000123456n,
+      target_node: { index: 1, gen: 1 },
+      phase: C.POINTER_PHASE_DOWN,
+      button: C.POINTER_BUTTON_RIGHT,
+      pointer_type: C.POINTER_TYPE_MOUSE,
+      pointer_id: 1,
+      mods: C.MOD_SHIFT | C.MOD_BUTTON_RIGHT,
+      x_milli: 245500,
+      y_milli: 118250,
+    })
+  );
+
+  addValid(
+    'event_pointer_middle_click',
+    'EV_POINTER middle mouse button up with milli-px coordinates.',
+    encodeEventFrame({
+      event_kind: C.EV_POINTER,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 12n,
+      timestamp_us: 1700000000124000n,
+      target_node: { index: 1, gen: 1 },
+      phase: C.POINTER_PHASE_UP,
+      button: C.POINTER_BUTTON_MIDDLE,
+      pointer_type: C.POINTER_TYPE_MOUSE,
+      pointer_id: 1,
+      mods: C.MOD_CTRL,
+      x_milli: 300000,
+      y_milli: 150000,
+    })
+  );
+
+  addValid(
+    'event_key',
+    'EV_KEY key down for Enter with Meta modifier.',
+    encodeEventFrame({
+      event_kind: C.EV_KEY,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 13n,
+      timestamp_us: 1700000000125000n,
+      target_node: { index: 4, gen: 1 },
+      phase: C.KEY_PHASE_DOWN,
+      key_flags: 0,
+      mods: C.MOD_META,
+      key_code: 13,
+      key: 'Enter',
+      code: 'Enter',
+    })
+  );
+
+  addValid(
+    'event_input_optimistic',
+    'EV_INPUT optimistic local edit with >2^53 edit_rev, multi-script UTF-8 text, and dual UTF-8/UTF-16 selection offsets.',
+    encodeEventFrame({
+      event_kind: C.EV_INPUT,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 14n,
+      timestamp_us: 1700000000126000n,
+      target_node: { index: 4, gen: 1 },
+      edit_rev: BIG_U64_REV,
+      sel_start_utf8: 31,
+      sel_end_utf8: 31,
+      sel_start_utf16: 16,
+      sel_end_utf16: 16,
+      input_kind: C.INPUT_KIND_OPTIMISTIC,
+      text: 'Café 👨‍👩‍👧‍👦',
+    })
+  );
+
+  addValid(
+    'event_ime_preedit',
+    'EV_IME preedit composition with Japanese UTF-8 text and dual cursor offsets.',
+    encodeEventFrame({
+      event_kind: C.EV_IME,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 15n,
+      timestamp_us: 1700000000127000n,
+      target_node: { index: 4, gen: 1 },
+      ime_phase: C.IME_PHASE_PREEDIT,
+      cursor_start_utf8: 0,
+      cursor_end_utf8: 9,
+      cursor_start_utf16: 0,
+      cursor_end_utf16: 3,
+      text: '日本語',
+    })
+  );
+
+  addValid(
+    'event_scroll_2d_i64',
+    'EV_SCROLL 2D scroll with >32-bit signed i64 milli-px offsets for million-row virtualized coordinates.',
+    encodeEventFrame({
+      event_kind: C.EV_SCROLL,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 16n,
+      timestamp_us: 1700000000128000n,
+      target_node: { index: 9, gen: 1 },
+      scroll_x_milli: -12500n,
+      scroll_y_milli: 32000000000n, // 32,000,000 px = 1M rows * 32px in milli-px!
+      delta_x_milli: 0,
+      delta_y_milli: 120000,
+      scroll_phase: C.SCROLL_PHASE_MOMENTUM,
+      viewport_w_milli: 1280000,
+      viewport_h_milli: 800000,
+    })
+  );
+
+  addValid(
+    'event_focus',
+    'EV_FOCUS node focus transition with target_node and related_node.',
+    encodeEventFrame({
+      event_kind: C.EV_FOCUS,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 17n,
+      timestamp_us: 1700000000129000n,
+      target_node: { index: 4, gen: 1 },
+      related_node: { index: 1, gen: 1 },
+      focus_kind: C.FOCUS_GAINED,
+    })
+  );
+
+  addValid(
+    'event_resize',
+    'EV_RESIZE advancing resize_epoch 1 -> 2 within root_incarnation with Retina 2x DPI.',
+    encodeEventFrame({
+      event_kind: C.EV_RESIZE,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      event_seq: 18n,
+      timestamp_us: 1700000000130000n,
+      old_resize_epoch: 1n,
+      new_resize_epoch: 2n,
+      width_milli: 1280000,
+      height_milli: 800000,
+      dpi_scale_milli: 2000,
+    })
+  );
+
+  addValid(
+    'event_close',
+    'EV_CLOSE terminating root_incarnation due to user window close.',
+    encodeEventFrame({
+      event_kind: C.EV_CLOSE,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      event_seq: 19n,
+      timestamp_us: 1700000000131000n,
+      close_reason: C.CLOSE_REASON_USER,
+    })
+  );
+
+  // =========================================================================
+  // 3. VALID PROTOCOL CONTROL & REPLY VECTORS
+  // =========================================================================
+
+  addValid(
+    'ctrl_commit_accepted',
+    'CTRL_COMMIT_ACCEPTED acknowledging commit 9 and 3 deleted nodes for safe JS slot reuse.',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_COMMIT_ACCEPTED,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      structural_epoch: 1n,
+      commit_seq: 9n,
+      acked_delete_seq: 9n,
+      released_node_count: 3,
+      released_image_count: 1,
+    })
+  );
+
+  addValid(
+    'ctrl_commit_rejected',
+    'CTRL_COMMIT_REJECTED signaling ERR_TRUNCATED at failed_op_index=1 with requires_resync=1.',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_COMMIT_REJECTED,
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 2n,
+      error_code: C.ERR_TRUNCATED,
+      requires_resync: 1,
+      failed_op_index: 1,
+    })
+  );
+
+  addValid(
+    'ctrl_measure_req',
+    'CTRL_MEASURE_REQ synchronous layout measurement request fenced by root_incarnation, resize_epoch, commit_seq, and request_id.',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_MEASURE_REQ,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      resize_epoch: 3n,
+      commit_seq: 1n,
+      request_id: BIG_U64_REQ,
+      node_id: { index: 1, gen: 1 },
+    })
+  );
+
+  addValid(
+    'ctrl_measure_reply_ok',
+    'CTRL_MEASURE_REPLY Ok with integer milli-px bounding box.',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_MEASURE_REPLY,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      resize_epoch: 3n,
+      commit_seq: 1n,
+      request_id: BIG_U64_REQ,
+      node_id: { index: 1, gen: 1 },
+      status: C.MEASURE_STATUS_OK,
+      x_milli: 12000,
+      y_milli: 20500,
+      width_milli: 140250,
+      height_milli: 32000,
+    })
+  );
+
+  addValid(
+    'ctrl_measure_reply_closed',
+    'CTRL_MEASURE_REPLY Closed with zeroed rect after resize/close cancellation.',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_MEASURE_REPLY,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      resize_epoch: 1n,
+      commit_seq: 1n,
+      request_id: BIG_U64_REQ,
+      node_id: { index: 1, gen: 1 },
+      status: C.MEASURE_STATUS_CLOSED,
+      x_milli: 0,
+      y_milli: 0,
+      width_milli: 0,
+      height_milli: 0,
+    })
+  );
+
+  addValid(
+    'ctrl_present_auth',
+    'CTRL_PRESENT_AUTH authorizing frame presentation on (root_incarnation, resize_epoch=3, commit_seq=2).',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_PRESENT_AUTH,
+      ctrl_flags: 0,
+      root_id: 1,
+      root_incarnation: BIG_U64_INC,
+      resize_epoch: 3n,
+      commit_seq: 2n,
+    })
+  );
+
+  addValid(
+    'ctrl_font_epoch',
+    'CTRL_FONT_EPOCH advancing 64-bit font_epoch and 2x DPI scale.',
+    encodeControlFrame({
+      ctrl_kind: C.CTRL_FONT_EPOCH,
+      font_epoch: BIG_U64_EPOCH,
+      dpi_scale_milli: 2000,
+    })
+  );
+
+  // =========================================================================
+  // 4. VALID PHASE 0 PRE-LAYOUT TEXT MEASUREMENT VECTORS
+  // =========================================================================
+
+  addValid(
+    'text_measure_batch_req_multiscript',
+    'TEXT_MEASURE_BATCH_REQ with >2^53 64-bit batch_id/request_id/font_epoch and multi-script UTF-8 (Latin NFD, Arabic ZWJ caret prefix, Devanagari conjunct, CJK brackets, Emoji ZWJ, CRLF).',
+    encodeTextMeasureFrame({
+      measure_kind: C.TEXT_MEASURE_BATCH_REQ,
+      batch_id: BIG_U64_BATCH,
+      font_epoch: BIG_U64_EPOCH,
+      dpi_scale_milli: 2000,
+      round_index: 2,
+      req_batch_flags: C.TEXT_BATCH_FLAG_PAGED_CONTINUATION,
+      items: [
+        {
+          request_id: BIG_U64_REQ,
+          font_id: 1,
+          size_milli: 16000,
+          weight: 400,
+          req_flags: 0,
+          features: 0,
+          letter_spacing_milli: 0,
+          text: 'Cafe\u0301',
+        },
+        {
+          request_id: BIG_U64_REQ + 1n,
+          font_id: 2,
+          size_milli: 16000,
+          weight: 400,
+          req_flags: C.TEXT_REQ_FLAG_RTL | C.TEXT_REQ_FLAG_CARET_PREFIX,
+          features: 0,
+          letter_spacing_milli: 0,
+          text: 'مرحب\u200D',
+        },
+        {
+          request_id: BIG_U64_REQ + 2n,
+          font_id: 3,
+          size_milli: 24000,
+          weight: 400,
+          req_flags: C.TEXT_REQ_FLAG_WHOLE_LINE,
+          features: 0,
+          letter_spacing_milli: 0,
+          text: 'क्षत्रिय 「日本語」 👨‍👩‍👧‍👦 a\r\n',
+        },
+      ],
+    })
+  );
+
+  addValid(
+    'text_measure_batch_resp_multiscript',
+    'TEXT_MEASURE_BATCH_RESP matching multi-script batch with integer milli-px metrics.',
+    encodeTextMeasureFrame({
+      measure_kind: C.TEXT_MEASURE_BATCH_RESP,
+      batch_id: BIG_U64_BATCH,
+      font_epoch: BIG_U64_EPOCH,
+      items: [
+        {
+          request_id: BIG_U64_REQ,
+          font_epoch: BIG_U64_EPOCH,
+          advance_milli: 34210,
+          ascent_milli: 14500,
+          descent_milli: 3800,
+          bbox_left_milli: 120,
+          bbox_right_milli: 34350,
+        },
+        {
+          request_id: BIG_U64_REQ + 1n,
+          font_epoch: BIG_U64_EPOCH,
+          advance_milli: 36260,
+          ascent_milli: 15200,
+          descent_milli: 4100,
+          bbox_left_milli: 0,
+          bbox_right_milli: 36400,
+        },
+        {
+          request_id: BIG_U64_REQ + 2n,
+          font_epoch: BIG_U64_EPOCH,
+          advance_milli: 214708,
+          ascent_milli: 22100,
+          descent_milli: 6400,
+          bbox_left_milli: -250,
+          bbox_right_milli: 215100,
+        },
+      ],
+    })
+  );
+
+  // =========================================================================
+  // 5. ADVERSARIAL MALFORMED BINARY VECTORS
+  // =========================================================================
+
+  // 5.1 Counterexample #1 (partial commit truncation): valid OP_CREATE_NODE followed by truncated 2nd OP_CREATE_NODE!
+  {
+    const w = new WireWriter();
+    // Valid op 0: OP_CREATE_NODE {1, 1} View
+    w.u8(C.OP_CREATE_NODE);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(C.NODE_KIND_VIEW);
+    w.u8(0);
+    w.u16(0);
+    // Truncated op 1: OP_CREATE_NODE missing final 5 bytes!
+    w.u8(C.OP_CREATE_NODE);
+    w.u32(2);
+    w.u32(1); // missing node_kind(1) + initial_flags(1) + reserved(2)
+    const truncatedPayload = w.finish();
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 0,
+      chunk_count: 1,
+      op_count: 2,
+      payload: truncatedPayload,
+    });
+    addMalformed(
+      'ce1_valid_then_truncated_create',
+      'Counterexample #1 (partial commit truncation): op 0 is valid OP_CREATE_NODE, op 1 is truncated OP_CREATE_NODE — MUST reject with ERR_TRUNCATED at failed_op_index=1 and zero partial commit.',
+      frame,
+      C.ERR_TRUNCATED,
+      1
+    );
+  }
+
+  // 5.2 Bad magic
+  {
+    const frame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
+    frame[3] = 0x30; // "BRW0"
+    addMalformed('bad_magic', 'Bad magic "BRW0" instead of "BRW1".', frame, C.ERR_BAD_MAGIC, C.NO_OP_INDEX);
+  }
+
+  // 5.3 Unsupported version
+  {
+    const frame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
+    frame[4] = 2;
+    frame[5] = 0;
+    addMalformed('unsupported_version', 'Unsupported wire version 2.', frame, C.ERR_UNSUPPORTED_VERSION, C.NO_OP_INDEX);
+  }
+
+  // 5.4 Non-zero reserved bits in envelope flags
+  {
+    const frame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
+    frame[6] = 0x10; // reserved bit 4 set
+    addMalformed('reserved_bits_flags', 'Non-zero reserved bit (0x0010) in envelope flags.', frame, C.ERR_RESERVED_BITS_NON_ZERO, C.NO_OP_INDEX);
+  }
+
+  // 5.5 Non-zero reserved padding inside OP_CREATE_NODE
+  {
+    const frame = encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n },
+      [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }]
+    );
+    frame[frame.length - 1] = 0x01; // non-zero reserved u16 inside OP_CREATE_NODE
+    addMalformed('reserved_bits_op_padding', 'Non-zero reserved padding byte inside OP_CREATE_NODE.', frame, C.ERR_RESERVED_BITS_NON_ZERO, 0);
+  }
+
+  // 5.6 Trailing garbage bytes after frame
+  {
+    const base = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
+    const frame = new Uint8Array(base.length + 2);
+    frame.set(base, 0);
+    frame[base.length] = 0xde;
+    frame[base.length + 1] = 0xad;
+    addMalformed('trailing_bytes_after_frame', 'Valid empty commit followed by 2 trailing garbage bytes.', frame, C.ERR_TRAILING_BYTES, C.NO_OP_INDEX);
+  }
+
+  // 5.7 Trailing unconsumed bytes inside declared payload_len
+  {
+    const opPayload = encodeOpsPayload([{ opcode: C.OP_DELETE_SUBTREE, node_id: { index: 1, gen: 1 } }]);
+    const padded = new Uint8Array(opPayload.length + 3);
+    padded.set(opPayload, 0);
+    padded[opPayload.length] = 0xaa;
+    padded[opPayload.length + 1] = 0xbb;
+    padded[opPayload.length + 2] = 0xcc;
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: padded,
+    });
+    addMalformed('trailing_bytes_inside_payload', 'Declared payload_len includes 3 unconsumed bytes after op_count ops.', frame, C.ERR_TRAILING_BYTES, C.NO_OP_INDEX);
+  }
+
+  // 5.8 Non-zero tx_group_id
+  {
+    const frame = encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 1n },
+      []
+    );
+    addMalformed('nonzero_tx_group_id', 'Non-zero tx_group_id=1 must be rejected with ERR_UNSUPPORTED_TX_GROUP.', frame, C.ERR_UNSUPPORTED_TX_GROUP, C.NO_OP_INDEX);
+  }
+
+  // 5.9 Bad NodeId: gen == 0 with non-zero index
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_CREATE_NODE);
+    w.u32(7);
+    w.u32(0); // invalid: index != 0 with gen == 0
+    w.u8(C.NODE_KIND_VIEW);
+    w.u8(0);
+    w.u16(0);
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: w.finish(),
+    });
+    addMalformed('bad_node_id_gen_zero_nonzero_index', 'NodeId { index: 7, gen: 0 } rejected with ERR_BAD_NODE_ID.', frame, C.ERR_BAD_NODE_ID, 0);
+  }
+
+  // 5.10 Bad NodeId: null {0, 0} in non-nullable OP_CREATE_NODE
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_CREATE_NODE);
+    w.u32(0);
+    w.u32(0);
+    w.u8(C.NODE_KIND_VIEW);
+    w.u8(0);
+    w.u16(0);
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: w.finish(),
+    });
+    addMalformed('bad_node_id_null_create', 'Null NodeId {0, 0} forbidden in OP_CREATE_NODE.', frame, C.ERR_BAD_NODE_ID, 0);
+  }
+
+  // 5.11 Invalid UTF-8 in OP_SET_TEXT (UTF-16 surrogate 0xED 0xA0 0x80)
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_SET_TEXT);
+    w.nodeId({ index: 2, gen: 1 });
+    w.u8(0);
+    w.zeros(3);
+    w.u64(0n);
+    w.rawStrBytes(new Uint8Array([0xed, 0xa0, 0x80])); // CESU-8 / UTF-16 high surrogate
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: w.finish(),
+    });
+    addMalformed('invalid_utf8_text', 'OP_SET_TEXT with invalid UTF-8 surrogate sequence (ED A0 80).', frame, C.ERR_INVALID_UTF8, 0);
+  }
+
+  // 5.12 Invalid UTF-8 in OP_SET_PROPS value (overlong 0xC0 0xAF)
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_SET_PROPS);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(0);
+    w.u8(0);
+    w.u16(1);
+    w.utf8Str('label');
+    w.u8(C.PROP_VAL_SET_STRING);
+    w.rawStrBytes(new Uint8Array([0xc0, 0xaf])); // overlong '/'
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: w.finish(),
+    });
+    addMalformed('invalid_utf8_prop_value', 'OP_SET_PROPS with overlong UTF-8 sequence (C0 AF).', frame, C.ERR_INVALID_UTF8, 0);
+  }
+
+  // 5.13 Unknown opcode at op index 1 (after valid op 0)
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_DELETE_SUBTREE);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(0xfe); // unknown opcode
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 2,
+      payload: w.finish(),
+    });
+    addMalformed('unknown_opcode', 'Unknown opcode 0xFE at failed_op_index=1 after valid op 0.', frame, C.ERR_UNKNOWN_OPCODE, 1);
+  }
+
+  // 5.14 payload_len mismatch (header claims 20 bytes, frame contains 10)
+  {
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: new Uint8Array(10),
+    });
+    const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+    dv.setUint32(C.COMMIT_OFF_PAYLOAD_LEN, 20, true);
+    addMalformed('payload_len_mismatch_short', 'Header payload_len=20 exceeds actual remaining 10 bytes.', frame, C.ERR_PAYLOAD_LENGTH_MISMATCH, C.NO_OP_INDEX);
+  }
+
+  // 5.15 chunk_index >= chunk_count
+  {
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 2,
+      chunk_count: 2,
+      op_count: 0,
+      payload: new Uint8Array([1]),
+    });
+    addMalformed('chunk_index_oob', 'chunk_index=2 >= chunk_count=2 rejected with ERR_INVALID_CHUNK_HEADER.', frame, C.ERR_INVALID_CHUNK_HEADER, C.NO_OP_INDEX);
+  }
+
+  // 5.16 chunk_count == 0
+  {
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 0,
+      chunk_count: 0,
+      op_count: 0,
+      payload: new Uint8Array(0),
+    });
+    addMalformed('chunk_count_zero', 'chunk_count=0 rejected with ERR_INVALID_CHUNK_HEADER.', frame, C.ERR_INVALID_CHUNK_HEADER, C.NO_OP_INDEX);
+  }
+
+  // 5.17 op_count > MAX_OPS_PER_COMMIT
+  {
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: C.MAX_OPS_PER_COMMIT + 1,
+      payload: new Uint8Array(0),
+    });
+    addMalformed('limit_exceeded_op_count', 'op_count = MAX_OPS_PER_COMMIT + 1 rejected with ERR_LIMIT_EXCEEDED.', frame, C.ERR_LIMIT_EXCEEDED, C.NO_OP_INDEX);
+  }
+
+  // 5.18 payload_len > MAX_CHUNK_PAYLOAD_BYTES
+  {
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 0,
+      payload: new Uint8Array(0),
+    });
+    const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+    dv.setUint32(C.COMMIT_OFF_PAYLOAD_LEN, C.MAX_CHUNK_PAYLOAD_BYTES + 1, true);
+    addMalformed('limit_exceeded_chunk_payload', 'payload_len = MAX_CHUNK_PAYLOAD_BYTES + 1 rejected with ERR_LIMIT_EXCEEDED before reading body.', frame, C.ERR_LIMIT_EXCEEDED, C.NO_OP_INDEX);
+  }
+
+  // 5.19 Error precedence: BadMagic beats Truncated (5-byte buffer with bad magic)
+  {
+    const frame = new Uint8Array([0x58, 0x58, 0x58, 0x58, 0x01]);
+    addMalformed('precedence_bad_magic_over_truncated', 'Precedence check: 5-byte frame with bad magic "XXXX" MUST fail ERR_BAD_MAGIC (not ERR_TRUNCATED).', frame, C.ERR_BAD_MAGIC, C.NO_OP_INDEX);
+  }
+
+  // 5.20 Error precedence: ReservedBitsNonZero in envelope flags beats UnsupportedTxGroup
+  {
+    const frame = encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n },
+      []
+    );
+    frame[7] = 0x01; // flags = 0x0100 (reserved bit 8 set)
+    addMalformed('precedence_reserved_flags_over_tx_group', 'Precedence check: reserved envelope flags bit (0x0100) + tx_group_id=9 MUST fail ERR_RESERVED_BITS_NON_ZERO.', frame, C.ERR_RESERVED_BITS_NON_ZERO, C.NO_OP_INDEX);
+  }
+
+  // 5.21 Error precedence: UnsupportedTxGroup beats InvalidChunkHeader
+  {
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      tx_group_id: 42n,
+      chunk_index: 5,
+      chunk_count: 1,
+      op_count: 0,
+      payload: new Uint8Array(0),
+    });
+    addMalformed('precedence_tx_group_over_bad_chunk', 'Precedence check: tx_group_id=42 + chunk_index=5 >= chunk_count=1 MUST fail ERR_UNSUPPORTED_TX_GROUP.', frame, C.ERR_UNSUPPORTED_TX_GROUP, C.NO_OP_INDEX);
+  }
+
+  // 5.22 Unknown frame kind (flags = 0x0007)
+  {
+    const frame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
+    frame[6] = 0x07;
+    addMalformed('unknown_frame_kind', 'Envelope flags frame_kind=7 rejected with ERR_UNKNOWN_FRAME_KIND.', frame, C.ERR_UNKNOWN_FRAME_KIND, C.NO_OP_INDEX);
+  }
+
+  // 5.23 Conflicting a11y present_mask and clear_mask
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_SET_A11Y);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(0);
+    w.u8(C.A11Y_ROLE_BUTTON);
+    w.u16(C.A11Y_FIELD_ROLE | C.A11Y_FIELD_LABEL);
+    w.u16(C.A11Y_FIELD_LABEL); // conflicts with present_mask!
+    w.u16(0);
+    w.u32(0);
+    w.utf8Str('Click');
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: w.finish(),
+    });
+    addMalformed('conflicting_a11y_masks', 'OP_SET_A11Y with overlapping present_mask & clear_mask bit rejected with ERR_CONFLICTING_FLAGS.', frame, C.ERR_CONFLICTING_FLAGS, 0);
+  }
+
+  // =========================================================================
+  // 6. MANIFEST
+  // =========================================================================
+  const manifest = {
+    schema_version: 1,
+    wire_version: C.WIRE_VERSION,
+    magic: 'BRW1',
+    valid_count: validSpecs.length,
+    malformed_count: malformedSpecs.length,
+    multichunk_groups: [
+      {
+        group: 'commit_multichunk_seq10',
+        parts: ['valid/commit_multichunk_part0.bin', 'valid/commit_multichunk_part1.bin'],
+        total_reassembled_payload_bytes: multiPayload.length,
+        reassembled_payload_fnv1a64: fnv1a64Hex(multiPayload),
+        expected_op_count: multiOps.length,
+        expected_text_len: MULTICHUNK_TEXT_LEN,
+      },
+    ],
+    valid: validSpecs.map(({ bytes, ...rest }) => rest),
+    malformed: malformedSpecs.map(({ bytes, ...rest }) => rest),
+  };
+
+  // =========================================================================
+  // 7. GOLDEN STATEFUL SCHEDULER TRACES
+  // =========================================================================
+  const traces = {
+    schema_version: 1,
+    wire_version: C.WIRE_VERSION,
+    traces: [
+      {
+        id: 'ce2_duplicate_commit_seq',
+        description:
+          'Counterexample #2 (duplicate commit_seq): Commit 1 creates node A; duplicate commit 1 creating node B MUST be rejected as ERR_DUPLICATE_COMMIT_SEQ (requires_resync=1) while tree retains only A and allocator snapshot stays identical.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [
+              { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+              { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 1, gen: 1 }, before_sibling: NULL_ID },
+            ],
+            expect: { status: 'accepted', snapshot_label: 'after_commit_1' },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [
+              { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+              { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 2, gen: 1 }, before_sibling: NULL_ID },
+            ],
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_DUPLICATE_COMMIT_SEQ,
+              error_name: 'ERR_DUPLICATE_COMMIT_SEQ',
+              requires_resync: 1,
+              tree_hash_equals: 'after_commit_1',
+              allocator_snapshot_equals: 'after_commit_1',
+              live_node_indices: [1],
+            },
+          },
+        ],
+      },
+      {
+        id: 'ce3_stale_present_auth',
+        description:
+          'Counterexample #3 (stale PresentAuth): After commit 1 and commit 2 both apply, PresentAuth for commit 1 MUST be rejected with ERR_STALE_PRESENT_AUTH; PresentAuth for commit 2 succeeds.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '1',
+            commit_seq: '1',
+            expect: { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '1',
+            commit_seq: '2',
+            expect: { status: 'authorized', presented_frames: [{ resize_epoch: '1', commit_seq: '2' }] },
+          },
+        ],
+      },
+      {
+        id: 'non_measuring_root_resize_preserves_present',
+        description:
+          'Ordinary non-measuring root commits without requesting Measure, presents on epoch 1, receives EV_RESIZE (1 -> 2), and cleanly re-authorizes Present on epoch 2 (NOT frozen).',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [
+              { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+              { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 1, gen: 1 }, before_sibling: NULL_ID },
+            ],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '1',
+            commit_seq: '1',
+            expect: { status: 'authorized' },
+          },
+          {
+            action: 'resize',
+            old_resize_epoch: '1',
+            new_resize_epoch: '2',
+            expect: { status: 'resized', measure_recovery_stage: 'None' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '2',
+            commit_seq: '1',
+            expect: {
+              status: 'authorized',
+              presented_frames: [
+                { resize_epoch: '1', commit_seq: '1' },
+                { resize_epoch: '2', commit_seq: '1' },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'measuring_root_burst_resize_1_2_3',
+        description:
+          'Measuring root single & burst resize (1 -> 2 -> 3): initial Measure(epoch=1) cancelled (Closed), presentation stays suppressed across 1 -> 2 and 2 -> 3 until Measure(epoch=3) returns Ok and corrective commit 2 completes, authorizing exactly one Present on epoch 3.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [
+              { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+              { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 1, gen: 1 }, before_sibling: NULL_ID },
+            ],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'measure_req',
+            request_id: '1',
+            resize_epoch: '1',
+            commit_seq: '1',
+            node_id: { index: 1, gen: 1 },
+            defer_until_resize: true,
+            expect: { status: 'pending' },
+          },
+          {
+            action: 'resize',
+            old_resize_epoch: '1',
+            new_resize_epoch: '2',
+            expect: { status: 'resized', cancelled_requests: ['1'], measure_recovery_stage: 'AwaitingLiveMeasure' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '1',
+            commit_seq: '1',
+            expect: { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '2',
+            commit_seq: '1',
+            expect: { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' },
+          },
+          {
+            action: 'resize',
+            old_resize_epoch: '2',
+            new_resize_epoch: '3',
+            expect: { status: 'resized', cancelled_requests: [], measure_recovery_stage: 'AwaitingLiveMeasure' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '3',
+            commit_seq: '1',
+            expect: { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' },
+          },
+          {
+            action: 'measure_req',
+            request_id: '2',
+            resize_epoch: '3',
+            commit_seq: '1',
+            node_id: { index: 1, gen: 1 },
+            expect: { status: 'replied', measure_status: C.MEASURE_STATUS_OK },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '3',
+            commit_seq: '1',
+            expect: { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: [
+              {
+                opcode: C.OP_SET_STYLE,
+                node_id: { index: 1, gen: 1 },
+                style_flags: 0,
+                style_table_version: 0,
+                style_table_id: 0,
+                overrides: [{ prop_id: C.STYLE_PROP_WIDTH, val_kind: C.STYLE_VAL_MILLI_PX, value: 140000 }],
+              },
+            ],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '3',
+            commit_seq: '2',
+            expect: {
+              status: 'authorized',
+              presented_frames: [{ resize_epoch: '3', commit_seq: '2' }],
+            },
+          },
+        ],
+      },
+      {
+        id: 'generation_exhaustion_permanent_retirement',
+        description:
+          'Slot 1 freed at gen=0xFFFFFFFF is permanently retired (NEVER wraps to gen=1) until root_incarnation closes; remounting under root_incarnation=2 starts fresh at {1,1}.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        pre_advance_slots: [{ index: 1, gen: 0xfffffffe, state: C.SLOT_STATE_REUSABLE }],
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 0xffffffff }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: [{ opcode: C.OP_DELETE_SUBTREE, node_id: { index: 1, gen: 0xffffffff } }],
+            expect: { status: 'accepted', released_node_count: 1, slot_1_state: C.SLOT_STATE_RETIRED },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '3',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'rejected', error_code: C.ERR_SLOT_RETIRED, error_name: 'ERR_SLOT_RETIRED', requires_resync: 1 },
+          },
+          {
+            action: 'close',
+            expect: { status: 'closed' },
+          },
+          {
+            action: 'remount',
+            root_incarnation: '2',
+            expect: { status: 'remounted' },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+        ],
+      },
+      {
+        id: 'commit_rejection_rollback_and_resync_gate',
+        description:
+          'Commit with valid op 0 followed by invalid op 1 emits CTRL_COMMIT_REJECTED (requires_resync=1), preserves exact canonical tree hash AND allocator snapshot, rejects further incremental commits with ERR_RESYNC_REQUIRED, and recovers cleanly after resync.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [
+              { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+              { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 1, gen: 1 }, before_sibling: NULL_ID },
+            ],
+            expect: { status: 'accepted', snapshot_label: 'baseline' },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: [
+              { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+              { opcode: C.OP_INSERT_BEFORE, parent: { index: 99, gen: 1 }, child: { index: 2, gen: 1 }, before_sibling: NULL_ID },
+            ],
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_NODE_NOT_FOUND,
+              error_name: 'ERR_NODE_NOT_FOUND',
+              failed_op_index: 1,
+              requires_resync: 1,
+              tree_hash_equals: 'baseline',
+              allocator_snapshot_equals: 'baseline',
+            },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_RESYNC_REQUIRED,
+              error_name: 'ERR_RESYNC_REQUIRED',
+              requires_resync: 1,
+              tree_hash_equals: 'baseline',
+              allocator_snapshot_equals: 'baseline',
+            },
+          },
+          {
+            action: 'resync',
+            expect: { status: 'resynced', structural_epoch: '2' },
+          },
+          {
+            action: 'apply_commit',
+            structural_epoch: '2',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+        ],
+      },
+      {
+        id: 'multichunk_staging_duplicate_and_close_discard',
+        description:
+          'Multi-chunk commit stages chunk 0/2 without mutating tree, rejects duplicate chunk 0/2 with ERR_DUPLICATE_CHUNK and discards staged buffer; also verifies EV_CLOSE discards staged chunk cleanly.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted', snapshot_label: 'pre_chunk' },
+          },
+          {
+            action: 'stage_chunk',
+            commit_seq: '2',
+            chunk_index: 0,
+            chunk_count: 2,
+            op_count: 1,
+            payload_hex: '010200000001000000',
+            expect: { status: 'staged', tree_hash_equals: 'pre_chunk', allocator_snapshot_equals: 'pre_chunk' },
+          },
+          {
+            action: 'stage_chunk',
+            commit_seq: '2',
+            chunk_index: 0,
+            chunk_count: 2,
+            op_count: 1,
+            payload_hex: '010200000001000000',
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_DUPLICATE_CHUNK,
+              error_name: 'ERR_DUPLICATE_CHUNK',
+              requires_resync: 1,
+              tree_hash_equals: 'pre_chunk',
+              allocator_snapshot_equals: 'pre_chunk',
+            },
+          },
+          {
+            action: 'resync',
+            expect: { status: 'resynced', structural_epoch: '2' },
+          },
+          {
+            action: 'stage_chunk',
+            structural_epoch: '2',
+            commit_seq: '1',
+            chunk_index: 0,
+            chunk_count: 2,
+            op_count: 1,
+            payload_hex: '010200000001000000',
+            expect: { status: 'staged' },
+          },
+          {
+            action: 'close',
+            expect: { status: 'closed', staged_chunks_cleared: true },
+          },
+        ],
+      },
+    ],
+  };
+
+  // =========================================================================
+  // 8. PURE-BLOOD VECTOR FIXTURES (`pkg/wire/src/vectors_fixture.blood`)
+  // =========================================================================
+  const bloodLines = [
+    '/// Generated from `wire/v1/vectors/` by `scripts/gen-wire-vectors.mjs`.',
+    '/// Verified against the committed `.bin` vectors by `scripts/verify-wire-vectors.mjs`.',
+    '/// Do not edit manually; run `node scripts/gen-wire-vectors.mjs`.',
+    'namespace breact.wire',
+    '',
+    '/// Compact valid golden vector entry for pure-Blood native and VM test execution.',
+    'pub struct ValidVectorFixture {',
+    '    pub name: str',
+    '    pub hex: str',
+    '    pub byte_len: u64',
+    '    pub fnv64: u64',
+    '    pub frame_kind: u16',
+    '}',
+    '',
+    '/// Compact malformed golden vector entry for pure-Blood native and VM test execution.',
+    'pub struct MalformedVectorFixture {',
+    '    pub name: str',
+    '    pub hex: str',
+    '    pub byte_len: u64',
+    '    pub fnv64: u64',
+    '    pub expected_err: u16',
+    '    pub expected_op_index: u32',
+    '}',
+    '',
+    `pub const MULTICHUNK_TEXT_LEN: u32 = ${MULTICHUNK_TEXT_LEN}u32`,
+    `pub const MULTICHUNK_PART0_LEN: u64 = ${multiPart0.length}u64`,
+    `pub const MULTICHUNK_PART0_FNV64: u64 = ${fnv1a64Hex(multiPart0)}u64`,
+    `pub const MULTICHUNK_PART1_LEN: u64 = ${multiPart1.length}u64`,
+    `pub const MULTICHUNK_PART1_FNV64: u64 = ${fnv1a64Hex(multiPart1)}u64`,
+    `pub const MULTICHUNK_REASSEMBLED_LEN: u64 = ${multiPayload.length}u64`,
+    `pub const MULTICHUNK_REASSEMBLED_FNV64: u64 = ${fnv1a64Hex(multiPayload)}u64`,
+    '',
+    'pub fn valid_vector_fixtures() -> Vec<ValidVectorFixture> {',
+    '    let out: Vec<ValidVectorFixture> = []',
+  ];
+
+  for (const v of validSpecs) {
+    if (v.is_oversized_fixture) continue;
+    bloodLines.push(`    out.push(ValidVectorFixture {`);
+    bloodLines.push(`        name: ${JSON.stringify(v.name)}`);
+    bloodLines.push(`        hex: ${JSON.stringify(bytesToHex(v.bytes))}`);
+    bloodLines.push(`        byte_len: ${v.byte_len}u64`);
+    bloodLines.push(`        fnv64: ${v.fnv1a64}u64`);
+    bloodLines.push(`        frame_kind: ${v.frame_kind}u16`);
+    bloodLines.push(`    })`);
+  }
+  bloodLines.push('    out');
+  bloodLines.push('}');
+  bloodLines.push('');
+  bloodLines.push('pub fn malformed_vector_fixtures() -> Vec<MalformedVectorFixture> {');
+  bloodLines.push('    let out: Vec<MalformedVectorFixture> = []');
+  for (const m of malformedSpecs) {
+    bloodLines.push(`    out.push(MalformedVectorFixture {`);
+    bloodLines.push(`        name: ${JSON.stringify(m.name)}`);
+    bloodLines.push(`        hex: ${JSON.stringify(bytesToHex(m.bytes))}`);
+    bloodLines.push(`        byte_len: ${m.byte_len}u64`);
+    bloodLines.push(`        fnv64: ${m.fnv1a64}u64`);
+    bloodLines.push(`        expected_err: ${m.expected_error_code}u16`);
+    bloodLines.push(`        expected_op_index: ${m.expected_failed_op_index}u32`);
+    bloodLines.push(`    })`);
+  }
+  bloodLines.push('    out');
+  bloodLines.push('}');
+  bloodLines.push('');
+
+  return {
+    validSpecs,
+    malformedSpecs,
+    manifestJson: JSON.stringify(manifest, null, 2) + '\n',
+    tracesJson: JSON.stringify(traces, null, 2) + '\n',
+    bloodFixtureSource: bloodLines.join('\n'),
+  };
+}
+
+function main() {
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, bloodFixtureSource } = buildAllArtifacts();
+
+  fs.mkdirSync(VALID_DIR, { recursive: true });
+  fs.mkdirSync(MALFORMED_DIR, { recursive: true });
+  fs.mkdirSync(path.dirname(TRACES_PATH), { recursive: true });
+
+  // Clean stale .bin files first so manifest and disk always match 1:1.
+  for (const dir of [VALID_DIR, MALFORMED_DIR]) {
+    for (const file of fs.readdirSync(dir)) {
+      if (file.endsWith('.bin')) {
+        fs.unlinkSync(path.join(dir, file));
+      }
+    }
+  }
+
+  for (const v of validSpecs) {
+    fs.writeFileSync(path.join(VECTORS_DIR, v.relPath), v.bytes);
+  }
+  for (const m of malformedSpecs) {
+    fs.writeFileSync(path.join(VECTORS_DIR, m.relPath), m.bytes);
+  }
+  fs.writeFileSync(MANIFEST_PATH, manifestJson, 'utf8');
+  fs.writeFileSync(TRACES_PATH, tracesJson, 'utf8');
+  fs.writeFileSync(BLOOD_FIXTURE_PATH, bloodFixtureSource, 'utf8');
+
+  console.log(
+    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, and pkg/wire/src/vectors_fixture.blood`
+  );
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main();
+}
