@@ -1,0 +1,402 @@
+/// Pure-Blood UTF-8 / UTF-16 conversion, UAX #29 core grapheme cluster segmentation,
+/// script-aware line-break tokenization, and deterministic text hashing.
+namespace breact.web_text_probe
+
+/// Deterministic 64-bit FNV-1a hash of UTF-8 text bytes (zero-import, small code size).
+pub fn hash_text(text: str) -> u64 {
+    std.hash.fnv1a(text)
+}
+
+/// UTF-16 code unit count for one Unicode scalar value.
+pub fn utf16_units_of_scalar(cp: u32) -> u32 {
+    if cp >= 0x10000u32 { 2u32 } else { 1u32 }
+}
+
+/// Total UTF-16 code-unit length of a valid UTF-8 string.
+pub fn utf16_len(text: str) -> u32 {
+    let total: u32 = 0u32
+    let at: u64 = 0u64
+    let n = text.len()
+    while at < n {
+        let dec = std.text.decode_char(text, at)
+        total = total + utf16_units_of_scalar(dec.c)
+        at = at + dec.len
+    }
+    total
+}
+
+/// Converts a valid UTF-8 byte offset within `text` into a UTF-16 code-unit offset.
+pub fn byte_to_utf16_offset(text: str, target_byte: u64) -> u32 {
+    let limit = std.num.min(target_byte, text.len())
+    let total: u32 = 0u32
+    let at: u64 = 0u64
+    while at < limit {
+        let dec = std.text.decode_char(text, at)
+        total = total + utf16_units_of_scalar(dec.c)
+        at = at + dec.len
+    }
+    total
+}
+
+/// Converts a UTF-16 code-unit offset into the matching UTF-8 byte offset
+/// (snapping backward to a scalar boundary if a surrogate pair is split).
+pub fn utf16_to_byte_offset(text: str, target_utf16: u32) -> u64 {
+    let units: u32 = 0u32
+    let at: u64 = 0u64
+    let n = text.len()
+    while at < n && units < target_utf16 {
+        let dec = std.text.decode_char(text, at)
+        let w = utf16_units_of_scalar(dec.c)
+        if units + w > target_utf16 {
+            break
+        }
+        units = units + w
+        at = at + dec.len
+    }
+    at
+}
+
+/// One extended grapheme cluster boundary inside a UTF-8 string.
+@derive(Copy, Eq)
+pub struct GraphemeBoundary {
+    pub byte_offset: u32
+    pub utf16_offset: u32
+}
+
+/// Token kind produced by the script-aware line-break segmenter.
+@derive(Copy, Eq)
+pub enum TokenKind {
+    Word
+    Space
+    Newline
+    Cjk
+    Emoji
+}
+
+/// One line-breakable token slice within a UTF-8 string.
+@derive(Copy, Eq)
+pub struct TextToken {
+    pub byte_start: u32
+    pub byte_end: u32
+    pub utf16_start: u32
+    pub utf16_end: u32
+    pub kind: TokenKind
+}
+
+/// Returns true if `cp` is a combining / extend mark that attaches to the previous base.
+priv fn is_extend_mark(cp: u32) -> bool {
+    // Combining Diacritical Marks & Extended/Supplement/Half Marks
+    if (cp >= 0x0300u32 && cp <= 0x036Fu32)
+        || (cp >= 0x1AB0u32 && cp <= 0x1AFFu32)
+        || (cp >= 0x1DC0u32 && cp <= 0x1DFFu32)
+        || (cp >= 0x20D0u32 && cp <= 0x20FFu32)
+        || (cp >= 0xFE20u32 && cp <= 0xFE2Fu32)
+    {
+        return true
+    }
+    // Variation Selectors, ZWNJ, Combining Enclosing Keycap, Emoji skin tones & tags
+    if (cp >= 0xFE00u32 && cp <= 0xFE0Fu32)
+        || (cp >= 0xE0100u32 && cp <= 0xE01EFu32)
+        || cp == 0x200Cu32
+        || cp == 0x20E3u32
+        || (cp >= 0x1F3FBu32 && cp <= 0x1F3FFu32)
+        || (cp >= 0xE0020u32 && cp <= 0xE007Fu32)
+    {
+        return true
+    }
+    // Arabic harakat / tashkeel combining marks
+    if (cp >= 0x0610u32 && cp <= 0x061Au32)
+        || (cp >= 0x064Bu32 && cp <= 0x065Fu32)
+        || cp == 0x0670u32
+        || (cp >= 0x06D6u32 && cp <= 0x06DCu32)
+        || (cp >= 0x06DFu32 && cp <= 0x06E4u32)
+        || cp == 0x06E7u32
+        || cp == 0x06E8u32
+        || (cp >= 0x06EAu32 && cp <= 0x06EDu32)
+    {
+        return true
+    }
+    // Devanagari signs, nukta, dependent vowel signs (matras), virama, stress marks
+    if (cp >= 0x0900u32 && cp <= 0x0903u32)
+        || (cp >= 0x093Au32 && cp <= 0x094Fu32)
+        || (cp >= 0x0951u32 && cp <= 0x0957u32)
+        || cp == 0x0962u32
+        || cp == 0x0963u32
+    {
+        return true
+    }
+    false
+}
+
+/// Returns true if `cp` is `Indic_Conjunct_Break = Extend` (UAX #29 GB9c).
+/// Crucially, `ZWJ` (U+200D) preserves Indic virama conjunct state while
+/// `ZWNJ` (U+200C) has `InCB = None` and terminates conjunct joining.
+priv fn is_incb_extend(cp: u32) -> bool {
+    cp == 0x200Du32 || (is_extend_mark(cp) && cp != 0x200Cu32 && cp != 0x094Du32)
+}
+
+/// Returns true if `cp` is a Devanagari consonant (for UAX #29 GB9c virama conjuncts).
+priv fn is_devanagari_consonant(cp: u32) -> bool {
+    (cp >= 0x0915u32 && cp <= 0x0939u32) || (cp >= 0x0958u32 && cp <= 0x095Fu32)
+}
+
+/// Returns true if `cp` is a Regional Indicator symbol (flag emoji pair).
+priv fn is_regional_indicator(cp: u32) -> bool {
+    cp >= 0x1F1E6u32 && cp <= 0x1F1FFu32
+}
+
+/// Returns true if `cp` is an Extended_Pictographic emoji scalar (core ranges).
+priv fn is_extended_pictographic(cp: u32) -> bool {
+    (cp >= 0x1F300u32 && cp <= 0x1FAFFu32)
+        || (cp >= 0x2600u32 && cp <= 0x27BFu32)
+        || (cp >= 0x2300u32 && cp <= 0x23FFu32)
+        || cp == 0x2764u32
+        || cp == 0x2B50u32
+        || cp == 0x2B55u32
+}
+
+/// Returns true if `cp` is a CJK ideograph, Hiragana, Katakana, Hangul, or fullwidth char.
+priv fn is_cjk_char(cp: u32) -> bool {
+    (cp >= 0x3040u32 && cp <= 0x30FFu32)
+        || (cp >= 0x3400u32 && cp <= 0x4DBFu32)
+        || (cp >= 0x4E00u32 && cp <= 0x9FFFu32)
+        || (cp >= 0xAC00u32 && cp <= 0xD7AFu32)
+        || (cp >= 0xF900u32 && cp <= 0xFAFFu32)
+        || (cp >= 0xFF00u32 && cp <= 0xFFEFu32)
+        || (cp >= 0x20000u32 && cp <= 0x2A6DFu32)
+}
+
+/// Returns true if `cp` is CJK closing punctuation that should not begin a new line.
+priv fn is_cjk_closing_punct(cp: u32) -> bool {
+    cp == 0x3001u32 // 、
+        || cp == 0x3002u32 // 。
+        || cp == 0xFF0Cu32 // ，
+        || cp == 0xFF0Eu32 // ．
+        || cp == 0xFF01u32 // ！
+        || cp == 0xFF1Fu32 // ？
+        || cp == 0x3009u32 // 〉
+        || cp == 0x300Bu32 // 》
+        || cp == 0x300Du32 // 」
+        || cp == 0x300Fu32 // 』
+        || cp == 0x3011u32 // 】
+        || cp == 0xFF09u32 // ）
+}
+
+/// Returns true if `cp` is an Arabic cursive-joining letter whose visual advance changes
+/// between medial and final forms when a caret prefix splits a word mid-run.
+pub fn is_arabic_joining_letter(cp: u32) -> bool {
+    (cp >= 0x0620u32 && cp <= 0x064Au32)
+        || (cp >= 0x066Eu32 && cp <= 0x06D3u32)
+        || cp == 0x06D5u32
+        || (cp >= 0x0750u32 && cp <= 0x077Fu32)
+        || (cp >= 0x08A0u32 && cp <= 0x08FFu32)
+}
+
+/// Returns true if `cp` is ASCII horizontal whitespace.
+priv fn is_space_cp(cp: u32) -> bool {
+    cp == 0x20u32 || cp == 0x09u32
+}
+
+/// Computes all extended grapheme cluster boundaries in `text`, always starting
+/// with `(0, 0)` and ending with `(text.len(), utf16_len(text))`.
+pub fn grapheme_boundaries(text: str) -> Vec<GraphemeBoundary> {
+    let out: Vec<GraphemeBoundary> = []
+    out.push(GraphemeBoundary { byte_offset: 0u32, utf16_offset: 0u32 })
+    let n = text.len()
+    if n == 0u64 {
+        return out
+    }
+
+    let at: u64 = 0u64
+    let u16_pos: u32 = 0u32
+    let first = std.text.decode_char(text, at)
+    let prev_cp: u32 = first.c
+    let prev_was_zwj: bool = first.c == 0x200Du32
+    let in_ext_pict: bool = is_extended_pictographic(first.c)
+    let ri_odd: bool = is_regional_indicator(first.c)
+    let prev_was_dev_virama: bool = false
+    let prev_in_dev_cluster: bool = is_devanagari_consonant(first.c)
+
+    at = at + first.len
+    u16_pos = u16_pos + utf16_units_of_scalar(first.c)
+
+    while at < n {
+        let dec = std.text.decode_char(text, at)
+        let cp: u32 = dec.c
+
+        let join = false
+        if prev_cp == 0x0Du32 && cp == 0x0Au32 {
+            // GB3: CR x LF
+            join = true
+        } else if prev_cp == 0x0Du32 || prev_cp == 0x0Au32 || cp == 0x0Du32 || cp == 0x0Au32 {
+            // GB4/GB5: break around CR / LF
+            join = false
+        } else if is_extend_mark(cp) {
+            // GB9: x Extend
+            join = true
+        } else if cp == 0x200Du32 {
+            // GB9: x ZWJ
+            join = true
+        } else if prev_was_zwj && in_ext_pict && is_extended_pictographic(cp) {
+            // GB11: ExtPict Extend* ZWJ x ExtPict
+            join = true
+        } else if prev_was_dev_virama && is_devanagari_consonant(cp) {
+            // GB9c: Indic conjunct break (Consonant + Virama x Consonant)
+            join = true
+        } else if ri_odd && is_regional_indicator(cp) {
+            // GB12/GB13: Regional Indicator pair
+            join = true
+        }
+
+        if !join {
+            out.push(GraphemeBoundary {
+                byte_offset: at.to_u32()
+                utf16_offset: u16_pos
+            })
+            in_ext_pict = is_extended_pictographic(cp)
+            ri_odd = is_regional_indicator(cp)
+            prev_in_dev_cluster = is_devanagari_consonant(cp)
+            prev_was_dev_virama = false
+        } else {
+            if is_extended_pictographic(cp) {
+                in_ext_pict = true
+            }
+            if is_regional_indicator(cp) {
+                ri_odd = !ri_odd
+            } else {
+                ri_odd = false
+            }
+            if cp == 0x094Du32 && prev_in_dev_cluster {
+                prev_was_dev_virama = true
+            } else if is_devanagari_consonant(cp) {
+                prev_in_dev_cluster = true
+                prev_was_dev_virama = false
+            } else if is_incb_extend(cp) {
+                // UAX #29 GB9c: InCB=Extend (including ZWJ U+200D) preserves conjunct state.
+            } else {
+                // Non-InCB=Extend marks (including ZWNJ U+200C) terminate conjunct state.
+                prev_in_dev_cluster = false
+                prev_was_dev_virama = false
+            }
+        }
+
+        prev_was_zwj = cp == 0x200Du32
+        prev_cp = cp
+        at = at + dec.len
+        u16_pos = u16_pos + utf16_units_of_scalar(cp)
+    }
+
+    out.push(GraphemeBoundary {
+        byte_offset: n.to_u32()
+        utf16_offset: u16_pos
+    })
+    out
+}
+
+/// Segments `text` into line-breakable tokens (words, spaces, hard newlines,
+/// CJK characters with closing punctuation glue, and standalone emoji clusters).
+pub fn tokenize_text(text: str) -> Vec<TextToken> {
+    let tokens: Vec<TextToken> = []
+    let bounds = grapheme_boundaries(text)
+    if bounds.len() <= 1u64 {
+        return tokens
+    }
+
+    let g: u64 = 0u64
+    let g_count = bounds.len() - 1u64
+    while g < g_count {
+        let b0 = bounds[g].byte_offset.to_u64()
+        let b1 = bounds[g + 1u64].byte_offset.to_u64()
+        let u0 = bounds[g].utf16_offset
+        let u1 = bounds[g + 1u64].utf16_offset
+        let first = std.text.decode_char(text, b0)
+        let cp: u32 = first.c
+
+        if cp == 0x0Au32 || cp == 0x0Du32 {
+            tokens.push(TextToken {
+                byte_start: b0.to_u32()
+                byte_end: b1.to_u32()
+                utf16_start: u0
+                utf16_end: u1
+                kind: .Newline
+            })
+            g = g + 1u64
+        } else if is_space_cp(cp) {
+            let end_g = g + 1u64
+            while end_g < g_count {
+                let nb0 = bounds[end_g].byte_offset.to_u64()
+                let ndec = std.text.decode_char(text, nb0)
+                if !is_space_cp(ndec.c) {
+                    break
+                }
+                end_g = end_g + 1u64
+            }
+            tokens.push(TextToken {
+                byte_start: b0.to_u32()
+                byte_end: bounds[end_g].byte_offset
+                utf16_start: u0
+                utf16_end: bounds[end_g].utf16_offset
+                kind: .Space
+            })
+            g = end_g
+        } else if is_cjk_char(cp) {
+            let end_g = g + 1u64
+            while end_g < g_count {
+                let nb0 = bounds[end_g].byte_offset.to_u64()
+                let ndec = std.text.decode_char(text, nb0)
+                if !is_cjk_closing_punct(ndec.c) {
+                    break
+                }
+                end_g = end_g + 1u64
+            }
+            tokens.push(TextToken {
+                byte_start: b0.to_u32()
+                byte_end: bounds[end_g].byte_offset
+                utf16_start: u0
+                utf16_end: bounds[end_g].utf16_offset
+                kind: .Cjk
+            })
+            g = end_g
+        } else if is_extended_pictographic(cp) || is_regional_indicator(cp) {
+            tokens.push(TextToken {
+                byte_start: b0.to_u32()
+                byte_end: b1.to_u32()
+                utf16_start: u0
+                utf16_end: u1
+                kind: .Emoji
+            })
+            g = g + 1u64
+        } else {
+            let end_g = g + 1u64
+            let ends_with_hyphen = cp == 0x2Du32
+            while end_g < g_count && !ends_with_hyphen {
+                let nb0 = bounds[end_g].byte_offset.to_u64()
+                let ndec = std.text.decode_char(text, nb0)
+                let ncp: u32 = ndec.c
+                if ncp == 0x0Au32
+                    || ncp == 0x0Du32
+                    || is_space_cp(ncp)
+                    || is_cjk_char(ncp)
+                    || is_extended_pictographic(ncp)
+                    || is_regional_indicator(ncp)
+                {
+                    break
+                }
+                end_g = end_g + 1u64
+                if ncp == 0x2Du32 {
+                    ends_with_hyphen = true
+                }
+            }
+            tokens.push(TextToken {
+                byte_start: b0.to_u32()
+                byte_end: bounds[end_g].byte_offset
+                utf16_start: u0
+                utf16_end: bounds[end_g].utf16_offset
+                kind: .Word
+            })
+            g = end_g
+        }
+    }
+
+    tokens
+}

@@ -2,6 +2,7 @@ Workspace {
     members: [
         "pkg/core",
         "pkg/host",
+        "pkg/web_text_probe",
     ]
     toolchain: "0.0.23"
 }

@@ -1,0 +1,1421 @@
+/// Core pre-layout batched text measurement, cache invalidation, nested Flex/Grid
+/// layout propagation, line wrapping, ellipsis truncation, whole-line verification,
+/// and grapheme caret computation engine.
+namespace breact.web_text_probe
+
+/// Creates a fresh probe state at `font_epoch = 1`, `dpi_scale_milli = 1000` (1.0x).
+pub fn ProbeState.new() -> ProbeState {
+    ProbeState {
+        font_epoch: 1u32
+        dpi_scale_milli: 1000u32
+        frame_rounds: 0u32
+        next_req_id: 1u32
+        current_batch_id: 0u32
+        cache_entry_count: 0u32
+        total_hits: 0u32
+        total_misses: 0u32
+        total_evictions: 0u32
+        nodes: Map.new<u32, NodeEntry>()
+        cache: Map.new<MeasureKey, Vec<CacheEntry>>()
+        pending_requests: []
+        pending_dedup: Map.new<MeasureKey, Vec<str>>()
+        pending_key_map: Map.new<u32, PendingEntry>()
+        last_req_bytes: []
+    }
+}
+
+/// Inserts or updates a text node. Returns `STATUS_OK` or `STATUS_ERR` on invalid UTF-8.
+pub fn ProbeState.set_node_text(
+    mut state: ProbeState
+    node_id: u32
+    text_bytes: [u8]
+    style: TextStyle
+    max_lines: u32
+    flags: u32
+) -> u32 {
+    if node_id == 0u32 {
+        return STATUS_ERR
+    }
+    let text = try {
+        std.text.from_utf8_slice(text_bytes)?
+    } catch {
+        std.Malformed { .. } => { return STATUS_ERR }
+    }
+
+    match state.nodes.remove(node_id) {
+        .Some(.Text(existing)) => {
+            let changed = existing.text != text
+                || existing.style != style
+                || existing.max_lines != max_lines
+                || existing.flags != flags
+            if changed {
+                existing.text = text
+                existing.style = style
+                existing.max_lines = max_lines
+                existing.flags = flags
+                existing.dirty = true
+            }
+            state.nodes.insert(node_id, .Text(move existing))
+        }
+        .Some(.Container(_)) | .None => {
+            let node = TextNode {
+                text
+                style
+                max_lines
+                flags
+                dirty: true
+                has_layout: false
+                last_epoch: 0u32
+                last_avail_width_milli: -1i32
+                layout: LayoutSnapshot.empty(node_id, NODE_KIND_TEXT)
+            }
+            state.nodes.insert(node_id, .Text(move node))
+        }
+    }
+    STATUS_OK
+}
+
+/// Inserts or updates a container node (`FlexRow`, `FlexCol`, or `Grid`).
+pub fn ProbeState.set_node_container(
+    mut state: ProbeState
+    node_id: u32
+    kind: u32
+    fixed_width_milli: i32
+    gap_milli: u32
+    padding_milli: u32
+    columns: u32
+    flex_grow_milli: u32
+    move children: Vec<u32>
+) -> u32 {
+    if node_id == 0u32 {
+        return STATUS_ERR
+    }
+    if kind != NODE_KIND_FLEX_ROW && kind != NODE_KIND_FLEX_COL && kind != NODE_KIND_GRID {
+        return STATUS_ERR
+    }
+
+    match state.nodes.remove(node_id) {
+        .Some(.Container(existing)) => {
+            let changed = existing.kind != kind
+                || existing.fixed_width_milli != fixed_width_milli
+                || existing.gap_milli != gap_milli
+                || existing.padding_milli != padding_milli
+                || existing.columns != columns
+                || existing.flex_grow_milli != flex_grow_milli
+                || existing.children != children
+            if changed {
+                existing.kind = kind
+                existing.fixed_width_milli = fixed_width_milli
+                existing.gap_milli = gap_milli
+                existing.padding_milli = padding_milli
+                existing.columns = columns
+                existing.flex_grow_milli = flex_grow_milli
+                existing.children = children
+                existing.dirty = true
+            }
+            state.nodes.insert(node_id, .Container(move existing))
+        }
+        .Some(.Text(_)) | .None => {
+            let node = ContainerNode {
+                kind
+                fixed_width_milli
+                gap_milli
+                padding_milli
+                columns
+                flex_grow_milli
+                children
+                dirty: true
+                has_layout: false
+                last_epoch: 0u32
+                last_avail_width_milli: -1i32
+                layout: LayoutSnapshot.empty(node_id, kind)
+            }
+            state.nodes.insert(node_id, .Container(move node))
+        }
+    }
+    STATUS_OK
+}
+
+/// Increments `font_epoch`, updates DPI scale, evicts stale-epoch cache entries,
+/// advances `current_batch_id` (invalidating any in-flight responses),
+/// and marks every node dirty so layout recomputes against newly loaded fonts / DPI.
+pub fn ProbeState.bump_font_epoch(mut state: ProbeState, scale_milli: u32) -> u32 {
+    state.font_epoch = state.font_epoch + 1u32
+    state.current_batch_id = state.current_batch_id + 1u32
+    if scale_milli > 0u32 {
+        state.dpi_scale_milli = scale_milli
+    }
+    state.total_evictions = state.total_evictions + state.cache_entry_count
+    state.cache_entry_count = 0u32
+    state.cache = Map.new<MeasureKey, Vec<CacheEntry>>()
+    clear_pending(mut state)
+    state.last_req_bytes.clear()
+
+    // Mark every node dirty so the next prepare/layout recomputes with the new epoch.
+    let ids: Vec<u32> = []
+    for k in state.nodes.keys_view() {
+        ids.push(k)
+    }
+    for id in ids {
+        match state.nodes.remove(id) {
+            .Some(.Text(t)) => {
+                t.dirty = true
+                state.nodes.insert(id, .Text(move t))
+            }
+            .Some(.Container(c)) => {
+                c.dirty = true
+                state.nodes.insert(id, .Container(move c))
+            }
+            .None => {}
+        }
+    }
+    state.font_epoch
+}
+
+/// Resets per-attempt pending measurement request buffers (never resetting monotonic `next_req_id`).
+priv fn clear_pending(mut state: ProbeState) {
+    state.pending_requests.clear()
+    state.pending_dedup = Map.new<MeasureKey, Vec<str>>()
+    state.pending_key_map = Map.new<u32, PendingEntry>()
+}
+
+/// Inserts or updates a collision-safe `(key, text) -> metrics` entry in `state.cache`.
+pub fn ProbeState.cache_insert(mut state: ProbeState, key: MeasureKey, text: str, metrics: TextMetrics) {
+    match state.cache.remove(key) {
+        .Some(bucket) => {
+            let replaced = for i in 0u64..bucket.len() {
+                if bucket[i].text == text {
+                    bucket[i].metrics = metrics
+                    break true
+                }
+            } else {
+                false
+            }
+            if !replaced {
+                bucket.push(CacheEntry { text: text.clone(), metrics })
+                state.cache_entry_count = state.cache_entry_count + 1u32
+            }
+            state.cache.insert(key, move bucket)
+        }
+        .None => {
+            let bucket: Vec<CacheEntry> = []
+            bucket.push(CacheEntry { text: text.clone(), metrics })
+            state.cache.insert(key, move bucket)
+            state.cache_entry_count = state.cache_entry_count + 1u32
+        }
+    }
+}
+
+/// Looks up an exact `(key, text)` entry in `state.cache`, verifying full UTF-8 byte equality
+/// so hash collisions can never return wrong metrics.
+pub fn ProbeState.cache_lookup_exact(state: ProbeState, key: MeasureKey, text: str) -> Option<TextMetrics> {
+    if state.cache.get_view(key) is .Some(bucket) {
+        for entry in bucket.view_of() {
+            if entry.text == text {
+                return .Some(entry.metrics)
+            }
+        }
+    }
+    .None
+}
+
+/// Checks if `(key, text)` is already queued in the current pending batch (collision-safe).
+priv fn pending_contains_exact(state: ProbeState, key: MeasureKey, text: str) -> bool {
+    if state.pending_dedup.get_view(key) is .Some(bucket) {
+        for item in bucket.view_of() {
+            if item == text {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Records `(key, text)` in the current pending batch dedup table.
+priv fn pending_mark_exact(mut state: ProbeState, key: MeasureKey, text: str) {
+    match state.pending_dedup.remove(key) {
+        .Some(bucket) => {
+            bucket.push(text.clone())
+            state.pending_dedup.insert(key, move bucket)
+        }
+        .None => {
+            let bucket: Vec<str> = []
+            bucket.push(text.clone())
+            state.pending_dedup.insert(key, move bucket)
+        }
+    }
+}
+
+/// Looks up `text[start..end]` in the metric cache without queuing on a miss.
+priv fn lookup_cached_range(state: ProbeState, text: str, start: u64, end: u64, style: TextStyle) -> Option<TextMetrics> {
+    if end <= start {
+        return .Some(TextMetrics.zero())
+    }
+    let slice = text[start..end]
+    let key = MeasureKey.from_text(slice, style, state.font_epoch)
+    state.cache_lookup_exact(key, slice)
+}
+
+/// Looks up `text[start..end]` in the metric cache, queuing a deduplicated request
+/// with a strictly monotonic `request_id` on a miss. Avoids cloning on cache hits.
+priv fn lookup_or_queue_range(
+    mut state: ProbeState
+    text: str
+    start: u64
+    end: u64
+    style: TextStyle
+    req_flags: u16
+) -> Option<TextMetrics> {
+    if end <= start {
+        return .Some(TextMetrics.zero())
+    }
+    let slice = text[start..end]
+    let key = MeasureKey.from_text(slice, style, state.font_epoch)
+    match state.cache_lookup_exact(key, slice) {
+        .Some(m) => {
+            state.total_hits = state.total_hits + 1u32
+            .Some(m)
+        }
+        .None => {
+            state.total_misses = state.total_misses + 1u32
+            if !pending_contains_exact(state, key, slice) {
+                let req_id = state.next_req_id
+                state.next_req_id = state.next_req_id + 1u32
+                let owned = slice.clone()
+                pending_mark_exact(mut state, key, owned)
+                state.pending_key_map.insert(req_id, PendingEntry {
+                    key
+                    text: owned.clone()
+                })
+                let flags = if style.rtl { req_flags | REQ_FLAG_RTL } else { req_flags }
+                state.pending_requests.push(MeasureRequest {
+                    request_id: req_id
+                    key
+                    flags
+                    text: move owned
+                })
+            }
+            .None
+        }
+    }
+}
+
+/// Looks up a full owned/literal string in the metric cache, queuing on a miss.
+priv fn lookup_or_queue(
+    mut state: ProbeState
+    text: str
+    style: TextStyle
+    req_flags: u16
+) -> Option<TextMetrics> {
+    lookup_or_queue_range(mut state, text, 0u64, text.len(), style, req_flags)
+}
+
+/// Queues Round-1 pre-layout segments (whole paragraphs, breakable tokens, and optional ellipsis)
+/// for every text node reachable from `node_id`.
+priv fn prepare_subtree(mut state: ProbeState, node_id: u32) -> bool {
+    let .Some(entry) = state.nodes.remove(node_id) else {
+        return false
+    }
+    match move entry {
+        .Text(t) => {
+            if !t.text.is_empty() {
+                // 1. Whole paragraphs (split by hard newlines) for exact max-content sizing.
+                let n = t.text.len()
+                let p_start: u64 = 0u64
+                let i: u64 = 0u64
+                while i < n {
+                    let b = t.text.byte(i)
+                    if b == 10u8 || b == 13u8 {
+                        if i > p_start {
+                            let _ = lookup_or_queue_range(mut state, t.text, p_start, i, t.style, REQ_FLAG_WHOLE_LINE)
+                        }
+                        if b == 13u8 && i + 1u64 < n && t.text.byte(i + 1u64) == 10u8 {
+                            i = i + 2u64
+                        } else {
+                            i = i + 1u64
+                        }
+                        p_start = i
+                    } else {
+                        i = i + 1u64
+                    }
+                }
+                if p_start < n {
+                    let _ = lookup_or_queue_range(mut state, t.text, p_start, n, t.style, REQ_FLAG_WHOLE_LINE)
+                }
+
+                // 2. Breakable token segments for min-content & greedy wrapping.
+                let tokens = tokenize_text(t.text)
+                for tok in tokens {
+                    if !(tok.kind is .Newline) {
+                        let s = tok.byte_start.to_u64()
+                        let e = tok.byte_end.to_u64()
+                        let _ = lookup_or_queue_range(mut state, t.text, s, e, t.style, 0u16)
+                    }
+                }
+
+                // 3. Prefetch ellipsis glyph if ellipsis truncation is enabled.
+                if (t.flags & TEXT_FLAG_ELLIPSIS) != 0u32 {
+                    let _ = lookup_or_queue(mut state, "…", t.style, REQ_FLAG_ELLIPSIS_CANDIDATE)
+                }
+            }
+            state.nodes.insert(node_id, .Text(move t))
+            true
+        }
+        .Container(c) => {
+            let child_ids = c.children.clone()
+            state.nodes.insert(node_id, .Container(move c))
+            for cid in child_ids {
+                let _ = prepare_subtree(mut state, cid)
+            }
+            true
+        }
+    }
+}
+
+/// Round-1 pre-layout preparation: collects all uncached segments reachable from `root_id`.
+pub fn ProbeState.prepare(mut state: ProbeState, root_id: u32) -> u32 {
+    state.frame_rounds = 0u32
+    clear_pending(mut state)
+    state.last_req_bytes.clear()
+
+    if !prepare_subtree(mut state, root_id) {
+        return STATUS_ERR
+    }
+    if state.pending_requests.is_empty() {
+        state.current_batch_id = state.current_batch_id + 1u32
+        STATUS_OK
+    } else {
+        state.frame_rounds = 1u32
+        state.current_batch_id = state.current_batch_id + 1u32
+        state.last_req_bytes = encode_requests(
+            state.pending_requests.view_of()
+            state.font_epoch
+            state.dpi_scale_milli
+            state.current_batch_id
+        )
+        STATUS_NEED_TEXT
+    }
+}
+
+/// Inserts browser-measured text metrics into the cache, rejecting stale-batch,
+/// stale-epoch, duplicate, and unknown `request_id` responses cleanly.
+pub fn ProbeState.supply_metrics(mut state: ProbeState, metrics_bytes: [u8]) -> u32 {
+    let .Some(batch) = decode_metrics(metrics_bytes) else {
+        return SUPPLY_ERR
+    }
+    if batch.batch_id != state.current_batch_id {
+        return 0u32
+    }
+    let accepted: u32 = 0u32
+    for entry in batch.entries {
+        if entry.font_epoch != state.font_epoch {
+            continue
+        }
+        if state.pending_key_map.remove(entry.request_id) is .Some(pending) {
+            state.cache_insert(pending.key, pending.text, entry.metrics)
+            accepted = accepted + 1u32
+        }
+    }
+    accepted
+}
+
+/// Intrinsic width bounds (`min_content`, `max_content`) for a node.
+@derive(Copy, Eq)
+priv struct IntrinsicSizes {
+    min_w: i32
+    max_w: i32
+    line_h: i32
+    missing: bool
+}
+
+/// Computes intrinsic `min-content` and `max-content` widths for a text node.
+priv fn text_intrinsic_sizes(mut state: ProbeState, t: TextNode) -> IntrinsicSizes {
+    let default_lh = (t.style.size_milli * 12u32 / 10u32).to_i32()
+    if t.text.is_empty() {
+        return IntrinsicSizes { min_w: 0i32, max_w: 0i32, line_h: default_lh, missing: false }
+    }
+
+    let missing = false
+    let max_w: i32 = 0i32
+    let min_w: i32 = 0i32
+    let line_h: i32 = default_lh
+
+    // Max-content: widest hard-newline paragraph.
+    let n = t.text.len()
+    let p_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b = t.text.byte(i)
+        if b == 10u8 || b == 13u8 {
+            if i > p_start {
+                match lookup_or_queue_range(mut state, t.text, p_start, i, t.style, REQ_FLAG_WHOLE_LINE) {
+                    .Some(m) => {
+                        max_w = std.num.max(max_w, m.advance_milli)
+                        line_h = std.num.max(line_h, m.line_height_milli(t.style.size_milli))
+                    }
+                    .None => { missing = true }
+                }
+            }
+            if b == 13u8 && i + 1u64 < n && t.text.byte(i + 1u64) == 10u8 {
+                i = i + 2u64
+            } else {
+                i = i + 1u64
+            }
+            p_start = i
+        } else {
+            i = i + 1u64
+        }
+    }
+    if p_start < n {
+        match lookup_or_queue_range(mut state, t.text, p_start, n, t.style, REQ_FLAG_WHOLE_LINE) {
+            .Some(m) => {
+                max_w = std.num.max(max_w, m.advance_milli)
+                line_h = std.num.max(line_h, m.line_height_milli(t.style.size_milli))
+            }
+            .None => { missing = true }
+        }
+    }
+
+    // Min-content: widest unbreakable token (or max-content if no-wrap).
+    if (t.flags & TEXT_FLAG_NO_WRAP) != 0u32 {
+        min_w = max_w
+    } else {
+        let tokens = tokenize_text(t.text)
+        for tok in tokens {
+            if !(tok.kind is .Newline) && !(tok.kind is .Space) {
+                let s = tok.byte_start.to_u64()
+                let e = tok.byte_end.to_u64()
+                match lookup_or_queue_range(mut state, t.text, s, e, t.style, 0u16) {
+                    .Some(m) => {
+                        min_w = std.num.max(min_w, m.advance_milli)
+                        line_h = std.num.max(line_h, m.line_height_milli(t.style.size_milli))
+                    }
+                    .None => { missing = true }
+                }
+            }
+        }
+    }
+
+    IntrinsicSizes { min_w, max_w, line_h, missing }
+}
+
+/// Bottom-up intrinsic sizing across any node (Text, FlexRow, FlexCol, Grid).
+priv fn compute_intrinsic(mut state: ProbeState, node_id: u32) -> IntrinsicSizes {
+    let .Some(entry) = state.nodes.remove(node_id) else {
+        return IntrinsicSizes { min_w: 0i32, max_w: 0i32, line_h: 0i32, missing: false }
+    }
+    match move entry {
+        .Text(t) => {
+            let sz = text_intrinsic_sizes(mut state, t)
+            state.nodes.insert(node_id, .Text(move t))
+            sz
+        }
+        .Container(c) => {
+            let kind = c.kind
+            let fixed_w = c.fixed_width_milli
+            let gap = c.gap_milli.to_i32()
+            let pad = c.padding_milli.to_i32()
+            let cols = std.num.max(1u32, c.columns).to_i32()
+            let child_ids = c.children.clone()
+            state.nodes.insert(node_id, .Container(move c))
+
+            let missing = false
+            let min_w: i32 = 0i32
+            let max_w: i32 = 0i32
+            let count: i32 = child_ids.len().to_i32()
+
+            if kind == NODE_KIND_FLEX_ROW {
+                let sum_min: i32 = 0i32
+                let sum_max: i32 = 0i32
+                for cid in child_ids {
+                    let cs = compute_intrinsic(mut state, cid)
+                    if cs.missing { missing = true }
+                    sum_min = sum_min + cs.min_w
+                    sum_max = sum_max + cs.max_w
+                }
+                let total_gap = if count > 1i32 { gap * (count - 1i32) } else { 0i32 }
+                min_w = pad * 2i32 + sum_min + total_gap
+                max_w = pad * 2i32 + sum_max + total_gap
+            } else if kind == NODE_KIND_FLEX_COL {
+                let mx_min: i32 = 0i32
+                let mx_max: i32 = 0i32
+                for cid in child_ids {
+                    let cs = compute_intrinsic(mut state, cid)
+                    if cs.missing { missing = true }
+                    mx_min = std.num.max(mx_min, cs.min_w)
+                    mx_max = std.num.max(mx_max, cs.max_w)
+                }
+                min_w = pad * 2i32 + mx_min
+                max_w = pad * 2i32 + mx_max
+            } else {
+                // Grid: `cols` equal columns.
+                let mx_min: i32 = 0i32
+                let mx_max: i32 = 0i32
+                for cid in child_ids {
+                    let cs = compute_intrinsic(mut state, cid)
+                    if cs.missing { missing = true }
+                    mx_min = std.num.max(mx_min, cs.min_w)
+                    mx_max = std.num.max(mx_max, cs.max_w)
+                }
+                let total_gap = if cols > 1i32 { gap * (cols - 1i32) } else { 0i32 }
+                min_w = pad * 2i32 + cols * mx_min + total_gap
+                max_w = pad * 2i32 + cols * mx_max + total_gap
+            }
+
+            if fixed_w >= 0i32 {
+                min_w = fixed_w
+                max_w = fixed_w
+            }
+            IntrinsicSizes { min_w, max_w, line_h: 0i32, missing }
+        }
+    }
+}
+
+/// Trims trailing ASCII spaces from a UTF-8 slice for clean ellipsis placement.
+priv fn trim_trailing_ascii_spaces_end(s: str, end_b: u64) -> u64 {
+    let e = end_b
+    while e > 0u64 {
+        let b = s.byte(e - 1u64)
+        if b == 0x20u8 || b == 0x09u8 {
+            e = e - 1u64
+        } else {
+            break
+        }
+    }
+    e
+}
+
+/// Builds a `LineResult` from active line accumulator state.
+priv fn finish_line(
+    state: ProbeState
+    text: str
+    style: TextStyle
+    byte_start: u32
+    byte_end: u32
+    utf16_start: u32
+    utf16_end: u32
+    summed_width_milli: i32
+    line_height_milli: i32
+    base_flags: u32
+) -> LineResult {
+    let s = byte_start.to_u64()
+    let e = byte_end.to_u64()
+    let shaped_w = summed_width_milli
+    let flags = base_flags
+    if e > s {
+        match lookup_cached_range(state, text, s, e, style) {
+            .Some(m) => {
+                shaped_w = m.advance_milli
+                flags = flags | LINE_FLAG_WHOLE_LINE_MEASURED
+            }
+            .None => {}
+        }
+    }
+    LineResult {
+        byte_start
+        byte_end
+        utf16_start
+        utf16_end
+        summed_width_milli
+        shaped_width_milli: shaped_w
+        line_height_milli
+        flags
+    }
+}
+
+/// Result of laying out one node in the tree.
+@derive(Copy, Eq)
+priv struct BoxOutcome {
+    width_milli: i32
+    height_milli: i32
+    missing: bool
+}
+
+/// Lays out a single `TextNode` at `(origin_x, origin_y)` within `avail_width_milli`.
+/// When `commit` is true, updates the stored `LayoutSnapshot` and increments `layout_generation`
+/// if the node was dirty or invalidated by ancestor width/epoch changes.
+priv fn layout_text_node(
+    mut state: ProbeState
+    node_id: u32
+    mut node: TextNode
+    avail_width_milli: i32
+    origin_x: i32
+    origin_y: i32
+    commit: bool
+    force_finalize: bool
+) -> BoxOutcome {
+    let width_changed = node.has_layout && node.last_avail_width_milli != avail_width_milli
+    let epoch_changed = !node.has_layout || node.last_epoch != state.font_epoch
+
+    // Fast path: unchanged text, unchanged epoch, unchanged ancestor available width.
+    if node.has_layout && !node.dirty && !width_changed && !epoch_changed {
+        if commit {
+            node.layout.computed_x_milli = origin_x
+            node.layout.computed_y_milli = origin_y
+            node.layout.round_count = state.frame_rounds
+            node.layout.flags_out = (node.layout.flags_out & (0xFFFFFFFFu32 ^ OUT_FLAG_INVALIDATED_BY_WIDTH)) | OUT_FLAG_CACHE_REUSED
+            node.layout.cache_hits = state.total_hits
+        }
+        let w = node.layout.computed_width_milli
+        let h = node.layout.computed_height_milli
+        return BoxOutcome { width_milli: w, height_milli: h, missing: false }
+    }
+
+    let intr = text_intrinsic_sizes(mut state, node)
+    let missing_any = intr.missing
+    let default_lh = intr.line_h
+    let lines: Vec<LineResult> = []
+    let carets: Vec<CaretPosition> = []
+    let truncated = false
+    let no_wrap = (node.flags & TEXT_FLAG_NO_WRAP) != 0u32
+
+    if node.text.is_empty() {
+        if (node.flags & TEXT_FLAG_COMPUTE_CARETS) != 0u32 {
+            carets.push(CaretPosition {
+                byte_offset: 0u32
+                utf16_offset: 0u32
+                line_index: 0u32
+                x_milli: 0i32
+            })
+        }
+    } else {
+        let tokens = tokenize_text(node.text)
+        let line_active = false
+        let line_start_b: u32 = 0u32
+        let line_start_u16: u32 = 0u32
+        let line_vis_end_b: u32 = 0u32
+        let line_vis_end_u16: u32 = 0u32
+        let line_summed_w: i32 = 0i32
+        let line_pending_space_w: i32 = 0i32
+        let line_lh: i32 = default_lh
+        let line_flags: u32 = 0u32
+        let ended_with_newline = false
+        let trailing_nl_end_b: u32 = 0u32
+        let trailing_nl_end_u16: u32 = 0u32
+
+        for tok in tokens {
+            if tok.kind is .Newline {
+                ended_with_newline = true
+                trailing_nl_end_b = tok.byte_end
+                trailing_nl_end_u16 = tok.utf16_end
+                if line_active {
+                    lines.push(finish_line(
+                        state, node.text, node.style,
+                        line_start_b, line_vis_end_b,
+                        line_start_u16, line_vis_end_u16,
+                        line_summed_w, line_lh, line_flags
+                    ))
+                    line_active = false
+                    line_pending_space_w = 0i32
+                    line_flags = 0u32
+                } else {
+                    lines.push(LineResult {
+                        byte_start: tok.byte_start
+                        byte_end: tok.byte_start
+                        utf16_start: tok.utf16_start
+                        utf16_end: tok.utf16_start
+                        summed_width_milli: 0i32
+                        shaped_width_milli: 0i32
+                        line_height_milli: default_lh
+                        flags: 0u32
+                    })
+                }
+            } else if tok.kind is .Space {
+                ended_with_newline = false
+                let s = tok.byte_start.to_u64()
+                let e = tok.byte_end.to_u64()
+                let sp_w: i32 = 0i32
+                match lookup_or_queue_range(mut state, node.text, s, e, node.style, 0u16) {
+                    .Some(m) => {
+                        sp_w = m.advance_milli
+                        line_lh = std.num.max(line_lh, m.line_height_milli(node.style.size_milli))
+                    }
+                    .None => { missing_any = true }
+                }
+                if !line_active {
+                    line_active = true
+                    line_start_b = tok.byte_start
+                    line_start_u16 = tok.utf16_start
+                    line_vis_end_b = tok.byte_end
+                    line_vis_end_u16 = tok.utf16_end
+                    line_summed_w = sp_w
+                    line_pending_space_w = 0i32
+                    line_lh = default_lh
+                    line_flags = 0u32
+                } else {
+                    line_pending_space_w = line_pending_space_w + sp_w
+                }
+            } else {
+                ended_with_newline = false
+                let s = tok.byte_start.to_u64()
+                let e = tok.byte_end.to_u64()
+                let tok_w: i32 = 0i32
+                let tok_lh: i32 = default_lh
+                match lookup_or_queue_range(mut state, node.text, s, e, node.style, 0u16) {
+                    .Some(m) => {
+                        tok_w = m.advance_milli
+                        tok_lh = std.num.max(default_lh, m.line_height_milli(node.style.size_milli))
+                    }
+                    .None => { missing_any = true }
+                }
+
+                // Check if token appends cleanly onto the active line.
+                let placed_on_active = false
+                if line_active {
+                    let cand_summed = line_summed_w + line_pending_space_w + tok_w
+                    let eff_w = cand_summed
+                    let ls = line_start_b.to_u64()
+                    if lookup_cached_range(state, node.text, ls, e, node.style) is .Some(wm) {
+                        eff_w = wm.advance_milli
+                    }
+                    if no_wrap || avail_width_milli <= 0i32 || eff_w <= avail_width_milli {
+                        line_summed_w = cand_summed
+                        line_pending_space_w = 0i32
+                        line_vis_end_b = tok.byte_end
+                        line_vis_end_u16 = tok.utf16_end
+                        line_lh = std.num.max(line_lh, tok_lh)
+                        placed_on_active = true
+                    } else {
+                        // Flush active line before placing token on next line.
+                        lines.push(finish_line(
+                            state, node.text, node.style,
+                            line_start_b, line_vis_end_b,
+                            line_start_u16, line_vis_end_u16,
+                            line_summed_w, line_lh, line_flags
+                        ))
+                        line_active = false
+                        line_pending_space_w = 0i32
+                        line_flags = 0u32
+                    }
+                }
+
+                if !placed_on_active {
+                    // Fresh line: check if this single token itself exceeds `avail_width_milli`.
+                    if !no_wrap && avail_width_milli > 0i32 && tok_w > avail_width_milli {
+                        let tok_slice = node.text[s..e]
+                        let gbounds = grapheme_boundaries(tok_slice)
+                        if gbounds.len() > 2u64 {
+                            // Process every grapheme across the entire token (zero silent truncation past 256),
+                            // while bounding new uncached probes queued per round to `MAX_MID_WORD_GRAPHEMES`.
+                            let total_g = gbounds.len() - 1u64
+                            let g_widths = Vec.with_capacity<i32>(total_g)
+                            let g_missing = false
+                            let new_probes: u64 = 0u64
+                            let fallback_g_w = std.num.max(1000i32, node.style.size_milli.to_i32())
+                            for gi in 0u64..total_g {
+                                let gb0 = s + gbounds[gi].byte_offset.to_u64()
+                                let gb1 = s + gbounds[gi + 1u64].byte_offset.to_u64()
+                                match lookup_cached_range(state, node.text, gb0, gb1, node.style) {
+                                    .Some(gm) => {
+                                        state.total_hits = state.total_hits + 1u32
+                                        g_widths.push(gm.advance_milli)
+                                    }
+                                    .None => {
+                                        g_missing = true
+                                        if new_probes < MAX_MID_WORD_GRAPHEMES {
+                                            let before_len = state.pending_requests.len()
+                                            let _ = lookup_or_queue_range(mut state, node.text, gb0, gb1, node.style, REQ_FLAG_GRAPHEME)
+                                            if state.pending_requests.len() > before_len {
+                                                new_probes = new_probes + 1u64
+                                            }
+                                        }
+                                        g_widths.push(fallback_g_w)
+                                    }
+                                }
+                            }
+                            if g_missing && !force_finalize {
+                                missing_any = true
+                                line_active = true
+                                line_start_b = tok.byte_start
+                                line_start_u16 = tok.utf16_start
+                                line_vis_end_b = tok.byte_end
+                                line_vis_end_u16 = tok.utf16_end
+                                line_summed_w = tok_w
+                                line_pending_space_w = 0i32
+                                line_lh = tok_lh
+                                line_flags = LINE_FLAG_MID_WORD_BREAK
+                            } else {
+                                if g_missing {
+                                    missing_any = true
+                                }
+                                // Break the full token across lines on grapheme boundaries.
+                                let seg_g: u64 = 0u64
+                                while seg_g < total_g {
+                                    let seg_b0 = tok.byte_start + gbounds[seg_g].byte_offset
+                                    let seg_u0 = tok.utf16_start + gbounds[seg_g].utf16_offset
+                                    let cur_w = g_widths[seg_g]
+                                    let end_g = seg_g + 1u64
+                                    while end_g < total_g {
+                                        let next_sum = cur_w + g_widths[end_g]
+                                        let cand_b1 = tok.byte_start + gbounds[end_g + 1u64].byte_offset
+                                        let eff = next_sum
+                                        if lookup_cached_range(state, node.text, seg_b0.to_u64(), cand_b1.to_u64(), node.style) is .Some(wm) {
+                                            eff = wm.advance_milli
+                                        }
+                                        if eff > avail_width_milli {
+                                            break
+                                        }
+                                        cur_w = next_sum
+                                        end_g = end_g + 1u64
+                                    }
+                                    let seg_b1 = tok.byte_start + gbounds[end_g].byte_offset
+                                    let seg_u1 = tok.utf16_start + gbounds[end_g].utf16_offset
+                                    if end_g < total_g {
+                                        lines.push(finish_line(
+                                            state, node.text, node.style,
+                                            seg_b0, seg_b1,
+                                            seg_u0, seg_u1,
+                                            cur_w, tok_lh, LINE_FLAG_MID_WORD_BREAK
+                                        ))
+                                    } else {
+                                        // Remainder stays open on the active line.
+                                        line_active = true
+                                        line_start_b = seg_b0
+                                        line_start_u16 = seg_u0
+                                        line_vis_end_b = seg_b1
+                                        line_vis_end_u16 = seg_u1
+                                        line_summed_w = cur_w
+                                        line_pending_space_w = 0i32
+                                        line_lh = tok_lh
+                                        line_flags = LINE_FLAG_MID_WORD_BREAK
+                                    }
+                                    seg_g = end_g
+                                }
+                            }
+                        } else {
+                            // Unbreakable single grapheme wider than available width.
+                            line_active = true
+                            line_start_b = tok.byte_start
+                            line_start_u16 = tok.utf16_start
+                            line_vis_end_b = tok.byte_end
+                            line_vis_end_u16 = tok.utf16_end
+                            line_summed_w = tok_w
+                            line_pending_space_w = 0i32
+                            line_lh = tok_lh
+                            line_flags = 0u32
+                        }
+                    } else {
+                        line_active = true
+                        line_start_b = tok.byte_start
+                        line_start_u16 = tok.utf16_start
+                        line_vis_end_b = tok.byte_end
+                        line_vis_end_u16 = tok.utf16_end
+                        line_summed_w = tok_w
+                        line_pending_space_w = 0i32
+                        line_lh = tok_lh
+                        line_flags = 0u32
+                    }
+                }
+            }
+        }
+
+        if line_active {
+            lines.push(finish_line(
+                state, node.text, node.style,
+                line_start_b, line_vis_end_b,
+                line_start_u16, line_vis_end_u16,
+                line_summed_w, line_lh, line_flags
+            ))
+        } else if ended_with_newline {
+            // Terminal LF / CR / CRLF produces a trailing empty line and end caret boundary.
+            lines.push(LineResult {
+                byte_start: trailing_nl_end_b
+                byte_end: trailing_nl_end_b
+                utf16_start: trailing_nl_end_u16
+                utf16_end: trailing_nl_end_u16
+                summed_width_milli: 0i32
+                shaped_width_milli: 0i32
+                line_height_milli: default_lh
+                flags: 0u32
+            })
+        }
+    }
+
+    // Step 2: Ellipsis truncation when lines exceed `max_lines` (or single no-wrap line overflows).
+    let ellipsis_enabled = (node.flags & TEXT_FLAG_ELLIPSIS) != 0u32 && node.max_lines > 0u32 && avail_width_milli > 0i32
+    let needs_ellipsis = false
+    if ellipsis_enabled && !lines.is_empty() {
+        if lines.len() > node.max_lines.to_u64() {
+            needs_ellipsis = true
+        } else if no_wrap && lines[0u64].shaped_width_milli > avail_width_milli {
+            needs_ellipsis = true
+        }
+    }
+
+    if needs_ellipsis && (!missing_any || force_finalize) {
+        let ell_w: i32 = 0i32
+        match lookup_or_queue(mut state, "…", node.style, REQ_FLAG_ELLIPSIS_CANDIDATE) {
+            .Some(m) => { ell_w = m.advance_milli }
+            .None => { missing_any = true }
+        }
+
+        let last_idx = std.num.min(node.max_lines.to_u64() - 1u64, lines.len() - 1u64)
+        let tail_start_b = lines[last_idx].byte_start.to_u64()
+        let tail_start_u16 = lines[last_idx].utf16_start
+
+        // Bound candidate tail to first hard newline (or end of next line if present).
+        let tail_limit_b = node.text.len()
+        if last_idx + 1u64 < lines.len() {
+            tail_limit_b = std.num.min(tail_limit_b, lines[last_idx + 1u64].byte_end.to_u64())
+        }
+        let scan = tail_start_b
+        while scan < tail_limit_b {
+            let b = node.text.byte(scan)
+            if b == 10u8 || b == 13u8 {
+                tail_limit_b = scan
+                break
+            }
+            scan = scan + 1u64
+        }
+
+        let tail_slice = node.text[tail_start_b..tail_limit_b]
+        let gbounds = grapheme_boundaries(tail_slice)
+        let probe_n = std.num.min(gbounds.len(), MAX_ELLIPSIS_PROBES)
+
+        let cand_missing = false
+        let best_k: u64 = 0u64
+        let best_w: i32 = ell_w
+        let best_trim_b: u64 = 0u64
+
+        for k in 0u64..probe_n {
+            let raw_b = gbounds[k].byte_offset.to_u64()
+            let trim_b = trim_trailing_ascii_spaces_end(tail_slice, raw_b)
+            let cand = tail_slice[0u64..trim_b].clone()
+            cand.push("…")
+            match lookup_or_queue(mut state, cand, node.style, REQ_FLAG_ELLIPSIS_CANDIDATE) {
+                .Some(cm) => {
+                    if cm.advance_milli <= avail_width_milli || k == 0u64 {
+                        best_k = k
+                        best_w = cm.advance_milli
+                        best_trim_b = trim_b
+                    }
+                }
+                .None => { cand_missing = true }
+            }
+        }
+
+        if cand_missing {
+            missing_any = true
+        }
+        if !cand_missing || force_finalize {
+            let new_end_b = tail_start_b + best_trim_b
+            let new_end_u16 = tail_start_u16 + byte_to_utf16_offset(tail_slice, best_trim_b)
+            let prev_lh = lines[last_idx].line_height_milli
+            let ell_line_flags = if cand_missing {
+                LINE_FLAG_ELLIPSIS
+            } else {
+                LINE_FLAG_ELLIPSIS | LINE_FLAG_WHOLE_LINE_MEASURED
+            }
+            let updated_line = LineResult {
+                byte_start: tail_start_b.to_u32()
+                byte_end: new_end_b.to_u32()
+                utf16_start: tail_start_u16
+                utf16_end: new_end_u16
+                summed_width_milli: best_w
+                shaped_width_milli: best_w
+                line_height_milli: prev_lh
+                flags: ell_line_flags
+            }
+            lines[last_idx] = updated_line
+            lines.truncate(last_idx + 1u64)
+            let _ = best_k
+            truncated = true
+        }
+    } else if node.max_lines > 0u32 && lines.len() > node.max_lines.to_u64() {
+        // Clamp lines without ellipsis if `max_lines` was specified without `TEXT_FLAG_ELLIPSIS`.
+        lines.truncate(node.max_lines.to_u64())
+        truncated = true
+    }
+
+    // Step 3: Whole-line verification (measures exact shaped full lines on complex scripts / ligatures).
+    let verify_lines = (node.flags & TEXT_FLAG_VERIFY_LINES) != 0u32
+    if verify_lines && (!missing_any || force_finalize) {
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line = lines[li]
+            if (line.flags & LINE_FLAG_ELLIPSIS) == 0u32 && line.byte_end > line.byte_start {
+                let ls = line.byte_start.to_u64()
+                let le = line.byte_end.to_u64()
+                match lookup_or_queue_range(mut state, node.text, ls, le, node.style, REQ_FLAG_WHOLE_LINE) {
+                    .Some(wm) => {
+                        let new_line = LineResult {
+                            shaped_width_milli: wm.advance_milli
+                            line_height_milli: std.num.max(line.line_height_milli, wm.line_height_milli(node.style.size_milli))
+                            flags: line.flags | LINE_FLAG_WHOLE_LINE_MEASURED
+                            ..line
+                        }
+                        lines[li] = new_line
+                    }
+                    .None => { missing_any = true }
+                }
+            }
+            li = li + 1u64
+        }
+    }
+
+    // Step 4: Caret grapheme-cluster prefix offsets (UTF-8 byte <-> UTF-16 code units <-> x_milli).
+    if (node.flags & TEXT_FLAG_COMPUTE_CARETS) != 0u32 && !node.text.is_empty() && (!missing_any || force_finalize) {
+        for li in 0u64..lines.len() {
+            let line = lines[li]
+            carets.push(CaretPosition {
+                byte_offset: line.byte_start
+                utf16_offset: line.utf16_start
+                line_index: li.to_u32()
+                x_milli: 0i32
+            })
+            if line.byte_end > line.byte_start {
+                let ls = line.byte_start.to_u64()
+                let le = line.byte_end.to_u64()
+                let line_slice = node.text[ls..le]
+                let gbounds = grapheme_boundaries(line_slice)
+                let gi: u64 = 1u64
+                while gi < gbounds.len() {
+                    let rel_b = gbounds[gi].byte_offset.to_u64()
+                    let rel_u16 = gbounds[gi].utf16_offset
+                    let x_val: i32 = 0i32
+
+                    // Preserve Arabic medial joining context for interior caret prefixes so
+                    // slicing off the right-hand neighbor does not force wide final-form glyphs.
+                    let needs_zwj_join = false
+                    if gi + 1u64 < gbounds.len() {
+                        let prev_b = gbounds[gi - 1u64].byte_offset.to_u64()
+                        let prev_cp = std.text.decode_char(line_slice, prev_b).c
+                        let next_cp = std.text.decode_char(line_slice, rel_b).c
+                        if is_arabic_joining_letter(prev_cp) && is_arabic_joining_letter(next_cp) {
+                            needs_zwj_join = true
+                        }
+                    }
+
+                    let probe_res = if needs_zwj_join {
+                        let joined = line_slice[0u64..rel_b].clone()
+                        joined.push("\u{200D}")
+                        lookup_or_queue(mut state, joined, node.style, REQ_FLAG_CARET_PREFIX)
+                    } else {
+                        lookup_or_queue_range(mut state, node.text, ls, ls + rel_b, node.style, REQ_FLAG_CARET_PREFIX)
+                    }
+
+                    match probe_res {
+                        .Some(pm) => { x_val = pm.advance_milli }
+                        .None => {
+                            missing_any = true
+                            // Deterministic proportional fallback if `force_finalize` is active.
+                            let total_b = std.num.max(1u64, line_slice.len())
+                            x_val = ((line.shaped_width_milli.to_i64() * rel_b.to_i64()) / total_b.to_i64()).to_i32()
+                        }
+                    }
+                    carets.push(CaretPosition {
+                        byte_offset: line.byte_start + rel_b.to_u32()
+                        utf16_offset: line.utf16_start + rel_u16
+                        line_index: li.to_u32()
+                        x_milli: x_val
+                    })
+                    gi = gi + 1u64
+                }
+            }
+        }
+    }
+
+    let max_line_w: i32 = 0i32
+    let total_h: i32 = 0i32
+    for line in lines {
+        max_line_w = std.num.max(max_line_w, line.shaped_width_milli)
+        total_h = total_h + line.line_height_milli
+    }
+
+    if commit && (!missing_any || force_finalize) {
+        let cap_exhausted = force_finalize && missing_any
+        let all_lines_verified = verify_lines && !cap_exhausted
+        if all_lines_verified {
+            for line in lines {
+                if line.byte_end > line.byte_start && (line.flags & LINE_FLAG_WHOLE_LINE_MEASURED) == 0u32 {
+                    all_lines_verified = false
+                    break
+                }
+            }
+        }
+
+        let flags_out: u32 = 0u32
+        if truncated {
+            flags_out = flags_out | OUT_FLAG_TRUNCATED
+        }
+        if width_changed {
+            flags_out = flags_out | OUT_FLAG_INVALIDATED_BY_WIDTH
+        }
+        if all_lines_verified {
+            flags_out = flags_out | OUT_FLAG_WHOLE_LINE_VERIFIED
+        }
+        if cap_exhausted {
+            flags_out = flags_out | OUT_FLAG_FALLBACK_USED | OUT_FLAG_ROUND_CAP_EXHAUSTED
+        }
+
+        let next_gen = node.layout.layout_generation + 1u32
+        node.layout = LayoutSnapshot {
+            node_id
+            kind: NODE_KIND_TEXT
+            layout_generation: next_gen
+            avail_width_milli
+            min_content_milli: intr.min_w
+            max_content_milli: intr.max_w
+            computed_x_milli: origin_x
+            computed_y_milli: origin_y
+            computed_width_milli: max_line_w
+            computed_height_milli: total_h
+            round_count: state.frame_rounds
+            flags_out
+            cache_hits: state.total_hits
+            lines
+            carets
+        }
+        node.has_layout = true
+        // Keep `dirty = true` when round cap stopped before full verification so
+        // subsequent warm layouts do not silently reuse an unverified fallback.
+        node.dirty = cap_exhausted
+        node.last_epoch = state.font_epoch
+        node.last_avail_width_milli = avail_width_milli
+    }
+
+    BoxOutcome { width_milli: max_line_w, height_milli: total_h, missing: missing_any }
+}
+
+/// Top-down layout pass for any node (`Text`, `FlexRow`, `FlexCol`, `Grid`).
+priv fn layout_subtree(
+    mut state: ProbeState
+    node_id: u32
+    avail_width_milli: i32
+    origin_x: i32
+    origin_y: i32
+    commit: bool
+    force_finalize: bool
+) -> BoxOutcome {
+    let .Some(entry) = state.nodes.remove(node_id) else {
+        return BoxOutcome { width_milli: 0i32, height_milli: 0i32, missing: false }
+    }
+    match move entry {
+        .Text(t) => {
+            let outcome = layout_text_node(
+                mut state, node_id, mut t,
+                avail_width_milli, origin_x, origin_y,
+                commit, force_finalize
+            )
+            state.nodes.insert(node_id, .Text(move t))
+            outcome
+        }
+        .Container(c) => {
+            let kind = c.kind
+            let fixed_w = c.fixed_width_milli
+            let gap = c.gap_milli.to_i32()
+            let pad = c.padding_milli.to_i32()
+            let cols = std.num.max(1u32, c.columns)
+            let child_ids = c.children.clone()
+            let width_changed = c.has_layout && c.last_avail_width_milli != avail_width_milli
+            let epoch_changed = !c.has_layout || c.last_epoch != state.font_epoch
+            let c_dirty = c.dirty
+
+            // Re-insert container temporarily so children & intrinsic passes can traverse `state.nodes`.
+            state.nodes.insert(node_id, .Container(move c))
+
+            let box_w = if fixed_w >= 0i32 { fixed_w } else { avail_width_milli }
+            let inner_w = std.num.max(0i32, box_w - pad * 2i32)
+            let intr = compute_intrinsic(mut state, node_id)
+            let missing_any = intr.missing
+            let total_h: i32 = pad * 2i32
+
+            if kind == NODE_KIND_FLEX_ROW {
+                let n = child_ids.len()
+                let total_gap = if n > 1u64 { gap * (n.to_i32() - 1i32) } else { 0i32 }
+                let usable_w = std.num.max(0i32, inner_w - total_gap)
+
+                // Gather child intrinsic widths & optional container flex_grow weights.
+                let child_max = Vec.with_capacity<i32>(n)
+                let child_min = Vec.with_capacity<i32>(n)
+                let child_grow = Vec.with_capacity<i32>(n)
+                let sum_max: i64 = 0i64
+                let sum_grow: i64 = 0i64
+                for cid in child_ids {
+                    let cs = compute_intrinsic(mut state, cid)
+                    if cs.missing { missing_any = true }
+                    child_max.push(cs.max_w)
+                    child_min.push(cs.min_w)
+                    let grow_w: i32 = 1000i32
+                    if state.nodes.get_view(cid) is .Some(.Container(cc)) {
+                        if cc.flex_grow_milli > 0u32 {
+                            grow_w = cc.flex_grow_milli.to_i32()
+                        }
+                    }
+                    child_grow.push(grow_w)
+                    sum_max = sum_max + cs.max_w.to_i64()
+                    sum_grow = sum_grow + grow_w.to_i64()
+                }
+
+                let cur_x = origin_x + pad
+                let max_child_h: i32 = 0i32
+                for idx in 0u64..n {
+                    let cid = child_ids[idx]
+                    let cw: i32 = 0i32
+                    if sum_max > 0i64 && sum_max <= usable_w.to_i64() {
+                        // Distribute leftover slack proportionally to `flex_grow`.
+                        let slack = usable_w.to_i64() - sum_max
+                        let extra = if sum_grow > 0i64 { (slack * child_grow[idx].to_i64()) / sum_grow } else { 0i64 }
+                        cw = child_max[idx] + extra.to_i32()
+                    } else if sum_grow > 0i64 {
+                        // Constrained shrink: distribute available width proportionally by flex weight.
+                        cw = ((usable_w.to_i64() * child_grow[idx].to_i64()) / sum_grow).to_i32()
+                    } else if n > 0u64 {
+                        cw = usable_w / n.to_i32()
+                    }
+                    let co = layout_subtree(mut state, cid, cw, cur_x, origin_y + pad, commit, force_finalize)
+                    if co.missing { missing_any = true }
+                    max_child_h = std.num.max(max_child_h, co.height_milli)
+                    cur_x = cur_x + cw + gap
+                }
+                total_h = pad * 2i32 + max_child_h
+            } else if kind == NODE_KIND_FLEX_COL {
+                let cur_y = origin_y + pad
+                for idx in 0u64..child_ids.len() {
+                    let cid = child_ids[idx]
+                    let co = layout_subtree(mut state, cid, inner_w, origin_x + pad, cur_y, commit, force_finalize)
+                    if co.missing { missing_any = true }
+                    cur_y = cur_y + co.height_milli
+                    if idx + 1u64 < child_ids.len() {
+                        cur_y = cur_y + gap
+                    }
+                }
+                total_h = (cur_y - origin_y) + pad
+            } else {
+                // Grid: `cols` equal-width columns, row-major wrapping.
+                let cols_i = cols.to_i32()
+                let total_gap = if cols_i > 1i32 { gap * (cols_i - 1i32) } else { 0i32 }
+                let col_w = std.num.max(0i32, inner_w - total_gap) / cols_i
+                let cur_y = origin_y + pad
+                let row_h: i32 = 0i32
+                let n = child_ids.len()
+                for idx in 0u64..n {
+                    let col_i = (idx % cols.to_u64()).to_i32()
+                    let cell_x = origin_x + pad + col_i * (col_w + gap)
+                    let co = layout_subtree(mut state, child_ids[idx], col_w, cell_x, cur_y, commit, force_finalize)
+                    if co.missing { missing_any = true }
+                    row_h = std.num.max(row_h, co.height_milli)
+                    let is_row_end = (col_i + 1i32 == cols_i) || (idx + 1u64 == n)
+                    if is_row_end {
+                        cur_y = cur_y + row_h
+                        if idx + 1u64 < n {
+                            cur_y = cur_y + gap
+                        }
+                        row_h = 0i32
+                    }
+                }
+                total_h = (cur_y - origin_y) + pad
+            }
+
+            if commit && (!missing_any || force_finalize) {
+                if state.nodes.remove(node_id) is .Some(.Container(updated_c)) {
+                    let did_change = !updated_c.has_layout || c_dirty || width_changed || epoch_changed
+                    let next_gen = if did_change {
+                        updated_c.layout.layout_generation + 1u32
+                    } else {
+                        updated_c.layout.layout_generation
+                    }
+                    let cap_exhausted = force_finalize && missing_any
+                    let flags_out: u32 = 0u32
+                    if width_changed {
+                        flags_out = flags_out | OUT_FLAG_INVALIDATED_BY_WIDTH
+                    }
+                    if cap_exhausted {
+                        flags_out = flags_out | OUT_FLAG_FALLBACK_USED | OUT_FLAG_ROUND_CAP_EXHAUSTED
+                    }
+                    updated_c.layout = LayoutSnapshot {
+                        node_id
+                        kind
+                        layout_generation: next_gen
+                        avail_width_milli: box_w
+                        min_content_milli: intr.min_w
+                        max_content_milli: intr.max_w
+                        computed_x_milli: origin_x
+                        computed_y_milli: origin_y
+                        computed_width_milli: box_w
+                        computed_height_milli: total_h
+                        round_count: state.frame_rounds
+                        flags_out
+                        cache_hits: state.total_hits
+                        lines: []
+                        carets: []
+                    }
+                    updated_c.has_layout = true
+                    updated_c.dirty = cap_exhausted
+                    updated_c.last_epoch = state.font_epoch
+                    updated_c.last_avail_width_milli = avail_width_milli
+                    state.nodes.insert(node_id, .Container(move updated_c))
+                }
+            }
+
+            BoxOutcome { width_milli: box_w, height_milli: total_h, missing: missing_any }
+        }
+    }
+}
+
+/// Runs layout from `root_id` within `avail_width_milli`.
+/// Returns `STATUS_OK` when all metrics are available and layout is committed,
+/// `STATUS_NEED_TEXT` when an additional batched measurement round is required,
+/// or `STATUS_ERR` if `root_id` does not exist.
+pub fn ProbeState.layout(mut state: ProbeState, root_id: u32, avail_width_milli: i32) -> u32 {
+    if !state.nodes.contains(root_id) {
+        return STATUS_ERR
+    }
+    clear_pending(mut state)
+    state.last_req_bytes.clear()
+
+    // Dry pass to detect any missing measurements across the whole tree before committing.
+    let probe_outcome = layout_subtree(mut state, root_id, avail_width_milli, 0i32, 0i32, false, false)
+
+    if !state.pending_requests.is_empty() && state.frame_rounds < MAX_ROUNDS {
+        state.frame_rounds = state.frame_rounds + 1u32
+        state.current_batch_id = state.current_batch_id + 1u32
+        state.last_req_bytes = encode_requests(
+            state.pending_requests.view_of()
+            state.font_epoch
+            state.dpi_scale_milli
+            state.current_batch_id
+        )
+        return STATUS_NEED_TEXT
+    }
+
+    // Commit final layout (using deterministic fallback if `MAX_ROUNDS` was reached).
+    let force_finalize = probe_outcome.missing || !state.pending_requests.is_empty()
+    clear_pending(mut state)
+    state.current_batch_id = state.current_batch_id + 1u32
+    let _ = layout_subtree(mut state, root_id, avail_width_milli, 0i32, 0i32, true, force_finalize)
+    STATUS_OK
+}
+
+/// Encodes a node's latest committed `LayoutSnapshot` into bytes.
+pub fn ProbeState.read_layout_bytes(state: ProbeState, node_id: u32) -> Option<Vec<u8>> {
+    match state.nodes.get_view(node_id) {
+        .Some(.Text(t)) => {
+            if !t.has_layout {
+                return .None
+            }
+            .Some(encode_layout(t.layout))
+        }
+        .Some(.Container(c)) => {
+            if !c.has_layout {
+                return .None
+            }
+            .Some(encode_layout(c.layout))
+        }
+        .None => .None
+    }
+}
+
+/// Encodes diagnostic cache statistics as 7 little-endian `u32`s (28 bytes):
+/// `[cache_len, font_epoch, dpi_scale_milli, total_hits, total_misses, total_evictions, frame_rounds]`.
+pub fn ProbeState.encode_stats(state: ProbeState) -> Vec<u8> {
+    let w = std.bytes.Writer.with_capacity(28u64)
+    w.push_u32_le(state.cache_entry_count)
+    w.push_u32_le(state.font_epoch)
+    w.push_u32_le(state.dpi_scale_milli)
+    w.push_u32_le(state.total_hits)
+    w.push_u32_le(state.total_misses)
+    w.push_u32_le(state.total_evictions)
+    w.push_u32_le(state.frame_rounds)
+    w.into_vec()
+}

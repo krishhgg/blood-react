@@ -1,0 +1,268 @@
+/// Zero-import C/Wasm ABI exports for `breact.web_text_probe`.
+///
+/// Compiled with `blood build pkg/web_text_probe --target wasm32-unknown-unknown --emit cdylib`,
+/// this module exports pure-Blood layout & pre-layout batching functions with
+/// `WebAssembly.Module.imports(mod).length === 0`.
+///
+/// ## Trusted Host-Runtime Pointer Contract
+/// Transfer-buffer exports (`probe_alloc`, `probe_free`, and slice-accepting ABI
+/// functions) follow the standard trusted host-runtime C/Wasm ABI contract:
+/// - The JS runtime driver must only pass `(ptr, len)` pairs to `probe_free` that were
+///   previously returned by `probe_alloc(len)` and have not already been freed.
+/// - `ptr == 0` or `len == 0` are guarded as safe no-ops in `probe_free`, and `probe_alloc(0)`
+///   returns `0`.
+/// - The host must reacquire TypedArray / DataView views on `memory.buffer` after any
+///   allocating export call (`probe_alloc`, `probe_set_node_*`, `probe_prepare`, `probe_layout`)
+///   because linear memory may grow and detach prior `ArrayBuffer` instances.
+namespace breact.web_text_probe
+
+/// Internal binding to Blood's own runtime allocator (resolved within the cdylib with 0 Wasm imports).
+priv extern service BloodMem {
+    fn alloc(size: std.ffi.CSize, align: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "blood_alloc"
+    fn free(ptr: std.ffi.MutPtr<u8>, size: std.ffi.CSize) = "blood_free"
+}
+
+/// Initializes a new probe instance and returns an opaque generational handle (`u64`).
+@export("probe_init")
+pub fn probe_init() -> u64 {
+    std.hot.box_new(ProbeState.new())
+}
+
+/// Destroys a probe instance handle, freeing its state. Returns `1` if destroyed, `0` otherwise.
+@export("probe_destroy")
+pub fn probe_destroy(handle: u64) -> u32 {
+    if std.hot.try_box_drop<ProbeState>(handle) { 1u32 } else { 0u32 }
+}
+
+/// Allocates `len` bytes (16-byte aligned) in linear memory for JS host transfer buffers.
+/// Returns `0` when `len == 0` or allocation fails.
+@export("probe_alloc")
+pub fn probe_alloc(len: u32) -> u32 {
+    if len == 0u32 {
+        return 0u32
+    }
+    provide { BloodMem } {
+        match BloodMem.alloc(std.ffi.CSize.from_u64(len.to_u64()), std.ffi.CSize.from_u64(16u64)) {
+            .Some(p) => p.raw().to_u32()
+            .None => 0u32
+        }
+    }
+}
+
+/// Frees a transfer buffer previously returned by `probe_alloc`.
+///
+/// Trusted host-runtime contract: callers must pass only a live `(ptr, len)` pair
+/// previously returned by `probe_alloc(len)`. Zero pointers and zero lengths are
+/// guarded as safe no-ops.
+@export("probe_free")
+pub fn probe_free(ptr: u32, len: u32) {
+    if ptr == 0u32 || len == 0u32 {
+        return
+    }
+    provide { BloodMem } {
+        provide { std.Unsafe } {
+            let p = std.ffi.MutPtr.from_raw<u8>(ptr.to_u64())
+            BloodMem.free(p, std.ffi.CSize.from_u64(len.to_u64()))
+        }
+    }
+}
+
+/// Creates or updates a text node's UTF-8 content, shaping style, max lines, and flags.
+@export("probe_set_node_text")
+pub fn probe_set_node_text(
+    handle: u64
+    node_id: u32
+    text: [u8]
+    font_id: u32
+    size_milli: u32
+    weight: u32
+    features: u32
+    letter_spacing_milli: i32
+    max_lines: u32
+    flags: u32
+) -> u32 {
+    let clamped_weight = std.num.min(weight, 65535u32).to_u16()
+    let style = TextStyle {
+        font_id
+        size_milli
+        weight: clamped_weight
+        features
+        letter_spacing_milli
+        rtl: (flags & TEXT_FLAG_RTL) != 0u32
+    }
+    std.hot.try_with_box_mut<ProbeState, u32>(handle) { mut s =>
+        s.set_node_text(node_id, text, style, max_lines, flags)
+    } ?? STATUS_ERR
+}
+
+/// Creates or updates a Flex Row, Flex Column, or Grid container node with packed little-endian `u32` child IDs.
+@export("probe_set_node_container")
+pub fn probe_set_node_container(
+    handle: u64
+    node_id: u32
+    kind: u32
+    fixed_width_milli: i32
+    gap_milli: u32
+    padding_milli: u32
+    columns: u32
+    flex_grow_milli: u32
+    children_bytes: [u8]
+) -> u32 {
+    let .Some(children) = decode_u32_list(children_bytes) else {
+        return STATUS_ERR
+    }
+    std.hot.try_with_box_mut<ProbeState, u32>(handle) { mut s =>
+        s.set_node_container(
+            node_id
+            kind
+            fixed_width_milli
+            gap_milli
+            padding_milli
+            columns
+            flex_grow_milli
+            move children
+        )
+    } ?? STATUS_ERR
+}
+
+/// Bumps the font epoch (for `document.fonts` updates or DPI scale changes),
+/// invalidating stale cache entries and dirtying nodes. Returns the new `font_epoch` (or `0` on invalid handle).
+@export("probe_bump_font_epoch")
+pub fn probe_bump_font_epoch(handle: u64, scale_milli: u32) -> u32 {
+    std.hot.try_with_box_mut<ProbeState, u32>(handle) { mut s =>
+        s.bump_font_epoch(scale_milli)
+    } ?? 0u32
+}
+
+/// Pre-layout pass: collects all uncached Round-1 text segments for the subtree rooted at `root_id`.
+/// Writes serialized requests into `req_out`.
+/// Returns `STATUS_OK (0)`, `STATUS_NEED_TEXT (1)`, `STATUS_BUF_TOO_SMALL (2)`, or `STATUS_ERR (3)`.
+@export("probe_prepare")
+pub fn probe_prepare(handle: u64, root_id: u32, mut req_out: [u8]) -> u32 {
+    let res: Option<(u32, Vec<u8>)> = std.hot.try_with_box_mut<ProbeState, (u32, Vec<u8>)>(handle) { mut s =>
+        let status = s.prepare(root_id)
+        if status == STATUS_NEED_TEXT {
+            (status, s.last_req_bytes.clone())
+        } else {
+            (status, [])
+        }
+    }
+    let .Some((status, bytes)) = res else {
+        return STATUS_ERR
+    }
+    if status == STATUS_NEED_TEXT {
+        if copy_into_slice(bytes.view_of(), mut req_out) {
+            STATUS_NEED_TEXT
+        } else {
+            write_req_size_hint(bytes.view_of(), mut req_out)
+            STATUS_BUF_TOO_SMALL
+        }
+    } else {
+        status
+    }
+}
+
+/// Supplies browser-measured text metrics into the Wasm cache.
+/// Returns the number of accepted metric entries (or `SUPPLY_ERR` on malformed buffer).
+@export("probe_supply_metrics")
+pub fn probe_supply_metrics(handle: u64, metrics_buf: [u8]) -> u32 {
+    std.hot.try_with_box_mut<ProbeState, u32>(handle) { mut s =>
+        s.supply_metrics(metrics_buf)
+    } ?? SUPPLY_ERR
+}
+
+/// Computes intrinsic sizing, constrained wrapping, ellipsis truncation, whole-line verification,
+/// and grapheme caret offsets for `root_id` within `avail_width_milli`.
+/// Returns `STATUS_OK (0)`, `STATUS_NEED_TEXT (1)` (with next batch written to `req_out`),
+/// `STATUS_BUF_TOO_SMALL (2)`, or `STATUS_ERR (3)`.
+@export("probe_layout")
+pub fn probe_layout(
+    handle: u64
+    root_id: u32
+    avail_width_milli: i32
+    mut req_out: [u8]
+) -> u32 {
+    let res: Option<(u32, Vec<u8>)> = std.hot.try_with_box_mut<ProbeState, (u32, Vec<u8>)>(handle) { mut s =>
+        let status = s.layout(root_id, avail_width_milli)
+        if status == STATUS_NEED_TEXT {
+            (status, s.last_req_bytes.clone())
+        } else {
+            (status, [])
+        }
+    }
+    let .Some((status, bytes)) = res else {
+        return STATUS_ERR
+    }
+    if status == STATUS_NEED_TEXT {
+        if copy_into_slice(bytes.view_of(), mut req_out) {
+            STATUS_NEED_TEXT
+        } else {
+            write_req_size_hint(bytes.view_of(), mut req_out)
+            STATUS_BUF_TOO_SMALL
+        }
+    } else {
+        status
+    }
+}
+
+/// Copies the latest serialized layout snapshot for `node_id` into `out`.
+/// Returns byte length written, `READ_TOO_SMALL_BIT | required_len` if `out` is too small,
+/// or `0` if the handle/node has no committed layout.
+@export("probe_read_layout")
+pub fn probe_read_layout(handle: u64, node_id: u32, mut out: [u8]) -> u32 {
+    let res: Option<Option<Vec<u8>>> = std.hot.try_with_box<ProbeState, Option<Vec<u8>>>(handle) { s =>
+        s.read_layout_bytes(node_id)
+    }
+    let .Some(.Some(encoded)) = res else {
+        return 0u32
+    }
+    let need = encoded.len().to_u32()
+    if copy_into_slice(encoded.view_of(), mut out) {
+        need
+    } else {
+        READ_TOO_SMALL_BIT | need
+    }
+}
+
+/// Returns the exact byte length of the current pending request batch buffer.
+@export("probe_req_buf_size")
+pub fn probe_req_buf_size(handle: u64) -> u32 {
+    std.hot.try_with_box<ProbeState, u32>(handle) { s =>
+        s.last_req_bytes.len().to_u32()
+    } ?? 0u32
+}
+
+/// Copies the already-serialized pending request batch into a newly grown `out` buffer
+/// without re-running `probe_prepare` or `probe_layout`.
+@export("probe_copy_requests")
+pub fn probe_copy_requests(handle: u64, mut out: [u8]) -> u32 {
+    let res: Option<Vec<u8>> = std.hot.try_with_box<ProbeState, Vec<u8>>(handle) { s =>
+        s.last_req_bytes.clone()
+    }
+    let .Some(bytes) = res else {
+        return 0u32
+    }
+    let need = bytes.len().to_u32()
+    if copy_into_slice(bytes.view_of(), mut out) {
+        need
+    } else {
+        READ_TOO_SMALL_BIT | need
+    }
+}
+
+/// Copies diagnostic cache counters (28 bytes: 7 little-endian `u32`s) into `out`.
+@export("probe_cache_stats")
+pub fn probe_cache_stats(handle: u64, mut out: [u8]) -> u32 {
+    let res: Option<Vec<u8>> = std.hot.try_with_box<ProbeState, Vec<u8>>(handle) { s =>
+        s.encode_stats()
+    }
+    let .Some(stats) = res else {
+        return 0u32
+    }
+    let need = stats.len().to_u32()
+    if copy_into_slice(stats.view_of(), mut out) {
+        need
+    } else {
+        READ_TOO_SMALL_BIT | need
+    }
+}

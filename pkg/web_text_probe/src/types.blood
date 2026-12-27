@@ -1,0 +1,265 @@
+/// Protocol constants, cache keys, layout records, and state types for the
+/// Phase 0 zero-import Wasm pre-layout batched text measurement probe.
+namespace breact.web_text_probe
+
+/// Status codes returned by `probe_prepare`, `probe_layout`, and setters.
+pub const STATUS_OK: u32 = 0u32
+pub const STATUS_NEED_TEXT: u32 = 1u32
+pub const STATUS_BUF_TOO_SMALL: u32 = 2u32
+pub const STATUS_ERR: u32 = 3u32
+
+/// Binary wire magic tags (ASCII little-endian).
+pub const MAGIC_REQS: u32 = 0x53514552u32 // "REQS"
+pub const MAGIC_METR: u32 = 0x5254454Du32 // "METR"
+pub const MAGIC_LAYO: u32 = 0x4F59414Cu32 // "LAYO"
+
+/// Node kinds supported in the minimal nested layout tree.
+pub const NODE_KIND_TEXT: u32 = 0u32
+pub const NODE_KIND_FLEX_ROW: u32 = 1u32
+pub const NODE_KIND_FLEX_COL: u32 = 2u32
+pub const NODE_KIND_GRID: u32 = 3u32
+
+/// Text node input flags.
+pub const TEXT_FLAG_ELLIPSIS: u32 = 1u32
+pub const TEXT_FLAG_VERIFY_LINES: u32 = 2u32
+pub const TEXT_FLAG_COMPUTE_CARETS: u32 = 4u32
+pub const TEXT_FLAG_RTL: u32 = 8u32
+pub const TEXT_FLAG_NO_WRAP: u32 = 16u32
+
+/// Measurement request flags emitted to the JS host.
+pub const REQ_FLAG_RTL: u16 = 1u16
+pub const REQ_FLAG_WHOLE_LINE: u16 = 2u16
+pub const REQ_FLAG_ELLIPSIS_CANDIDATE: u16 = 4u16
+pub const REQ_FLAG_CARET_PREFIX: u16 = 8u16
+pub const REQ_FLAG_GRAPHEME: u16 = 16u16
+
+/// Per-line output flags in `LineResult`.
+pub const LINE_FLAG_ELLIPSIS: u32 = 1u32
+pub const LINE_FLAG_MID_WORD_BREAK: u32 = 2u32
+pub const LINE_FLAG_WHOLE_LINE_MEASURED: u32 = 4u32
+
+/// Node layout output flags in `LayoutSnapshot`.
+pub const OUT_FLAG_TRUNCATED: u32 = 1u32
+pub const OUT_FLAG_INVALIDATED_BY_WIDTH: u32 = 2u32
+pub const OUT_FLAG_WHOLE_LINE_VERIFIED: u32 = 4u32
+pub const OUT_FLAG_FALLBACK_USED: u32 = 8u32
+pub const OUT_FLAG_CACHE_REUSED: u32 = 16u32
+pub const OUT_FLAG_ROUND_CAP_EXHAUSTED: u32 = 32u32
+
+/// Hard upper bound on JS measurement rounds per layout pass for deterministic recovery.
+pub const MAX_ROUNDS: u32 = 6u32
+
+/// Upper bound on grapheme ellipsis prefix probes per overflowing line.
+pub const MAX_ELLIPSIS_PROBES: u64 = 128u64
+
+/// Upper bound on grapheme probes for a single overlong token.
+pub const MAX_MID_WORD_GRAPHEMES: u64 = 256u64
+
+/// Bitmask indicating `probe_read_layout` needs a larger buffer (lower 31 bits = required size).
+pub const READ_TOO_SMALL_BIT: u32 = 0x80000000u32
+
+/// Error sentinel returned by `probe_supply_metrics` on malformed input.
+pub const SUPPLY_ERR: u32 = 0xFFFFFFFFu32
+
+/// Style properties that affect text shaping and glyph advances.
+@derive(Copy, Eq, Hash)
+pub struct TextStyle {
+    pub font_id: u32
+    pub size_milli: u32
+    pub weight: u16
+    pub features: u32
+    pub letter_spacing_milli: i32
+    pub rtl: bool
+}
+
+/// Complete cache key for a shaped text measurement.
+@derive(Copy, Eq, Hash)
+pub struct MeasureKey {
+    pub text_hash: u64
+    pub text_len: u32
+    pub font_id: u32
+    pub size_milli: u32
+    pub weight: u16
+    pub features: u32
+    pub letter_spacing_milli: i32
+    pub font_epoch: u32
+    pub rtl: bool
+}
+
+/// Measured text metrics supplied by the browser engine in milli-pixels (1/1000 px).
+@derive(Copy, Eq)
+pub struct TextMetrics {
+    pub advance_milli: i32
+    pub ascent_milli: i32
+    pub descent_milli: i32
+    pub bbox_left_milli: i32
+    pub bbox_right_milli: i32
+}
+
+/// One collision-safe cache entry storing exact UTF-8 segment bytes alongside metrics.
+pub struct CacheEntry {
+    pub text: str
+    pub metrics: TextMetrics
+}
+
+/// One pending request metadata entry mapped by monotonic `request_id`.
+pub struct PendingEntry {
+    pub key: MeasureKey
+    pub text: str
+}
+
+/// One queued measurement request sent from Wasm to the JS host.
+pub struct MeasureRequest {
+    pub request_id: u32
+    pub key: MeasureKey
+    pub flags: u16
+    pub text: str
+}
+
+/// One laid-out text line with UTF-8 byte offsets, UTF-16 code-unit offsets, and widths.
+@derive(Copy, Eq)
+pub struct LineResult {
+    pub byte_start: u32
+    pub byte_end: u32
+    pub utf16_start: u32
+    pub utf16_end: u32
+    pub summed_width_milli: i32
+    pub shaped_width_milli: i32
+    pub line_height_milli: i32
+    pub flags: u32
+}
+
+/// One grapheme-cluster caret boundary with both UTF-8 and UTF-16 offsets.
+@derive(Copy, Eq)
+pub struct CaretPosition {
+    pub byte_offset: u32
+    pub utf16_offset: u32
+    pub line_index: u32
+    pub x_milli: i32
+}
+
+/// Cached layout result for a node (text or container).
+pub struct LayoutSnapshot {
+    pub node_id: u32
+    pub kind: u32
+    pub layout_generation: u32
+    pub avail_width_milli: i32
+    pub min_content_milli: i32
+    pub max_content_milli: i32
+    pub computed_x_milli: i32
+    pub computed_y_milli: i32
+    pub computed_width_milli: i32
+    pub computed_height_milli: i32
+    pub round_count: u32
+    pub flags_out: u32
+    pub cache_hits: u32
+    pub lines: Vec<LineResult>
+    pub carets: Vec<CaretPosition>
+}
+
+/// Mutable text node stored in `ProbeState`.
+pub struct TextNode {
+    pub text: str
+    pub style: TextStyle
+    pub max_lines: u32
+    pub flags: u32
+    pub dirty: bool
+    pub has_layout: bool
+    pub last_epoch: u32
+    pub last_avail_width_milli: i32
+    pub layout: LayoutSnapshot
+}
+
+/// Mutable container node (`FlexRow`, `FlexCol`, or `Grid`) stored in `ProbeState`.
+pub struct ContainerNode {
+    pub kind: u32
+    pub fixed_width_milli: i32
+    pub gap_milli: u32
+    pub padding_milli: u32
+    pub columns: u32
+    pub flex_grow_milli: u32
+    pub children: Vec<u32>
+    pub dirty: bool
+    pub has_layout: bool
+    pub last_epoch: u32
+    pub last_avail_width_milli: i32
+    pub layout: LayoutSnapshot
+}
+
+/// Tagged node entry stored in the probe node table.
+pub enum NodeEntry {
+    Text(TextNode)
+    Container(ContainerNode)
+}
+
+/// Top-level persistent state for one Wasm probe instance.
+pub struct ProbeState {
+    pub font_epoch: u32
+    pub dpi_scale_milli: u32
+    pub frame_rounds: u32
+    pub next_req_id: u32
+    pub current_batch_id: u32
+    pub cache_entry_count: u32
+    pub total_hits: u32
+    pub total_misses: u32
+    pub total_evictions: u32
+    pub nodes: Map<u32, NodeEntry>
+    pub cache: Map<MeasureKey, Vec<CacheEntry>>
+    pub pending_requests: Vec<MeasureRequest>
+    pub pending_dedup: Map<MeasureKey, Vec<str>>
+    pub pending_key_map: Map<u32, PendingEntry>
+    pub last_req_bytes: Vec<u8>
+}
+
+pub fn TextMetrics.zero() -> TextMetrics {
+    TextMetrics {
+        advance_milli: 0i32
+        ascent_milli: 0i32
+        descent_milli: 0i32
+        bbox_left_milli: 0i32
+        bbox_right_milli: 0i32
+    }
+}
+
+pub fn TextMetrics.line_height_milli(m: TextMetrics, fallback_size_milli: u32) -> i32 {
+    let raw = m.ascent_milli + m.descent_milli
+    if raw > 0i32 {
+        raw
+    } else {
+        (fallback_size_milli * 12u32 / 10u32).to_i32()
+    }
+}
+
+pub fn LayoutSnapshot.empty(node_id: u32, kind: u32) -> LayoutSnapshot {
+    LayoutSnapshot {
+        node_id
+        kind
+        layout_generation: 0u32
+        avail_width_milli: 0i32
+        min_content_milli: 0i32
+        max_content_milli: 0i32
+        computed_x_milli: 0i32
+        computed_y_milli: 0i32
+        computed_width_milli: 0i32
+        computed_height_milli: 0i32
+        round_count: 0u32
+        flags_out: 0u32
+        cache_hits: 0u32
+        lines: []
+        carets: []
+    }
+}
+
+pub fn MeasureKey.from_text(text: str, style: TextStyle, font_epoch: u32) -> MeasureKey {
+    MeasureKey {
+        text_hash: hash_text(text)
+        text_len: text.len().to_u32()
+        font_id: style.font_id
+        size_milli: style.size_milli
+        weight: style.weight
+        features: style.features
+        letter_spacing_milli: style.letter_spacing_milli
+        font_epoch
+        rtl: style.rtl
+    }
+}
