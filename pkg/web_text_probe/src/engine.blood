@@ -994,12 +994,18 @@ priv fn layout_text_node(
             }
         }
 
-        if cand_missing && !force_finalize {
+        if cand_missing {
             missing_any = true
-        } else {
+        }
+        if !cand_missing || force_finalize {
             let new_end_b = tail_start_b + best_trim_b
             let new_end_u16 = tail_start_u16 + byte_to_utf16_offset(tail_slice, best_trim_b)
             let prev_lh = lines[last_idx].line_height_milli
+            let ell_line_flags = if cand_missing {
+                LINE_FLAG_ELLIPSIS
+            } else {
+                LINE_FLAG_ELLIPSIS | LINE_FLAG_WHOLE_LINE_MEASURED
+            }
             let updated_line = LineResult {
                 byte_start: tail_start_b.to_u32()
                 byte_end: new_end_b.to_u32()
@@ -1008,7 +1014,7 @@ priv fn layout_text_node(
                 summed_width_milli: best_w
                 shaped_width_milli: best_w
                 line_height_milli: prev_lh
-                flags: LINE_FLAG_ELLIPSIS | LINE_FLAG_WHOLE_LINE_MEASURED
+                flags: ell_line_flags
             }
             lines[last_idx] = updated_line
             lines.truncate(last_idx + 1u64)

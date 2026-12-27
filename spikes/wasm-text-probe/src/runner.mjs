@@ -83,6 +83,35 @@ function findChromiumExecutable() {
   return undefined;
 }
 
+function isValidFontFile(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size < 16) return false;
+    fs.accessSync(filePath, fs.constants.R_OK);
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const hdr = Buffer.alloc(4);
+      const n = fs.readSync(fd, hdr, 0, 4, 0);
+      if (n < 4) return false;
+      const tag = hdr.toString("ascii");
+      const isSfnt = hdr[0] === 0x00 && hdr[1] === 0x01 && hdr[2] === 0x00 && hdr[3] === 0x00;
+      return (
+        isSfnt ||
+        tag === "OTTO" ||
+        tag === "ttcf" ||
+        tag === "true" ||
+        tag === "typ1" ||
+        tag === "wOFF" ||
+        tag === "wOF2"
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 function findFontFile(fontDirs, filenames) {
   const walk = (dir, depth = 0) => {
     if (depth > 5 || !fs.existsSync(dir)) return null;
@@ -92,7 +121,9 @@ function findFontFile(fontDirs, filenames) {
         const hit = walk(full, depth + 1);
         if (hit) return hit;
       } else if (filenames.includes(entry.name)) {
-        return full;
+        if (isValidFontFile(full)) {
+          return full;
+        }
       }
     }
     return null;

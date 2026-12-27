@@ -8,7 +8,7 @@ This report empirically validates Blood React's **zero-import WebAssembly pre-la
 
 Key measured outcomes (compiled with Blood `0.0.23`, LLVM/LLD `18.1.3`, Binaryen `wasm-opt 108`, executed inside headless `Chromium 161.0.8219.4` on Linux ARM64 with true subpixel Fontconfig slight-hinting metrics and verified reference OpenType/TrueType shaping fonts: Noto Sans, EB Garamond, Noto Sans Arabic, Noto Sans Devanagari, Noto Sans CJK, and Noto Color Emoji):
 
-1. **Zero Wasm imports & compact binary size**: `pkg/web_text_probe` compiles cleanly to `wasm32-unknown-unknown --emit cdylib` with **`WebAssembly.Module.imports(mod).length === 0`**, **`84,857` bytes raw (`37,820` bytes / `36.9 KiB` gzipped)** at `--opt z --lto full` + `wasm-opt -Oz` with Wasm 2.0 feature flags (`113,605` B raw / `39,698` B gzipped at plain `--opt s`, `131,098` B raw / `43,036` B gzipped at `--opt 2`), including collision-safe UTF-8 cache buckets, monotonic `batch_id`/`request_id` replay protection, full >256-grapheme mid-word breaking, terminal newline line/caret emission, and UAX #29 GB9c Indic ZWJ/ZWNJ rules.
+1. **Zero Wasm imports & compact binary size**: `pkg/web_text_probe` compiles cleanly to `wasm32-unknown-unknown --emit cdylib` with **`WebAssembly.Module.imports(mod).length === 0`**, **`84,904` bytes raw (`38,176` bytes / `37.3 KiB` gzipped)** at `--opt z --lto full` + `wasm-opt -Oz` with Wasm 2.0 feature flags (`113,619` B raw / `39,719` B gzipped at plain `--opt s`, `131,112` B raw / `43,047` B gzipped at `--opt 2`), including collision-safe UTF-8 cache buckets, monotonic `batch_id`/`request_id` replay protection, full >256-grapheme mid-word breaking, terminal newline line/caret emission, and UAX #29 GB9c Indic ZWJ/ZWNJ rules.
 2. **Round counts are bounded and predictable (`0–2` rounds for standard layouts, `3` rounds for compound edge cases)**: Warm cache and ancestor-width resizes above `min-content` run in **0 rounds**; cold word wrapping and webfont/DPI epoch bumps run in **1 round**; ellipsis truncation, mid-word breaking (including 300-char unbroken ASCII words), whole-line verification, and caret computation run in **2 rounds**; combined cold-cache mid-word break + downstream line-2 ellipsis (or >256 distinct-grapheme unbroken words / whole-line shaping expansion refitting) takes **3 rounds**, bounded deterministically by `MAX_ROUNDS = 6` with explicit `OUT_FLAG_ROUND_CAP_EXHAUSTED` signaling (never falsely marking unverified lines `OUT_FLAG_WHOLE_LINE_VERIFIED`).
 3. **Word-level summing is NOT sufficient on all scripts (`> 0.5 px` error found on CJK brackets and on every mid-word/grapheme/codepoint split)**:
    - **Codepoint summing** fails catastrophically (`+5.8` to `+263.0 px` error on Latin kerning/ligatures, Arabic, Devanagari, and Emoji ZWJ).
@@ -31,8 +31,8 @@ Key measured outcomes (compiled with Blood `0.0.23`, LLVM/LLD `18.1.3`, Binaryen
 | Compiler / Linker | `clang 18.1.3`, `wasm-ld (LLD 18.1.3)` |
 | Wasm post-optimizer | Binaryen `wasm-opt 108` (`--enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals`) |
 | Browser engine | Headless `Chromium 161.0.8219.4` (Blink + HarfBuzz + Skia + FreeType subpixel slight hinting + Dawn WebGPU + ANGLE SwiftShader WebGL2) |
-| Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc`, `NotoColorEmoji.ttf` (fail-closed if any required font is missing; explicit `--allow-missing-fonts` marks affected rows `unavailable`) |
-| Automated assertions | `15/15` native Blood unit tests + `464/464` Chromium browser assertions (`0` failures) |
+| Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc`, `NotoColorEmoji.ttf` (fail-closed file `stat` + SFNT/TTC header check + in-browser CJK glyph/tofu verification; explicit `--allow-missing-fonts` marks affected rows `unavailable`) |
+| Automated assertions | `16/16` native Blood unit tests + `464/464` Chromium browser assertions (`0` failures) |
 
 Reproduce end-to-end from the repository root:
 
@@ -50,13 +50,13 @@ All builds target `wasm32-unknown-unknown --emit cdylib` from `pkg/web_text_prob
 
 | Build Configuration | Raw Bytes | Gzip (`-9`) Bytes | Gzip KiB | `imports.length` | `exports.length` |
 |---|---:|---:|---:|---:|---:|
-| `blood build --opt 2` | 131,098 | 43,036 | 42.0 | `0` | 19 |
-| `blood build --opt s` | 113,605 | 39,698 | 38.8 | `0` | 19 |
-| `blood build --opt z` | 108,141 | 37,935 | 37.0 | `0` | 19 |
-| `blood build --opt s --lto full` | 101,497 | 40,817 | 39.9 | `0` | 19 |
-| `blood build --opt z --lto full` | 98,171 | 39,615 | 38.7 | `0` | 19 |
-| `blood build --opt s` + `wasm-opt -Oz` | 95,674 | 41,498 | 40.5 | `0` | 19 |
-| `blood build --opt z --lto full` + `wasm-opt -Oz` | **84,857** | **37,820** | **36.9** | **`0`** | 19 |
+| `blood build --opt 2` | 131,112 | 43,047 | 42.0 | `0` | 19 |
+| `blood build --opt s` | 113,619 | 39,719 | 38.8 | `0` | 19 |
+| `blood build --opt z` | 108,160 | 37,956 | 37.1 | `0` | 19 |
+| `blood build --opt s --lto full` | 101,497 | 39,974 | 39.0 | `0` | 19 |
+| `blood build --opt z --lto full` | 98,200 | 39,072 | 38.2 | `0` | 19 |
+| `blood build --opt s` + `wasm-opt -Oz` | 95,678 | 41,495 | 40.5 | `0` | 19 |
+| `blood build --opt z --lto full` + `wasm-opt -Oz` | **84,904** | **38,176** | **37.3** | **`0`** | 19 |
 
 > **Toolchain note**: When running older Binaryen (`wasm-opt 108`), pass explicit Wasm 2.0 feature flags (`--enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals`) rather than `--all-features`; `--all-features` on Binaryen 108 enables pre-standard 2022 WasmGC opcodes rejected by modern V8/Chromium.
 
@@ -98,7 +98,7 @@ The "max 2 rounds" property holds for single-mechanism passes (normal wrap = 1, 
 2. **Whole-line shaping growth refit**: Round 2 detects that exact whole-line shaping exceeds `avail_width`, pops the trailing token, and Round 3 verifies the shortened line (verified in Blood unit tests).
 3. **Bounded-chunk mid-word breaking (>256 distinct graphemes)**: An unbroken word with 300 *distinct* Unicode characters pages its uncached grapheme requests across `MAX_MID_WORD_GRAPHEMES = 256` per batch (`R1` whole word, `R2` first 256 distinct graphemes, `R3` remaining 44 distinct graphemes — verified in Blood unit tests with exact `0..600` UTF-8 byte coverage and zero silent loss).
 
-**Deterministic recovery without false verification**: `ProbeState` enforces `MAX_ROUNDS = 6`. If exhausted before all requested measurements finish, `probe_layout` commits a bounded fallback with `OUT_FLAG_FALLBACK_USED | OUT_FLAG_ROUND_CAP_EXHAUSTED`, **omits `OUT_FLAG_WHOLE_LINE_VERIFIED`**, and keeps `node.dirty = true` so subsequent layouts do not silently reuse an unverified snapshot as complete (verified in synthetic 8-word expansion Blood unit test).
+**Deterministic recovery without false verification**: `ProbeState` enforces `MAX_ROUNDS = 6`. If exhausted before all requested measurements finish (including ellipsis candidate probes during forced finalization), `probe_layout` commits a bounded fallback with `OUT_FLAG_FALLBACK_USED | OUT_FLAG_ROUND_CAP_EXHAUSTED`, **omits `OUT_FLAG_WHOLE_LINE_VERIFIED`** (and omits `LINE_FLAG_WHOLE_LINE_MEASURED` on unmeasured ellipsis fallbacks), and keeps `node.dirty = true` so subsequent layouts finish verification instead of silently reusing an incomplete snapshot (verified in both the synthetic 8-word expansion test and the 1,025-distinct-grapheme ellipsis + verify round-cap test).
 
 ---
 
@@ -208,4 +208,4 @@ Each script was measured with `measureText()` and rasterized at `512x80` (`40,96
    - Trigger Round-2 whole-line verification (`TEXT_FLAG_VERIFY_LINES`) for CJK punctuation/brackets (`+8.0 px` word error measured!), mid-word breaks, RTL/Indic scripts under tight fit margins, and subpixel-accurate cross-platform wrapping.
    - Measure ellipsis candidates as full `prefix + "…"` strings and caret prefixes cumulatively (appending `U+200D` ZWJ on interior Arabic-joining boundaries to prevent final-form width regressions).
 2. **Shaped-run / shaped-line texture atlas for WebGPU**: Rasterize **shaped line / styled run tiles** via `OffscreenCanvas` (padded by `ceil(bboxLeft/Right) + 2px`) and upload with `queue.copyExternalImageToTexture(..., premultipliedAlpha: true)` so GPU rendering stays 100% aligned with `measureText()` across Arabic, Devanagari, Emoji ZWJ, CJK, and Latin ligatures/kerning.
-3. **Keep UAX #29 core grapheme rules in Blood Wasm**: Including GB9c Indic Virama + ZWJ/ZWNJ and GB11 Emoji ZWJ matched Chromium's ICU `Intl.Segmenter` on `8/8` multi-script cases (`45/45` boundaries) in a zero-import `36.9 KiB` gzipped Wasm binary.
+3. **Keep UAX #29 core grapheme rules in Blood Wasm**: Including GB9c Indic Virama + ZWJ/ZWNJ and GB11 Emoji ZWJ matched Chromium's ICU `Intl.Segmenter` on `8/8` multi-script cases (`45/45` boundaries) in a zero-import `37.3 KiB` gzipped Wasm binary.

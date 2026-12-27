@@ -600,3 +600,60 @@ test "collision-safe cache stores distinct texts sharing the same MeasureKey buc
     assert got_o.advance_milli == 90000i32
     assert state.cache_lookup_exact(forced_key, "gamma").is_none()
 }
+
+test "ellipsis fallback on round-cap exhaustion preserves ROUND_CAP_EXHAUSTED, omits WHOLE_LINE_VERIFIED, and stays dirty" {
+    // 1,025 distinct non-combining, single-token letters (Latin Extended + Greek + Cyrillic + Latin Extended Additional):
+    // R1 measures whole token + "…"; R2..R6 page 256+256+256+256+1 graphemes; at round 6 (MAX_ROUNDS),
+    // ellipsis candidates are still uncached (`cand_missing == true`) so forced finalization must NOT
+    // falsely mark WHOLE_LINE_VERIFIED or clear `dirty`.
+    let state = ProbeState.new()
+    let word = std.text.with_capacity(3075u64)
+    let emitted: u32 = 0u32
+    // 0x0100..=0x024F (336 letters)
+    for cp in 0x0100u32..0x0250u32 {
+        word.push_scalar(cp)
+        emitted = emitted + 1u32
+    }
+    // 0x0391..=0x0481 (241 Greek/Cyrillic letters)
+    for cp in 0x0391u32..0x0482u32 {
+        word.push_scalar(cp)
+        emitted = emitted + 1u32
+    }
+    // 0x1E00..=0x1EFF (256 Latin Extended Additional letters)
+    for cp in 0x1E00u32..0x1F00u32 {
+        word.push_scalar(cp)
+        emitted = emitted + 1u32
+    }
+    // 0x10A0..=0x115F (192 Georgian/Hangul Jamo non-CJK letters -> 336+241+256+192 = 1025)
+    for cp in 0x10A0u32..0x1160u32 {
+        word.push_scalar(cp)
+        emitted = emitted + 1u32
+    }
+    assert emitted == 1025u32
+
+    let flags = TEXT_FLAG_ELLIPSIS | TEXT_FLAG_VERIFY_LINES
+    assert state.set_node_text(1u32, word, default_style(), 1u32, flags) == STATUS_OK
+
+    let (rounds, _) = run_protocol(mut state, 1u32, 50000i32, mock_width_10px_per_grapheme)?
+    assert rounds == MAX_ROUNDS
+
+    let .Some(.Text(t)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert t.layout.lines.len() == 1u64
+    assert (t.layout.flags_out & OUT_FLAG_TRUNCATED) != 0u32
+    assert (t.layout.flags_out & OUT_FLAG_FALLBACK_USED) != 0u32
+    assert (t.layout.flags_out & OUT_FLAG_ROUND_CAP_EXHAUSTED) != 0u32
+    assert (t.layout.flags_out & OUT_FLAG_WHOLE_LINE_VERIFIED) == 0u32
+    assert (t.layout.lines[0u64].flags & LINE_FLAG_WHOLE_LINE_MEASURED) == 0u32
+    assert t.dirty
+
+    // Subsequent layout pass must NOT falsely hit the warm-cache reuse fast path;
+    // instead it requests the still-missing ellipsis candidates and converges to verified!
+    let (rounds_next, reqs_next) = run_protocol(mut state, 1u32, 50000i32, mock_width_10px_per_grapheme)?
+    assert rounds_next >= 1u32
+    assert reqs_next > 0u32
+    let .Some(.Text(t_verified)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert (t_verified.layout.flags_out & OUT_FLAG_CACHE_REUSED) == 0u32
+    assert (t_verified.layout.flags_out & OUT_FLAG_ROUND_CAP_EXHAUSTED) == 0u32
+    assert (t_verified.layout.flags_out & OUT_FLAG_WHOLE_LINE_VERIFIED) != 0u32
+    assert !t_verified.dirty
+}

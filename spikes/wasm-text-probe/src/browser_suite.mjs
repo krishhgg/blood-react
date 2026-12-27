@@ -109,17 +109,74 @@ function tokenizeLikeWasm(text) {
   return tokens;
 }
 
+function verifyCjkFontInCanvas(family) {
+  const W = 64;
+  const H = 48;
+  const renderOne = (fontCss, text, w = W, h = H) => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.clearRect(0, 0, w, h);
+    g.font = fontCss;
+    g.fillStyle = "#ffffff";
+    g.textBaseline = "alphabetic";
+    g.fillText(text, 4, 34);
+    const img = g.getImageData(0, 0, w, h);
+    return { img, ink: scanInkBounds(img, w, h), width: g.measureText(text).width };
+  };
+
+  // Verify real CJK glyphs rendered (not missing-glyph tofu / hex boxes):
+  // 1. "一" (U+4E00) is a flat horizontal stroke (wide, very short: width / height >= 2.5),
+  //    whereas missing-glyph tofu/hex boxes are tall rectangles (width / height < 1.5).
+  // 2. "語" (U+8A9E) is a dense 14-stroke kanji with far more ink pixels and tall height,
+  //    distinct from both "一" and a guaranteed PUA missing glyph ("\uE000").
+  const cjkCss = `400 24px "${family}", "Noto Sans CJK SC", "ProbeLatin", sans-serif`;
+  const one = renderOne(cjkCss, "一");
+  const go = renderOne(cjkCss, "語");
+  const tofu = renderOne(cjkCss, "\uE000");
+
+  if (one.ink.empty || go.ink.empty) {
+    return { ok: false, reason: "CJK glyphs rendered empty ink" };
+  }
+  const oneAspect = one.ink.width / Math.max(1, one.ink.height);
+  if (oneAspect < 2.5 || one.ink.height > 10) {
+    return {
+      ok: false,
+      reason: `CJK '一' (U+4E00) rendered box-like ink (${one.ink.width}x${one.ink.height}, aspect=${oneAspect.toFixed(2)}; likely tofu fallback)`,
+    };
+  }
+  if (go.ink.height < 14 || go.ink.nonZeroAlphaPixels < one.ink.nonZeroAlphaPixels * 1.8) {
+    return {
+      ok: false,
+      reason: `CJK '語' ink (${go.ink.width}x${go.ink.height}, ${go.ink.nonZeroAlphaPixels}px) did not exceed '一' (${one.ink.nonZeroAlphaPixels}px) as expected`,
+    };
+  }
+  const glyphDiff = diffRgbaBuffers(one.img.data, go.img.data);
+  const vsTofuDiff = diffRgbaBuffers(go.img.data, tofu.img.data);
+  if (glyphDiff.diffPixels < 20 || vsTofuDiff.diffPixels < 20) {
+    return {
+      ok: false,
+      reason: `CJK glyphs failed tofu discrimination (oneVsGo=${glyphDiff.diffPixels}px, goVsTofu=${vsTofuDiff.diffPixels}px)`,
+    };
+  }
+  return {
+    ok: true,
+    oneInkBox: `${one.ink.width}x${one.ink.height}`,
+    goInkBox: `${go.ink.width}x${go.ink.height}`,
+    glyphDiffPixels: glyphDiff.diffPixels,
+    vsTofuDiffPixels: vsTofuDiff.diffPixels,
+  };
+}
+
 async function loadProbeFonts(availableFonts, allowMissingFonts) {
   const loaded = [];
   const loadedIds = new Set();
-  for (const item of availableFonts) {
-    if (!item.webFont) {
-      // System/Fontconfig collection (e.g., NotoSansCJK-Regular.ttc) verified separately in Canvas.
-      loaded.push({ id: item.id, family: item.family, url: null, status: "fontconfig" });
-      loadedIds.add(item.id);
-      continue;
-    }
-    if (item.deferred) continue; // Loaded later during document.fonts epoch-bump test
+  // Load WebFonts first so non-CJK baseline ("ProbeLatin") is available for CJK contrast checks.
+  const webFonts = availableFonts.filter((f) => f.webFont && !f.deferred);
+  const fontconfigFonts = availableFonts.filter((f) => !f.webFont);
+
+  for (const item of webFonts) {
     try {
       const face = new FontFace(item.family, `url(${item.url})`, {
         weight: item.weight || "400",
@@ -147,6 +204,39 @@ async function loadProbeFonts(availableFonts, allowMissingFonts) {
     }
   }
   await document.fonts.ready;
+
+  for (const item of fontconfigFonts) {
+    if (item.id === "cjk") {
+      const ver = verifyCjkFontInCanvas(item.family);
+      if (ver.ok) {
+        loaded.push({
+          id: item.id,
+          family: item.family,
+          url: null,
+          status: "loaded_fontconfig",
+          oneInkBox: ver.oneInkBox,
+          goInkBox: ver.goInkBox,
+          glyphDiffPixels: ver.glyphDiffPixels,
+          vsTofuDiffPixels: ver.vsTofuDiffPixels,
+        });
+        loadedIds.add(item.id);
+      } else {
+        loaded.push({
+          id: item.id,
+          family: item.family,
+          url: null,
+          status: "error",
+          error: ver.reason,
+        });
+        if (!allowMissingFonts) {
+          throw new Error(`Failed to verify Fontconfig CJK font ${item.family}: ${ver.reason}`);
+        }
+      }
+    } else {
+      loaded.push({ id: item.id, family: item.family, url: null, status: "fontconfig" });
+      loadedIds.add(item.id);
+    }
+  }
   return { loaded, loadedIds };
 }
 
