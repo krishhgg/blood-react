@@ -409,7 +409,7 @@ function MeasureCorrectiveApp({ root }) {
   React.useLayoutEffect(() => {
     const onResize = (nextEpoch) => {
       if (!root.alive) return;
-      root.measureAborted = false;
+      // Keep root.measureAborted true until a measurement on the live epoch succeeds.
       setPhase("initial");
       setMeasureEpoch(nextEpoch);
     };
@@ -427,26 +427,27 @@ function MeasureCorrectiveApp({ root }) {
       queueMicrotask(() => {
         microRanDuringMeasure = true;
       });
-      globalThis.__breact_emit_trace("measure-enter", root.id, root.epoch, root.latestCommit);
+      const epochAtMeasure = root.epoch;
+      globalThis.__breact_emit_trace("measure-enter", root.id, epochAtMeasure, root.latestCommit);
       const rect = globalThis.__breact_measure_sync(
         root.id,
-        root.epoch,
+        epochAtMeasure,
         root.latestCommit,
         boxRef.current.id
       );
       globalThis.__breact_emit_trace(
         microRanDuringMeasure ? "measure-reentrant-bug" : "measure-no-reentry",
         root.id,
-        root.epoch,
+        epochAtMeasure,
         root.latestCommit
       );
-      if (rect.ok) {
+      if (rect.ok && root.alive && root.epoch === epochAtMeasure) {
         root.measureAborted = false;
         setFinalWidth(Math.round(rect.width + 40));
         setPhase("corrected");
-      } else if (rect.closed) {
+      } else if (rect.closed || rect.cancelled) {
         root.measureAborted = true;
-        globalThis.__breact_emit_trace("measure-closed", root.id, root.epoch, root.latestCommit);
+        globalThis.__breact_emit_trace("measure-closed", root.id, epochAtMeasure, root.latestCommit);
       }
     }
   }, [phase, measureEpoch, root]);
@@ -566,7 +567,7 @@ globalThis.__breact_set_message_handler((kind, rootId, epoch, seq, payload) => {
     if (r && r.alive && nextEpoch > r.epoch) {
       r.epoch = nextEpoch;
       if (r.measureAborted) {
-        r.measureAborted = false;
+        // Keep presentation suppressed across consecutive resizes until Measure succeeds on r.epoch.
         const onResize = resizeHandlers.get(rootId);
         if (typeof onResize === "function") {
           onResize(nextEpoch);
