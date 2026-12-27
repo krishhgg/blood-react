@@ -314,3 +314,46 @@ test "drain_idle timeout and close exit promptly during self-replenishing Messag
         assert close_ms < 500u64
     }
 }
+
+test "drain_idle timeout and close exit promptly during replenishing 9ms microtask storm" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        errdefer breact.JsRuntime.close(move rt)
+
+        // Arm a MessageChannel producer that schedules replenishing ~9ms microtask jobs.
+        let armed = breact.JsRuntime.eval_script(
+            rt,
+            "micro_storm.js",
+            r#"
+            (function() {
+                const ch = new MessageChannel();
+                function spinMicro() {
+                    const end = performance.now() + 9;
+                    while (performance.now() < end) {}
+                    queueMicrotask(spinMicro);
+                }
+                ch.port1.onmessage = () => {
+                    queueMicrotask(spinMicro);
+                    ch.port2.postMessage(1);
+                };
+                ch.port2.postMessage(1);
+                globalThis.__microStormPort = ch.port2;
+                return 'micro-storm-armed';
+            })();
+            "#
+        )?
+        assert armed == "micro-storm-armed"
+
+        let t0 = std.perf.now_ns()
+        let drain_res = try breact.JsRuntime.drain_idle(rt, 10u32)
+        let drain_ms = (std.perf.now_ns() - t0) / 1000000u64
+        assert drain_res is .Err(.Timeout)
+        assert drain_ms < 500u64
+
+        // Shutdown must interrupt between single microtask jobs without waiting for a 64-job batch.
+        let t1 = std.perf.now_ns()
+        breact.JsRuntime.close(move rt)
+        let close_ms = (std.perf.now_ns() - t1) / 1000000u64
+        assert close_ms < 500u64
+    }
+}

@@ -201,13 +201,33 @@ priv fn assert_resize_and_close_cancel_waiting_measure(
     assert cancelled_resize
     assert saw_closed_resize
 
-    // Stale epoch 1 must NEVER be presented on root 10 (now at epoch 2).
+    // Stale epoch 1 must NEVER be presented on root 10 (now at epoch 2); wait for root 10
+    // to finish its live epoch-2 recovery before testing close on root 11.
+    let recovered_epoch2 = false
+    for _ in 0..40 {
+        if recovered_epoch2 { break }
+        if coord.step_once(rt, 200u32)? is .Some(ev) {
+            match ev {
+                .PresentAuthorized { root_id, epoch, .. } => {
+                    if root_id == 10u32 && epoch == 2u64 { recovered_epoch2 = true }
+                },
+                .JsException { message } => {
+                    std.test.fail_msg("JS exception during resize recovery: $message")
+                },
+                _ => {},
+            }
+        }
+    }
+    assert recovered_epoch2
+
     let .Some(r10) = coord.roots.get_view(10u32) else {
         std.test.fail_msg("root 10 missing")
         return
     }
+    assert r10.alive
     assert r10.epoch == 2u64
-    assert r10.presented_commits.is_empty()
+    assert r10.presented_frames.len() == 1u64
+    assert r10.presented_frames[0u64].epoch == 2u64
 
     // Case 2: Window close cancels waiting Measure on root 11 cleanly with Closed.
     coord.register_root(11u32, 1u64, 400.0, 300.0)
@@ -225,7 +245,7 @@ priv fn assert_resize_and_close_cancel_waiting_measure(
                 breact.JsRuntime.recycle_commit_buffer(rt, slot_id, generation)?
             },
             .MeasureRequest { root_id, .. } => {
-                if !closed_root {
+                if root_id == 11u32 && !closed_root {
                     coord.close_root(rt, root_id)?
                     closed_root = true
                 }
@@ -931,6 +951,120 @@ test "React 18.3.1 and React 19.3.1: repeated identical allowed inputs acknowled
     provide { std.sys.Host, QjsHost, QuickJs } {
         assert_repeated_identical_inputs_ack_immediately(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
         assert_repeated_identical_inputs_ack_immediately(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
+    }
+}
+
+priv fn assert_resize_during_initial_measure_recovers(
+    fixture_path: str,
+    expected_prefix: str,
+) needs { breact.JsRuntime, std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError, std.Malformed } {
+    let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+
+    let info = load_react_bundle(rt, fixture_path, false)?
+    assert info.starts_with(expected_prefix)
+
+    let coord = Coordinator.new()
+    coord.register_root(93u32, 1u64, 400.0, 300.0)
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_MEASURE_SCENARIO, 93u32, 1u64, 0u64, Vec.new<u8>())?
+
+    // Intercept initial epoch-1 Measure and trigger concurrent resize (epoch 1 -> 2).
+    let resized = false
+    let saw_epoch1_closed = false
+    for _ in 0..40 {
+        if resized && saw_epoch1_closed { break }
+        let .Some(ev) = breact.JsRuntime.poll_event(rt, 200u32)? else { continue }
+        match ev {
+            .ApplyCommit { root_id, epoch, commit_seq, slot_id, generation, byte_len } => {
+                let payload = breact.JsRuntime.read_commit_buffer(rt, slot_id, generation, byte_len)?
+                let _ = coord.apply_commit(root_id, epoch, commit_seq, payload)
+                breact.JsRuntime.recycle_commit_buffer(rt, slot_id, generation)?
+            },
+            .MeasureRequest { root_id, epoch, .. } => {
+                if root_id == 93u32 && epoch == 1u64 && !resized {
+                    let next_epoch = coord.resize_root(rt, root_id, 640.0, 480.0)?
+                    assert next_epoch == 2u64
+                    resized = true
+                }
+            },
+            .Trace { root_id, epoch, tag, .. } => {
+                if root_id == 93u32 && epoch == 1u64 && tag == "measure-closed" {
+                    saw_epoch1_closed = true
+                }
+            },
+            .PresentAuth { root_id, epoch, commit_seq } => {
+                let _ = coord.authorize_present(root_id, epoch, commit_seq)
+            },
+            .JsException { message } => {
+                std.test.fail_msg("JS exception during resize-during-measure test: $message")
+            },
+            _ => {},
+        }
+    }
+    assert resized
+    assert saw_epoch1_closed
+
+    // Resized measuring root must recover cleanly: fresh Measure(epoch 2) -> corrective commit -> PresentAuthorized(epoch 2).
+    let measured_epoch2 = false
+    let presented_epoch2 = false
+    let presented_seq = 0u64
+    for _ in 0..50 {
+        if measured_epoch2 && presented_epoch2 { break }
+        if coord.step_once(rt, 200u32)? is .Some(ev) {
+            match ev {
+                .HandledMeasure { root_id, epoch, node_id, .. } => {
+                    if root_id == 93u32 && epoch == 2u64 && node_id == 10u32 {
+                        measured_epoch2 = true
+                    }
+                },
+                .PresentAuthorized { root_id, epoch, commit_seq } => {
+                    if root_id == 93u32 && epoch == 2u64 {
+                        presented_epoch2 = true
+                        presented_seq = commit_seq
+                    }
+                },
+                .JsException { message } => {
+                    std.test.fail_msg("JS exception during measure recovery: $message")
+                },
+                _ => {},
+            }
+        }
+    }
+    assert measured_epoch2
+    assert presented_epoch2
+    assert presented_seq >= 2u64
+
+    breact.JsRuntime.drain_idle(rt, 1000u32)?
+
+    let .Some(r93) = coord.roots.get_view(93u32) else {
+        std.test.fail_msg("root 93 missing")
+        return
+    }
+    assert r93.alive
+    assert r93.epoch == 2u64
+    // Zero stale epoch-1 frames and zero unmeasured intermediate flicker.
+    assert r93.presented_frames.len() == 1u64
+    assert r93.presented_frames[0u64].epoch == 2u64
+    assert r93.presented_frames[0u64].commit_seq == presented_seq
+    let .Some(node10) = r93.nodes.get_view(10u32) else {
+        std.test.fail_msg("node 10 missing after measure recovery")
+        return
+    }
+    assert node10.width == 140.0
+    assert node10.text == "corrected:140"
+    assert coord.exceptions.is_empty()
+
+    let st = breact.JsRuntime.stats(rt)?
+    assert st.total_measures_cancelled >= 1u64
+    assert st.total_measures_completed >= 1u64
+    assert st.total_invalid_state_events == 0u64
+    assert st.all_recycled()
+}
+
+test "React 18.3.1 and React 19.3.1: resize during initial measurement recovers with fresh Measure and PresentAuthorized on new epoch" {
+    provide { std.sys.Host, QjsHost, QuickJs } {
+        assert_resize_during_initial_measure_recovers(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
+        assert_resize_during_initial_measure_recovers(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
     }
 }
 

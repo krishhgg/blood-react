@@ -174,6 +174,7 @@ function kindOfType(type) {
 let nextNodeId = 1;
 const roots = new Map();
 const inputDispatchers = new Map();
+const resizeHandlers = new Map();
 let currentUpdatePriority = DefaultEventPriority;
 
 function flushRootCommit(root) {
@@ -202,7 +203,7 @@ function flushRootCommit(root) {
 
   // Per-root Present authorization microtask: strictly scoped by (root.id, root.epoch, root.latestCommit).
   queueMicrotask(() => {
-    if (root.alive && root.epoch === epochAtCommit && commitSeq === root.latestCommit) {
+    if (root.alive && !root.measureAborted && root.epoch === epochAtCommit && commitSeq === root.latestCommit) {
       globalThis.__breact_authorize_present(root.id, epochAtCommit, commitSeq);
     }
   });
@@ -403,9 +404,25 @@ function MeasureCorrectiveApp({ root }) {
   const boxRef = React.useRef(null);
   const [phase, setPhase] = React.useState("initial");
   const [finalWidth, setFinalWidth] = React.useState(0);
+  const [measureEpoch, setMeasureEpoch] = React.useState(root.epoch);
 
   React.useLayoutEffect(() => {
-    if (phase === "initial" && boxRef.current) {
+    const onResize = (nextEpoch) => {
+      if (!root.alive) return;
+      root.measureAborted = false;
+      setPhase("initial");
+      setMeasureEpoch(nextEpoch);
+    };
+    resizeHandlers.set(root.id, onResize);
+    return () => {
+      if (resizeHandlers.get(root.id) === onResize) {
+        resizeHandlers.delete(root.id);
+      }
+    };
+  }, [root]);
+
+  React.useLayoutEffect(() => {
+    if (root.alive && phase === "initial" && boxRef.current) {
       let microRanDuringMeasure = false;
       queueMicrotask(() => {
         microRanDuringMeasure = true;
@@ -432,7 +449,7 @@ function MeasureCorrectiveApp({ root }) {
         globalThis.__breact_emit_trace("measure-closed", root.id, root.epoch, root.latestCommit);
       }
     }
-  }, [phase, root]);
+  }, [phase, measureEpoch, root]);
 
   return React.createElement("box", {
     ref: boxRef,
@@ -538,6 +555,7 @@ globalThis.__breact_set_message_handler((kind, rootId, epoch, seq, payload) => {
     const r = roots.get(rootId);
     if (r && r.epoch <= epoch) {
       r.alive = false;
+      resizeHandlers.delete(rootId);
     }
     return;
   }
@@ -547,10 +565,16 @@ globalThis.__breact_set_message_handler((kind, rootId, epoch, seq, payload) => {
     const nextEpoch = Number(seq);
     if (r && r.alive && nextEpoch > r.epoch) {
       r.epoch = nextEpoch;
-      if (r.latestCommit > 0 && !r.measureAborted) {
+      if (r.measureAborted) {
+        r.measureAborted = false;
+        const onResize = resizeHandlers.get(rootId);
+        if (typeof onResize === "function") {
+          onResize(nextEpoch);
+        }
+      } else if (r.latestCommit > 0) {
         const commitAtResize = r.latestCommit;
         queueMicrotask(() => {
-          if (r.alive && r.epoch === nextEpoch && r.latestCommit === commitAtResize) {
+          if (r.alive && !r.measureAborted && r.epoch === nextEpoch && r.latestCommit === commitAtResize) {
             globalThis.__breact_authorize_present(r.id, nextEpoch, commitAtResize);
           }
         });

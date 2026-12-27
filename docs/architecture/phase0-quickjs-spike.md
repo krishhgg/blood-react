@@ -43,8 +43,8 @@ QuickJS-ng's `JS_DetachArrayBuffer` (`third_party/quickjs-ng/quickjs.c:60278-603
 - Each React root tracks `(root.id, root.epoch, root.latestCommit, root.alive)` independently.
 - `resetAfterCommit` encodes binary tree ops into an acquired pool buffer, detaches it via `__breact_commit_apply`, and schedules a `queueMicrotask` that authorizes `Present` only when `root.alive && root.epoch === epochAtCommit && commitSeq === root.latestCommit`.
 - Synchronous `useLayoutEffect` measurement calls `__breact_measure_sync(root_id, epoch, commit_seq, node_id)`, which blocks one-way on `measure_cv` without pumping QuickJS jobs or microtasks. When the UI thread applies commit `N`, measures layout, and replies `Ok`, `useLayoutEffect` schedules corrective commit `N+1`. The end-of-commit microtask for `N` sees `N !== root.latestCommit` and skips `Present`; only `N+1` is authorized.
-- Concurrent resize (`Coordinator.resize_root`) bumps `root.epoch` and calls `cancel_root(root_id, old_epoch)`, and window close (`Coordinator.close_root`) marks `alive = false` and calls `cancel_root`. Both wake any waiting `Measure` immediately with `MeasureStatus.Closed` and reject stale-epoch commits or present authorizations.
-- Input dispatch checks `node.prevent_default_mask`: masked events queue asynchronously via `post_message` without blocking or mutating local UI state; unmasked edits apply optimistically on the UI thread, increment `node.edit_rev`, and ignore stale JS commits with `ack_edit_rev < node.edit_rev`.
+- Concurrent resize (`Coordinator.resize_root`) bumps `root.epoch` and calls `breact_qjs_resize_root(root_id, old_epoch, new_epoch)`, waking any waiting old-epoch `Measure` immediately with `MeasureStatus.Closed` and posting `MSG_ROOT_RESIZED` while keeping `root.alive = true` and preserving live-root structural `Apply` commits across resize. Stale-epoch `Present` authorizations are rejected; if an initial measurement was aborted by resize, the live measuring root clears `measureAborted`, re-measures on `new_epoch`, applies its corrective commit, and authorizes `Present` on `new_epoch` (and non-aborted live roots re-authorize `Present` on `new_epoch`). Window close (`Coordinator.close_root`) marks `alive = false` and calls `cancel_root` (`MSG_ROOT_CLOSED`), waking any waiting `Measure` with `MeasureStatus.Closed` and rejecting all further commits and present authorizations.
+- Input dispatch checks `node.prevent_default_mask`: masked events queue asynchronously via `post_message` without blocking or mutating local UI state; unmasked edits apply optimistically on the UI thread, increment `node.edit_rev`, and ignore stale JS commits with `ack_edit_rev < node.edit_rev`. Sequential identical allowed inputs acknowledge every revision immediately, while rapid back-to-back inputs batched within a single render coalesce to the latest state revision (with all masked `OP_EVENT_ACK` entries preserved).
 
 ## Measured results
 
@@ -77,8 +77,8 @@ Bundle sizes (minified production bundles including `react`, `react-reconciler`,
 
 | Fixture | Source JS (bytes) | Precompiled `.brbc` bytecode (bytes) | Packaged total with `--opt s --lto full` stripped binary |
 | --- | ---: | ---: | ---: |
-| React 18.3.1 (`react-reconciler@0.29.2`) | 112,536 | 128,444 | 1.96 MB decimal (bytecode) / 1.94 MB (source) |
-| React 19.3.1 (`react-reconciler@0.34.0`) | 152,489 | 177,721 | 2.00 MB decimal (bytecode) / 1.98 MB (source) |
+| React 18.3.1 (`react-reconciler@0.29.2`) | 113,816 | 129,114 | 1.96 MB decimal (bytecode) / 1.94 MB (source) |
+| React 19.3.1 (`react-reconciler@0.34.0`) | 153,910 | 178,356 | 2.00 MB decimal (bytecode) / 1.98 MB (source) |
 
 Compiling QuickJS-ng with `-Os` saves 262.8 KB in the stripped executable (0.26 MB decimal) and stays well under the 5 MB packaged desktop target.
 
@@ -127,15 +127,15 @@ Phase breakdown for React 19.3.1 bytecode (`-Os`, `N = 35` cold runs, p50):
 
 ## Sanitizer and protocol verification results
 
-All 28 tests across `pkg/core`, `pkg/js`, and `pkg/js/spike` pass under normal, ASan, and TSan builds, and all 37 workspace tests (including `pkg/host`) pass under normal and ASan builds (run separately because Blood `0.0.23` does not combine `--asan` and `--tsan`):
+All 30 tests across `pkg/core`, `pkg/js`, and `pkg/js/spike` pass under normal, ASan, and TSan builds, and all 39 workspace tests (including `pkg/host`) pass under normal and ASan builds (run separately because Blood `0.0.23` does not combine `--asan` and `--tsan`):
 
 | Command | Result |
 | --- | --- |
 | `blood check` | `ok: check` |
 | `blood lint` | `ok: 0 lint findings` (`blood-lint.json` unchanged: `{"lexicon": true}`) |
-| `blood test` | 37/37 workspace tests passed (28/28 in `pkg/core`, `pkg/js`, `pkg/js/spike`), 0 failed, 0 skipped |
-| `blood test --asan` | 37/37 workspace tests passed, 0 leaks, 0 memory errors |
-| `blood test --tsan pkg/core pkg/js pkg/js/spike` | 28/28 passed, 0 data races |
+| `blood test` | 39/39 workspace tests passed (30/30 in `pkg/core`, `pkg/js`, `pkg/js/spike`), 0 failed, 0 skipped |
+| `blood test --asan` | 39/39 workspace tests passed, 0 leaks, 0 memory errors |
+| `blood test --tsan pkg/core pkg/js pkg/js/spike` | 30/30 passed, 0 data races |
 
 ### React 18.3.1 and React 19.3.1 protocol trace matrix
 
@@ -143,7 +143,7 @@ All 28 tests across `pkg/core`, `pkg/js`, and `pkg/js/spike` pass under normal, 
 | --- | --- | --- | --- |
 | (a) Synchronous `useLayoutEffect` `measure()` to corrective commit `N+1` (source and bytecode) | Pass | Pass | Trace records `measure-enter` then `measure-no-reentry` (no `measure-reentrant-bug`); `applied_commits == [1, 2]`, `presented_commits == [2]` (zero flicker of commit 1); final node width corrected from 100 to 140 |
 | (b) Two independent roots (`A` and `B`) committing in the same tick | Pass | Pass | Both root 1 (`window-A`) and root 2 (`window-B`) receive `PresentAuth` with `commit_seq == 1`; neither suppresses the other |
-| (c) Concurrent resize (epoch bump) and window close cancel waiting `Measure`, and resized root stays alive | Pass | Pass | Waiting `Measure` wakes immediately with `MeasureStatus.Closed` (`measure-closed` trace); stale epoch 1 is never presented; pre-cancelled queued `MeasureRequest` drains cleanly in `step_once`; resized root stays alive (`MSG_ROOT_RESIZED`) and authorizes `Present` on epoch 2 |
+| (c) Concurrent resize (epoch bump) and window close cancel waiting `Measure`, and resized measuring roots recover cleanly | Pass | Pass | Waiting `Measure` wakes immediately with `MeasureStatus.Closed` (`measure-closed` trace); stale epoch 1 is never presented; pre-cancelled queued `MeasureRequest` drains cleanly in `step_once`; resized measuring root recovers with a fresh `Measure(epoch 2)` -> corrective commit (`width == 140`, `corrected:140`) -> single `PresentAuthorized(epoch 2)` with zero epoch-1 frames or unmeasured flicker; window close marks `alive = false` and suppresses all further presentation |
 | (d) `prevent_default_mask` async dispatch vs optimistic `edit_rev` edits and multi-root isolation | Pass | Pass | Masked `"x"` queues async to JS without local mutation and returns `prevented = true`; unmasked `"a"` then `"b"` apply immediately on UI (`edit_rev = 1, 2`) before JS replies; stale `ack_edit_rev < edit_rev` commits never overwrite newer UI text; two mounted input roots stay isolated and unmounting one removes its subtree recursively via `OP_REMOVE_NODE` without disrupting the other |
 | Deep component tree on 2 MB JS stack | Pass | Pass | 150-level nested functional component tree with hooks renders to leaf `leaf:d0` under normal, ASan, and TSan |
 | 3-buffer pool stress (GC drops, `transfer(0)`, same-length `transfer()`, resize rejection, saturation, backpressure storm, shutdown unblock) | Pass | Pass | `total_invalid_state_events == 0`; `total_commits == total_detach_commits == total_recycles`; GC and `transfer(0)` increment `total_gc_reclaims` without transferring to UI; double-recycle and read-after-recycle fail with `Error.InvalidState`; shutdown unblocks saturated JS waiter cleanly |

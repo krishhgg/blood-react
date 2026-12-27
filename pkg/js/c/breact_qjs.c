@@ -597,17 +597,28 @@ static void refresh_qjs_mem_stats(BreactRuntime *rt) {
     breact_mutex_unlock(&rt->mu);
 }
 
-static void drain_microtasks(BreactRuntime *rt) {
+#define BREACT_DRAIN_DONE      0
+#define BREACT_DRAIN_SHUTDOWN  1
+#define BREACT_DRAIN_TIMEOUT   2
+
+static int drain_microtasks_ex(BreactRuntime *rt, const BreactSyncReply *reply) {
     JSContext *job_ctx = NULL;
     uint64_t drained = 0;
+    int reason = BREACT_DRAIN_DONE;
     for (;;) {
-        if ((drained & 63u) == 63u) {
-            breact_mutex_lock(&rt->mu);
-            int stop = rt->shutdown;
-            breact_mutex_unlock(&rt->mu);
-            if (stop) {
-                break;
-            }
+        breact_mutex_lock(&rt->mu);
+        int stop = rt->shutdown;
+        int abandoned = (reply && reply->abandoned);
+        int has_dl = (reply && reply->has_deadline);
+        uint64_t dl = reply ? reply->deadline_ns : 0u;
+        breact_mutex_unlock(&rt->mu);
+        if (stop) {
+            reason = BREACT_DRAIN_SHUTDOWN;
+            break;
+        }
+        if (abandoned || (has_dl && breact_now_ns() >= dl)) {
+            reason = BREACT_DRAIN_TIMEOUT;
+            break;
         }
         int rc = JS_ExecutePendingJob(rt->qjs_rt, &job_ctx);
         if (rc == 0) {
@@ -623,6 +634,11 @@ static void drain_microtasks(BreactRuntime *rt) {
         rt->stats.total_microtasks_drained += drained;
         breact_mutex_unlock(&rt->mu);
     }
+    return reason;
+}
+
+static int drain_microtasks(BreactRuntime *rt) {
+    return drain_microtasks_ex(rt, NULL);
 }
 
 /* ---------- Buffer pool ownership state machine ---------- */
@@ -1530,6 +1546,13 @@ static void run_raf_batch(BreactRuntime *rt, double timestamp_ms) {
     }
 
     while (rt->raf_active_head) {
+        breact_mutex_lock(&rt->mu);
+        int stop = rt->shutdown;
+        breact_mutex_unlock(&rt->mu);
+        if (stop) {
+            break;
+        }
+
         BreactRafNode *cur = rt->raf_active_head;
         rt->raf_active_head = cur->next;
         cur->next = NULL;
@@ -1549,7 +1572,9 @@ static void run_raf_batch(BreactRuntime *rt, double timestamp_ms) {
         rt->stats.total_macrotasks_run++;
         breact_mutex_unlock(&rt->mu);
 
-        drain_microtasks(rt);
+        if (drain_microtasks(rt) == BREACT_DRAIN_SHUTDOWN) {
+            break;
+        }
     }
 }
 
@@ -1769,29 +1794,23 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
 
     case CMD_DRAIN_IDLE: {
         int early_done = 0;
-        breact_mutex_lock(&rt->mu);
-        int stop = rt->shutdown;
-        int abandoned = (cmd->reply && cmd->reply->abandoned);
-        int has_dl = (cmd->reply && cmd->reply->has_deadline);
-        uint64_t dl = cmd->reply ? cmd->reply->deadline_ns : 0u;
-        breact_mutex_unlock(&rt->mu);
-        if (stop) {
+        int drain_rc = drain_microtasks_ex(rt, cmd->reply);
+        if (drain_rc == BREACT_DRAIN_SHUTDOWN) {
             complete_sync_reply(rt, cmd->reply, BREACT_ERR_CLOSED, NULL, 0u);
             break;
         }
-        if (abandoned || (has_dl && breact_now_ns() >= dl)) {
+        if (drain_rc == BREACT_DRAIN_TIMEOUT) {
             complete_sync_reply(rt, cmd->reply, BREACT_ERR_TIMEOUT, NULL, 0u);
             break;
         }
 
         /* Drain queued macrotasks and microtasks while honoring shutdown and deadline. */
-        drain_microtasks(rt);
         while (rt->macro_head != NULL) {
             breact_mutex_lock(&rt->mu);
-            stop = rt->shutdown;
-            abandoned = (cmd->reply && cmd->reply->abandoned);
-            has_dl = (cmd->reply && cmd->reply->has_deadline);
-            dl = cmd->reply ? cmd->reply->deadline_ns : 0u;
+            int stop = rt->shutdown;
+            int abandoned = (cmd->reply && cmd->reply->abandoned);
+            int has_dl = (cmd->reply && cmd->reply->has_deadline);
+            uint64_t dl = cmd->reply ? cmd->reply->deadline_ns : 0u;
             breact_mutex_unlock(&rt->mu);
             if (stop) {
                 complete_sync_reply(rt, cmd->reply, BREACT_ERR_CLOSED, NULL, 0u);
@@ -1827,7 +1846,17 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
             rt->stats.total_macrotasks_run++;
             breact_mutex_unlock(&rt->mu);
 
-            drain_microtasks(rt);
+            drain_rc = drain_microtasks_ex(rt, cmd->reply);
+            if (drain_rc == BREACT_DRAIN_SHUTDOWN) {
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_CLOSED, NULL, 0u);
+                early_done = 1;
+                break;
+            }
+            if (drain_rc == BREACT_DRAIN_TIMEOUT) {
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_TIMEOUT, NULL, 0u);
+                early_done = 1;
+                break;
+            }
         }
         if (!early_done) {
             refresh_qjs_mem_stats(rt);
@@ -1968,39 +1997,41 @@ static void js_thread_body(BreactRuntime *rt) {
 
     /* Main dedicated JS event loop. */
     for (;;) {
+        breact_mutex_lock(&rt->mu);
+        int shutting_down = rt->shutdown;
+        breact_mutex_unlock(&rt->mu);
+        if (shutting_down) {
+            break;
+        }
+
         JS_UpdateStackTop(rt->qjs_rt);
 
-        /* Always drain all microtasks before checking macrotasks or sleeping. */
-        drain_microtasks(rt);
+        /* Always drain pending microtasks unless shutdown interrupts. */
+        if (drain_microtasks(rt) == BREACT_DRAIN_SHUTDOWN) {
+            break;
+        }
 
         /* Pop one UI->JS command if present. */
         BreactCmdNode *cmd = NULL;
         breact_mutex_lock(&rt->mu);
-        if (rt->cmd_head) {
+        shutting_down = rt->shutdown;
+        if (!shutting_down && rt->cmd_head) {
             cmd = rt->cmd_head;
             rt->cmd_head = cmd->next;
             if (!rt->cmd_head) {
                 rt->cmd_tail = NULL;
             }
         }
-        int shutting_down = rt->shutdown;
         breact_mutex_unlock(&rt->mu);
-
-        if (cmd) {
-            if (shutting_down) {
-                if (cmd->reply) {
-                    complete_sync_reply(rt, cmd->reply, BREACT_ERR_CLOSED, NULL, 0u);
-                }
-                free_cmd_node(cmd);
-                continue;
-            }
-            exec_cmd(rt, cmd);
-            free_cmd_node(cmd);
-            continue;
-        }
 
         if (shutting_down) {
             break;
+        }
+
+        if (cmd) {
+            exec_cmd(rt, cmd);
+            free_cmd_node(cmd);
+            continue;
         }
 
         if (run_one_macrotask(rt)) {
