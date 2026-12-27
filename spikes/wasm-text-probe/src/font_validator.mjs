@@ -10,9 +10,10 @@
  *    validated before accepting any face (never stopping at the first matching face).
  * 4. Exact normalized family name equality (`nameID 1` / `nameID 16`, trimmed lowercase,
  *    never substring `.includes()`).
- * 5. Direct OpenType `cmap` (format 4 & format 12) glyph coverage verification: every
- *    required test code point for the font's role must map to a non-zero glyph ID (`gid !== 0`)
- *    inside the selected face itself.
+ * 5. Direct OpenType `cmap` (single preferred Unicode subtable: `(3,10)` fmt 12 >
+ *    `(0,4)` fmt 12 > `(3,1)` fmt 4 > `(0,3)` fmt 4 — never unioning across subtables)
+ *    glyph coverage verification: every required test code point for the font's role
+ *    must map to a non-zero glyph ID (`gid !== 0`) in that single preferred subtable.
  * 6. Spec-valid SFNT repacking for TTC faces with safe non-bitwise 4-byte alignment,
  *    recomputed 32-bit unsigned table checksums, and recomputed `head.checkSumAdjustment`.
  */
@@ -157,8 +158,26 @@ export function parseSfntNameFamilies(buf, nameOff, nameLen) {
 }
 
 /**
- * Strictly parses OpenType `cmap` format-4 and format-12 Unicode subtables bounded
- * to `[cmapOff, cmapOff + cmapLen)`. Returns `{ lookup(cp) -> gid }` or `null` if malformed.
+ * OpenType / HarfBuzz preferred Unicode `cmap` subtable priority (lower non-zero = higher priority):
+ *  1. (platform=3, encoding=10) format 12 — Windows Unicode full repertoire (UCS-4)
+ *  2. (platform=0, encoding=4)  format 12 — Unicode 2.0+ full repertoire
+ *  3. (platform=3, encoding=1)  format 4  — Windows Unicode BMP
+ *  4. (platform=0, encoding=3)  format 4  — Unicode 2.0+ BMP
+ */
+function cmapSubtablePriority(platformId, encodingId, format) {
+  if (platformId === 3 && encodingId === 10 && format === 12) return 1;
+  if (platformId === 0 && encodingId === 4 && format === 12) return 2;
+  if (platformId === 3 && encodingId === 1 && format === 4) return 3;
+  if (platformId === 0 && encodingId === 3 && format === 4) return 4;
+  return 0;
+}
+
+/**
+ * Strictly parses an OpenType `cmap` table bounded to `[cmapOff, cmapOff + cmapLen)`.
+ * Validates bounds on every encoding record and Unicode subtable, then selects the
+ * SINGLE highest-priority Unicode subtable matching OpenType/HarfBuzz selection order
+ * (never unioning coverage across multiple subtables).
+ * Returns `{ selectedSubtable, lookup(cp) -> gid }` or `null` if malformed.
  */
 export function parseCmapTable(buf, cmapOff, cmapLen) {
   if (
@@ -176,14 +195,18 @@ export function parseCmapTable(buf, cmapOff, cmapLen) {
     return null;
   }
 
-  const format4Tables = [];
-  const format12Tables = [];
+  const seenPlatformEnc = new Set();
+  let preferred = null;
 
   for (let i = 0; i < numSubtables; i++) {
     const rec = cmapOff + 4 + i * 8;
     const platformId = buf.readUInt16BE(rec);
     const encodingId = buf.readUInt16BE(rec + 2);
     const subRelOff = buf.readUInt32BE(rec + 4);
+    const key = `${platformId}:${encodingId}`;
+    if (seenPlatformEnc.has(key)) return null;
+    seenPlatformEnc.add(key);
+
     if (subRelOff >= cmapLen || cmapLen - subRelOff < 4) {
       return null;
     }
@@ -193,6 +216,7 @@ export function parseCmapTable(buf, cmapOff, cmapLen) {
 
     const subAbsOff = cmapOff + subRelOff;
     const fmt = buf.readUInt16BE(subAbsOff);
+    const priority = cmapSubtablePriority(platformId, encodingId, fmt);
 
     if (fmt === 4) {
       if (cmapLen - subRelOff < 16) return null;
@@ -206,29 +230,45 @@ export function parseCmapTable(buf, cmapOff, cmapLen) {
       const startCodeOff = endCodeOff + segCountX2 + 2;
       const idDeltaOff = startCodeOff + segCountX2;
       const idRangeOff = idDeltaOff + segCountX2;
-      format4Tables.push({
-        subAbsOff,
-        subEnd: subAbsOff + subLen,
-        segCount,
-        endCodeOff,
-        startCodeOff,
-        idDeltaOff,
-        idRangeOff,
-      });
+      if (priority > 0 && (!preferred || priority < preferred.priority)) {
+        preferred = {
+          priority,
+          platformId,
+          encodingId,
+          format: 4,
+          subAbsOff,
+          subEnd: subAbsOff + subLen,
+          segCount,
+          endCodeOff,
+          startCodeOff,
+          idDeltaOff,
+          idRangeOff,
+        };
+      }
     } else if (fmt === 12) {
       if (cmapLen - subRelOff < 16) return null;
       const subLen = buf.readUInt32BE(subAbsOff + 4);
       if (subLen < 16 || subLen > cmapLen - subRelOff) return null;
       const numGroups = buf.readUInt32BE(subAbsOff + 12);
       if (16 + numGroups * 12 > subLen) return null;
-      format12Tables.push({
-        groupsOff: subAbsOff + 16,
-        numGroups,
-      });
+      if (priority > 0 && (!preferred || priority < preferred.priority)) {
+        preferred = {
+          priority,
+          platformId,
+          encodingId,
+          format: 12,
+          groupsOff: subAbsOff + 16,
+          numGroups,
+        };
+      }
+    } else if (fmt === 14) {
+      if (cmapLen - subRelOff < 10) return null;
+      const subLen = buf.readUInt32BE(subAbsOff + 2);
+      if (subLen < 10 || subLen > cmapLen - subRelOff) return null;
     }
   }
 
-  if (format4Tables.length === 0 && format12Tables.length === 0) {
+  if (!preferred) {
     return null;
   }
 
@@ -285,16 +325,15 @@ export function parseCmapTable(buf, cmapOff, cmapLen) {
   };
 
   return {
+    selectedSubtable: {
+      platformId: preferred.platformId,
+      encodingId: preferred.encodingId,
+      format: preferred.format,
+    },
     lookup(cp) {
-      for (const t12 of format12Tables) {
-        const gid = lookupFormat12(t12, cp);
-        if (gid !== 0) return gid;
-      }
-      for (const t4 of format4Tables) {
-        const gid = lookupFormat4(t4, cp);
-        if (gid !== 0) return gid;
-      }
-      return 0;
+      return preferred.format === 12
+        ? lookupFormat12(preferred, cp)
+        : lookupFormat4(preferred, cp);
     },
   };
 }
@@ -504,7 +543,7 @@ export function validateFontBuffer(
     };
   }
 
-  // Verify direct OpenType `cmap` coverage for every required test code point.
+  // Verify direct OpenType `cmap` coverage in the single preferred Unicode subtable.
   const missingCodePoints = [];
   for (const cp of requiredCodePoints) {
     if (chosen.cmap.lookup(cp) === 0) {
@@ -512,9 +551,10 @@ export function validateFontBuffer(
     }
   }
   if (missingCodePoints.length > 0) {
+    const sel = chosen.cmap.selectedSubtable;
     return {
       ok: false,
-      error: `cmap missing ${missingCodePoints.length} required code point(s): ${missingCodePoints.slice(0, 8).join(", ")}`,
+      error: `preferred cmap (p=${sel.platformId}, e=${sel.encodingId}, fmt=${sel.format}) missing ${missingCodePoints.length} required code point(s): ${missingCodePoints.slice(0, 8).join(", ")}`,
     };
   }
 
@@ -527,6 +567,7 @@ export function validateFontBuffer(
     families: chosen.families,
     faceCount: faceOffsets.length,
     repackedFromTtc: isTtc,
+    selectedCmapSubtable: chosen.cmap.selectedSubtable,
   };
 }
 

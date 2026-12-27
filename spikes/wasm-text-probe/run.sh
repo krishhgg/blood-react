@@ -60,12 +60,21 @@ if [ -n "${SPIKE_JSON_OUT:-}" ]; then
   EXTRA_ARGS+=(--json-out "${SPIKE_JSON_OUT}")
 fi
 
-FONT_DIR_ARGS=()
+FONT_TEST_ARGS=()
+ALLOW_MISSING_FONTS=0
 while [ $# -gt 0 ]; do
   if [ "$1" = "--font-dir" ] && [ $# -ge 2 ]; then
-    FONT_DIR_ARGS+=(--font-dir "$2")
+    FONT_TEST_ARGS+=(--font-dir "$2")
     EXTRA_ARGS+=(--font-dir "$2")
     shift 2
+  elif [ "$1" = "--no-system-fonts" ]; then
+    FONT_TEST_ARGS+=(--no-system-fonts)
+    EXTRA_ARGS+=(--no-system-fonts)
+    shift
+  elif [ "$1" = "--allow-missing-fonts" ]; then
+    ALLOW_MISSING_FONTS=1
+    EXTRA_ARGS+=(--allow-missing-fonts)
+    shift
   else
     EXTRA_ARGS+=("$1")
     shift
@@ -76,4 +85,8 @@ node "${SCRIPT_DIR}/src/runner.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" ${
 
 echo ""
 echo "=== 5. Run OpenType/TTC font validator negative & positive regression suite ==="
-node "${SCRIPT_DIR}/src/font_validator_test.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" ${FONT_DIR_ARGS[@]+"${FONT_DIR_ARGS[@]}"}
+if [ "${ALLOW_MISSING_FONTS}" -eq 1 ]; then
+  echo "Skipping full reference-font validator regression suite because --allow-missing-fonts partial smoke-test mode was requested."
+else
+  node "${SCRIPT_DIR}/src/font_validator_test.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" ${FONT_TEST_ARGS[@]+"${FONT_TEST_ARGS[@]}"}
+fi
