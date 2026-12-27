@@ -101,7 +101,7 @@ Drive mapped features using the compiled `"$VERIFY_DIR/breact-host"` executable 
     > "$EVIDENCE_DIR/host-metal-render/blood-test.stdout.txt"
   BLOOD_NO_VERDICT_CACHE=1 blood test --asan \
     > "$EVIDENCE_DIR/quickjs-react-runtime/blood-test-asan.stdout.txt"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --tsan pkg/core pkg/js pkg/js/spike \
+  BLOOD_NO_VERDICT_CACHE=1 blood test --tsan pkg/core pkg/js/src \
     > "$EVIDENCE_DIR/quickjs-react-runtime/blood-test-tsan.stdout.txt"
   ```
 
