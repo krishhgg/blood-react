@@ -8,7 +8,7 @@ This directory defines the reproducible measurement scripts and reporting contra
    - Never silently report binary mebibytes (`MiB = 1,048,576 bytes`) as `MB`.
    - When quoting OS or GPU allocator pool granularities defined in powers of two (for example, `wgpu-native`'s `128 MiB` initial device heap block), label them explicitly as `MiB`.
 2. **Three-tier size accounting (`run-size-audit.sh`):**
-   - Every size audit dereferences symlinks (failing closed on dangling symlinks) and reports **installed bytes** (uncompressed files on disk), **packaged bytes** (complete distributable payload excluding separated debug sidecars such as `.pdb`/`.dwp`/`.debug`/`.dSYM`), and **download bytes** (`xz -9`, `zstd -19`, and `gzip -9` computed over the **exact same non-debug packaged file manifest**, or an explicit release archive).
+   - Every size audit dereferences symlinks (failing closed on dangling symlinks, symlink cycles, and unreadable directories or files) and reports **installed bytes** (uncompressed files on disk), **packaged bytes** (complete distributable payload excluding separated debug sidecars such as `.pdb`/`.dwp`/`.debug`/`.dSYM`), and **download bytes** (`xz -9`, `zstd -19`, and `gzip -9` computed over the **exact same non-debug packaged file manifest**, or an explicit release archive).
    - Desktop audits fail closed if a payload contains **zero inspectable native binaries** or if `scripts/audit-no-webview.sh` detects any Chromium, Electron, CEF, WebKit, WKWebView, WebView2, or `libwebkit` library (direct, transitive, or delay-loaded) or forbidden imported symbol.
    - Predeclared engineering targets:
      - Desktop packaged/installed ceiling: **`<= 5.00 MB` (`5,000,000` bytes)**
@@ -33,8 +33,8 @@ This directory defines the reproducible measurement scripts and reporting contra
 ## Self-tests
 
 ```sh
-./scripts/audit-no-webview.sh --self-test
-./benchmarks/harness/run-size-audit.sh --self-test
+bash scripts/audit-no-webview.sh --self-test
+bash benchmarks/harness/run-size-audit.sh --self-test
 node benchmarks/harness/run-startup.mjs --self-test
 ```
 
@@ -63,8 +63,8 @@ Runs randomized, interleaved startup latency measurements with nanosecond monoto
 # Release-grade measurement (100 measured runs + 5 warmup runs)
 node benchmarks/harness/run-startup.mjs --runs 100 --warmup 5 --cache-state warm_page_cache -- ./dist/demo --exit-after-first-frame
 
-# Smoke check (automatically marked release_eligible: false)
-node benchmarks/harness/run-startup.mjs --runs 10 -- /bin/true
+# Smoke check (automatically marked release_eligible: false; portable across macOS, Linux, and Windows)
+node benchmarks/harness/run-startup.mjs --runs 10 -- node -e "process.exit(0)"
 
 # Interleaved comparison of two candidates with explicit ready marker
 node benchmarks/harness/run-startup.mjs --runs 100 --warmup 5 --seed 42 \
@@ -152,7 +152,7 @@ node benchmarks/harness/run-startup.mjs --runs 100 --warmup 5 --seed 42 \
   },
   "results": [
     {
-      "name": "true",
+      "name": "demo",
       "runs_requested": 100,
       "runs_succeeded": 100,
       "runs_failed": 0,

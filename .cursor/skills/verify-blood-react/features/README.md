@@ -40,3 +40,4 @@ Keep internal implementation details out of the map. Name only user entry points
 
 - [Host Metal multi-plane render](./host-metal-render.md) covers headless multi-plane GPU rendering with PNG screenshot capture, quad-only baseline mode, cross-thread wakeup benchmarking, and interactive visible window lifecycles.
 - [QuickJS React runtime](./quickjs-react-runtime.md) covers dedicated-thread QuickJS-ng `v0.19.0` execution, `BRBC` bytecode compilation and verification, React 18.3.1 and 19.3.1 first-frame headless `ui.Window` presentation, startup timing, and ASan/TSan concurrency checks.
+- [Wasm text probe](./wasm-text-probe.md) covers zero-import `wasm32-unknown-unknown` text layout builds, Chromium batched measurement and rendering parity via `./spikes/wasm-text-probe/run.sh`, `--allow-missing-fonts` partial smoke mode, standalone JP OTF handling, and `font_validator_test.mjs` OpenType/TTC regressions.

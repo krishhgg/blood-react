@@ -202,39 +202,91 @@ run_self_test() {
     ' "$j_clean" "$j_pdb"
     echo "  [ok] Debug sidecar exclusion check: 150 KB random .pdb excluded from both packaged_bytes and compressed download sizes"
 
-    # 5. Regression test: unreadable subdirectory (chmod 000) MUST fail closed (never silently omit files).
+    # 5. Regression test: unreadable subdirectory (chmod 000) MUST fail closed with exit 2 and zero JSON.
     mkdir -p "$tmp/locked/vendor"
     cp "$clean_bin" "$tmp/locked/demo"
     head -c 6000000 /dev/zero > "$tmp/locked/vendor/hidden.bin"
     chmod 000 "$tmp/locked/vendor"
-    if "$0" --kind desktop --name locked-dir "$tmp/locked" >/dev/null 2>&1; then
-        chmod 700 "$tmp/locked/vendor"
-        echo "SELF-TEST FAILED: unreadable subdirectory (chmod 000) did not fail closed" >&2
+    local locked_rc=0
+    local locked_out=""
+    locked_out="$("$0" --kind desktop --name locked-dir "$tmp/locked" 2>/dev/null)" || locked_rc=$?
+    chmod 700 "$tmp/locked/vendor"
+    if [ "$locked_rc" -ne 2 ] || [ -n "$locked_out" ]; then
+        echo "SELF-TEST FAILED: unreadable subdirectory (chmod 000) did not fail closed (rc=$locked_rc, stdout_bytes=${#locked_out})" >&2
         return 1
     fi
-    chmod 700 "$tmp/locked/vendor"
-    echo "  [ok] Unreadable subdirectory (chmod 000) failed closed"
+    echo "  [ok] Unreadable subdirectory (chmod 000) failed closed (exit 2, zero JSON)"
 
-    # 6. Regression test: dangling symlink inside a symlinked directory MUST fail closed.
+    # 6. Regression test: dangling symlink inside a symlinked directory MUST fail closed with exit 2 and zero JSON.
     mkdir -p "$tmp/ext-dir" "$tmp/with-symdir"
     cp "$clean_bin" "$tmp/with-symdir/demo"
     ln -s "does-not-exist.so" "$tmp/ext-dir/broken.so"
     ln -s "$tmp/ext-dir" "$tmp/with-symdir/linked-vendor"
-    if "$0" --kind desktop --name broken-symdir "$tmp/with-symdir" >/dev/null 2>&1; then
-        echo "SELF-TEST FAILED: dangling symlink inside symlinked subdirectory did not fail closed" >&2
+    local broken_rc=0
+    local broken_out=""
+    broken_out="$("$0" --kind desktop --name broken-symdir "$tmp/with-symdir" 2>/dev/null)" || broken_rc=$?
+    if [ "$broken_rc" -ne 2 ] || [ -n "$broken_out" ]; then
+        echo "SELF-TEST FAILED: dangling symlink inside symlinked subdirectory did not fail closed (rc=$broken_rc, stdout_bytes=${#broken_out})" >&2
         return 1
     fi
-    echo "  [ok] Dangling symlink inside symlinked subdirectory failed closed"
+    echo "  [ok] Dangling symlink inside symlinked subdirectory failed closed (exit 2, zero JSON)"
 
-    # 7. Regression test: symlink cycle MUST fail closed.
+    # 7a. Regression test: ancestor symlink cycle inside target directory with a real native binary
+    #     MUST fail closed with exit 2 and emit zero JSON on stdout.
     mkdir -p "$tmp/cycle-dir/sub"
     cp "$clean_bin" "$tmp/cycle-dir/demo"
     ln -s "$tmp/cycle-dir" "$tmp/cycle-dir/sub/loop"
-    if "$0" --kind desktop --name cycle-dir "$tmp/cycle-dir" >/dev/null 2>&1; then
-        echo "SELF-TEST FAILED: symlink cycle inside target directory did not fail closed" >&2
+    local cycle_rc=0
+    local cycle_out=""
+    cycle_out="$("$0" --kind desktop --name cycle-dir "$tmp/cycle-dir" 2>/dev/null)" || cycle_rc=$?
+    if [ "$cycle_rc" -ne 2 ] || [ -n "$cycle_out" ]; then
+        echo "SELF-TEST FAILED: ancestor symlink cycle inside target directory did not fail closed (rc=$cycle_rc, stdout_bytes=${#cycle_out})" >&2
         return 1
     fi
-    echo "  [ok] Symlink cycle failed closed"
+    echo "  [ok] Ancestor symlink cycle with real native binary failed closed (exit 2, zero JSON)"
+
+    # 7b. Regression test: symlink pointing to parent ancestor above target directory MUST fail closed.
+    mkdir -p "$tmp/parent-cycle/target"
+    cp "$clean_bin" "$tmp/parent-cycle/target/demo"
+    ln -s "$tmp/parent-cycle" "$tmp/parent-cycle/target/up"
+    local parent_rc=0
+    local parent_out=""
+    parent_out="$("$0" --kind desktop --name parent-cycle "$tmp/parent-cycle/target" 2>/dev/null)" || parent_rc=$?
+    if [ "$parent_rc" -ne 2 ] || [ -n "$parent_out" ]; then
+        echo "SELF-TEST FAILED: parent-ancestor symlink cycle did not fail closed (rc=$parent_rc, stdout_bytes=${#parent_out})" >&2
+        return 1
+    fi
+    echo "  [ok] Parent-ancestor symlink cycle failed closed (exit 2, zero JSON)"
+
+    # 7c. Regression test: nested symlink cycle inside an external symlinked directory MUST fail closed.
+    mkdir -p "$tmp/ext-cycle/inner" "$tmp/nested-cycle"
+    cp "$clean_bin" "$tmp/nested-cycle/demo"
+    ln -s "$tmp/ext-cycle" "$tmp/ext-cycle/inner/back"
+    ln -s "$tmp/ext-cycle" "$tmp/nested-cycle/vendor"
+    local nested_rc=0
+    local nested_out=""
+    nested_out="$("$0" --kind desktop --name nested-cycle "$tmp/nested-cycle" 2>/dev/null)" || nested_rc=$?
+    if [ "$nested_rc" -ne 2 ] || [ -n "$nested_out" ]; then
+        echo "SELF-TEST FAILED: nested symlink cycle did not fail closed (rc=$nested_rc, stdout_bytes=${#nested_out})" >&2
+        return 1
+    fi
+    echo "  [ok] Nested symlink cycle inside external symlinked directory failed closed (exit 2, zero JSON)"
+
+    # 7d. Regression test: non-cyclic diamond symlink DAG MUST succeed (active ancestor stack, not global visited set).
+    mkdir -p "$tmp/shared-dag" "$tmp/diamond-dir"
+    cp "$clean_bin" "$tmp/shared-dag/demo"
+    ln -s "$tmp/shared-dag" "$tmp/diamond-dir/a"
+    ln -s "$tmp/shared-dag" "$tmp/diamond-dir/b"
+    local dag_json=""
+    dag_json="$("$0" --kind desktop --name diamond-dir "$tmp/diamond-dir")"
+    printf '%s\n' "$dag_json" | node -e '
+        const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+        if (d.totals.file_count !== 2 || d.release_eligible !== true) {
+            console.error("Expected 2 dereferenced files and release_eligible=true for diamond DAG, got", d);
+            process.exit(1);
+        }
+    '
+    echo "  [ok] Non-cyclic diamond symlink DAG succeeded with exact dereferenced file count"
 
     # 8. Regression test: magic-byte inspection error (od exiting 2 on one binary in a mixed
     #    package containing another clean ELF) MUST fail closed instead of skipping the binary!
@@ -395,48 +447,145 @@ elif [ -d "$TARGET_PATH" ]; then
         exit 2
     fi
 
-    # 1. Check direct symlinks and unreadable directories without swallowing find exit codes.
-    LINKS_RAW="$TMPDIR_WORK/links.nul"
-    if ! find "$TARGET_PATH" -type l -print0 > "$LINKS_RAW"; then
-        echo "ERROR: directory traversal failed while scanning symlinks (unreadable directory or permission error)" >&2
-        exit 2
-    fi
-    while IFS= read -r -d '' link_path; do
-        if [ ! -e "$link_path" ]; then
-            echo "ERROR: dangling symlink inside target directory: $(basename "$link_path")" >&2
-            exit 2
-        fi
-    done < "$LINKS_RAW"
-
-    # 2. Under find -L, any remaining -type l entry is a broken/dangling symlink (including inside
-    #    symlinked subdirectories) or symlink cycle; non-zero exit catches unreadable dirs and loops.
-    BROKEN_LINKS="$TMPDIR_WORK/broken_links.nul"
-    if ! find -L "$TARGET_PATH" -type l -print0 > "$BROKEN_LINKS"; then
-        echo "ERROR: dereferenced traversal failed (unreadable directory, symlink cycle, or broken symlink)" >&2
-        exit 2
-    fi
-    if [ -s "$BROKEN_LINKS" ]; then
-        echo "ERROR: broken symlink or symlink cycle encountered under target directory" >&2
+    # 1. Traverse directory fail-closed using explicit (st_dev, st_ino) active ancestor tracking
+    #    in python3 so macOS and Linux identically reject ancestor cycles, nested cycles, dangling
+    #    symlinks, symlink loops, unreadable directories/files, and non-regular entries with exit 2
+    #    and zero JSON output (macOS BSD `find -L` does not reliably exit non-zero on cycles).
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "ERROR: required tool 'python3' missing for cycle-safe directory traversal" >&2
         exit 2
     fi
 
-    # 3. Collect all dereferenced regular files, failing closed on ANY traversal error.
-    FILES_RAW="$TMPDIR_WORK/files_raw.nul"
     FILES_SORTED="$TMPDIR_WORK/files_sorted.nul"
-    if ! find -L "$TARGET_PATH" -type f -print0 > "$FILES_RAW"; then
-        echo "ERROR: dereferenced file enumeration failed (unreadable directory or symlink cycle)" >&2
-        exit 2
-    fi
-    if ! LC_ALL=C sort -z "$FILES_RAW" > "$FILES_SORTED"; then
-        echo "ERROR: failed to sort enumerated payload files" >&2
+    if ! python3 - "$TARGET_PATH" > "$FILES_SORTED" <<'PY'
+import errno
+import os
+import stat
+import sys
+
+target_b = os.fsencode(sys.argv[1])
+
+
+def display_rel(p_b):
+    try:
+        rel_b = os.path.relpath(p_b, target_b)
+    except ValueError:
+        rel_b = os.path.basename(p_b)
+    return os.fsdecode(rel_b)
+
+
+def fail(msg):
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(2)
+
+
+try:
+    root_st = os.stat(target_b)
+except OSError as exc:
+    fail(f"cannot stat target directory ({exc.strerror or exc})")
+
+if not stat.S_ISDIR(root_st.st_mode):
+    fail("target path is not a directory")
+
+root_id = (root_st.st_dev, root_st.st_ino)
+ancestors = {root_id}
+
+
+def seed_parent_ancestors(start_b):
+    cur = start_b
+    while True:
+        parent = os.path.dirname(cur)
+        if not parent or parent == cur:
+            break
+        try:
+            p_st = os.stat(parent)
+            ancestors.add((p_st.st_dev, p_st.st_ino))
+        except OSError:
+            break
+        cur = parent
+
+
+# Seed true filesystem ancestors of target_b (both realpath and abspath parents)
+# so symlinks pointing above target_b fail closed immediately without walking
+# outside target_b.
+try:
+    seed_parent_ancestors(os.path.realpath(target_b))
+except OSError:
+    pass
+try:
+    seed_parent_ancestors(os.path.abspath(target_b))
+except OSError:
+    pass
+
+files = []
+stack = [("enter", target_b, root_id, True)]
+
+while stack:
+    action, cur_b, dir_id, is_root = stack.pop()
+    if action == "leave":
+        ancestors.remove(dir_id)
+        continue
+
+    if not is_root:
+        if dir_id in ancestors:
+            fail(f"symlink cycle detected at: {display_rel(cur_b)}")
+        ancestors.add(dir_id)
+        stack.append(("leave", b"", dir_id, False))
+
+    try:
+        # Stat "." inside cur_b to require search (+x) permission even on empty directories.
+        os.stat(os.path.join(cur_b, b"."))
+        entries = list(os.scandir(cur_b))
+    except OSError as exc:
+        fail(f"unreadable directory during traversal: {display_rel(cur_b)} ({exc.strerror or exc})")
+
+    entries.sort(key=lambda e: e.name)
+    child_dirs = []
+    for entry in entries:
+        entry_b = entry.path
+        try:
+            lst = os.lstat(entry_b)
+        except OSError as exc:
+            fail(f"cannot lstat entry: {display_rel(entry_b)} ({exc.strerror or exc})")
+        is_link = stat.S_ISLNK(lst.st_mode)
+        try:
+            st = os.stat(entry_b)
+        except OSError as exc:
+            if is_link:
+                if exc.errno == errno.ELOOP:
+                    fail(f"symlink loop encountered: {display_rel(entry_b)}")
+                fail(f"dangling or unreadable symlink: {display_rel(entry_b)} ({exc.strerror or exc})")
+            fail(f"cannot stat entry: {display_rel(entry_b)} ({exc.strerror or exc})")
+
+        mode = st.st_mode
+        if stat.S_ISDIR(mode):
+            child_id = (st.st_dev, st.st_ino)
+            if child_id in ancestors:
+                fail(f"symlink cycle detected at: {display_rel(entry_b)}")
+            child_dirs.append((entry_b, child_id))
+        elif stat.S_ISREG(mode):
+            try:
+                with open(entry_b, "rb"):
+                    pass
+            except OSError as exc:
+                fail(f"unreadable file inside target directory: {display_rel(entry_b)} ({exc.strerror or exc})")
+            files.append(entry_b)
+        else:
+            fail(f"unsupported non-regular filesystem entry: {display_rel(entry_b)}")
+
+    for child_b, child_id in reversed(child_dirs):
+        stack.append(("enter", child_b, child_id, False))
+
+files.sort()
+out = sys.stdout.buffer
+for f_b in files:
+    out.write(f_b + b"\0")
+PY
+    then
         exit 2
     fi
 
     while IFS= read -r -d '' f; do
-        if [ ! -r "$f" ]; then
-            echo "ERROR: unreadable file inside target directory: $(basename "$f")" >&2
-            exit 2
-        fi
         FILES+=("$f")
     done < "$FILES_SORTED"
 else

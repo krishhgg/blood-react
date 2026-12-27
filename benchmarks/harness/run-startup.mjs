@@ -522,7 +522,13 @@ function runSelfTest() {
     //    MUST NOT be release_eligible!
     const r1 = spawnSync(
       process.execPath,
-      [scriptPath, '--runs', '100', '--warmup', '2', '--cache-state', 'cold', '--', '/bin/true'],
+      [
+        scriptPath,
+        '--runs', '100',
+        '--warmup', '2',
+        '--cache-state', 'cold',
+        '--', process.execPath, '-e', 'process.exit(0)',
+      ],
       { encoding: 'utf8' },
     );
     assert(r1.status === 0, `expected exit 0 for non-strict cold+warmup test, got ${r1.status}`);
@@ -539,7 +545,13 @@ function runSelfTest() {
     // 2. Regression test (Finding #4b): failing warmup MUST be recorded and fail closed (not discarded).
     const r2 = spawnSync(
       process.execPath,
-      [scriptPath, '--runs', '2', '--warmup', '2', '--cache-state', 'warm', '--', '/bin/false'],
+      [
+        scriptPath,
+        '--runs', '2',
+        '--warmup', '2',
+        '--cache-state', 'warm',
+        '--', process.execPath, '-e', 'process.exit(1)',
+      ],
       { encoding: 'utf8' },
     );
     assert(r2.status !== 0, 'failing warmup must exit non-zero');
@@ -647,8 +659,8 @@ setInterval(() => {}, 1000);
         '--runs', '100',
         '--warmup', '1',
         '--cache-state', 'warm_page_cache',
-        '--cache-drop-cmd', '/bin/true',
-        '--', '/bin/true',
+        '--cache-drop-cmd', 'node -e process.exit(0)',
+        '--', process.execPath, '-e', 'process.exit(0)',
       ],
       { encoding: 'utf8' },
     );

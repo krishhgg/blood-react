@@ -127,7 +127,7 @@ Phase breakdown for React 19.3.1 bytecode (`-Os`, `N = 35` cold runs, p50):
 
 ## Sanitizer and protocol verification results
 
-All 55 workspace tests (1 `pkg/core`, 9 `pkg/host`, 15 `pkg/web_text_probe`, 28 `pkg/js/src`, 2 `pkg/js/spike`) pass under normal and ASan builds, and all 29 QuickJS/protocol and core tests (`pkg/core` and `pkg/js/src`) pass deterministically with 0 data races under TSan (run separately because Blood `0.0.23` does not combine `--asan` and `--tsan`):
+All 55 workspace tests at PR #5 (`73666e3`: 1 `pkg/core`, 9 `pkg/host`, 15 `pkg/web_text_probe`, 28 `pkg/js/src`, 2 `pkg/js/spike`) pass under normal and ASan builds, and all 29 QuickJS/protocol and core tests (`pkg/core` and `pkg/js/src`) pass deterministically with 0 data races under TSan (run separately because Blood `0.0.23` does not combine `--asan` and `--tsan`):
 
 | Command | Result |
 | --- | --- |
