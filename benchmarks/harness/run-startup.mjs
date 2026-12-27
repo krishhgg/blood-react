@@ -197,6 +197,18 @@ function parseArgs(argv) {
     opts.cacheState = opts.warmup > 0 ? 'warm_page_cache' : 'uncontrolled';
   }
 
+  // Reject contradictory warm-cache + cache-drop combinations immediately.
+  if (opts.cacheDropCmd !== null && opts.cacheState === 'warm_page_cache') {
+    throw new Error(
+      '--cache-drop-cmd cannot be combined with --cache-state warm_page_cache; use --cache-state cold_page_cache (with --warmup 0) or omit --cache-drop-cmd.',
+    );
+  }
+  if (opts.cacheDropCmd !== null && opts.warmup > 0) {
+    throw new Error(
+      '--cache-drop-cmd cannot be combined with --warmup > 0; cold-cache measurements must set --warmup 0.',
+    );
+  }
+
   return opts;
 }
 
@@ -626,6 +638,26 @@ setInterval(() => {}, 1000);
       `expected structured ENOENT error with basename target, got ${JSON.stringify(j5.results[0].sample_errors)}`,
     );
     process.stdout.write('  [ok] Spawn error sanitization: structured ENOENT emitted with zero raw filesystem paths\n');
+
+    // 6. Regression test: contradictory --cache-state warm_page_cache + --cache-drop-cmd MUST be rejected.
+    const r6 = spawnSync(
+      process.execPath,
+      [
+        scriptPath,
+        '--runs', '100',
+        '--warmup', '1',
+        '--cache-state', 'warm_page_cache',
+        '--cache-drop-cmd', '/bin/true',
+        '--', '/bin/true',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert(r6.status === 2, `contradictory warm_page_cache + --cache-drop-cmd must exit 2, got ${r6.status}`);
+    assert(
+      r6.stderr.includes('--cache-drop-cmd cannot be combined with --cache-state warm_page_cache'),
+      `expected clear validation message, got: ${r6.stderr}`,
+    );
+    process.stdout.write('  [ok] Contradictory warm_page_cache + --cache-drop-cmd rejected cleanly (exit 2)\n');
 
     process.stdout.write('SELF-TEST PASSED: all run-startup.mjs regression checks succeeded.\n');
   } finally {

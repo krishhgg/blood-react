@@ -94,8 +94,9 @@ detect_format() {
         printf '%s' "$FORMAT_OVERRIDE"
         return 0
     fi
-    local magic
-    magic="$(od -An -tx1 -N4 "$path" 2>/dev/null | tr -d ' \t\r\n' | tr 'A-F' 'a-f')"
+    local raw_magic magic
+    raw_magic="$(od -An -tx1 -N4 "$path")" || return 2
+    magic="$(printf '%s' "$raw_magic" | tr -d ' \t\r\n' | tr 'A-F' 'a-f')" || return 2
     case "$magic" in
         7f454c46)
             printf 'elf'
@@ -114,36 +115,32 @@ detect_format() {
 
 extract_macho_deps() {
     local path="$1"
-    local raw
+    local raw out
     if command -v otool >/dev/null 2>&1; then
         raw="$(otool -L "$path")" || return 2
-        printf '%s\n' "$raw" | awk 'NR > 1 { print $1 }'
-        return 0
     elif command -v llvm-objdump >/dev/null 2>&1; then
         raw="$(llvm-objdump --macho --dylibs-used "$path")" || return 2
-        printf '%s\n' "$raw" | awk 'NR > 1 { print $1 }'
-        return 0
     else
         echo "ERROR: neither otool nor llvm-objdump is available to inspect Mach-O binary: $path" >&2
         return 2
     fi
+    out="$(printf '%s\n' "$raw" | awk 'NR > 1 { print $1 }')" || return 2
+    printf '%s' "$out"
 }
 
 extract_macho_syms() {
     local path="$1"
-    local raw
+    local raw out
     if command -v nm >/dev/null 2>&1; then
         raw="$(nm -u "$path")" || return 2
-        printf '%s\n' "$raw" | awk 'NF { print $NF }' | awk 'NF && !seen[$0]++'
-        return 0
     elif command -v llvm-nm >/dev/null 2>&1; then
         raw="$(llvm-nm -u "$path")" || return 2
-        printf '%s\n' "$raw" | awk 'NF { print $NF }' | awk 'NF && !seen[$0]++'
-        return 0
     else
         echo "ERROR: neither nm nor llvm-nm is available to inspect Mach-O symbols: $path" >&2
         return 2
     fi
+    out="$(printf '%s\n' "$raw" | awk 'NF { print $NF }' | awk 'NF && !seen[$0]++')" || return 2
+    printf '%s' "$out"
 }
 
 extract_elf_deps() {
@@ -157,7 +154,7 @@ extract_elf_deps() {
         local dyn_out
         dyn_out="$(readelf -dW "$path" 2>&1)" || return 2
         local direct
-        direct="$(printf '%s\n' "$dyn_out" | sed -nE 's/.*\(NEEDED\)[[:space:]]+Shared library:[[:space:]]+\[([^]]+)\].*/\1/p')"
+        direct="$(printf '%s\n' "$dyn_out" | sed -nE 's/.*\(NEEDED\)[[:space:]]+Shared library:[[:space:]]+\[([^]]+)\].*/\1/p')" || return 2
         if [ -n "$direct" ]; then
             deps+="${direct}"$'\n'
         fi
@@ -166,7 +163,7 @@ extract_elf_deps() {
         local obj_out
         obj_out="$(objdump -p "$path" 2>&1)" || return 2
         local direct
-        direct="$(printf '%s\n' "$obj_out" | awk '$1 == "NEEDED" { print $2 }')"
+        direct="$(printf '%s\n' "$obj_out" | awk '$1 == "NEEDED" { print $2 }')" || return 2
         if [ -n "$direct" ]; then
             deps+="${direct}"$'\n'
         fi
@@ -190,37 +187,43 @@ extract_elf_deps() {
                     next
                 }
                 /^[[:space:]]*\// { print $1 }
-            ')"
+            ')" || return 2
             if [ -n "$trans" ]; then
                 deps+="${trans}"$'\n'
             fi
         fi
     fi
 
-    printf '%s' "$deps" | awk 'NF && !seen[$0]++'
+    local deduped
+    deduped="$(printf '%s' "$deps" | awk 'NF && !seen[$0]++')" || return 2
+    printf '%s' "$deduped"
 }
 
 extract_elf_syms() {
     local path="$1"
     local raw=""
+    local out=""
     if command -v readelf >/dev/null 2>&1; then
         raw="$(readelf -W --dyn-syms "$path" 2>&1)" || return 2
         # Collect imported (UND) and defined dynamic symbol names (strip @version suffix).
-        printf '%s\n' "$raw" | awk '
+        out="$(printf '%s\n' "$raw" | awk '
             $1 ~ /^[0-9]+:$/ && NF >= 8 {
                 sym = $8
                 sub(/@.*/, "", sym)
                 if (sym != "") print sym
             }
-        ' | awk 'NF && !seen[$0]++'
+        ' | awk 'NF && !seen[$0]++')" || return 2
+        printf '%s' "$out"
         return 0
     elif command -v nm >/dev/null 2>&1; then
         raw="$(nm -D --undefined-only "$path" 2>&1)" || return 2
-        printf '%s\n' "$raw" | awk 'NF { sym = $NF; sub(/@.*/, "", sym); if (sym != "") print sym }' | awk 'NF && !seen[$0]++'
+        out="$(printf '%s\n' "$raw" | awk 'NF { sym = $NF; sub(/@.*/, "", sym); if (sym != "") print sym }' | awk 'NF && !seen[$0]++')" || return 2
+        printf '%s' "$out"
         return 0
     elif command -v objdump >/dev/null 2>&1; then
         raw="$(objdump -T "$path" 2>&1)" || return 2
-        printf '%s\n' "$raw" | awk '/\*UND\*/ && NF { sym = $NF; sub(/@.*/, "", sym); if (sym != "") print sym }' | awk 'NF && !seen[$0]++'
+        out="$(printf '%s\n' "$raw" | awk '/\*UND\*/ && NF { sym = $NF; sub(/@.*/, "", sym); if (sym != "") print sym }' | awk 'NF && !seen[$0]++')" || return 2
+        printf '%s' "$out"
         return 0
     else
         echo "ERROR: neither readelf, nm, nor objdump is available to inspect ELF symbols: $path" >&2
@@ -250,27 +253,59 @@ parse_llvm_readobj_pe() {
     ' | awk 'NF && !seen[$0]++'
 }
 
-# Parse objdump -p / llvm-objdump -p output. Fails closed (exit 3) if a non-empty
-# Delay Import Directory header is present without enumerated delay-import DLLs.
+# Parse GNU objdump -p AND LLVM llvm-objdump -p output.
+# Handles both 3-column GNU rows (<rva> <hint> <symbol>) and 2-column LLVM rows
+# (<hint/ord> <symbol> under Hint/Ord Name). Fails closed (exit 3) if:
+#   - a non-empty Delay Import Directory is present without enumerated delay DLLs, or
+#   - a non-empty Import Directory / DLL import table yields zero parsed symbols/ordinals.
 parse_objdump_pe() {
     awk '
         BEGIN {
+            in_import_section = 0
+            in_hint_table = 0
             in_delay_section = 0
+            import_dir_nonempty = 0
             delay_dir_nonempty = 0
+            import_dll_count = 0
             delay_dll_count = 0
+            import_sym_count = 0
+            import_ord_count = 0
+        }
+        # Match DataDirectory Entry 1 (Import Directory) with non-zero RVA or size
+        /Entry[[:space:]]+1[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9a-fA-F]+/ {
+            if ($3 !~ /^0+$/ || $4 !~ /^0+$/) import_dir_nonempty = 1
+        }
+        /Import[[:space:]]+Directory/ && !/Delay/ {
+            if ($0 ~ /0x[1-9a-fA-F]/ || $0 ~ /[1-9a-fA-F][0-9a-fA-F]*[[:space:]]+Import/) {
+                import_dir_nonempty = 1
+            }
         }
         # Match DataDirectory Entry d (13) Delay Import Directory with non-zero RVA or size
         /Entry[[:space:]]+d[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9a-fA-F]+/ {
             if ($3 !~ /^0+$/ || $4 !~ /^0+$/) delay_dir_nonempty = 1
         }
         /Delay[[:space:]]+Import[[:space:]]+Directory/ {
-            # e.g. "Delay Import Directory (RVA: 0x2000, size: 0x40)" or "DelayImportTable"
             if ($0 ~ /0x[1-9a-fA-F]/ || $0 ~ /[1-9a-fA-F][0-9a-fA-F]*[[:space:]]+Delay Import/) {
                 delay_dir_nonempty = 1
             }
         }
+        /The Import Tables:|Import Tables:/ {
+            in_import_section = 1
+            in_delay_section = 0
+            in_hint_table = 0
+            next
+        }
         /DelayImport|Delay-Load|Delay Import Tables|The Delay Import Tables/ {
             in_delay_section = 1
+            in_import_section = 0
+            in_hint_table = 0
+            next
+        }
+        /^(Export Table|The Export Tables|Base Relocation|Resource Table|Sections:|SYMBOL TABLE:|DYNAMIC)/ {
+            in_import_section = 0
+            in_delay_section = 0
+            in_hint_table = 0
+            next
         }
         /^[[:space:]]*DLL Name:[[:space:]]+/ {
             val = $0
@@ -278,11 +313,17 @@ parse_objdump_pe() {
             sub(/[[:space:]]+$/, "", val)
             if (val != "") {
                 print "LIB:" val
-                if (in_delay_section) delay_dll_count++
+                if (in_delay_section) {
+                    delay_dll_count++
+                } else {
+                    import_dll_count++
+                    in_import_section = 1
+                }
+                in_hint_table = 1
             }
             next
         }
-        # GNU objdump -p delay import lines: "Name: Foo.dll" or "The Delay Import Tables ... Foo.dll"
+        # GNU objdump -p delay import lines: "Name: Foo.dll" or "Module Name: Foo.dll"
         in_delay_section && /^[[:space:]]*(Name|Module Name):[[:space:]]+/ {
             val = $0
             sub(/^[[:space:]]*(Name|Module Name):[[:space:]]+/, "", val)
@@ -290,17 +331,45 @@ parse_objdump_pe() {
             if (val != "") {
                 print "LIB:" val
                 delay_dll_count++
+                in_hint_table = 1
             }
             next
         }
-        # Imported symbol rows in objdump -p: "<hex_addr>  <hint>  <SymbolName>"
-        /^[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9a-fA-F]+[[:space:]]+[A-Za-z_@?][A-Za-z0-9_@?$]+/ {
+        # Column header lines inside import tables (LLVM: "Hint/Ord  Name", GNU: "vma:  Hint/Ord  Member-Name")
+        /^[[:space:]]*(Hint\/Ord|vma:[[:space:]]+Hint)/ {
+            in_hint_table = 1
+            next
+        }
+        # Ordinal-only imports (e.g. "<none>" or "Import by ordinal")
+        (in_hint_table || in_import_section || in_delay_section) && (/<none>|Import by ordinal|\(ordinal/) {
+            import_ord_count++
+            next
+        }
+        # 3-column GNU objdump -p symbol rows: "<hex_addr>  <hint>  <SymbolName>"
+        /^[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9a-fA-F]+[[:space:]]+[A-Za-z_@?][A-Za-z0-9_@?$.-]+$/ {
             print "SYM:" $3
+            import_sym_count++
+            next
+        }
+        # 2-column LLVM llvm-objdump -p symbol rows: "<hint/ord>  <SymbolName>"
+        (in_hint_table || in_import_section || in_delay_section) && NF == 2 && $1 ~ /^[0-9a-fA-F]+$/ && $2 ~ /^[A-Za-z_@?][A-Za-z0-9_@?$.-]+$/ {
+            if ($2 !~ /^(Name|Ordinal|Hint|DLL|Table|Directory|Section|Entry|Time|Forwarder)$/) {
+                print "SYM:" $2
+                import_sym_count++
+            }
             next
         }
         END {
             if (delay_dir_nonempty && delay_dll_count == 0) {
                 print "ERROR: PE contains non-empty Delay Import Directory that objdump cannot enumerate" > "/dev/stderr"
+                exit 3
+            }
+            if (import_dir_nonempty && import_dll_count == 0) {
+                print "ERROR: PE Import Directory present but zero DLL names were parsed" > "/dev/stderr"
+                exit 3
+            }
+            if ((import_dir_nonempty || import_dll_count > 0) && import_sym_count == 0 && import_ord_count == 0) {
+                print "ERROR: PE Import Directory present but zero imported symbols or ordinals were parsed" > "/dev/stderr"
                 exit 3
             }
         }
@@ -470,21 +539,26 @@ PY
 extract_pe_all() {
     local path="$1"
     local raw=""
+    local parsed=""
     if command -v llvm-readobj >/dev/null 2>&1; then
         raw="$(llvm-readobj --coff-imports "$path" 2>&1)" || return 2
-        printf '%s\n' "$raw" | parse_llvm_readobj_pe
+        parsed="$(printf '%s\n' "$raw" | parse_llvm_readobj_pe)" || return 2
+        printf '%s' "$parsed"
         return 0
     elif command -v python3 >/dev/null 2>&1; then
-        extract_pe_python "$path"
-        return $?
+        parsed="$(extract_pe_python "$path")" || return 2
+        printf '%s' "$parsed"
+        return 0
     elif command -v objdump >/dev/null 2>&1; then
         raw="$(objdump -p "$path" 2>&1)" || return 2
-        printf '%s\n' "$raw" | parse_objdump_pe
-        return $?
+        parsed="$(printf '%s\n' "$raw" | parse_objdump_pe)" || return 2
+        printf '%s' "$parsed"
+        return 0
     elif command -v llvm-objdump >/dev/null 2>&1; then
         raw="$(llvm-objdump -p "$path" 2>&1)" || return 2
-        printf '%s\n' "$raw" | parse_objdump_pe
-        return $?
+        parsed="$(printf '%s\n' "$raw" | parse_objdump_pe)" || return 2
+        printf '%s' "$parsed"
+        return 0
     else
         echo "ERROR: no PE inspection tool available (need llvm-readobj, python3, objdump, or llvm-objdump): $path" >&2
         return 2
@@ -524,7 +598,7 @@ audit_one() {
     fi
 
     local fmt
-    fmt="$(detect_format "$path")"
+    fmt="$(detect_format "$path")" || return 2
     if [ "$fmt" = "unknown" ]; then
         echo "FAIL: unrecognized binary format (expected Mach-O, ELF, or PE): $path" >&2
         return 1
@@ -544,8 +618,8 @@ audit_one() {
         pe)
             local pe_tagged=""
             pe_tagged="$(extract_pe_all "$path")" || return 2
-            deps="$(printf '%s\n' "$pe_tagged" | sed -nE 's/^LIB://p')"
-            syms="$(printf '%s\n' "$pe_tagged" | sed -nE 's/^SYM://p')"
+            deps="$(printf '%s\n' "$pe_tagged" | sed -nE 's/^LIB://p')" || return 2
+            syms="$(printf '%s\n' "$pe_tagged" | sed -nE 's/^SYM://p')" || return 2
             ;;
         *)
             echo "FAIL: unsupported format '$fmt' for $path" >&2
@@ -555,11 +629,11 @@ audit_one() {
 
     local dep_count=0
     if [ -n "$deps" ]; then
-        dep_count="$(printf '%s\n' "$deps" | wc -l | tr -d ' ')"
+        dep_count="$(printf '%s\n' "$deps" | wc -l | tr -d ' ')" || return 2
     fi
     local sym_count=0
     if [ -n "$syms" ]; then
-        sym_count="$(printf '%s\n' "$syms" | wc -l | tr -d ' ')"
+        sym_count="$(printf '%s\n' "$syms" | wc -l | tr -d ' ')" || return 2
     fi
 
     local lib_hits=""
@@ -569,19 +643,27 @@ audit_one() {
 
     local combined_hits=""
     if [ -n "$lib_hits" ]; then
-        combined_hits+="$(printf '%s\n' "$lib_hits" | sed 's/^/lib:/')"$'\n'
+        local prefixed_libs=""
+        prefixed_libs="$(printf '%s\n' "$lib_hits" | sed 's/^/lib:/')" || return 2
+        combined_hits+="${prefixed_libs}"$'\n'
     fi
     if [ -n "$sym_hits" ]; then
-        combined_hits+="$(printf '%s\n' "$sym_hits" | sed 's/^/sym:/')"$'\n'
+        local prefixed_syms=""
+        prefixed_syms="$(printf '%s\n' "$sym_hits" | sed 's/^/sym:/')" || return 2
+        combined_hits+="${prefixed_syms}"$'\n'
     fi
-    combined_hits="$(printf '%s' "$combined_hits" | awk 'NF && !seen[$0]++')"
+    if [ -n "$combined_hits" ]; then
+        combined_hits="$(printf '%s' "$combined_hits" | awk 'NF && !seen[$0]++')" || return 2
+    fi
 
     if [ -n "$combined_hits" ]; then
+        local joined_hits=""
+        joined_hits="$(printf '%s' "$combined_hits" | tr '\n' ',' | sed 's/,$//')" || return 2
         if [ "$JSON_OUTPUT" -eq 0 ]; then
             echo "FAIL [$fmt] $path: forbidden browser/webview libraries or symbols detected:" >&2
             printf '%s\n' "$combined_hits" | sed 's/^/  - /' >&2
         fi
-        printf '%s\t%s\t%s\t%s\t%s\n' "FAIL" "$fmt" "$dep_count" "$sym_count" "$(printf '%s' "$combined_hits" | tr '\n' ',' | sed 's/,$//')"
+        printf '%s\t%s\t%s\t%s\t%s\n' "FAIL" "$fmt" "$dep_count" "$sym_count" "$joined_hits"
         return 1
     fi
 
@@ -668,16 +750,43 @@ run_self_test() {
         return 1
     fi
 
-    # 4. Regression test: llvm-objdump -p non-empty Delay Import Directory WITHOUT enumerated DLLs MUST fail closed!
+    # 4. Regression tests for llvm-objdump -p / objdump -p PE parsing:
+    #    (a) Non-empty Delay Import Directory WITHOUT enumerated DLLs MUST fail closed!
     if printf 'Entry d 0000000000002000 00000040 Delay Import Directory\n' | parse_mock_output pe-objdump >/dev/null 2>&1; then
         echo "SELF-TEST FAILED: unenumerated non-empty PE Delay Import Directory did not fail closed" >&2
         return 1
     fi
-    echo "  [ok] PE delay-import fixture + fail-closed unenumerated Delay Import Directory verified"
+    #    (b) LLVM 18/19 llvm-objdump -p 2-column symbol table importing CreateCoreWebView2EnvironmentWithOptions from Neutral.dll!
+    local llvm_objdump_pe_fixture
+    llvm_objdump_pe_fixture="$(cat <<'EOF' | parse_mock_output pe-objdump
+The Import Tables:
+  lookup 00002028 time 00000000 fwd 00000000 name 00002080 addr 00002028
 
-    # 5. Real synthetic PE32+ binary regression test: /delayload:WebView2Loader.dll + CreateCoreWebView2EnvironmentWithOptions
+    DLL Name: Neutral.dll
+    Hint/Ord  Name
+           0  CreateCoreWebView2EnvironmentWithOptions
+           1  NeutralHelperInit
+EOF
+)"
+    local llvm_pe_syms
+    llvm_pe_syms="$(printf '%s\n' "$llvm_objdump_pe_fixture" | sed -nE 's/^SYM://p')"
+    if [ -z "$(match_regex_fail_closed "$FORBIDDEN_SYM_REGEX" "$llvm_pe_syms")" ]; then
+        echo "SELF-TEST FAILED: LLVM llvm-objdump -p 2-column fixture missed CreateCoreWebView2EnvironmentWithOptions" >&2
+        return 1
+    fi
+    #    (c) Non-empty Import Directory with 0 parsed symbols/ordinals MUST fail closed!
+    if printf 'The Import Tables:\n    DLL Name: Neutral.dll\n    Hint/Ord  Name\n' | parse_mock_output pe-objdump >/dev/null 2>&1; then
+        echo "SELF-TEST FAILED: PE Import Directory with zero parsed symbols did not fail closed" >&2
+        return 1
+    fi
+    echo "  [ok] PE delay-import + LLVM 18/19 2-column symbol fixture + fail-closed empty-symbol guard verified"
+
+    # 5. Real synthetic PE32+ binary regression tests:
+    #    - delay-loaded WebView2Loader.dll
+    #    - neutral DLL (Neutral.dll) importing CreateCoreWebView2EnvironmentWithOptions
+    #    - clean d3d12.dll
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$tmpdir/delay_webview2.exe" "$tmpdir/clean_d3d12.exe" <<'PY'
+        python3 - "$tmpdir/delay_webview2.exe" "$tmpdir/clean_d3d12.exe" "$tmpdir/neutral_sym_webview2.exe" <<'PY'
 import struct, sys
 
 def build_pe64(path, normal_dll=None, normal_sym=None, delay_dll=None, delay_sym=None):
@@ -732,6 +841,7 @@ def build_pe64(path, normal_dll=None, normal_sym=None, delay_dll=None, delay_sym
 
 build_pe64(sys.argv[1], delay_dll="WebView2Loader.dll", delay_sym="CreateCoreWebView2EnvironmentWithOptions")
 build_pe64(sys.argv[2], normal_dll="d3d12.dll", normal_sym="D3D12CreateDevice")
+build_pe64(sys.argv[3], normal_dll="Neutral.dll", normal_sym="CreateCoreWebView2EnvironmentWithOptions")
 PY
         if ! audit_one "$tmpdir/clean_d3d12.exe" >/dev/null; then
             echo "SELF-TEST FAILED: clean synthetic PE32+ binary (d3d12.dll) was rejected" >&2
@@ -741,7 +851,36 @@ PY
             echo "SELF-TEST FAILED: synthetic PE32+ binary delay-loading WebView2Loader.dll was NOT rejected" >&2
             return 1
         fi
-        echo "  [ok] Real synthetic PE32+ check: clean d3d12.dll passed; delay-loaded WebView2Loader.dll rejected"
+        if audit_one "$tmpdir/neutral_sym_webview2.exe" >/dev/null 2>&1; then
+            echo "SELF-TEST FAILED: synthetic PE32+ binary importing CreateCoreWebView2EnvironmentWithOptions from Neutral.dll was NOT rejected" >&2
+            return 1
+        fi
+
+        # If llvm-objdump is installed, verify standalone llvm-objdump fallback (without llvm-readobj/python3/objdump)
+        # catches CreateCoreWebView2EnvironmentWithOptions from Neutral.dll and fails closed on delay_webview2.exe!
+        if command -v llvm-objdump >/dev/null 2>&1; then
+            local only_llvm_bin="$tmpdir/only-llvm-objdump"
+            mkdir -p "$only_llvm_bin"
+            local t p
+            for t in bash env grep awk sed od tr wc basename dirname uname llvm-objdump; do
+                p="$(command -v "$t" 2>/dev/null || true)"
+                [ -n "$p" ] && ln -sf "$p" "$only_llvm_bin/$t"
+            done
+            if ! PATH="$only_llvm_bin" bash "$0" "$tmpdir/clean_d3d12.exe" >/dev/null 2>&1; then
+                echo "SELF-TEST FAILED: standalone llvm-objdump rejected clean_d3d12.exe" >&2
+                return 1
+            fi
+            if PATH="$only_llvm_bin" bash "$0" "$tmpdir/neutral_sym_webview2.exe" >/dev/null 2>&1; then
+                echo "SELF-TEST FAILED: standalone llvm-objdump missed CreateCoreWebView2EnvironmentWithOptions from Neutral.dll" >&2
+                return 1
+            fi
+            if PATH="$only_llvm_bin" bash "$0" "$tmpdir/delay_webview2.exe" >/dev/null 2>&1; then
+                echo "SELF-TEST FAILED: standalone llvm-objdump failed to reject delay_webview2.exe" >&2
+                return 1
+            fi
+            echo "  [ok] Standalone llvm-objdump fallback: clean passed; Neutral.dll symbol + delay-load PE rejected"
+        fi
+        echo "  [ok] Real synthetic PE32+ check: clean d3d12.dll passed; delay-loaded WebView2Loader.dll and Neutral.dll symbol rejected"
     fi
 
     # 6. Real host binary pass check (/bin/true or /usr/bin/true)
@@ -815,7 +954,32 @@ EOF
             echo "SELF-TEST FAILED: removing grep from PATH allowed WebKit-linked binary to pass!" >&2
             return 1
         fi
-        echo "  [ok] Real compiled ELF checks: clean passed; libwebkit2gtk rejected; forbidden symbol webkit_web_view_new rejected; missing grep failed closed"
+
+        # Regression test for failing parser/formatter (sed returning exit code 2): MUST fail closed on ELF and PE!
+        local bad_sed_bin="$tmpdir/bad-sed-bin"
+        mkdir -p "$bad_sed_bin"
+        for t in bash env grep awk od tr wc readelf nm objdump llvm-readobj llvm-objdump ldd python3 basename dirname uname; do
+            p="$(command -v "$t" 2>/dev/null || true)"
+            [ -n "$p" ] && ln -sf "$p" "$bad_sed_bin/$t"
+        done
+        cat > "$bad_sed_bin/sed" <<'EOF'
+#!/bin/sh
+exit 2
+EOF
+        chmod +x "$bad_sed_bin/sed"
+        if PATH="$bad_sed_bin" bash "$0" --json "$tmpdir/app_webkit" >/dev/null 2>&1; then
+            echo "SELF-TEST FAILED: failing sed (exit 2) allowed WebKit-linked ELF to pass!" >&2
+            return 1
+        fi
+        if PATH="$bad_sed_bin" bash "$0" --json "$tmpdir/app_sym_only" >/dev/null 2>&1; then
+            echo "SELF-TEST FAILED: failing sed (exit 2) allowed forbidden-symbol ELF to pass!" >&2
+            return 1
+        fi
+        if [ -f "$tmpdir/neutral_sym_webview2.exe" ] && PATH="$bad_sed_bin" bash "$0" --json "$tmpdir/neutral_sym_webview2.exe" >/dev/null 2>&1; then
+            echo "SELF-TEST FAILED: failing sed (exit 2) allowed forbidden-symbol PE to pass!" >&2
+            return 1
+        fi
+        echo "  [ok] Real compiled ELF checks: clean passed; libwebkit2gtk + webkit_web_view_new rejected; missing grep & failing sed (exit 2) failed closed"
     fi
 
     # 8. Fail-closed checks: missing file and unknown/non-binary text file
@@ -891,12 +1055,14 @@ overall_status=0
 json_items=()
 for target in "${TARGETS[@]}"; do
     res=""
-    if res="$(audit_one "$target")"; then
+    audit_rc=0
+    res="$(audit_one "$target")" || audit_rc=$?
+    if [ "$audit_rc" -eq 0 ]; then
         IFS=$'\t' read -r st fmt cnt symcnt hits <<<"$res"
         json_items+=("{\"file\":\"$(json_escape "$(basename "$target")")\",\"format\":\"$(json_escape "$fmt")\",\"status\":\"PASS\",\"imports_inspected\":${cnt},\"symbols_inspected\":${symcnt},\"forbidden\":[]}")
     else
         overall_status=1
-        if [ -n "$res" ]; then
+        if [ "$audit_rc" -eq 1 ] && [ -n "$res" ]; then
             IFS=$'\t' read -r st fmt cnt symcnt hits <<<"$res"
             forbidden_json="[]"
             if [ -n "$hits" ]; then

@@ -115,7 +115,7 @@ Instead of parsing Tailwind class strings on every frame in Blood:
 | **macOS** | Metal (`metal_mac.m`) | Offline `.metallib` (0 ms runtime compile) | **0 B** (OS framework) | CoreText glyph atlas | Native Metal on Apple Silicon runners |
 | **Windows** | Direct3D 12 (`d3d12_win.c`) | Offline signed DXIL SM 6.0 (`shaders_dxil.inc`, 0 ms compile) | **0 B** (OS `d3d12.dll` / `dxgi.dll`) | DirectWrite R8 grayscale atlas | `BLOOD_UI_FORCE_WARP=1` (`d3d10warp.dll` on `windows-latest`) |
 | **Linux (Stock `pkg/ui`)** | `wgpu-native` v29 (Vulkan) | Runtime WGSL -> SPIR-V via embedded `naga` | **9.33–9.50 MB** raw (`libwgpu_native.so`) | HarfBuzz + FreeType + Fontconfig | Mesa Lavapipe (`mesa-vulkan-drivers`) |
-| **Linux (Recommended)** | Direct Vulkan 1.1 (`dlopen("libvulkan.so.1")`) | Offline SPIR-V (`shaders*_spv.h`, 0 ms compile) | **0.126 MB** core / ~0.20–0.28 MB full desktop (see `phase0-feasibility.md`) | HarfBuzz + FreeType + Fontconfig | Mesa Lavapipe (`VK_ICD_FILENAMES`) |
+| **Linux (Recommended)** | Direct Vulkan 1.1 (`dlopen("libvulkan.so.1")`) | Offline SPIR-V (`shaders*_spv.h`; zero WGSL/Naga parsing; driver pipeline compile cached via `VkPipelineCache`) | **0.126 MB** core / ~0.20–0.28 MB full desktop (see `phase0-feasibility.md`) | HarfBuzz + FreeType + Fontconfig | Mesa Lavapipe (`VK_ICD_FILENAMES`) |
 | **Browser** | WebGPU -> WebGL2 -> Canvas 2D | WGSL (WebGPU) / GLSL ES 3.0 (WebGL2) / 2D path ops | JS glue only (~15–30 KB gzipped) | Browser Canvas / font metrics bridge | Headless Chromium (Playwright + SwiftShader) |
 
 ---

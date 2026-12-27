@@ -92,6 +92,7 @@ is_debug_sidecar_path() {
 SELF_TEST_TMP=""
 cleanup_self_test() {
     if [ -n "${SELF_TEST_TMP:-}" ] && [ -d "$SELF_TEST_TMP" ]; then
+        chmod -R u+rwx "$SELF_TEST_TMP" 2>/dev/null || true
         rm -rf "$SELF_TEST_TMP"
     fi
 }
@@ -180,6 +181,40 @@ run_self_test() {
         }
     ' "$j_clean" "$j_pdb"
     echo "  [ok] Debug sidecar exclusion check: 150 KB random .pdb excluded from both packaged_bytes and compressed download sizes"
+
+    # 5. Regression test: unreadable subdirectory (chmod 000) MUST fail closed (never silently omit files).
+    mkdir -p "$tmp/locked/vendor"
+    cp "$clean_bin" "$tmp/locked/demo"
+    head -c 6000000 /dev/zero > "$tmp/locked/vendor/hidden.bin"
+    chmod 000 "$tmp/locked/vendor"
+    if "$0" --kind desktop --name locked-dir "$tmp/locked" >/dev/null 2>&1; then
+        chmod 700 "$tmp/locked/vendor"
+        echo "SELF-TEST FAILED: unreadable subdirectory (chmod 000) did not fail closed" >&2
+        return 1
+    fi
+    chmod 700 "$tmp/locked/vendor"
+    echo "  [ok] Unreadable subdirectory (chmod 000) failed closed"
+
+    # 6. Regression test: dangling symlink inside a symlinked directory MUST fail closed.
+    mkdir -p "$tmp/ext-dir" "$tmp/with-symdir"
+    cp "$clean_bin" "$tmp/with-symdir/demo"
+    ln -s "does-not-exist.so" "$tmp/ext-dir/broken.so"
+    ln -s "$tmp/ext-dir" "$tmp/with-symdir/linked-vendor"
+    if "$0" --kind desktop --name broken-symdir "$tmp/with-symdir" >/dev/null 2>&1; then
+        echo "SELF-TEST FAILED: dangling symlink inside symlinked subdirectory did not fail closed" >&2
+        return 1
+    fi
+    echo "  [ok] Dangling symlink inside symlinked subdirectory failed closed"
+
+    # 7. Regression test: symlink cycle MUST fail closed.
+    mkdir -p "$tmp/cycle-dir/sub"
+    cp "$clean_bin" "$tmp/cycle-dir/demo"
+    ln -s "$tmp/cycle-dir" "$tmp/cycle-dir/sub/loop"
+    if "$0" --kind desktop --name cycle-dir "$tmp/cycle-dir" >/dev/null 2>&1; then
+        echo "SELF-TEST FAILED: symlink cycle inside target directory did not fail closed" >&2
+        return 1
+    fi
+    echo "  [ok] Symlink cycle failed closed"
 
     echo "SELF-TEST PASSED: all run-size-audit.sh regression checks succeeded."
 }
@@ -294,20 +329,61 @@ trap cleanup_work EXIT
 
 FILES=()
 if [ -f "$TARGET_PATH" ]; then
+    if [ ! -r "$TARGET_PATH" ]; then
+        echo "ERROR: unreadable target file: $(basename "$TARGET_PATH")" >&2
+        exit 2
+    fi
     FILES=("$TARGET_PATH")
 elif [ -d "$TARGET_PATH" ]; then
-    # Reject dangling symlinks inside the audited tree before dereferencing.
+    if [ ! -r "$TARGET_PATH" ] || [ ! -x "$TARGET_PATH" ]; then
+        echo "ERROR: unreadable target directory: $(basename "$TARGET_PATH")" >&2
+        exit 2
+    fi
+
+    # 1. Check direct symlinks and unreadable directories without swallowing find exit codes.
+    LINKS_RAW="$TMPDIR_WORK/links.nul"
+    if ! find "$TARGET_PATH" -type l -print0 > "$LINKS_RAW"; then
+        echo "ERROR: directory traversal failed while scanning symlinks (unreadable directory or permission error)" >&2
+        exit 2
+    fi
     while IFS= read -r -d '' link_path; do
         if [ ! -e "$link_path" ]; then
             echo "ERROR: dangling symlink inside target directory: $(basename "$link_path")" >&2
             exit 2
         fi
-    done < <(find "$TARGET_PATH" -type l -print0)
+    done < "$LINKS_RAW"
 
-    # Dereference symlinks (-L) so symlinked files and directories measure true bytes.
+    # 2. Under find -L, any remaining -type l entry is a broken/dangling symlink (including inside
+    #    symlinked subdirectories) or symlink cycle; non-zero exit catches unreadable dirs and loops.
+    BROKEN_LINKS="$TMPDIR_WORK/broken_links.nul"
+    if ! find -L "$TARGET_PATH" -type l -print0 > "$BROKEN_LINKS"; then
+        echo "ERROR: dereferenced traversal failed (unreadable directory, symlink cycle, or broken symlink)" >&2
+        exit 2
+    fi
+    if [ -s "$BROKEN_LINKS" ]; then
+        echo "ERROR: broken symlink or symlink cycle encountered under target directory" >&2
+        exit 2
+    fi
+
+    # 3. Collect all dereferenced regular files, failing closed on ANY traversal error.
+    FILES_RAW="$TMPDIR_WORK/files_raw.nul"
+    FILES_SORTED="$TMPDIR_WORK/files_sorted.nul"
+    if ! find -L "$TARGET_PATH" -type f -print0 > "$FILES_RAW"; then
+        echo "ERROR: dereferenced file enumeration failed (unreadable directory or symlink cycle)" >&2
+        exit 2
+    fi
+    if ! LC_ALL=C sort -z "$FILES_RAW" > "$FILES_SORTED"; then
+        echo "ERROR: failed to sort enumerated payload files" >&2
+        exit 2
+    fi
+
     while IFS= read -r -d '' f; do
+        if [ ! -r "$f" ]; then
+            echo "ERROR: unreadable file inside target directory: $(basename "$f")" >&2
+            exit 2
+        fi
         FILES+=("$f")
-    done < <(find -L "$TARGET_PATH" -type f -print0 | LC_ALL=C sort -z)
+    done < "$FILES_SORTED"
 else
     echo "ERROR: target must be a regular file or directory: $TARGET_PATH" >&2
     exit 2
