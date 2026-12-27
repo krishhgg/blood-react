@@ -96,6 +96,10 @@ jobs:
               ;;
           esac
 
+      - name: Fetch locked Blood packages
+        if: hashFiles('package.lock') != ''
+        run: blood pkg fetch
+
       - name: Blood check
         run: blood check
 
