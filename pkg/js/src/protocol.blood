@@ -24,6 +24,7 @@ pub const MSG_OPTIMISTIC_EDIT: u32 = 104u32
 pub const MSG_MOUNT_DEEP_TREE: u32 = 105u32
 pub const MSG_MOUNT_FIRST_FRAME: u32 = 106u32
 pub const MSG_MOUNT_CANCEL_MEASURE: u32 = 107u32
+pub const MSG_UNMOUNT_ROOT: u32 = 108u32
 
 @derive(Copy, Eq, Show)
 pub struct EventAck {
@@ -36,6 +37,7 @@ pub struct EventAck {
 @derive(Eq, Show)
 pub struct RetainedNode {
     pub id: u32
+    pub parent_id: u32
     pub kind: u8
     pub prevent_default_mask: u32
     pub width: f32
@@ -143,6 +145,40 @@ priv fn decode_text_slice(bytes: [u8], start: u64, len: u64) -> str {
     }
 }
 
+priv fn remove_u32_id(mut items: Vec<u32>, target: u32) {
+    items.retain { x => x != target }
+}
+
+priv fn unlink_child_from_parent(mut root: RootState, parent_id: u32, child_id: u32) {
+    if parent_id == 0u32 {
+        remove_u32_id(mut root.root_children, child_id)
+    } else if root.nodes.remove(parent_id) is .Some(parent) {
+        let p = parent
+        remove_u32_id(mut p.children, child_id)
+        root.nodes.insert(parent_id, move p)
+    }
+}
+
+priv fn remove_subtree_from_root(mut root: RootState, target_id: u32) {
+    // Always unlink target_id from root_children as well as its recorded parent.
+    remove_u32_id(mut root.root_children, target_id)
+    let work: Vec<u32> = Vec.new<u32>()
+    work.push(target_id)
+    let is_top = true
+    while !work.is_empty() {
+        let .Ok(nid) = try work.pop() else { break }
+        if root.nodes.remove(nid) is .Some(node) {
+            if is_top && node.parent_id != 0u32 {
+                unlink_child_from_parent(mut root, node.parent_id, nid)
+            }
+            for child_id in node.children {
+                work.push(child_id)
+            }
+        }
+        is_top = false
+    }
+}
+
 priv fn apply_ops_to_root(mut root: RootState, payload: [u8]) {
     let pos = 0u64
     let end = payload.len()
@@ -163,6 +199,7 @@ priv fn apply_ops_to_root(mut root: RootState, payload: [u8]) {
             pos = pos + text_len
             let node = RetainedNode {
                 id: node_id,
+                parent_id: 0u32,
                 kind,
                 prevent_default_mask: mask,
                 width,
@@ -204,6 +241,15 @@ priv fn apply_ops_to_root(mut root: RootState, payload: [u8]) {
             let parent_id = load_u32_le(payload, pos)
             let child_id = load_u32_le(payload, pos + 4u64)
             pos = pos + 8u64
+            if root.nodes.remove(child_id) is .Some(child) {
+                let old_parent = child.parent_id
+                let c = child
+                c.parent_id = parent_id
+                root.nodes.insert(child_id, move c)
+                if old_parent != parent_id {
+                    unlink_child_from_parent(mut root, old_parent, child_id)
+                }
+            }
             if parent_id == 0u32 {
                 if !root.root_children.contains(child_id) {
                     root.root_children.push(child_id)
@@ -219,7 +265,7 @@ priv fn apply_ops_to_root(mut root: RootState, payload: [u8]) {
             if pos + 4u64 > end { break }
             let node_id = load_u32_le(payload, pos)
             pos = pos + 4u64
-            let _ = root.nodes.remove(node_id)
+            remove_subtree_from_root(mut root, node_id)
         } else if op == OP_EVENT_ACK {
             if pos + 17u64 > end { break }
             let node_id = load_u32_le(payload, pos)
@@ -348,7 +394,8 @@ pub fn Coordinator.dispatch_input(
     .AppliedOptimistic { edit_rev: new_rev }
 }
 
-/// Resizes a live root: cancels any waiting Measure for the previous epoch and bumps `root.epoch`.
+/// Resizes a live root: cancels any waiting Measure for `old_epoch`, bumps `root.epoch`,
+/// and notifies JS to adopt the new epoch while keeping `root.alive = true`.
 pub fn Coordinator.resize_root(
     mut coord: Coordinator,
     handle: RuntimeHandle,
@@ -357,13 +404,17 @@ pub fn Coordinator.resize_root(
     new_h: f32,
 ) -> u64 needs { breact.JsRuntime } fails { Error } {
     let .Some(root) = coord.roots.remove(root_id) else { return 0u64 }
+    if !root.alive {
+        coord.roots.insert(root_id, move root)
+        return 0u64
+    }
     let old_epoch = root.epoch
     root.epoch = old_epoch + 1u64
     root.viewport_w = new_w
     root.viewport_h = new_h
     let next_epoch = root.epoch
     coord.roots.insert(root_id, move root)
-    breact.JsRuntime.cancel_root(handle, root_id, old_epoch)?
+    breact.JsRuntime.resize_root(handle, root_id, old_epoch, next_epoch)?
     next_epoch
 }
 
@@ -396,13 +447,15 @@ pub fn Coordinator.step_once(
             .Some(.ApplyCommit { root_id, epoch, commit_seq, slot_id, generation, byte_len })
         },
         .MeasureRequest { request_id, root_id, epoch, commit_seq, node_id } => {
-            match coord.measure_node(root_id, epoch, commit_seq, node_id) {
-                .Some(metrics) => {
-                    breact.JsRuntime.reply_measure(handle, request_id, .Ok, metrics)?
-                },
-                .None => {
-                    breact.JsRuntime.reply_measure(handle, request_id, .Closed, LayoutMetrics {})?
-                },
+            let reply_res = match coord.measure_node(root_id, epoch, commit_seq, node_id) {
+                .Some(metrics) => try breact.JsRuntime.reply_measure(handle, request_id, .Ok, metrics),
+                .None => try breact.JsRuntime.reply_measure(handle, request_id, .Closed, LayoutMetrics {}),
+            }
+            match reply_res {
+                .Ok(_) => {},
+                // Ignore replies for measurements already cancelled by resize_root or close_root.
+                .Err(.NotFound) => {},
+                .Err(e) => fail e,
             }
             .Some(.MeasureRequest { request_id, root_id, epoch, commit_seq, node_id })
         },

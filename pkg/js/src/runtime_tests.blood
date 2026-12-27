@@ -152,3 +152,126 @@ test "precompiled bytecode round-trips and rejects engine version mismatch or co
         assert short_res is .Err(.BytecodeInvalid { .. })
     }
 }
+
+test "cancelAnimationFrame cancels pending callbacks inside an active rAF batch and its microtask" {
+    provide { QjsHost, QuickJs } {
+        let cfg = RuntimeConfig { raf_interval_ms: RAF_MANUAL_ONLY, ..RuntimeConfig.default() }
+        let rt = breact.JsRuntime.open(cfg)?
+        defer breact.JsRuntime.close(move rt)
+
+        let script = r#"
+            const log = [];
+            let id2 = 0;
+            let id3 = 0;
+            requestAnimationFrame(() => {
+                log.push('cb1');
+                cancelAnimationFrame(id2);
+                queueMicrotask(() => {
+                    log.push('cb1-micro');
+                    cancelAnimationFrame(id3);
+                });
+                requestAnimationFrame(() => log.push('next-frame'));
+            });
+            id2 = requestAnimationFrame(() => log.push('cb2-should-not-run'));
+            id3 = requestAnimationFrame(() => log.push('cb3-should-not-run'));
+            requestAnimationFrame(() => log.push('cb4'));
+            globalThis.__rafLog = log;
+            'armed'
+        "#
+        assert breact.JsRuntime.eval_script(rt, "raf_cancel.js", script)? == "armed"
+
+        breact.JsRuntime.post_vsync(rt, 16.0)?
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let frame1 = breact.JsRuntime.eval_script(rt, "raf_check1.js", "globalThis.__rafLog.join(',')")?
+        assert frame1 == "cb1,cb1-micro,cb4"
+
+        breact.JsRuntime.post_vsync(rt, 32.0)?
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let frame2 = breact.JsRuntime.eval_script(rt, "raf_check2.js", "globalThis.__rafLog.join(',')")?
+        assert frame2 == "cb1,cb1-micro,cb4,next-frame"
+    }
+}
+
+test "eval_script and eval_bytecode propagate stringify_result exceptions" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let boom_src = "({ toString() { throw new Error('boom'); } })"
+        let null_proto_src = "Object.create(null)"
+
+        let r1 = try breact.JsRuntime.eval_script(rt, "boom.js", boom_src)
+        assert r1 is .Err(.JsException { .. })
+        if r1 is .Err(.JsException { message }) {
+            assert message.contains("boom")
+        }
+
+        let r2 = try breact.JsRuntime.eval_script(rt, "nullproto.js", null_proto_src)
+        assert r2 is .Err(.JsException { .. })
+
+        let bc_boom = breact.JsRuntime.compile_bytecode(rt, "boom.js", boom_src)?
+        let r3 = try breact.JsRuntime.eval_bytecode(rt, bc_boom)
+        assert r3 is .Err(.JsException { .. })
+        if r3 is .Err(.JsException { message }) {
+            assert message.contains("boom")
+        }
+
+        let bc_null = breact.JsRuntime.compile_bytecode(rt, "nullproto.js", null_proto_src)?
+        let r4 = try breact.JsRuntime.eval_bytecode(rt, bc_null)
+        assert r4 is .Err(.JsException { .. })
+    }
+}
+
+test "drain_idle honors timeout cleanly when JS thread is blocked in synchronous Measure" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let _ = breact.JsRuntime.eval_script(
+            rt,
+            "block_measure.js",
+            r#"
+            __breact_set_message_handler((kind, rootId, epoch) => {
+                if (kind !== 300) return;
+                const rect = __breact_measure_sync(rootId, epoch, 1, 10);
+                __breact_emit_trace(rect.ok ? 'measure-unblocked-ok' : 'measure-unblocked-other', rootId, epoch, 1);
+            });
+            'ok'
+            "#
+        )?
+
+        breact.JsRuntime.post_message(rt, 300u32, 1u32, 1u64, 0u64, Vec.new<u8>())?
+
+        // Wait for the MeasureRequest so we know JS is blocked inside __breact_measure_sync.
+        let req_id = 0u64
+        for _ in 0..20 {
+            if breact.JsRuntime.poll_event(rt, 200u32)? is .Some(.MeasureRequest { request_id, .. }) {
+                req_id = request_id
+                break
+            }
+        }
+        assert req_id != 0u64
+
+        // drain_idle with a 5ms timeout must return Timeout rather than deadlocking the UI thread.
+        let timed_out = try breact.JsRuntime.drain_idle(rt, 5u32)
+        assert timed_out is .Err(.Timeout)
+
+        // Unblock Measure; JS thread must clean up the abandoned drain_idle reply with zero UAF/leak.
+        breact.JsRuntime.reply_measure(rt, req_id, .Ok, LayoutMetrics { x: 0.0, y: 0.0, width: 50.0, height: 20.0 })?
+
+        let saw_unblocked = false
+        for _ in 0..20 {
+            if breact.JsRuntime.poll_event(rt, 200u32)? is .Some(.Trace { tag, .. }) {
+                if tag == "measure-unblocked-ok" {
+                    saw_unblocked = true
+                    break
+                }
+            }
+        }
+        assert saw_unblocked
+
+        // Runtime remains responsive after abandoned timed-out drain_idle.
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        assert breact.JsRuntime.eval_script(rt, "after.js", "String(2 + 2)")? == "4"
+    }
+}

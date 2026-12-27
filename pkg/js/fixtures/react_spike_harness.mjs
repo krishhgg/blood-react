@@ -23,7 +23,8 @@ const EVENT_BIT_KEY_DOWN = 1;
 const EVENT_BIT_TEXT_INPUT = 2;
 
 // UI -> JS message kinds (must match pkg/js/src/protocol.blood).
-const MSG_ROOT_CANCELLED = 1;
+const MSG_ROOT_CLOSED = 1;
+const MSG_ROOT_RESIZED = 2;
 const MSG_MOUNT_MEASURE_SCENARIO = 100;
 const MSG_MOUNT_DUAL_ROOTS = 101;
 const MSG_MOUNT_INPUT_SCENARIO = 102;
@@ -32,6 +33,7 @@ const MSG_OPTIMISTIC_EDIT = 104;
 const MSG_MOUNT_DEEP_TREE = 105;
 const MSG_MOUNT_FIRST_FRAME = 106;
 const MSG_MOUNT_CANCEL_MEASURE = 107;
+const MSG_UNMOUNT_ROOT = 108;
 
 function encodeUtf8(str) {
   const s = String(str ?? "");
@@ -171,6 +173,7 @@ function kindOfType(type) {
 
 let nextNodeId = 1;
 const roots = new Map();
+const inputDispatchers = new Map();
 let currentUpdatePriority = DefaultEventPriority;
 
 function flushRootCommit(root) {
@@ -442,20 +445,19 @@ function SimpleWindowApp({ label, nodeId, width }) {
   return React.createElement("box", { nodeId, width, height: 48, text: label });
 }
 
-// Scenario (d): prevent_default_mask input + optimistic edit_rev input.
+// Scenario (d): prevent_default_mask input + optimistic edit_rev input (per-root dispatcher).
 function InputScenarioApp({ root }) {
   const [guardedText, setGuardedText] = React.useState("");
   const [optText, setOptText] = React.useState("");
   const [optRev, setOptRev] = React.useState(0);
 
   React.useLayoutEffect(() => {
-    globalThis.__breactInputDispatch = (kind, rootId, epoch, seq, payload) => {
-      const r = roots.get(rootId);
-      if (!r || !r.alive || r.epoch !== epoch) return;
+    const dispatch = (kind, epoch, seq, payload) => {
+      if (!root.alive || root.epoch !== epoch) return;
       const text = decodeUtf8(payload);
       if (kind === MSG_INPUT_EVENT) {
         const prevented = text === "x";
-        r.pendingOps.push({
+        root.pendingOps.push({
           op: OP_EVENT_ACK,
           nodeId: 101,
           eventBit: EVENT_BIT_TEXT_INPUT,
@@ -463,7 +465,7 @@ function InputScenarioApp({ root }) {
           eventSeq: seq,
         });
         if (prevented) {
-          flushRootCommit(r);
+          flushRootCommit(root);
         } else {
           // Non-prevented event: update React state (uses real MessageChannel scheduler).
           setGuardedText("allowed:" + text);
@@ -474,8 +476,11 @@ function InputScenarioApp({ root }) {
         setOptText(text);
       }
     };
+    inputDispatchers.set(root.id, dispatch);
     return () => {
-      globalThis.__breactInputDispatch = null;
+      if (inputDispatchers.get(root.id) === dispatch) {
+        inputDispatchers.delete(root.id);
+      }
     };
   }, [root]);
 
@@ -526,10 +531,27 @@ function FirstFrameApp() {
 /* ---------- Host Message Dispatcher ---------- */
 
 globalThis.__breact_set_message_handler((kind, rootId, epoch, seq, payload) => {
-  if (kind === MSG_ROOT_CANCELLED) {
+  if (kind === MSG_ROOT_CLOSED) {
     const r = roots.get(rootId);
     if (r && r.epoch <= epoch) {
       r.alive = false;
+    }
+    return;
+  }
+
+  if (kind === MSG_ROOT_RESIZED) {
+    const r = roots.get(rootId);
+    const nextEpoch = Number(seq);
+    if (r && r.alive && nextEpoch > r.epoch) {
+      r.epoch = nextEpoch;
+    }
+    return;
+  }
+
+  if (kind === MSG_UNMOUNT_ROOT) {
+    const r = roots.get(rootId);
+    if (r && r.alive && r.epoch === epoch) {
+      renderSync(r, null);
     }
     return;
   }
@@ -562,8 +584,9 @@ globalThis.__breact_set_message_handler((kind, rootId, epoch, seq, payload) => {
   }
 
   if (kind === MSG_INPUT_EVENT || kind === MSG_OPTIMISTIC_EDIT) {
-    if (typeof globalThis.__breactInputDispatch === "function") {
-      globalThis.__breactInputDispatch(kind, rootId, epoch, seq, payload);
+    const fn = inputDispatchers.get(rootId);
+    if (typeof fn === "function") {
+      fn(kind, epoch, seq, payload);
     }
     return;
   }

@@ -77,7 +77,14 @@ static uint64_t breact_now_ns(void) {
         QueryPerformanceFrequency(&freq);
     }
     QueryPerformanceCounter(&counter);
-    return (uint64_t)((counter.QuadPart * 1000000000ULL) / (uint64_t)freq.QuadPart);
+    uint64_t ticks = (uint64_t)counter.QuadPart;
+    uint64_t hz = (uint64_t)freq.QuadPart;
+    if (hz == 0u) {
+        return 0u;
+    }
+    uint64_t secs = ticks / hz;
+    uint64_t rem = ticks % hz;
+    return (secs * 1000000000ULL) + ((rem * 1000000000ULL) / hz);
 }
 
 static uint64_t breact_current_thread_id(void) {
@@ -241,7 +248,9 @@ typedef enum BreactCmdKind {
 
 typedef struct BreactSyncReply {
     breact_cond_t done_cv;
+    int refcount;
     int done;
+    int abandoned;
     int32_t status;
     uint8_t *out_bytes;
     size_t out_len;
@@ -361,6 +370,7 @@ struct BreactRuntime {
     uint64_t next_raf_id;
     BreactRafNode *raf_head;
     BreactRafNode *raf_tail;
+    BreactRafNode *raf_active_head;
     uint64_t next_auto_raf_ns;
 };
 
@@ -1232,7 +1242,24 @@ static JSValue js_cancel_animation_frame(
             }
             JS_FreeValue(ctx, cur->callback);
             free(cur);
-            break;
+            return JS_UNDEFINED;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+    /* Also cancel callbacks still pending in the currently executing rAF frame batch. */
+    prev = NULL;
+    cur = rt->raf_active_head;
+    while (cur) {
+        if (cur->id == (uint64_t)id) {
+            if (prev) {
+                prev->next = cur->next;
+            } else {
+                rt->raf_active_head = cur->next;
+            }
+            JS_FreeValue(ctx, cur->callback);
+            free(cur);
+            return JS_UNDEFINED;
         }
         prev = cur;
         cur = cur->next;
@@ -1410,6 +1437,15 @@ static int install_host_globals(BreactRuntime *rt, JSContext *ctx) {
 
 /* ---------- JS-thread command execution & event loop ---------- */
 
+static void sync_reply_free(BreactSyncReply *reply) {
+    if (!reply) {
+        return;
+    }
+    free(reply->out_bytes);
+    breact_cond_destroy(&reply->done_cv);
+    free(reply);
+}
+
 static void complete_sync_reply(
     BreactRuntime *rt,
     BreactSyncReply *reply,
@@ -1417,46 +1453,74 @@ static void complete_sync_reply(
     uint8_t *bytes,
     size_t len
 ) {
+    if (!reply) {
+        free(bytes);
+        return;
+    }
     breact_mutex_lock(&rt->mu);
-    reply->status = status;
-    reply->out_bytes = bytes;
-    reply->out_len = len;
-    reply->done = 1;
-    breact_cond_signal(&reply->done_cv);
+    if (reply->abandoned) {
+        free(bytes);
+    } else {
+        reply->status = status;
+        reply->out_bytes = bytes;
+        reply->out_len = len;
+        reply->done = 1;
+        breact_cond_signal(&reply->done_cv);
+    }
+    reply->refcount--;
+    int should_free = (reply->refcount == 0);
     breact_mutex_unlock(&rt->mu);
+    if (should_free) {
+        sync_reply_free(reply);
+    }
 }
 
-static void stringify_result(JSContext *ctx, JSValue val, uint8_t **out_bytes, size_t *out_len) {
+/* Returns 0 on success, -1 if JS_ToCStringLen threw a JS exception, -2 on OOM. */
+static int stringify_result(JSContext *ctx, JSValue val, uint8_t **out_bytes, size_t *out_len) {
     *out_bytes = NULL;
     *out_len = 0u;
     if (JS_IsUndefined(val)) {
-        return;
+        return 0;
     }
     size_t slen = 0;
     const char *s = JS_ToCStringLen(ctx, &slen, val);
     if (!s) {
-        return;
+        return -1;
     }
     if (slen > 0) {
         uint8_t *copy = (uint8_t *)malloc(slen);
-        if (copy) {
-            memcpy(copy, s, slen);
-            *out_bytes = copy;
-            *out_len = slen;
+        if (!copy) {
+            JS_FreeCString(ctx, s);
+            return -2;
         }
+        memcpy(copy, s, slen);
+        *out_bytes = copy;
+        *out_len = slen;
     }
     JS_FreeCString(ctx, s);
+    return 0;
 }
 
 static void run_raf_batch(BreactRuntime *rt, double timestamp_ms) {
-    BreactRafNode *batch = rt->raf_head;
+    BreactRafNode *incoming = rt->raf_head;
     rt->raf_head = NULL;
     rt->raf_tail = NULL;
     rt->next_auto_raf_ns = 0u;
 
-    while (batch) {
-        BreactRafNode *cur = batch;
-        batch = batch->next;
+    if (!rt->raf_active_head) {
+        rt->raf_active_head = incoming;
+    } else if (incoming) {
+        BreactRafNode *tail = rt->raf_active_head;
+        while (tail->next) {
+            tail = tail->next;
+        }
+        tail->next = incoming;
+    }
+
+    while (rt->raf_active_head) {
+        BreactRafNode *cur = rt->raf_active_head;
+        rt->raf_active_head = cur->next;
+        cur->next = NULL;
 
         JSValue arg = JS_NewFloat64(rt->qjs_ctx, timestamp_ms);
         JSValue res = JS_Call(rt->qjs_ctx, cur->callback, JS_UNDEFINED, 1, &arg);
@@ -1499,11 +1563,23 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
         } else {
             uint8_t *out = NULL;
             size_t out_len = 0;
-            stringify_result(ctx, res, &out, &out_len);
+            int s_rc = stringify_result(ctx, res, &out, &out_len);
             JS_FreeValue(ctx, res);
-            drain_microtasks(rt);
-            refresh_qjs_mem_stats(rt);
-            complete_sync_reply(rt, cmd->reply, BREACT_OK, out, out_len);
+            if (s_rc == -1) {
+                size_t elen = 0;
+                char *err = format_js_exception(ctx, &elen);
+                drain_microtasks(rt);
+                refresh_qjs_mem_stats(rt);
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_JS_EXCEPTION, (uint8_t *)err, elen);
+            } else if (s_rc == -2) {
+                drain_microtasks(rt);
+                refresh_qjs_mem_stats(rt);
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_OOM, NULL, 0u);
+            } else {
+                drain_microtasks(rt);
+                refresh_qjs_mem_stats(rt);
+                complete_sync_reply(rt, cmd->reply, BREACT_OK, out, out_len);
+            }
         }
         break;
     }
@@ -1616,11 +1692,23 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
         } else {
             uint8_t *out = NULL;
             size_t out_len = 0;
-            stringify_result(ctx, res, &out, &out_len);
+            int s_rc = stringify_result(ctx, res, &out, &out_len);
             JS_FreeValue(ctx, res);
-            drain_microtasks(rt);
-            refresh_qjs_mem_stats(rt);
-            complete_sync_reply(rt, cmd->reply, BREACT_OK, out, out_len);
+            if (s_rc == -1) {
+                size_t elen = 0;
+                char *err = format_js_exception(ctx, &elen);
+                drain_microtasks(rt);
+                refresh_qjs_mem_stats(rt);
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_JS_EXCEPTION, (uint8_t *)err, elen);
+            } else if (s_rc == -2) {
+                drain_microtasks(rt);
+                refresh_qjs_mem_stats(rt);
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_OOM, NULL, 0u);
+            } else {
+                drain_microtasks(rt);
+                refresh_qjs_mem_stats(rt);
+                complete_sync_reply(rt, cmd->reply, BREACT_OK, out, out_len);
+            }
         }
         break;
     }
@@ -1668,6 +1756,13 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
     }
 
     case CMD_DRAIN_IDLE: {
+        breact_mutex_lock(&rt->mu);
+        int abandoned = (cmd->reply && cmd->reply->abandoned);
+        breact_mutex_unlock(&rt->mu);
+        if (abandoned) {
+            complete_sync_reply(rt, cmd->reply, BREACT_ERR_TIMEOUT, NULL, 0u);
+            break;
+        }
         /* Drain all currently queued macrotasks and microtasks before replying. */
         drain_microtasks(rt);
         while (rt->macro_head != NULL) {
@@ -1951,6 +2046,13 @@ static void js_thread_body(BreactRuntime *rt) {
     }
     rt->raf_tail = NULL;
 
+    while (rt->raf_active_head) {
+        BreactRafNode *r = rt->raf_active_head;
+        rt->raf_active_head = r->next;
+        JS_FreeValue(rt->qjs_ctx, r->callback);
+        free(r);
+    }
+
     /* Freeing context/runtime triggers finalizers for any remaining JsOwned pool ArrayBuffers. */
     JS_FreeContext(rt->qjs_ctx);
     rt->qjs_ctx = NULL;
@@ -2001,7 +2103,7 @@ static int32_t copy_or_stash_output(
     return BREACT_ERR_BUFFER_TOO_SMALL;
 }
 
-static int32_t submit_sync_cmd(
+static int32_t submit_sync_cmd_timed(
     BreactRuntime *rt,
     BreactCmdKind kind,
     const uint8_t *filename,
@@ -2010,7 +2112,9 @@ static int32_t submit_sync_cmd(
     size_t data_len,
     uint8_t *out_buf,
     size_t out_cap,
-    uint64_t *out_len
+    uint64_t *out_len,
+    int has_timeout,
+    uint32_t timeout_ms
 ) {
     if (out_len) {
         *out_len = 0u;
@@ -2040,15 +2144,23 @@ static int32_t submit_sync_cmd(
         cmd->data_len = data_len;
     }
 
-    BreactSyncReply reply;
-    memset(&reply, 0, sizeof(reply));
-    breact_cond_init(&reply.done_cv);
-    cmd->reply = &reply;
+    BreactSyncReply *reply = (BreactSyncReply *)calloc(1, sizeof(BreactSyncReply));
+    if (!reply) {
+        free_cmd_node(cmd);
+        return BREACT_ERR_OOM;
+    }
+    breact_cond_init(&reply->done_cv);
+    reply->refcount = 2; /* 1 for caller, 1 for JS thread cmd->reply */
+    cmd->reply = reply;
+
+    uint64_t deadline_ns = (has_timeout && timeout_ms > 0u)
+        ? (breact_now_ns() + (uint64_t)timeout_ms * 1000000ULL)
+        : 0u;
 
     breact_mutex_lock(&rt->mu);
     if (rt->shutdown) {
         breact_mutex_unlock(&rt->mu);
-        breact_cond_destroy(&reply.done_cv);
+        sync_reply_free(reply);
         free_cmd_node(cmd);
         return BREACT_ERR_CLOSED;
     }
@@ -2060,24 +2172,75 @@ static int32_t submit_sync_cmd(
     rt->cmd_tail = cmd;
     breact_cond_signal(&rt->js_cv);
 
-    while (!reply.done) {
-        breact_cond_wait(&reply.done_cv, &rt->mu);
+    if (!has_timeout) {
+        while (!reply->done) {
+            breact_cond_wait(&reply->done_cv, &rt->mu);
+        }
+    } else {
+        while (!reply->done) {
+            if (timeout_ms == 0u) {
+                break;
+            }
+            uint64_t now = breact_now_ns();
+            if (now >= deadline_ns) {
+                break;
+            }
+            uint64_t rem_ms = (deadline_ns - now + 999999ULL) / 1000000ULL;
+            if (rem_ms > 0xFFFFFFFFULL) {
+                rem_ms = 0xFFFFFFFFULL;
+            }
+            breact_cond_timedwait_ms(&reply->done_cv, &rt->mu, (uint32_t)rem_ms);
+        }
     }
-    int32_t status = reply.status;
-    uint8_t *bytes = reply.out_bytes;
-    size_t blen = reply.out_len;
+
+    int completed = reply->done;
+    int32_t status = BREACT_ERR_TIMEOUT;
+    uint8_t *bytes = NULL;
+    size_t blen = 0u;
+    if (completed) {
+        status = reply->status;
+        bytes = reply->out_bytes;
+        blen = reply->out_len;
+        reply->out_bytes = NULL;
+        reply->out_len = 0u;
+    } else {
+        reply->abandoned = 1;
+    }
+    reply->refcount--;
+    int should_free = (reply->refcount == 0);
     breact_mutex_unlock(&rt->mu);
 
-    breact_cond_destroy(&reply.done_cv);
+    if (should_free) {
+        sync_reply_free(reply);
+    }
+
+    if (!completed) {
+        return BREACT_ERR_TIMEOUT;
+    }
 
     int32_t copy_rc = copy_or_stash_output(rt, bytes, blen, out_buf, out_cap, out_len);
     if (status != BREACT_OK) {
-        /* Preserve JS exception status even when output fit (or was stashed in overflow). */
         return (copy_rc == BREACT_ERR_BUFFER_TOO_SMALL && status == BREACT_OK)
             ? BREACT_ERR_BUFFER_TOO_SMALL
             : status;
     }
     return copy_rc;
+}
+
+static int32_t submit_sync_cmd(
+    BreactRuntime *rt,
+    BreactCmdKind kind,
+    const uint8_t *filename,
+    size_t filename_len,
+    const uint8_t *data,
+    size_t data_len,
+    uint8_t *out_buf,
+    size_t out_cap,
+    uint64_t *out_len
+) {
+    return submit_sync_cmd_timed(
+        rt, kind, filename, filename_len, data, data_len, out_buf, out_cap, out_len, 0, 0u
+    );
 }
 
 /* ---------- Public C ABI ---------- */
@@ -2721,14 +2884,62 @@ int32_t breact_qjs_cancel_root(
         breact_cond_broadcast(&rt->measure_cv);
     }
 
-    /* Also enqueue async notification so JS marks root.alive = false. */
+    /* Also enqueue async close notification so JS marks root.alive = false. */
     if (!rt->shutdown) {
         BreactCmdNode *cmd = (BreactCmdNode *)calloc(1, sizeof(BreactCmdNode));
         if (cmd) {
             cmd->kind = CMD_POST_MESSAGE;
-            cmd->msg_kind = BREACT_MSG_ROOT_CANCELLED;
+            cmd->msg_kind = BREACT_MSG_ROOT_CLOSED;
             cmd->root_id = root_id;
             cmd->epoch = epoch;
+            if (rt->cmd_tail) {
+                rt->cmd_tail->next = cmd;
+            } else {
+                rt->cmd_head = cmd;
+            }
+            rt->cmd_tail = cmd;
+            breact_cond_signal(&rt->js_cv);
+        }
+    }
+    breact_mutex_unlock(&rt->mu);
+
+    release_handle(handle);
+    return BREACT_OK;
+}
+
+int32_t breact_qjs_resize_root(
+    uint64_t handle,
+    uint32_t root_id,
+    uint64_t old_epoch,
+    uint64_t new_epoch
+) {
+    BreactRuntime *rt = acquire_handle(handle);
+    if (!rt) {
+        return BREACT_ERR_CLOSED;
+    }
+
+    breact_mutex_lock(&rt->mu);
+    /* Cancel any pending measurement for <= old_epoch while keeping new_epoch live. */
+    record_root_cancelled_locked(rt, root_id, old_epoch);
+    if (rt->pending_measure.active && !rt->pending_measure.done &&
+        rt->pending_measure.root_id == root_id &&
+        rt->pending_measure.epoch <= old_epoch) {
+        rt->pending_measure.reply_status = BREACT_MEASURE_CLOSED;
+        memset(&rt->pending_measure.metrics, 0, sizeof(rt->pending_measure.metrics));
+        rt->pending_measure.done = 1;
+        rt->stats.total_measures_cancelled++;
+        breact_cond_broadcast(&rt->measure_cv);
+    }
+
+    /* Enqueue async resize notification so JS bumps root.epoch while keeping root.alive = true. */
+    if (!rt->shutdown) {
+        BreactCmdNode *cmd = (BreactCmdNode *)calloc(1, sizeof(BreactCmdNode));
+        if (cmd) {
+            cmd->kind = CMD_POST_MESSAGE;
+            cmd->msg_kind = BREACT_MSG_ROOT_RESIZED;
+            cmd->root_id = root_id;
+            cmd->epoch = old_epoch;
+            cmd->seq = new_epoch;
             if (rt->cmd_tail) {
                 rt->cmd_tail->next = cmd;
             } else {
@@ -2755,12 +2966,13 @@ int32_t breact_qjs_run_gc(uint64_t handle) {
 }
 
 int32_t breact_qjs_drain_idle(uint64_t handle, uint32_t timeout_ms) {
-    (void)timeout_ms;
     BreactRuntime *rt = acquire_handle(handle);
     if (!rt) {
         return BREACT_ERR_CLOSED;
     }
-    int32_t rc = submit_sync_cmd(rt, CMD_DRAIN_IDLE, NULL, 0u, NULL, 0u, NULL, 0u, NULL);
+    int32_t rc = submit_sync_cmd_timed(
+        rt, CMD_DRAIN_IDLE, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 1, timeout_ms
+    );
     release_handle(handle);
     return rc;
 }

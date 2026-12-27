@@ -52,7 +52,9 @@ extern "C" {
 #define BREACT_CONSOLE_ERROR       2u
 
 /* Built-in UI -> JS message kinds (app-defined kinds may use >= 100). */
-#define BREACT_MSG_ROOT_CANCELLED  1u
+#define BREACT_MSG_ROOT_CLOSED     1u
+#define BREACT_MSG_ROOT_CANCELLED  BREACT_MSG_ROOT_CLOSED
+#define BREACT_MSG_ROOT_RESIZED    2u
 
 typedef struct BreactConfig {
     uint64_t os_stack_bytes;
@@ -193,6 +195,13 @@ int32_t breact_qjs_cancel_root(
     uint64_t handle,
     uint32_t root_id,
     uint64_t epoch
+);
+
+int32_t breact_qjs_resize_root(
+    uint64_t handle,
+    uint32_t root_id,
+    uint64_t old_epoch,
+    uint64_t new_epoch
 );
 
 int32_t breact_qjs_run_gc(uint64_t handle);

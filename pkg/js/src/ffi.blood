@@ -39,7 +39,9 @@ pub const CONSOLE_LOG: u64 = 0u64
 pub const CONSOLE_WARN: u64 = 1u64
 pub const CONSOLE_ERROR: u64 = 2u64
 
+pub const MSG_ROOT_CLOSED: u32 = 1u32
 pub const MSG_ROOT_CANCELLED: u32 = 1u32
+pub const MSG_ROOT_RESIZED: u32 = 2u32
 
 @repr(C) @derive(Copy)
 pub struct RawConfig {
@@ -150,6 +152,7 @@ pub extern service QjsHost {
     fn recycle_buffer(handle: u64, slot_id: u32, generation: u64) -> i32 = "breact_qjs_recycle_buffer"
     fn reply_measure(handle: u64, request_id: u64, status: u32, metrics: LayoutMetrics) -> i32 = "breact_qjs_reply_measure"
     fn cancel_root(handle: u64, root_id: u32, epoch: u64) -> i32 = "breact_qjs_cancel_root"
+    fn resize_root(handle: u64, root_id: u32, old_epoch: u64, new_epoch: u64) -> i32 = "breact_qjs_resize_root"
     fn run_gc(handle: u64) -> i32 = "breact_qjs_run_gc"
     fn drain_idle(handle: u64, timeout_ms: u32) -> i32 = "breact_qjs_drain_idle"
     fn stats(handle: u64, mut out_stats: RawStats) -> i32 = "breact_qjs_stats"

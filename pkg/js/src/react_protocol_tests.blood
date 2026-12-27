@@ -495,3 +495,292 @@ test "stale ack_edit_rev commit never clobbers newer optimistic UI edit" {
         }
     }
 }
+
+priv fn assert_resized_root_stays_alive_and_presents(
+    fixture_path: str,
+    expected_prefix: str,
+) needs { breact.JsRuntime, std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError, std.Malformed } {
+    let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+
+    let info = load_react_bundle(rt, fixture_path, false)?
+    assert info.starts_with(expected_prefix)
+
+    let coord = Coordinator.new()
+    coord.register_root(60u32, 1u64, 320.0, 120.0)
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_INPUT_SCENARIO, 60u32, 1u64, 0u64, Vec.new<u8>())?
+
+    let mounted = for _ in 0..30 {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
+            if root_id == 60u32 { break true }
+        }
+    } else {
+        false
+    }
+    assert mounted
+
+    // Resize root 60 from epoch 1 to epoch 2: root must stay alive in JS and adopt epoch 2.
+    let new_epoch = coord.resize_root(rt, 60u32, 800.0, 600.0)?
+    assert new_epoch == 2u64
+
+    // Dispatch masked input and optimistic edit after resize; both carry epoch 2.
+    assert coord.dispatch_input(rt, 60u32, 101u32, EVENT_BIT_TEXT_INPUT, "k")? is .QueuedToJs { .. }
+    assert coord.dispatch_input(rt, 60u32, 102u32, EVENT_BIT_TEXT_INPUT, "z")? == .AppliedOptimistic { edit_rev: 1u64 }
+
+    let presented_epoch2 = false
+    let synced = false
+    for _ in 0..60 {
+        if coord.step_once(rt, 100u32)? is .Some(.PresentAuth { root_id, epoch, .. }) {
+            if root_id == 60u32 && epoch == 2u64 {
+                presented_epoch2 = true
+            }
+        }
+        if coord.roots.get_view(60u32) is .Some(r) {
+            let n101_ok = if r.nodes.get_view(101u32) is .Some(n1) { n1.text == "allowed:k" } else { false }
+            let n102_ok = if r.nodes.get_view(102u32) is .Some(n2) { n2.text == "z" && n2.synced_edit_rev == 1u64 } else { false }
+            if presented_epoch2 && n101_ok && n102_ok {
+                synced = true
+                break
+            }
+        }
+    }
+    assert presented_epoch2
+    assert synced
+    assert coord.exceptions.is_empty()
+}
+
+priv fn assert_step_once_tolerates_precancelled_measure(
+    fixture_path: str,
+    expected_prefix: str,
+) needs { breact.JsRuntime, std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError, std.Malformed } {
+    let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+
+    let info = load_react_bundle(rt, fixture_path, false)?
+    assert info.starts_with(expected_prefix)
+
+    let coord = Coordinator.new()
+    coord.register_root(70u32, 1u64, 400.0, 300.0)
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_CANCEL_MEASURE, 70u32, 1u64, 0u64, Vec.new<u8>())?
+
+    // Wait until MeasureRequest is queued in the UI event queue (after ApplyCommit).
+    let applied = false
+    let measure_queued = false
+    for _ in 0..40 {
+        if !applied {
+            if coord.step_once(rt, 200u32)? is .Some(.ApplyCommit { root_id, .. }) {
+                if root_id == 70u32 { applied = true }
+            }
+        } else {
+            let st = breact.JsRuntime.stats(rt)?
+            if st.total_measures_requested >= 1u64 && st.pending_ui_events >= 1u32 {
+                measure_queued = true
+                break
+            }
+            // Brief wait via zero-match timeout poll only if not yet queued.
+            let _ = try breact.JsRuntime.drain_idle(rt, 5u32)
+        }
+    }
+    assert applied
+    assert measure_queued
+
+    // Cancel via resize_root BEFORE step_once drains the queued MeasureRequest.
+    let next_epoch = coord.resize_root(rt, 70u32, 640.0, 480.0)?
+    assert next_epoch == 2u64
+
+    // step_once must drain the stale MeasureRequest without failing with Error.NotFound.
+    let drained_measure = false
+    let saw_closed_trace = false
+    for _ in 0..40 {
+        if drained_measure && saw_closed_trace { break }
+        if coord.step_once(rt, 200u32)? is .Some(ev) {
+            match ev {
+                .MeasureRequest { root_id, .. } => {
+                    if root_id == 70u32 { drained_measure = true }
+                },
+                .Trace { tag, .. } => {
+                    if tag == "measure-closed" { saw_closed_trace = true }
+                },
+                .JsException { message } => {
+                    std.test.fail_msg("unexpected JS exception: $message")
+                },
+                _ => {},
+            }
+        }
+    }
+    assert drained_measure
+    assert saw_closed_trace
+    assert coord.exceptions.is_empty()
+}
+
+priv fn assert_two_input_roots_isolated_and_unmount_preserves_other(
+    fixture_path: str,
+    expected_prefix: str,
+) needs { breact.JsRuntime, std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError, std.Malformed } {
+    let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+
+    let info = load_react_bundle(rt, fixture_path, false)?
+    assert info.starts_with(expected_prefix)
+
+    let coord = Coordinator.new()
+    coord.register_root(80u32, 1u64, 320.0, 120.0)
+    coord.register_root(81u32, 1u64, 320.0, 120.0)
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_INPUT_SCENARIO, 80u32, 1u64, 0u64, Vec.new<u8>())?
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_INPUT_SCENARIO, 81u32, 1u64, 0u64, Vec.new<u8>())?
+
+    let m80 = false
+    let m81 = false
+    for _ in 0..60 {
+        if m80 && m81 { break }
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
+            if root_id == 80u32 { m80 = true }
+            if root_id == 81u32 { m81 = true }
+        }
+    }
+    assert m80 && m81
+
+    // Dispatch independent inputs to both mounted roots.
+    assert coord.dispatch_input(rt, 80u32, 101u32, EVENT_BIT_TEXT_INPUT, "a")? is .QueuedToJs { .. }
+    assert coord.dispatch_input(rt, 81u32, 101u32, EVENT_BIT_TEXT_INPUT, "b")? is .QueuedToJs { .. }
+
+    let both_updated = false
+    for _ in 0..60 {
+        let _ = coord.step_once(rt, 100u32)?
+        let ok80 = if coord.roots.get_view(80u32) is .Some(r) {
+            if r.nodes.get_view(101u32) is .Some(n) { n.text == "allowed:a" } else { false }
+        } else { false }
+        let ok81 = if coord.roots.get_view(81u32) is .Some(r) {
+            if r.nodes.get_view(101u32) is .Some(n) { n.text == "allowed:b" } else { false }
+        } else { false }
+        if ok80 && ok81 {
+            both_updated = true
+            break
+        }
+    }
+    assert both_updated
+
+    // Unmount root 80: its retained subtree (100, 101, 102) must be removed recursively,
+    // and cleanup must remove ONLY root 80's dispatcher while root 81 continues handling input.
+    breact.JsRuntime.post_message(rt, MSG_UNMOUNT_ROOT, 80u32, 1u64, 0u64, Vec.new<u8>())?
+    let unmounted80 = false
+    for _ in 0..40 {
+        let _ = coord.step_once(rt, 100u32)?
+        if coord.roots.get_view(80u32) is .Some(r) {
+            if r.nodes.is_empty() && r.root_children.is_empty() {
+                unmounted80 = true
+                break
+            }
+        }
+    }
+    assert unmounted80
+    assert coord.measure_node(80u32, 1u64, 1u64, 101u32) is .None
+    assert coord.dispatch_input(rt, 80u32, 101u32, EVENT_BIT_TEXT_INPUT, "z")? == .NodeMissing
+
+    // Root 81 must still process new input cleanly after root 80 unmounted.
+    assert coord.dispatch_input(rt, 81u32, 101u32, EVENT_BIT_TEXT_INPUT, "c")? is .QueuedToJs { .. }
+    let ok81_after = false
+    for _ in 0..40 {
+        let _ = coord.step_once(rt, 100u32)?
+        if coord.roots.get_view(81u32) is .Some(r) {
+            if r.nodes.get_view(101u32) is .Some(n) {
+                if n.text == "allowed:c" {
+                    ok81_after = true
+                    break
+                }
+            }
+        }
+    }
+    assert ok81_after
+    assert coord.exceptions.is_empty()
+}
+
+test "React 18.3.1 and React 19.3.1: resized root stays alive and authorizes Present on new epoch" {
+    provide { std.sys.Host, QjsHost, QuickJs } {
+        assert_resized_root_stays_alive_and_presents(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
+        assert_resized_root_stays_alive_and_presents(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
+    }
+}
+
+test "React 18.3.1 and React 19.3.1: step_once tolerates MeasureRequest cancelled before polling" {
+    provide { std.sys.Host, QjsHost, QuickJs } {
+        assert_step_once_tolerates_precancelled_measure(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
+        assert_step_once_tolerates_precancelled_measure(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
+    }
+}
+
+test "React 18.3.1 and React 19.3.1: two input roots stay isolated and unmounting one preserves the other" {
+    provide { std.sys.Host, QjsHost, QuickJs } {
+        assert_two_input_roots_isolated_and_unmount_preserves_other(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
+        assert_two_input_roots_isolated_and_unmount_preserves_other(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
+    }
+}
+
+test "OP_REMOVE_NODE unlinks parent references and recursively deletes removed subtrees" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let coord = Coordinator.new()
+        coord.register_root(90u32, 1u64, 320.0, 200.0)
+
+        // Build tree: root -> [1, 5]; 1 -> [2, 4]; 2 -> [3].
+        let ops = std.bytes.Bytes.new()
+        for id in 1u32..=5u32 {
+            ops.push_byte(OP_CREATE_NODE)
+            ops.push_u32_le(id)
+            ops.push_byte(NODE_KIND_BOX)
+            ops.push_u32_le(0u32)
+            ops.push_u32_le(std.f32.to_bits(40.0))
+            ops.push_u32_le(std.f32.to_bits(20.0))
+            ops.push_u16_le(0u16)
+        }
+        // root -> 1, root -> 5, 1 -> 2, 1 -> 4, 2 -> 3
+        ops.push_byte(OP_APPEND_CHILD)
+        ops.push_u32_le(0u32)
+        ops.push_u32_le(1u32)
+        ops.push_byte(OP_APPEND_CHILD)
+        ops.push_u32_le(0u32)
+        ops.push_u32_le(5u32)
+        ops.push_byte(OP_APPEND_CHILD)
+        ops.push_u32_le(1u32)
+        ops.push_u32_le(2u32)
+        ops.push_byte(OP_APPEND_CHILD)
+        ops.push_u32_le(1u32)
+        ops.push_u32_le(4u32)
+        ops.push_byte(OP_APPEND_CHILD)
+        ops.push_u32_le(2u32)
+        ops.push_u32_le(3u32)
+        assert coord.apply_commit(90u32, 1u64, 1u64, ops.view_of())
+
+        // Remove child subtree rooted at 2: must unlink 2 from 1.children and delete 2 and 3.
+        let rm2 = std.bytes.Bytes.new()
+        rm2.push_byte(OP_REMOVE_NODE)
+        rm2.push_u32_le(2u32)
+        assert coord.apply_commit(90u32, 1u64, 2u64, rm2.view_of())
+        assert coord.measure_node(90u32, 1u64, 2u64, 2u32) is .None
+        assert coord.measure_node(90u32, 1u64, 2u64, 3u32) is .None
+        assert coord.dispatch_input(rt, 90u32, 3u32, EVENT_BIT_TEXT_INPUT, "a")? == .NodeMissing
+        if coord.roots.get_view(90u32) is .Some(r_mid) {
+            if r_mid.nodes.get_view(1u32) is .Some(n1) {
+                assert n1.children.len() == 1u64 && n1.children[0u64] == 4u32
+            } else {
+                std.test.fail_msg("parent node 1 missing")
+            }
+        }
+
+        // Remove top-level subtree rooted at 1: must unlink 1 from root_children and delete 1 and 4.
+        let rm1 = std.bytes.Bytes.new()
+        rm1.push_byte(OP_REMOVE_NODE)
+        rm1.push_u32_le(1u32)
+        assert coord.apply_commit(90u32, 1u64, 3u64, rm1.view_of())
+        assert coord.measure_node(90u32, 1u64, 3u64, 1u32) is .None
+        assert coord.measure_node(90u32, 1u64, 3u64, 4u32) is .None
+        assert coord.dispatch_input(rt, 90u32, 4u32, EVENT_BIT_TEXT_INPUT, "b")? == .NodeMissing
+        assert coord.measure_node(90u32, 1u64, 3u64, 5u32) is .Some(_)
+        if coord.roots.get_view(90u32) is .Some(r_end) {
+            assert r_end.root_children.len() == 1u64 && r_end.root_children[0u64] == 5u32
+            assert r_end.nodes.len() == 1u64
+        }
+    }
+}

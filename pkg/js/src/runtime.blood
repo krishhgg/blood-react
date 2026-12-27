@@ -445,6 +445,13 @@ pub layer QuickJs: breact.JsRuntime needs { QjsHost } {
         }
     }
 
+    fn resize_root(handle: RuntimeHandle, root_id: u32, old_epoch: u64, new_epoch: u64) fails { Error } {
+        let rc = QjsHost.resize_root(handle.raw, root_id, old_epoch, new_epoch)
+        if rc != BREACT_OK {
+            fail map_error(rc, "resize_root failed")
+        }
+    }
+
     fn run_gc(handle: RuntimeHandle) fails { Error } {
         let rc = QjsHost.run_gc(handle.raw)
         if rc != BREACT_OK {

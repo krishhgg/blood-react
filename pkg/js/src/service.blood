@@ -32,6 +32,7 @@ pub service JsRuntime {
         metrics: breact.js.LayoutMetrics,
     ) fails { breact.js.Error }
     fn cancel_root(handle: breact.js.RuntimeHandle, root_id: u32, epoch: u64) fails { breact.js.Error }
+    fn resize_root(handle: breact.js.RuntimeHandle, root_id: u32, old_epoch: u64, new_epoch: u64) fails { breact.js.Error }
     fn run_gc(handle: breact.js.RuntimeHandle) fails { breact.js.Error }
     fn drain_idle(handle: breact.js.RuntimeHandle, timeout_ms: u32) fails { breact.js.Error }
     fn stats(handle: breact.js.RuntimeHandle) -> breact.js.RuntimeStats fails { breact.js.Error }
