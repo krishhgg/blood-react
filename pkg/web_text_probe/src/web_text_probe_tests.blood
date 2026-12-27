@@ -1,0 +1,369 @@
+/// Pure-Blood unit tests for `breact.web_text_probe`: Unicode/grapheme segmentation,
+/// UTF-8 <-> UTF-16 round trips, cache invalidation, batched measurement round counts,
+/// mid-word breaking, ellipsis truncation, whole-line verification refinement,
+/// nested Flex/Grid ancestor-width invalidation, and wire framing.
+namespace breact.web_text_probe
+
+/// Test helper: parses serialized `MAGIC_REQS` buffer and synthesizes deterministic
+/// metrics (`advance_milli` via callback `measure_fn`) into a `MAGIC_METR` supply buffer.
+priv fn fulfill_requests_with(
+    req_bytes: [u8]
+    measure_fn: (str, u16) -> i32
+) -> (u32, Vec<u8>) fails { std.Malformed } {
+    let r = std.bytes.Reader.new(req_bytes)
+    let .Some(magic) = r.u32_le() else { return (0u32, []) }
+    assert magic == MAGIC_REQS
+    let .Some(epoch) = r.u32_le() else { return (0u32, []) }
+    let .Some(_dpi) = r.u32_le() else { return (0u32, []) }
+    let .Some(count) = r.u32_le() else { return (0u32, []) }
+    let .Some(total_len) = r.u32_le() else { return (0u32, []) }
+    assert total_len.to_u64() == req_bytes.len()
+
+    let w = std.bytes.Writer.with_capacity(8u64 + count.to_u64() * 32u64)
+    w.push_u32_le(MAGIC_METR)
+    w.push_u32_le(count)
+
+    for _ in 0u32..count {
+        let .Some(req_id) = r.u32_le() else { break }
+        let .Some(_font_id) = r.u32_le() else { break }
+        let .Some(size_milli) = r.u32_le() else { break }
+        let .Some(_weight) = r.u16_le() else { break }
+        let .Some(flags) = r.u16_le() else { break }
+        let .Some(_features) = r.u32_le() else { break }
+        let .Some(_letter_spacing) = r.i32_le() else { break }
+        let .Some(text_len) = r.u32_le() else { break }
+        let .Some(text_slice) = r.take(text_len.to_u64()) else { break }
+        let text = std.text.from_utf8_slice(text_slice)?
+        let adv = measure_fn(text, flags)
+        let asc = (size_milli * 9u32 / 10u32).to_i32()
+        let desc = (size_milli * 3u32 / 10u32).to_i32()
+        w.push_u32_le(req_id)
+        w.push_u32_le(epoch)
+        w.push_u32_le(adv.to_u32())
+        w.push_u32_le(asc.to_u32())
+        w.push_u32_le(desc.to_u32())
+        w.push_u32_le(0u32)
+        w.push_u32_le(adv.to_u32())
+        w.push_u32_le(0u32)
+    }
+
+    (count, w.into_vec())
+}
+
+/// Deterministic grapheme-count-based mock width (10px per grapheme cluster, 5px per ASCII space).
+priv fn mock_width_10px_per_grapheme(text: str, _flags: u16) -> i32 {
+    if text == " " {
+        return 5000i32
+    }
+    if text == "…" {
+        return 10000i32
+    }
+    let bounds = grapheme_boundaries(text)
+    if bounds.len() <= 1u64 {
+        return 0i32
+    }
+    let clusters = bounds.len() - 1u64
+    let sum: i32 = 0i32
+    for i in 0u64..clusters {
+        let b0 = bounds[i].byte_offset.to_u64()
+        let b1 = bounds[i + 1u64].byte_offset.to_u64()
+        if b1 == b0 + 1u64 && text.byte(b0) == 0x20u8 {
+            sum = sum + 5000i32
+        } else {
+            sum = sum + 10000i32
+        }
+    }
+    sum
+}
+
+/// Helper to run full prepare -> supply -> layout loop against `ProbeState`.
+priv fn run_protocol(
+    mut state: ProbeState
+    root_id: u32
+    avail_width_milli: i32
+    measure_fn: (str, u16) -> i32
+) -> (u32, u32) fails { std.Malformed } {
+    let total_requests: u32 = 0u32
+    let prep = state.prepare(root_id)
+    if prep == STATUS_NEED_TEXT {
+        let (cnt, supply) = fulfill_requests_with(state.last_req_bytes.view_of(), measure_fn)?
+        total_requests = total_requests + cnt
+        let accepted = state.supply_metrics(supply.view_of())
+        assert accepted == cnt
+    } else {
+        assert prep == STATUS_OK
+    }
+
+    let safety: u32 = 0u32
+    while safety < 16u32 {
+        let st = state.layout(root_id, avail_width_milli)
+        if st == STATUS_OK {
+            return (state.frame_rounds, total_requests)
+        }
+        assert st == STATUS_NEED_TEXT
+        let (cnt, supply) = fulfill_requests_with(state.last_req_bytes.view_of(), measure_fn)?
+        total_requests = total_requests + cnt
+        let accepted = state.supply_metrics(supply.view_of())
+        assert accepted == cnt
+        safety = safety + 1u32
+    }
+    assert false
+    (state.frame_rounds, total_requests)
+}
+
+priv fn default_style() -> TextStyle {
+    TextStyle {
+        font_id: 1u32
+        size_milli: 16000u32
+        weight: 400u16
+        features: 0u32
+        letter_spacing_milli: 0i32
+        rtl: false
+    }
+}
+
+test "utf8 to utf16 conversion and grapheme clusters handle emoji ZWJ, combining marks, Devanagari, and CJK" {
+    // Combining acute accent: "e\u{0301}" -> 3 UTF-8 bytes, 2 UTF-16 units, 1 grapheme cluster.
+    let combining = "e\u{0301}"
+    assert combining.len() == 3u64
+    assert utf16_len(combining) == 2u32
+    let cb = grapheme_boundaries(combining)
+    assert cb.len() == 2u64
+    assert cb[0u64].byte_offset == 0u32
+    assert cb[1u64].byte_offset == 3u32
+    assert cb[1u64].utf16_offset == 2u32
+
+    // Family ZWJ emoji: 👨‍👩‍👧‍👦 -> 25 UTF-8 bytes, 11 UTF-16 units, 1 grapheme cluster.
+    let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦"
+    assert family.len() == 25u64
+    assert utf16_len(family) == 11u32
+    let fb = grapheme_boundaries(family)
+    assert fb.len() == 2u64
+    assert fb[1u64].byte_offset == 25u32
+    assert fb[1u64].utf16_offset == 11u32
+    assert byte_to_utf16_offset(family, 25u64) == 11u32
+    assert utf16_to_byte_offset(family, 11u32) == 25u64
+
+    // Devanagari Virama conjunct "क्ष" (क + ् + ष) -> 9 UTF-8 bytes, 3 UTF-16 units, 1 grapheme cluster.
+    let ksha = "क\u{094D}ष"
+    assert ksha.len() == 9u64
+    assert utf16_len(ksha) == 3u32
+    let db = grapheme_boundaries(ksha)
+    assert db.len() == 2u64
+
+    // Mixed string: "A" + combining + family + "日" -> 4 grapheme clusters.
+    let mixed = "Ae\u{0301}👨\u{200D}👩\u{200D}👧\u{200D}👦日"
+    let mb = grapheme_boundaries(mixed)
+    assert mb.len() == 5u64
+    assert mb[0u64].byte_offset == 0u32 && mb[0u64].utf16_offset == 0u32
+    assert mb[1u64].byte_offset == 1u32 && mb[1u64].utf16_offset == 1u32
+    assert mb[2u64].byte_offset == 4u32 && mb[2u64].utf16_offset == 3u32
+    assert mb[3u64].byte_offset == 29u32 && mb[3u64].utf16_offset == 14u32
+    assert mb[4u64].byte_offset == 32u32 && mb[4u64].utf16_offset == 15u32
+}
+
+test "tokenizer splits Latin words, CJK with closing punctuation glue, newlines, and emoji clusters" {
+    let s = "Hello 日本語。👨\u{200D}👩\u{200D}👧\u{200D}👦\nend"
+    let toks = tokenize_text(s)
+    // "Hello", " ", "日", "本", "語。", "👨‍👩‍👧‍👦", "\n", "end"
+    assert toks.len() == 8u64
+    assert toks[0u64].kind is .Word
+    assert toks[1u64].kind is .Space
+    assert toks[2u64].kind is .Cjk
+    assert toks[3u64].kind is .Cjk
+    assert toks[4u64].kind is .Cjk
+    assert s[toks[4u64].byte_start.to_u64()..toks[4u64].byte_end.to_u64()] == "語。"
+    assert toks[5u64].kind is .Emoji
+    assert toks[6u64].kind is .Newline
+    assert toks[7u64].kind is .Word
+}
+
+test "warm cache uses 0 rounds, cold simple wrap uses 1 round, and font_epoch bump invalidates cache" {
+    let state = ProbeState.new()
+    let st = state.set_node_text(1u32, "hello world again", default_style(), 0u32, 0u32)
+    assert st == STATUS_OK
+
+    // Cold cache: 1 round, wraps into 2 lines at 120px ("hello world" = 105px, "again" = 50px).
+    let (rounds1, reqs1) = run_protocol(mut state, 1u32, 120000i32, mock_width_10px_per_grapheme)?
+    assert rounds1 == 1u32
+    assert reqs1 > 0u32
+
+    let .Some(.Text(t1)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert t1.layout.lines.len() == 2u64
+    assert t1.layout.min_content_milli == 50000i32
+    assert t1.layout.max_content_milli == 160000i32
+    assert t1.layout.layout_generation == 1u32
+
+    // Warm cache, unchanged width: 0 rounds, layout generation does NOT bump.
+    let (rounds2, reqs2) = run_protocol(mut state, 1u32, 120000i32, mock_width_10px_per_grapheme)?
+    assert rounds2 == 0u32
+    assert reqs2 == 0u32
+    let .Some(.Text(t2)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert t2.layout.layout_generation == 1u32
+    assert (t2.layout.flags_out & OUT_FLAG_CACHE_REUSED) != 0u32
+
+    // Font epoch bump (e.g. document.fonts loaded / DPI 2x): evicts cache and forces re-measure (1 round).
+    let new_epoch = state.bump_font_epoch(2000u32)
+    assert new_epoch == 2u32
+    assert state.cache.len() == 0u64
+    assert state.total_evictions > 0u32
+
+    // Stale-epoch supply must be rejected (0 accepted).
+    let stale_w = std.bytes.Writer.with_capacity(40u64)
+    stale_w.push_u32_le(MAGIC_METR)
+    stale_w.push_u32_le(1u32)
+    stale_w.push_u32_le(0u32)
+    stale_w.push_u32_le(1u32) // stale epoch 1 != 2
+    stale_w.push_u32_le(50000u32)
+    stale_w.push_u32_le(12000u32)
+    stale_w.push_u32_le(4000u32)
+    stale_w.push_u32_le(0u32)
+    stale_w.push_u32_le(50000u32)
+    stale_w.push_u32_le(0u32)
+    assert state.supply_metrics(stale_w.into_vec().view_of()) == 0u32
+
+    let (rounds3, reqs3) = run_protocol(mut state, 1u32, 120000i32, mock_width_10px_per_grapheme)?
+    assert rounds3 == 1u32
+    assert reqs3 > 0u32
+    let .Some(.Text(t3)) = state.nodes.get_view(1u32) else { assert false; return }
+    assert t3.layout.layout_generation == 2u32
+}
+
+test "mid-word break takes 2 rounds, ellipsis takes 2 rounds, and combined mid-word + ellipsis takes 3 rounds" {
+    // Case A: Mid-word break only (10-char word = 100px in 40px box -> 3 lines of 4, 4, 2 chars).
+    let s1 = ProbeState.new()
+    assert s1.set_node_text(1u32, "abcdefghij", default_style(), 0u32, 0u32) == STATUS_OK
+    let (r_mid, _) = run_protocol(mut s1, 1u32, 40000i32, mock_width_10px_per_grapheme)?
+    assert r_mid == 2u32
+    let .Some(.Text(t_mid)) = s1.nodes.get_view(1u32) else { assert false; return }
+    assert t_mid.layout.lines.len() == 3u64
+    assert (t_mid.layout.lines[0u64].flags & LINE_FLAG_MID_WORD_BREAK) != 0u32
+
+    // Case B: Ellipsis truncation only (max_lines=1 on "hello world" in 80px -> "hello w…" = 75px).
+    let s2 = ProbeState.new()
+    assert s2.set_node_text(1u32, "hello world", default_style(), 1u32, TEXT_FLAG_ELLIPSIS) == STATUS_OK
+    let (r_ell, _) = run_protocol(mut s2, 1u32, 80000i32, mock_width_10px_per_grapheme)?
+    assert r_ell == 2u32
+    let .Some(.Text(t_ell)) = s2.nodes.get_view(1u32) else { assert false; return }
+    assert t_ell.layout.lines.len() == 1u64
+    assert (t_ell.layout.flags_out & OUT_FLAG_TRUNCATED) != 0u32
+    assert (t_ell.layout.lines[0u64].flags & LINE_FLAG_ELLIPSIS) != 0u32
+    assert t_ell.layout.lines[0u64].shaped_width_milli <= 80000i32
+
+    // Case C: Mid-word break on line 1 pushing overflow onto line 2 with max_lines=2 + ellipsis -> 3 rounds!
+    let s3 = ProbeState.new()
+    assert s3.set_node_text(1u32, "abcdefghij klmnop", default_style(), 2u32, TEXT_FLAG_ELLIPSIS) == STATUS_OK
+    let (r_both, _) = run_protocol(mut s3, 1u32, 40000i32, mock_width_10px_per_grapheme)?
+    assert r_both == 3u32
+    let .Some(.Text(t_both)) = s3.nodes.get_view(1u32) else { assert false; return }
+    assert t_both.layout.lines.len() == 2u64
+    assert (t_both.layout.flags_out & OUT_FLAG_TRUNCATED) != 0u32
+    assert (t_both.layout.lines[1u64].flags & LINE_FLAG_ELLIPSIS) != 0u32
+    assert t_both.layout.lines[1u64].shaped_width_milli <= 40000i32
+}
+
+test "whole-line verification detects shaping expansion and refines cleanly in 3 rounds" {
+    // Simulate a script where summing words ("ab" + " " + "cd" = 45px) underestimates
+    // whole-line shaped width ("ab cd" = 62px > 55px avail), forcing a wrap refinement!
+    let state = ProbeState.new()
+    assert state.set_node_text(1u32, "ab cd ef", default_style(), 0u32, TEXT_FLAG_VERIFY_LINES) == STATUS_OK
+
+    let (rounds, _) = run_protocol(mut state, 1u32, 55000i32) { (text: str, _flags: u16) -> i32 =>
+        if text == "ab cd" {
+            62000i32
+        } else {
+            mock_width_10px_per_grapheme(text, 0u16)
+        }
+    }?
+    assert rounds == 3u32
+    let .Some(.Text(t)) = state.nodes.get_view(1u32) else { assert false; return }
+    // "ab" on line 1, "cd ef" (45px) on line 2!
+    assert t.layout.lines.len() == 2u64
+    assert t.layout.lines[0u64].byte_start == 0u32 && t.layout.lines[0u64].byte_end == 2u32
+    assert t.layout.lines[1u64].byte_start == 3u32 && t.layout.lines[1u64].byte_end == 8u32
+    assert (t.layout.flags_out & OUT_FLAG_WHOLE_LINE_VERIFIED) != 0u32
+}
+
+test "nested FlexRow and Grid ancestor-width changes invalidate unchanged child while reusing cached metrics" {
+    let state = ProbeState.new()
+    assert state.set_node_text(10u32, "alpha beta gamma delta", default_style(), 0u32, 0u32) == STATUS_OK
+    assert state.set_node_text(11u32, "one two three", default_style(), 0u32, 0u32) == STATUS_OK
+    assert state.set_node_container(2u32, NODE_KIND_GRID, -1i32, 10000u32, 0u32, 2u32, 1000u32, [10u32, 11u32]) == STATUS_OK
+    assert state.set_node_container(1u32, NODE_KIND_FLEX_COL, -1i32, 0u32, 10000u32, 1u32, 1000u32, [2u32]) == STATUS_OK
+
+    // Initial wide layout: 600px root -> 290px per grid column -> both children fit on 1 line.
+    let (r1, _) = run_protocol(mut state, 1u32, 600000i32, mock_width_10px_per_grapheme)?
+    assert r1 == 1u32
+    let .Some(.Text(c10_wide)) = state.nodes.get_view(10u32) else { assert false; return }
+    assert c10_wide.layout.lines.len() == 1u64
+    assert c10_wide.layout.layout_generation == 1u32
+
+    // Shrink ancestor root width to 250px -> 110px per grid column (children unchanged!).
+    // Unchanged child 10 MUST be invalidated by ancestor width change, wrap to 3 lines,
+    // AND reuse cached word measurements in 0 extra JS rounds!
+    let hits_before = state.total_hits
+    let (r2, reqs2) = run_protocol(mut state, 1u32, 250000i32, mock_width_10px_per_grapheme)?
+    assert r2 == 0u32
+    assert reqs2 == 0u32
+    assert state.total_hits > hits_before
+
+    let .Some(.Text(c10_narrow)) = state.nodes.get_view(10u32) else { assert false; return }
+    assert c10_narrow.layout.lines.len() >= 2u64
+    assert c10_narrow.layout.layout_generation == 2u32
+    assert (c10_narrow.layout.flags_out & OUT_FLAG_INVALIDATED_BY_WIDTH) != 0u32
+}
+
+test "caret computation produces exact UTF-8 and UTF-16 grapheme offsets and wire snapshot round-trips" {
+    let state = ProbeState.new()
+    let sample = "e\u{0301}👨\u{200D}👩\u{200D}👧\u{200D}👦日"
+    assert state.set_node_text(7u32, sample, default_style(), 0u32, TEXT_FLAG_COMPUTE_CARETS) == STATUS_OK
+
+    let (rounds, _) = run_protocol(mut state, 7u32, 500000i32, mock_width_10px_per_grapheme)?
+    assert rounds == 2u32 // Round 1 whole+tokens, Round 2 caret prefixes
+
+    let .Some(encoded) = state.read_layout_bytes(7u32) else { assert false; return }
+    let r = std.bytes.Reader.new(encoded.view_of())
+    let .Some(magic) = r.u32_le() else { assert false; return }
+    assert magic == MAGIC_LAYO
+    let .Some(node_id) = r.u32_le() else { assert false; return }
+    assert node_id == 7u32
+    let .Some(kind) = r.u32_le() else { assert false; return }
+    assert kind == NODE_KIND_TEXT
+    let .Some(_gen) = r.u32_le() else { assert false; return }
+    let .Some(_avail) = r.i32_le() else { assert false; return }
+    let .Some(_min_w) = r.i32_le() else { assert false; return }
+    let .Some(_max_w) = r.i32_le() else { assert false; return }
+    let .Some(_cx) = r.i32_le() else { assert false; return }
+    let .Some(_cy) = r.i32_le() else { assert false; return }
+    let .Some(_cw) = r.i32_le() else { assert false; return }
+    let .Some(_ch) = r.i32_le() else { assert false; return }
+    let .Some(line_count) = r.u32_le() else { assert false; return }
+    let .Some(caret_count) = r.u32_le() else { assert false; return }
+    assert line_count == 1u32
+    assert caret_count == 4u32 // start + 3 grapheme ends
+    let .Some(_) = r.skip(12u64 + 32u64) else { assert false; return } // rest of header + 1 line
+
+    // Verify all 4 carets: (0,0), (3,2), (28,13), (31,14)
+    let expected_bytes = [0u32, 3u32, 28u32, 31u32]
+    let expected_u16 = [0u32, 2u32, 13u32, 14u32]
+    for i in 0u64..4u64 {
+        let .Some(bo) = r.u32_le() else { assert false; return }
+        let .Some(uo) = r.u32_le() else { assert false; return }
+        let .Some(li) = r.u32_le() else { assert false; return }
+        let .Some(xm) = r.i32_le() else { assert false; return }
+        assert bo == expected_bytes[i]
+        assert uo == expected_u16[i]
+        assert li == 0u32
+        assert xm == (i.to_i32() * 10000i32)
+    }
+}
+
+test "invalid UTF-8 and invalid handles fail safely without trapping" {
+    let state = ProbeState.new()
+    let bad_utf8: [u8; 2] = [0xFFu8, 0xFEu8]
+    assert state.set_node_text(1u32, bad_utf8, default_style(), 0u32, 0u32) == STATUS_ERR
+    assert probe_destroy(0u64) == 0u32
+    assert probe_bump_font_epoch(0u64, 1000u32) == 0u32
+    let dummy: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    assert probe_prepare(0u64, 1u32, mut dummy) == STATUS_ERR
+}

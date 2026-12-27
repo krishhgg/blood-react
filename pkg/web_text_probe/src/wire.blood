@@ -1,0 +1,210 @@
+/// Little-endian binary wire serialization for measurement requests, supplied metrics,
+/// container child lists, layout snapshots, and cache diagnostics.
+namespace breact.web_text_probe
+
+/// Decoded metric response entry sent from JS into `probe_supply_metrics`.
+@derive(Copy, Eq)
+pub struct MetricSupplyEntry {
+    pub request_id: u32
+    pub font_epoch: u32
+    pub metrics: TextMetrics
+}
+
+/// Serializes a deduplicated measurement request batch into a compact little-endian buffer.
+///
+/// Header (20 bytes):
+///   `[0..4]`   magic (`MAGIC_REQS`)
+///   `[4..8]`   font_epoch (`u32`)
+///   `[8..12]`  dpi_scale_milli (`u32`)
+///   `[12..16]` count (`u32`)
+///   `[16..20]` total_bytes (`u32`)
+///
+/// Per request (`28 + text_byte_len` bytes):
+///   `[0..4]`   request_id (`u32`)
+///   `[4..8]`   font_id (`u32`)
+///   `[8..12]`  size_milli (`u32`)
+///   `[12..14]` weight (`u16`)
+///   `[14..16]` flags (`u16`)
+///   `[16..20]` features (`u32`)
+///   `[20..24]` letter_spacing_milli (`i32`)
+///   `[24..28]` text_byte_len (`u32`)
+///   `[28..]`   UTF-8 bytes
+pub fn encode_requests(
+    requests: [MeasureRequest]
+    font_epoch: u32
+    dpi_scale_milli: u32
+) -> Vec<u8> {
+    let total_bytes: u64 = 20u64
+    for req in requests {
+        total_bytes = total_bytes + 28u64 + req.text.len()
+    }
+    let w = std.bytes.Writer.with_capacity(total_bytes)
+    w.push_u32_le(MAGIC_REQS)
+    w.push_u32_le(font_epoch)
+    w.push_u32_le(dpi_scale_milli)
+    w.push_u32_le(requests.len().to_u32())
+    w.push_u32_le(total_bytes.to_u32())
+
+    for req in requests {
+        w.push_u32_le(req.request_id)
+        w.push_u32_le(req.key.font_id)
+        w.push_u32_le(req.key.size_milli)
+        w.push_u16_le(req.key.weight)
+        w.push_u16_le(req.flags)
+        w.push_u32_le(req.key.features)
+        w.push_u32_le(req.key.letter_spacing_milli.to_u32())
+        w.push_u32_le(req.text.len().to_u32())
+        w.push_bytes(req.text)
+    }
+
+    w.into_vec()
+}
+
+/// Decodes a binary metrics batch supplied by JS.
+///
+/// Header (8 bytes):
+///   `[0..4]` magic (`MAGIC_METR`)
+///   `[4..8]` count (`u32`)
+///
+/// Per entry (32 bytes):
+///   `[0..4]`   request_id (`u32`)
+///   `[4..8]`   font_epoch (`u32`)
+///   `[8..12]`  advance_milli (`i32`)
+///   `[12..16]` ascent_milli (`i32`)
+///   `[16..20]` descent_milli (`i32`)
+///   `[20..24]` bbox_left_milli (`i32`)
+///   `[24..28]` bbox_right_milli (`i32`)
+///   `[28..32]` reserved (`u32`)
+pub fn decode_metrics(bytes: [u8]) -> Option<Vec<MetricSupplyEntry>> {
+    let r = std.bytes.Reader.new(bytes)
+    let .Some(magic) = r.u32_le() else { return .None }
+    if magic != MAGIC_METR {
+        return .None
+    }
+    let .Some(count) = r.u32_le() else { return .None }
+    let expected_bytes = count.to_u64() * 32u64
+    if r.remaining() < expected_bytes {
+        return .None
+    }
+    let entries = Vec.with_capacity<MetricSupplyEntry>(count.to_u64())
+    for _ in 0u32..count {
+        let .Some(request_id) = r.u32_le() else { return .None }
+        let .Some(font_epoch) = r.u32_le() else { return .None }
+        let .Some(advance_milli) = r.i32_le() else { return .None }
+        let .Some(ascent_milli) = r.i32_le() else { return .None }
+        let .Some(descent_milli) = r.i32_le() else { return .None }
+        let .Some(bbox_left_milli) = r.i32_le() else { return .None }
+        let .Some(bbox_right_milli) = r.i32_le() else { return .None }
+        let .Some(_) = r.u32_le() else { return .None }
+        entries.push(MetricSupplyEntry {
+            request_id
+            font_epoch
+            metrics: TextMetrics {
+                advance_milli
+                ascent_milli
+                descent_milli
+                bbox_left_milli
+                bbox_right_milli
+            }
+        })
+    }
+    .Some(entries)
+}
+
+/// Decodes a packed little-endian `u32` array (e.g., child node IDs).
+pub fn decode_u32_list(bytes: [u8]) -> Option<Vec<u32>> {
+    if (bytes.len() & 3u64) != 0u64 {
+        return .None
+    }
+    let count = bytes.len() / 4u64
+    let r = std.bytes.Reader.new(bytes)
+    let out = Vec.with_capacity<u32>(count)
+    for _ in 0u64..count {
+        let .Some(v) = r.u32_le() else { return .None }
+        out.push(v)
+    }
+    .Some(out)
+}
+
+/// Serializes one node's `LayoutSnapshot` into a compact little-endian buffer.
+///
+/// Header (64 bytes):
+///   `[0..4]`   magic (`MAGIC_LAYO`)
+///   `[4..8]`   node_id (`u32`)
+///   `[8..12]`  kind (`u32`)
+///   `[12..16]` layout_generation (`u32`)
+///   `[16..20]` avail_width_milli (`i32`)
+///   `[20..24]` min_content_milli (`i32`)
+///   `[24..28]` max_content_milli (`i32`)
+///   `[28..32]` computed_x_milli (`i32`)
+///   `[32..36]` computed_y_milli (`i32`)
+///   `[36..40]` computed_width_milli (`i32`)
+///   `[40..44]` computed_height_milli (`i32`)
+///   `[44..48]` line_count (`u32`)
+///   `[48..52]` caret_count (`u32`)
+///   `[52..56]` round_count (`u32`)
+///   `[56..60]` flags_out (`u32`)
+///   `[60..64]` cache_hits (`u32`)
+///
+/// Followed by `line_count * 32` bytes (`LineResult`) and `caret_count * 16` bytes (`CaretPosition`).
+pub fn encode_layout(snap: LayoutSnapshot) -> Vec<u8> {
+    let total = 64u64 + snap.lines.len() * 32u64 + snap.carets.len() * 16u64
+    let w = std.bytes.Writer.with_capacity(total)
+    w.push_u32_le(MAGIC_LAYO)
+    w.push_u32_le(snap.node_id)
+    w.push_u32_le(snap.kind)
+    w.push_u32_le(snap.layout_generation)
+    w.push_u32_le(snap.avail_width_milli.to_u32())
+    w.push_u32_le(snap.min_content_milli.to_u32())
+    w.push_u32_le(snap.max_content_milli.to_u32())
+    w.push_u32_le(snap.computed_x_milli.to_u32())
+    w.push_u32_le(snap.computed_y_milli.to_u32())
+    w.push_u32_le(snap.computed_width_milli.to_u32())
+    w.push_u32_le(snap.computed_height_milli.to_u32())
+    w.push_u32_le(snap.lines.len().to_u32())
+    w.push_u32_le(snap.carets.len().to_u32())
+    w.push_u32_le(snap.round_count)
+    w.push_u32_le(snap.flags_out)
+    w.push_u32_le(snap.cache_hits)
+
+    for line in snap.lines {
+        w.push_u32_le(line.byte_start)
+        w.push_u32_le(line.byte_end)
+        w.push_u32_le(line.utf16_start)
+        w.push_u32_le(line.utf16_end)
+        w.push_u32_le(line.summed_width_milli.to_u32())
+        w.push_u32_le(line.shaped_width_milli.to_u32())
+        w.push_u32_le(line.line_height_milli.to_u32())
+        w.push_u32_le(line.flags)
+    }
+
+    for caret in snap.carets {
+        w.push_u32_le(caret.byte_offset)
+        w.push_u32_le(caret.utf16_offset)
+        w.push_u32_le(caret.line_index)
+        w.push_u32_le(caret.x_milli.to_u32())
+    }
+
+    w.into_vec()
+}
+
+/// Copies `src` into `dst` when `dst` has enough capacity.
+/// Returns `true` if copied, `false` if `dst` is too small.
+pub fn copy_into_slice(src: [u8], mut dst: [u8]) -> bool {
+    if dst.len() < src.len() {
+        return false
+    }
+    for i in 0u64..src.len() {
+        dst[i] = src[i]
+    }
+    true
+}
+
+/// Writes the 20-byte request header with `total_bytes_needed` when `dst` is too small
+/// to fit the entire request buffer, allowing JS to resize in one step.
+pub fn write_req_size_hint(src: [u8], mut dst: [u8]) {
+    let n = std.num.min(src.len(), std.num.min(dst.len(), 20u64))
+    for i in 0u64..n {
+        dst[i] = src[i]
+    }
+}

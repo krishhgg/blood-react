@@ -1,0 +1,26 @@
+Package {
+    name: "breact.web_text_probe"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "blood_alloc"
+            "blood_free"
+            "probe_init"
+            "probe_destroy"
+            "probe_alloc"
+            "probe_free"
+            "probe_set_node_text"
+            "probe_set_node_container"
+            "probe_bump_font_epoch"
+            "probe_prepare"
+            "probe_supply_metrics"
+            "probe_layout"
+            "probe_read_layout"
+            "probe_req_buf_size"
+            "probe_copy_requests"
+            "probe_cache_stats"
+        ]
+    }
+}
