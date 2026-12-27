@@ -12,8 +12,12 @@
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
-#  include <process.h>
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0A00
+#  endif
 #  include <windows.h>
+#  include <processthreadsapi.h>
+#  include <process.h>
 #else
 #  include <errno.h>
 #  include <pthread.h>
@@ -66,22 +70,20 @@ static void breact_cond_wait(breact_cond_t *c, breact_mutex_t *m) {
     SleepConditionVariableCS(c, m, INFINITE);
 }
 static int breact_cond_timedwait_ms(breact_cond_t *c, breact_mutex_t *m, uint32_t ms) {
-    BOOL ok = SleepConditionVariableCS(c, m, (DWORD)ms);
+    DWORD wait_ms = (ms == INFINITE) ? (INFINITE - 1u) : (DWORD)ms;
+    BOOL ok = SleepConditionVariableCS(c, m, wait_ms);
     return ok ? 0 : 1;
 }
 
 static uint64_t breact_now_ns(void) {
-    static LARGE_INTEGER freq = {0};
+    LARGE_INTEGER freq;
     LARGE_INTEGER counter;
-    if (freq.QuadPart == 0) {
-        QueryPerformanceFrequency(&freq);
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) {
+        return 0u;
     }
     QueryPerformanceCounter(&counter);
     uint64_t ticks = (uint64_t)counter.QuadPart;
     uint64_t hz = (uint64_t)freq.QuadPart;
-    if (hz == 0u) {
-        return 0u;
-    }
     uint64_t secs = ticks / hz;
     uint64_t rem = ticks % hz;
     return (secs * 1000000000ULL) + ((rem * 1000000000ULL) / hz);
@@ -2357,9 +2359,12 @@ uint64_t breact_qjs_open(const BreactConfig *cfg, int32_t *out_err) {
 
     /* Spawn dedicated OS JS thread with explicit >= 2 MB C stack. */
 #ifdef _WIN32
+    unsigned win_stack = (os_stack > (uint64_t)(UINT_MAX & ~65535u))
+        ? (unsigned)(UINT_MAX & ~65535u)
+        : (unsigned)os_stack;
     uintptr_t h = _beginthreadex(
         NULL,
-        (unsigned)os_stack,
+        win_stack,
         js_thread_entry,
         rt,
         STACK_SIZE_PARAM_IS_A_RESERVATION,

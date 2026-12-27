@@ -39,7 +39,13 @@ Package {
             ld_flags: ["-pthread"]
         }
         windows: Link {
-            c_flags: ["-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601"]
+            c_flags: [
+                "-DWIN32_LEAN_AND_MEAN",
+                "-D_WIN32_WINNT=0x0A00",
+                "-D_CRT_SECURE_NO_WARNINGS",
+                "-D_CRT_NONSTDC_NO_DEPRECATE",
+            ]
+            libs: ["kernel32"]
         }
     } }
 }
