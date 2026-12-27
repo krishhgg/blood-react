@@ -1,0 +1,550 @@
+/// Per-root `Apply` / `Measure` / `Present` protocol coordinator, binary commit decoder,
+/// and `prevent_default_mask` / optimistic `edit_rev` input routing for `breact.js`.
+namespace breact.js
+
+pub const OP_CREATE_NODE: u8 = 1u8
+pub const OP_UPDATE_NODE: u8 = 2u8
+pub const OP_APPEND_CHILD: u8 = 3u8
+pub const OP_REMOVE_NODE: u8 = 4u8
+pub const OP_EVENT_ACK: u8 = 5u8
+
+pub const NODE_KIND_BOX: u8 = 1u8
+pub const NODE_KIND_TEXT: u8 = 2u8
+pub const NODE_KIND_INPUT: u8 = 3u8
+
+pub const EVENT_BIT_KEY_DOWN: u32 = 1u32
+pub const EVENT_BIT_TEXT_INPUT: u32 = 2u32
+pub const EVENT_BIT_POINTER_DOWN: u32 = 4u32
+
+pub const MSG_MOUNT_MEASURE_SCENARIO: u32 = 100u32
+pub const MSG_MOUNT_DUAL_ROOTS: u32 = 101u32
+pub const MSG_MOUNT_INPUT_SCENARIO: u32 = 102u32
+pub const MSG_INPUT_EVENT: u32 = 103u32
+pub const MSG_OPTIMISTIC_EDIT: u32 = 104u32
+pub const MSG_MOUNT_DEEP_TREE: u32 = 105u32
+pub const MSG_MOUNT_FIRST_FRAME: u32 = 106u32
+pub const MSG_MOUNT_CANCEL_MEASURE: u32 = 107u32
+pub const MSG_UNMOUNT_ROOT: u32 = 108u32
+
+@derive(Copy, Eq, Show)
+pub struct EventAck {
+    pub node_id: u32
+    pub event_bit: u32
+    pub prevented: bool
+    pub event_seq: u64
+}
+
+@derive(Eq, Show)
+pub struct RetainedNode {
+    pub id: u32
+    pub parent_id: u32
+    pub kind: u8
+    pub prevent_default_mask: u32
+    pub width: f32
+    pub height: f32
+    pub text: str
+    pub edit_rev: u64
+    pub synced_edit_rev: u64
+    pub children: Vec<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub enum InputDispatch {
+    QueuedToJs { event_seq: u64 }
+    AppliedOptimistic { edit_rev: u64 }
+    RootMissing
+    NodeMissing
+}
+
+@derive(Copy, Eq, Show)
+pub struct PresentedFrame {
+    pub epoch: u64
+    pub commit_seq: u64
+}
+
+@derive(Eq, Show)
+pub enum StepOutcome {
+    AppliedCommit {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+        applied: bool
+    }
+    HandledMeasure {
+        request_id: u64
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+        node_id: u32
+    }
+    PresentAuthorized {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+    }
+    PresentRejected {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+    }
+    Console {
+        level: ConsoleLevel
+        text: str
+    }
+    Trace {
+        root_id: u32
+        epoch: u64
+        seq: u64
+        tag: str
+    }
+    JsException {
+        message: str
+    }
+    Shutdown
+}
+
+pub struct RootState {
+    pub id: u32
+    pub epoch: u64
+    pub alive: bool
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub latest_applied_commit: u64
+    pub latest_presented_commit: u64
+    pub applied_commits: Vec<u64>
+    pub presented_commits: Vec<u64>
+    pub presented_frames: Vec<PresentedFrame>
+    pub root_children: Vec<u32>
+    pub nodes: Map<u32, RetainedNode>
+    pub event_acks: Vec<EventAck>
+}
+
+pub struct Coordinator {
+    pub roots: Map<u32, RootState>
+    pub next_event_seq: u64
+    pub rejected_presents: u64
+    pub traces: Vec<str>
+    pub exceptions: Vec<str>
+    pub console_lines: Vec<str>
+}
+
+pub fn Coordinator.new() -> Coordinator {
+    Coordinator {
+        roots: Map.new<u32, RootState>(),
+        next_event_seq: 0u64,
+        rejected_presents: 0u64,
+        traces: Vec.new<str>(),
+        exceptions: Vec.new<str>(),
+        console_lines: Vec.new<str>(),
+    }
+}
+
+pub fn Coordinator.register_root(
+    mut coord: Coordinator,
+    root_id: u32,
+    epoch: u64,
+    viewport_w: f32,
+    viewport_h: f32,
+) {
+    let state = RootState {
+        id: root_id,
+        epoch,
+        alive: true,
+        viewport_w,
+        viewport_h,
+        latest_applied_commit: 0u64,
+        latest_presented_commit: 0u64,
+        applied_commits: Vec.new<u64>(),
+        presented_commits: Vec.new<u64>(),
+        presented_frames: Vec.new<PresentedFrame>(),
+        root_children: Vec.new<u32>(),
+        nodes: Map.new<u32, RetainedNode>(),
+        event_acks: Vec.new<EventAck>(),
+    }
+    coord.roots.insert(root_id, move state)
+}
+
+priv fn load_u16_le(bytes: [u8], pos: u64) -> u16 {
+    bytes[pos].to_u16() | (bytes[pos + 1u64].to_u16() << 8u16)
+}
+
+priv fn load_u32_le(bytes: [u8], pos: u64) -> u32 {
+    bytes[pos].to_u32()
+        | (bytes[pos + 1u64].to_u32() << 8u32)
+        | (bytes[pos + 2u64].to_u32() << 16u32)
+        | (bytes[pos + 3u64].to_u32() << 24u32)
+}
+
+priv fn load_u64_le(bytes: [u8], pos: u64) -> u64 {
+    let lo = load_u32_le(bytes, pos).to_u64()
+    let hi = load_u32_le(bytes, pos + 4u64).to_u64()
+    lo | (hi << 32u64)
+}
+
+priv fn load_f32_le(bytes: [u8], pos: u64) -> f32 {
+    std.f32.from_bits(load_u32_le(bytes, pos))
+}
+
+priv fn decode_text_slice(bytes: [u8], start: u64, len: u64) -> str {
+    if len == 0u64 {
+        return ""
+    }
+    try {
+        std.text.from_utf8_slice(bytes[start..(start + len)])?
+    } catch {
+        std.Malformed { .. } => "<non-utf8>"
+    }
+}
+
+priv fn remove_u32_id(mut items: Vec<u32>, target: u32) {
+    items.retain { x => x != target }
+}
+
+priv fn unlink_child_from_parent(mut root: RootState, parent_id: u32, child_id: u32) {
+    if parent_id == 0u32 {
+        remove_u32_id(mut root.root_children, child_id)
+    } else if root.nodes.remove(parent_id) is .Some(parent) {
+        let p = parent
+        remove_u32_id(mut p.children, child_id)
+        root.nodes.insert(parent_id, move p)
+    }
+}
+
+priv fn remove_subtree_from_root(mut root: RootState, target_id: u32) {
+    // Always unlink target_id from root_children as well as its recorded parent.
+    remove_u32_id(mut root.root_children, target_id)
+    let work: Vec<u32> = Vec.new<u32>()
+    work.push(target_id)
+    let is_top = true
+    while !work.is_empty() {
+        let .Ok(nid) = try work.pop() else { break }
+        if root.nodes.remove(nid) is .Some(node) {
+            if is_top && node.parent_id != 0u32 {
+                unlink_child_from_parent(mut root, node.parent_id, nid)
+            }
+            for child_id in node.children {
+                work.push(child_id)
+            }
+        }
+        is_top = false
+    }
+}
+
+priv fn apply_ops_to_root(mut root: RootState, payload: [u8]) {
+    let pos = 0u64
+    let end = payload.len()
+    while pos < end {
+        let op = payload[pos]
+        pos = pos + 1u64
+        if op == OP_CREATE_NODE {
+            if pos + 19u64 > end { break }
+            let node_id = load_u32_le(payload, pos)
+            let kind = payload[pos + 4u64]
+            let mask = load_u32_le(payload, pos + 5u64)
+            let width = load_f32_le(payload, pos + 9u64)
+            let height = load_f32_le(payload, pos + 13u64)
+            let text_len = load_u16_le(payload, pos + 17u64).to_u64()
+            pos = pos + 19u64
+            if pos + text_len > end { break }
+            let text = decode_text_slice(payload, pos, text_len)
+            pos = pos + text_len
+            let node = RetainedNode {
+                id: node_id,
+                parent_id: 0u32,
+                kind,
+                prevent_default_mask: mask,
+                width,
+                height,
+                text,
+                edit_rev: 0u64,
+                synced_edit_rev: 0u64,
+                children: Vec.new<u32>(),
+            }
+            root.nodes.insert(node_id, move node)
+        } else if op == OP_UPDATE_NODE {
+            if pos + 26u64 > end { break }
+            let node_id = load_u32_le(payload, pos)
+            let mask = load_u32_le(payload, pos + 4u64)
+            let ack_rev = load_u64_le(payload, pos + 8u64)
+            let width = load_f32_le(payload, pos + 16u64)
+            let height = load_f32_le(payload, pos + 20u64)
+            let text_len = load_u16_le(payload, pos + 24u64).to_u64()
+            pos = pos + 26u64
+            if pos + text_len > end { break }
+            let new_text = decode_text_slice(payload, pos, text_len)
+            pos = pos + text_len
+            if root.nodes.remove(node_id) is .Some(existing) {
+                let updated = existing
+                updated.prevent_default_mask = mask
+                updated.width = width
+                updated.height = height
+                // Preserve newer local optimistic UI edits until JS acknowledges >= edit_rev.
+                if ack_rev >= updated.edit_rev {
+                    updated.text = new_text
+                    updated.synced_edit_rev = ack_rev
+                } else if ack_rev > updated.synced_edit_rev {
+                    updated.synced_edit_rev = ack_rev
+                }
+                root.nodes.insert(node_id, move updated)
+            }
+        } else if op == OP_APPEND_CHILD {
+            if pos + 8u64 > end { break }
+            let parent_id = load_u32_le(payload, pos)
+            let child_id = load_u32_le(payload, pos + 4u64)
+            pos = pos + 8u64
+            if root.nodes.remove(child_id) is .Some(child) {
+                let old_parent = child.parent_id
+                let c = child
+                c.parent_id = parent_id
+                root.nodes.insert(child_id, move c)
+                if old_parent != parent_id {
+                    unlink_child_from_parent(mut root, old_parent, child_id)
+                }
+            }
+            if parent_id == 0u32 {
+                if !root.root_children.contains(child_id) {
+                    root.root_children.push(child_id)
+                }
+            } else if root.nodes.remove(parent_id) is .Some(parent) {
+                let p = parent
+                if !p.children.contains(child_id) {
+                    p.children.push(child_id)
+                }
+                root.nodes.insert(parent_id, move p)
+            }
+        } else if op == OP_REMOVE_NODE {
+            if pos + 4u64 > end { break }
+            let node_id = load_u32_le(payload, pos)
+            pos = pos + 4u64
+            remove_subtree_from_root(mut root, node_id)
+        } else if op == OP_EVENT_ACK {
+            if pos + 17u64 > end { break }
+            let node_id = load_u32_le(payload, pos)
+            let event_bit = load_u32_le(payload, pos + 4u64)
+            let prevented = payload[pos + 8u64] != 0u8
+            let event_seq = load_u64_le(payload, pos + 9u64)
+            pos = pos + 17u64
+            root.event_acks.push(EventAck { node_id, event_bit, prevented, event_seq })
+        } else {
+            break
+        }
+    }
+}
+
+/// Applies structural tree mutations for a live root.
+/// Structural `Apply` commits from an earlier epoch (`1 <= epoch <= root.epoch`) are always
+/// applied while the root stays alive so resize never drops `OP_CREATE_NODE` / `OP_APPEND_CHILD`.
+/// Only closed/destroyed roots or invalid epochs (`0` or `> root.epoch`) drop `Apply`.
+pub fn Coordinator.apply_commit(
+    mut coord: Coordinator,
+    root_id: u32,
+    epoch: u64,
+    commit_seq: u64,
+    payload: [u8],
+) -> bool {
+    let .Some(root) = coord.roots.remove(root_id) else { return false }
+    let accepted = root.alive && epoch > 0u64 && epoch <= root.epoch && commit_seq > 0u64
+    if accepted {
+        apply_ops_to_root(mut root, payload)
+        root.applied_commits.push(commit_seq)
+        if commit_seq > root.latest_applied_commit {
+            root.latest_applied_commit = commit_seq
+        }
+    }
+    coord.roots.insert(root_id, move root)
+    accepted
+}
+
+pub fn Coordinator.measure_node(
+    coord: Coordinator,
+    root_id: u32,
+    epoch: u64,
+    commit_seq: u64,
+    node_id: u32,
+) -> Option<LayoutMetrics> {
+    let .Some(root) = coord.roots.get_view(root_id) else { return .None }
+    if !root.alive || root.epoch != epoch || root.latest_applied_commit < commit_seq {
+        return .None
+    }
+    let .Some(node) = root.nodes.get_view(node_id) else { return .None }
+    let measured_w = if node.width > 0.0 {
+        node.width
+    } else {
+        (node.text.len().to_f32() * 8.0) + 16.0
+    }
+    let measured_h = if node.height > 0.0 { node.height } else { 24.0 }
+    .Some(LayoutMetrics {
+        x: 12.0,
+        y: 20.0,
+        width: measured_w,
+        height: measured_h,
+    })
+}
+
+/// Authorizes presentation strictly when `root.alive`, `epoch == root.epoch`, `commit_seq > 0`,
+/// and `commit_seq <= root.latest_applied_commit`.
+pub fn Coordinator.authorize_present(
+    mut coord: Coordinator,
+    root_id: u32,
+    epoch: u64,
+    commit_seq: u64,
+) -> bool {
+    let .Some(root) = coord.roots.remove(root_id) else {
+        coord.rejected_presents = coord.rejected_presents + 1u64
+        return false
+    }
+    let allowed = root.alive
+        && root.epoch == epoch
+        && commit_seq > 0u64
+        && commit_seq <= root.latest_applied_commit
+    if allowed {
+        root.presented_commits.push(commit_seq)
+        root.presented_frames.push(PresentedFrame { epoch, commit_seq })
+        if commit_seq > root.latest_presented_commit {
+            root.latest_presented_commit = commit_seq
+        }
+    } else {
+        coord.rejected_presents = coord.rejected_presents + 1u64
+    }
+    coord.roots.insert(root_id, move root)
+    allowed
+}
+
+/// Dispatches an input event according to the node's `prevent_default_mask`:
+/// - When the event bit is in `prevent_default_mask`, queues `MSG_INPUT_EVENT` asynchronously
+///   to JS without mutating local UI state or blocking the UI thread.
+/// - Otherwise applies the optimistic edit immediately on the UI thread, bumps `edit_rev`,
+///   and posts `MSG_OPTIMISTIC_EDIT` asynchronously to JS.
+pub fn Coordinator.dispatch_input(
+    mut coord: Coordinator,
+    handle: RuntimeHandle,
+    root_id: u32,
+    node_id: u32,
+    event_bit: u32,
+    text: str,
+) -> InputDispatch needs { breact.JsRuntime } fails { Error } {
+    let .Some(root) = coord.roots.remove(root_id) else { return .RootMissing }
+    if !root.alive {
+        coord.roots.insert(root_id, move root)
+        return .RootMissing
+    }
+    let .Some(node) = root.nodes.remove(node_id) else {
+        coord.roots.insert(root_id, move root)
+        return .NodeMissing
+    }
+
+    let epoch = root.epoch
+    let prevented_mask = (node.prevent_default_mask & event_bit) != 0u32
+    if prevented_mask {
+        coord.next_event_seq = coord.next_event_seq + 1u64
+        let seq = coord.next_event_seq
+        root.nodes.insert(node_id, move node)
+        coord.roots.insert(root_id, move root)
+        let bytes = std.bytes.of_str(text)
+        breact.JsRuntime.post_message(handle, MSG_INPUT_EVENT, root_id, epoch, seq, bytes)?
+        return .QueuedToJs { event_seq: seq }
+    }
+
+    // Optimistic local edit: immediate UI update + edit_rev increment, async sync to JS.
+    let updated = node
+    let next_text = updated.text.clone()
+    next_text.push(text)
+    updated.text = next_text.clone()
+    updated.edit_rev = updated.edit_rev + 1u64
+    let new_rev = updated.edit_rev
+    root.nodes.insert(node_id, move updated)
+    coord.roots.insert(root_id, move root)
+
+    let bytes = std.bytes.of_str(next_text)
+    breact.JsRuntime.post_message(handle, MSG_OPTIMISTIC_EDIT, root_id, epoch, new_rev, bytes)?
+    .AppliedOptimistic { edit_rev: new_rev }
+}
+
+/// Resizes a live root: cancels any waiting Measure for `old_epoch`, bumps `root.epoch`,
+/// and notifies JS to adopt the new epoch while keeping `root.alive = true`.
+pub fn Coordinator.resize_root(
+    mut coord: Coordinator,
+    handle: RuntimeHandle,
+    root_id: u32,
+    new_w: f32,
+    new_h: f32,
+) -> u64 needs { breact.JsRuntime } fails { Error } {
+    let .Some(root) = coord.roots.remove(root_id) else { return 0u64 }
+    if !root.alive {
+        coord.roots.insert(root_id, move root)
+        return 0u64
+    }
+    let old_epoch = root.epoch
+    root.epoch = old_epoch + 1u64
+    root.viewport_w = new_w
+    root.viewport_h = new_h
+    let next_epoch = root.epoch
+    coord.roots.insert(root_id, move root)
+    breact.JsRuntime.resize_root(handle, root_id, old_epoch, next_epoch)?
+    next_epoch
+}
+
+/// Closes a root and cancels any waiting Measure cleanly with `MeasureStatus.Closed`.
+pub fn Coordinator.close_root(
+    mut coord: Coordinator,
+    handle: RuntimeHandle,
+    root_id: u32,
+) needs { breact.JsRuntime } fails { Error } {
+    let .Some(root) = coord.roots.remove(root_id) else { return }
+    let epoch = root.epoch
+    root.alive = false
+    coord.roots.insert(root_id, move root)
+    breact.JsRuntime.cancel_root(handle, root_id, epoch)?
+}
+
+/// Polls and processes one event from the JS runtime, handling `ApplyCommit` (including buffer
+/// recycling), `MeasureRequest` (auto-replying or returning `Closed`), and `PresentAuth`
+/// (distinguishing `PresentAuthorized` from `PresentRejected`).
+pub fn Coordinator.step_once(
+    mut coord: Coordinator,
+    handle: RuntimeHandle,
+    timeout_ms: u32,
+) -> Option<StepOutcome> needs { breact.JsRuntime } fails { Error } {
+    let .Some(ev) = breact.JsRuntime.poll_event(handle, timeout_ms)? else { return .None }
+    match ev {
+        .ApplyCommit { root_id, epoch, commit_seq, slot_id, generation, byte_len } => {
+            let payload = breact.JsRuntime.read_commit_buffer(handle, slot_id, generation, byte_len)?
+            let applied = coord.apply_commit(root_id, epoch, commit_seq, payload)
+            breact.JsRuntime.recycle_commit_buffer(handle, slot_id, generation)?
+            .Some(.AppliedCommit { root_id, epoch, commit_seq, applied })
+        },
+        .MeasureRequest { request_id, root_id, epoch, commit_seq, node_id } => {
+            let reply_res = match coord.measure_node(root_id, epoch, commit_seq, node_id) {
+                .Some(metrics) => try breact.JsRuntime.reply_measure(handle, request_id, .Ok, metrics),
+                .None => try breact.JsRuntime.reply_measure(handle, request_id, .Closed, LayoutMetrics {}),
+            }
+            match reply_res {
+                .Ok(_) => {},
+                // Ignore replies for measurements already cancelled by resize_root or close_root.
+                .Err(.NotFound) => {},
+                .Err(e) => fail e,
+            }
+            .Some(.HandledMeasure { request_id, root_id, epoch, commit_seq, node_id })
+        },
+        .PresentAuth { root_id, epoch, commit_seq } => {
+            if coord.authorize_present(root_id, epoch, commit_seq) {
+                .Some(.PresentAuthorized { root_id, epoch, commit_seq })
+            } else {
+                .Some(.PresentRejected { root_id, epoch, commit_seq })
+            }
+        },
+        .Console { level, text } => {
+            coord.console_lines.push(text.clone())
+            .Some(.Console { level, text })
+        },
+        .Trace { root_id, epoch, seq, tag } => {
+            coord.traces.push(tag.clone())
+            .Some(.Trace { root_id, epoch, seq, tag })
+        },
+        .JsException { message } => {
+            coord.exceptions.push(message.clone())
+            .Some(.JsException { message })
+        },
+        .Shutdown => .Some(.Shutdown),
+    }
+}

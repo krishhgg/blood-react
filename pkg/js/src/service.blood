@@ -1,0 +1,40 @@
+/// Narrow Blood `service JsRuntime` contract for Blood React.
+namespace breact
+
+/// Narrow JavaScript runtime service abstraction implemented by `breact.js.QuickJs`.
+pub service JsRuntime {
+    fn open(config: breact.js.RuntimeConfig) -> breact.js.RuntimeHandle fails { breact.js.Error }
+    fn close(move handle: breact.js.RuntimeHandle)
+    fn eval_script(handle: breact.js.RuntimeHandle, filename: str, source: str) -> str fails { breact.js.Error }
+    fn compile_bytecode(handle: breact.js.RuntimeHandle, filename: str, source: str) -> Vec<u8> fails { breact.js.Error }
+    fn eval_bytecode(handle: breact.js.RuntimeHandle, bytecode: [u8]) -> str fails { breact.js.Error }
+    fn post_message(
+        handle: breact.js.RuntimeHandle,
+        kind: u32,
+        root_id: u32,
+        epoch: u64,
+        seq: u64,
+        payload: [u8],
+    ) fails { breact.js.Error }
+    fn post_vsync(handle: breact.js.RuntimeHandle, timestamp_ms: f64) fails { breact.js.Error }
+    fn poll_event(handle: breact.js.RuntimeHandle, timeout_ms: u32) -> Option<breact.js.RuntimeEvent> fails { breact.js.Error }
+    fn read_commit_buffer(
+        handle: breact.js.RuntimeHandle,
+        slot_id: u32,
+        generation: u64,
+        byte_len: u32,
+    ) -> Vec<u8> fails { breact.js.Error }
+    fn recycle_commit_buffer(handle: breact.js.RuntimeHandle, slot_id: u32, generation: u64) fails { breact.js.Error }
+    fn reply_measure(
+        handle: breact.js.RuntimeHandle,
+        request_id: u64,
+        status: breact.js.MeasureStatus,
+        metrics: breact.js.LayoutMetrics,
+    ) fails { breact.js.Error }
+    fn cancel_root(handle: breact.js.RuntimeHandle, root_id: u32, epoch: u64) fails { breact.js.Error }
+    fn resize_root(handle: breact.js.RuntimeHandle, root_id: u32, old_epoch: u64, new_epoch: u64) fails { breact.js.Error }
+    fn run_gc(handle: breact.js.RuntimeHandle) fails { breact.js.Error }
+    fn drain_idle(handle: breact.js.RuntimeHandle, timeout_ms: u32) fails { breact.js.Error }
+    fn stats(handle: breact.js.RuntimeHandle) -> breact.js.RuntimeStats fails { breact.js.Error }
+    fn engine_version() -> breact.js.EngineVersion
+}

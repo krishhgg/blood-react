@@ -39,3 +39,4 @@ Keep internal implementation details out of the map. Name only user entry points
 ## Features
 
 - [Host Metal multi-plane render](./host-metal-render.md) covers headless multi-plane GPU rendering with PNG screenshot capture, quad-only baseline mode, cross-thread wakeup benchmarking, and interactive visible window lifecycles.
+- [QuickJS React runtime](./quickjs-react-runtime.md) covers dedicated-thread QuickJS-ng `v0.19.0` execution, `BRBC` bytecode compilation and verification, React 18.3.1 and 19.3.1 first-frame headless `ui.Window` presentation, startup timing, and ASan/TSan concurrency checks.

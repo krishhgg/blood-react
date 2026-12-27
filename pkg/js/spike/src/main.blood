@@ -1,0 +1,219 @@
+/// Phase 0 spike executable linking `breact.js` (vendored QuickJS-ng v0.19.0) and Blood `ui`
+/// headless window presentation to measure real stripped binary size and cold startup latency
+/// to the first presented React frame.
+namespace breact.js.spike
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Noop
+}
+
+pub struct SceneModel {
+    pub title: str
+    pub subtitle: str
+    pub node_count: u64
+}
+
+pub struct FrameTiming {
+    pub open_ns: u64
+    pub load_ns: u64
+    pub react_commit_ns: u64
+    pub ui_present_ns: u64
+    pub total_ns: u64
+    pub qjs_mem_used: u64
+    pub qjs_malloc_bytes: u64
+    pub qjs_obj_count: u64
+    pub presented_nodes: u64
+    pub host_live: bool
+    pub title: str
+    pub subtitle: str
+}
+
+priv fn draw_spike_frame(model: SceneModel, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", model.title, ui.StyleId.none())
+        v.text("subtitle", model.subtitle, ui.StyleId.none())
+    }
+}
+
+priv fn extract_scene_model(coord: breact.js.Coordinator, root_id: u32) -> SceneModel {
+    let title = "Blood React"
+    let subtitle = ""
+    let count = 0u64
+    if coord.roots.get_view(root_id) is .Some(root) {
+        count = root.nodes.len()
+        if root.nodes.get_view(1u32) is .Some(n1) {
+            title = n1.text.clone()
+        }
+        if root.nodes.get_view(2u32) is .Some(n2) {
+            subtitle = n2.text.clone()
+        }
+    }
+    SceneModel { title, subtitle, node_count: count }
+}
+
+/// Runs a full cold-start sequence from `JsRuntime.open` through React mount, `Apply`/`Present`,
+/// and `ui.Scene` + `ui.Window` headless presentation.
+pub fn run_first_frame(
+    is_bytecode: bool,
+    payload_bytes: [u8],
+    filename: str,
+) -> FrameTiming needs { breact.JsRuntime, ui.WindowHost } fails { breact.js.Error, std.Malformed } {
+    let t0 = std.perf.now_ns()
+
+    let rt = breact.JsRuntime.open(breact.js.RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+    let t_open = std.perf.now_ns()
+
+    if is_bytecode {
+        let _ = breact.JsRuntime.eval_bytecode(rt, payload_bytes)?
+    } else {
+        let source = std.text.from_utf8_slice(payload_bytes)?
+        let _ = breact.JsRuntime.eval_script(rt, filename, source)?
+    }
+    let t_load = std.perf.now_ns()
+
+    let coord = breact.js.Coordinator.new()
+    coord.register_root(1u32, 1u64, 320.0, 200.0)
+    breact.JsRuntime.post_message(
+        rt,
+        breact.js.MSG_MOUNT_FIRST_FRAME,
+        1u32,
+        1u64,
+        0u64,
+        Vec.new<u8>(),
+    )?
+
+    let authorized = for _ in 0..40 {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, epoch, .. }) {
+            if root_id == 1u32 && epoch == 1u64 {
+                break true
+            }
+        }
+    } else {
+        false
+    }
+    if !authorized {
+        fail breact.js.Error.Timeout
+    }
+    let t_commit = std.perf.now_ns()
+
+    let model = extract_scene_model(coord, 1u32)
+    let scene = ui.Scene.open<Msg>(64u64, 320.0, 200.0)
+    scene.prefer(.Instant)
+    let text = ui.OutlineText {}
+
+    let host_live = false
+    if !ui.host_capabilities().is_empty() {
+        let win = ui.Window.open(320.0, 200.0, "Blood React Spike", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer win.close()
+        if win.is_open() {
+            let kind = scene.step_with(model, mut win, text, draw_spike_frame)
+            let _ = win.present_offscreen(mut scene, kind, false)
+            host_live = true
+        }
+    }
+    if !host_live {
+        let win = ui.Window.headless(ui.tokens.Theme.Dark)
+        let kind = scene.step_with(model, mut win, text, draw_spike_frame)
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }
+    let t_present = std.perf.now_ns()
+
+    let st = breact.JsRuntime.stats(rt)?
+    FrameTiming {
+        open_ns: t_open - t0,
+        load_ns: t_load - t_open,
+        react_commit_ns: t_commit - t_load,
+        ui_present_ns: t_present - t_commit,
+        total_ns: t_present - t0,
+        qjs_mem_used: st.qjs_memory_used_bytes,
+        qjs_malloc_bytes: st.qjs_malloc_size_bytes,
+        qjs_obj_count: st.qjs_obj_count,
+        presented_nodes: model.node_count,
+        host_live,
+        title: model.title,
+        subtitle: model.subtitle,
+    }
+}
+
+priv fn compile_bundle_file(in_path: str, out_path: str) needs { breact.JsRuntime, std.sys.Fs } fails { breact.js.Error, std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text(in_path)?
+    let rt = breact.JsRuntime.open(breact.js.RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+    let bc = breact.JsRuntime.compile_bytecode(rt, in_path, source)?
+    std.sys.Fs.write(out_path, bc)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, breact.js.QjsHost, breact.js.QuickJs, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() >= 3u64 && args[0u64] == "--compile-bytecode" {
+            let rc = try {
+                compile_bundle_file(args[1u64], args[2u64])?
+                0u8
+            } catch {
+                breact.js.Error.JsException { message } => {
+                    std.sys.Stdio.eprintln("compile js error: $message")
+                    1u8
+                },
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("compile io error: $path")
+                    1u8
+                },
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("compile utf-8 error")
+                    1u8
+                },
+                e => {
+                    std.sys.Stdio.eprintln("compile error: $e")
+                    1u8
+                },
+            }
+            return rc
+        }
+
+        let is_bytecode = false
+        let input_path = "pkg/js/fixtures/react19_3_1_spike.bundle.js"
+        if args.len() >= 2u64 && args[0u64] == "--bytecode" {
+            is_bytecode = true
+            input_path = args[1u64].clone()
+        } else if args.len() >= 2u64 && args[0u64] == "--source" {
+            is_bytecode = false
+            input_path = args[1u64].clone()
+        } else if args.len() >= 1u64 {
+            input_path = args[0u64].clone()
+        }
+
+        try {
+            let payload = std.sys.Fs.read(input_path)?
+            let timing = run_first_frame(is_bytecode, payload, input_path)?
+            let mode = if is_bytecode { "bytecode" } else { "source" }
+            let open_us = timing.open_ns / 1000u64
+            let load_us = timing.load_ns / 1000u64
+            let commit_us = timing.react_commit_ns / 1000u64
+            let present_us = timing.ui_present_ns / 1000u64
+            let total_us = timing.total_ns / 1000u64
+            let line = "mode=$mode open_us=$open_us load_us=$load_us commit_us=$commit_us present_us=$present_us total_us=$total_us qjs_mem=${timing.qjs_mem_used} qjs_malloc=${timing.qjs_malloc_bytes} qjs_objs=${timing.qjs_obj_count} nodes=${timing.presented_nodes} host_live=${timing.host_live}\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+            0u8
+        } catch {
+            breact.js.Error.JsException { message } => {
+                std.sys.Stdio.eprintln("js exception: $message")
+                1u8
+            },
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("io error: $path")
+                1u8
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("utf-8 error")
+                1u8
+            },
+            e => {
+                std.sys.Stdio.eprintln("spike error: $e")
+                1u8
+            },
+        }
+    }
+}

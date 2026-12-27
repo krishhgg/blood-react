@@ -1,0 +1,512 @@
+/// `QuickJs` layer and runtime types backed by vendored QuickJS-ng v0.19.0.
+namespace breact.js
+
+pub const DEFAULT_STACK_BYTES: u64 = 2097152u64
+pub const DEFAULT_BUFFER_CAPACITY: u32 = 65536u32
+pub const DEFAULT_RAF_INTERVAL_MS: u32 = 16u32
+pub const RAF_MANUAL_ONLY: u32 = 4294967295u32
+
+@derive(Copy, Eq, Show)
+pub struct EngineVersion {
+    pub major: u32
+    pub minor: u32
+    pub patch: u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum BufferState {
+    Recycled
+    JsOwned
+    DetachingForCommit
+    InFlightToUi
+    UiOwned
+}
+
+pub fn BufferState.from_raw(raw: u32) -> Option<BufferState> {
+    match raw {
+        0u32 => .Some(.Recycled),
+        1u32 => .Some(.JsOwned),
+        2u32 => .Some(.DetachingForCommit),
+        3u32 => .Some(.InFlightToUi),
+        4u32 => .Some(.UiOwned),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum MeasureStatus {
+    Ok
+    Closed
+    Cancelled
+}
+
+pub fn MeasureStatus.to_raw(s: MeasureStatus) -> u32 {
+    match s {
+        .Ok => MEASURE_OK,
+        .Closed => MEASURE_CLOSED,
+        .Cancelled => MEASURE_CANCELLED,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ConsoleLevel {
+    Log
+    Warn
+    Error
+}
+
+@derive(Copy, Eq, Show)
+pub struct RuntimeConfig {
+    pub os_stack_bytes: u64 = DEFAULT_STACK_BYTES
+    pub js_max_stack_bytes: u64 = DEFAULT_STACK_BYTES
+    pub memory_limit_bytes: u64 = 0u64
+    pub buffer_capacity: u32 = DEFAULT_BUFFER_CAPACITY
+    pub raf_interval_ms: u32 = DEFAULT_RAF_INTERVAL_MS
+}
+
+pub fn RuntimeConfig.default() -> RuntimeConfig {
+    RuntimeConfig {}
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    InvalidArg { detail: str }
+    OutOfMemory
+    ThreadStartFailed
+    Closed
+    JsException { message: str }
+    Timeout
+    InvalidState { detail: str }
+    BytecodeVersionMismatch { detail: str }
+    BytecodeInvalid { detail: str }
+    NotFound
+    Internal { code: i32, detail: str }
+}
+
+/// Linear handle to a dedicated-thread QuickJS-ng runtime instance.
+/// Must be consumed by `breact.JsRuntime.close(move handle)`.
+pub linear struct RuntimeHandle {
+    priv raw: u64
+}
+
+@derive(Eq, Show)
+pub enum RuntimeEvent {
+    ApplyCommit {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+        slot_id: u32
+        generation: u64
+        byte_len: u32
+    }
+    MeasureRequest {
+        request_id: u64
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+        node_id: u32
+    }
+    PresentAuth {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+    }
+    Console {
+        level: ConsoleLevel
+        text: str
+    }
+    Trace {
+        root_id: u32
+        epoch: u64
+        seq: u64
+        tag: str
+    }
+    JsException {
+        message: str
+    }
+    Shutdown
+}
+
+@derive(Eq, Show)
+pub struct RuntimeStats {
+    pub actual_os_stack_bytes: u64
+    pub js_max_stack_bytes: u64
+    pub js_thread_id: u64
+    pub total_acquires: u64
+    pub total_commits: u64
+    pub total_recycles: u64
+    pub total_gc_reclaims: u64
+    pub total_detach_commits: u64
+    pub total_pool_exhausted: u64
+    pub total_invalid_state_events: u64
+    pub total_macrotasks_run: u64
+    pub total_microtasks_drained: u64
+    pub total_measures_requested: u64
+    pub total_measures_completed: u64
+    pub total_measures_cancelled: u64
+    pub qjs_memory_used_bytes: u64
+    pub qjs_malloc_size_bytes: u64
+    pub qjs_obj_count: u64
+    pub slot0: BufferState
+    pub slot1: BufferState
+    pub slot2: BufferState
+    pub pending_ui_events: u32
+}
+
+pub fn RuntimeStats.all_recycled(s: RuntimeStats) -> bool {
+    s.slot0 == .Recycled && s.slot1 == .Recycled && s.slot2 == .Recycled
+}
+
+priv fn decode_utf8_lossy(bytes: [u8]) -> str {
+    try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        std.Malformed { .. } => "<non-utf8>"
+    }
+}
+
+priv fn map_error(code: i32, move detail: str) -> Error {
+    match code {
+        -1i32 => .InvalidArg { detail },
+        -2i32 => .OutOfMemory,
+        -3i32 => .ThreadStartFailed,
+        -4i32 => .Closed,
+        -5i32 => .JsException { message: detail },
+        -6i32 => .Timeout,
+        -7i32 => .InvalidState { detail },
+        -8i32 => .BytecodeVersionMismatch { detail },
+        -9i32 => .BytecodeInvalid { detail },
+        -11i32 => .NotFound,
+        _ => .Internal { code, detail },
+    }
+}
+
+priv fn fetch_bytes_with_overflow(
+    raw_handle: u64,
+    rc: i32,
+    buf: Vec<u8>,
+    written: u64,
+) -> Vec<u8> needs { QjsHost } fails { Error } {
+    if written == 0u64 {
+        return Vec.new<u8>()
+    }
+    if written <= buf.len() && rc != BREACT_ERR_BUFFER_TOO_SMALL {
+        return buf.view_of()[0u64..written].to_vec()
+    }
+    let out = Vec.filled<u8>(written, 0u8)
+    let got: [u64; 1] = [0u64]
+    let orc = QjsHost.take_overflow(raw_handle, mut out, mut got)
+    if orc != BREACT_OK {
+        fail map_error(orc, "take_overflow failed")
+    }
+    let actual = got[0u64]
+    if actual < out.len() {
+        out.view_of()[0u64..actual].to_vec()
+    } else {
+        out
+    }
+}
+
+priv fn fetch_error_message(
+    raw_handle: u64,
+    buf: Vec<u8>,
+    written: u64,
+) -> str needs { QjsHost } {
+    if written == 0u64 {
+        return ""
+    }
+    if written <= buf.len() {
+        return decode_utf8_lossy(buf.view_of()[0u64..written])
+    }
+    let out = Vec.filled<u8>(written, 0u8)
+    let got: [u64; 1] = [0u64]
+    let orc = QjsHost.take_overflow(raw_handle, mut out, mut got)
+    if orc != BREACT_OK {
+        return "<overflow error>"
+    }
+    let actual = std.num.min(got[0u64], out.len())
+    decode_utf8_lossy(out.view_of()[0u64..actual])
+}
+
+priv fn finish_text_call(
+    raw_handle: u64,
+    rc: i32,
+    buf: Vec<u8>,
+    written: u64,
+) -> str needs { QjsHost } fails { Error } {
+    if rc == BREACT_OK || rc == BREACT_ERR_BUFFER_TOO_SMALL {
+        let bytes = fetch_bytes_with_overflow(raw_handle, rc, buf, written)?
+        return decode_utf8_lossy(bytes)
+    }
+    if rc == BREACT_ERR_JS_EXCEPTION {
+        let msg = fetch_error_message(raw_handle, buf, written)
+        fail Error.JsException { message: msg }
+    }
+    if rc == BREACT_ERR_BYTECODE_VERSION {
+        fail Error.BytecodeVersionMismatch { detail: "QuickJS-ng bytecode engine version mismatch" }
+    }
+    if rc == BREACT_ERR_BYTECODE_INVALID {
+        fail Error.BytecodeInvalid { detail: "invalid or corrupted Blood React bytecode envelope" }
+    }
+    fail map_error(rc, "QuickJS-ng call failed")
+}
+
+/// Live `breact.JsRuntime` layer backed by vendored QuickJS-ng v0.19.0 on a dedicated OS thread.
+pub layer QuickJs: breact.JsRuntime needs { QjsHost } {
+    fn open(config: RuntimeConfig) -> RuntimeHandle fails { Error } {
+        let raw_cfg = RawConfig {
+            os_stack_bytes: config.os_stack_bytes,
+            js_max_stack_bytes: config.js_max_stack_bytes,
+            memory_limit_bytes: config.memory_limit_bytes,
+            buffer_capacity: config.buffer_capacity,
+            raf_interval_ms: config.raf_interval_ms,
+        }
+        let err: [i32; 1] = [0i32]
+        let raw = QjsHost.open(raw_cfg, mut err)
+        if raw == 0u64 {
+            fail map_error(err[0u64], "failed to open QuickJS-ng runtime")
+        }
+        RuntimeHandle { raw }
+    }
+
+    fn close(move handle: RuntimeHandle) {
+        let RuntimeHandle { raw } = move handle
+        if raw != 0u64 {
+            QjsHost.close(raw)
+        }
+    }
+
+    fn eval_script(handle: RuntimeHandle, filename: str, source: str) -> str fails { Error } {
+        let fname_bytes = std.bytes.of_str(filename)
+        let src_bytes = std.bytes.of_str(source)
+        let buf = Vec.filled<u8>(4096u64, 0u8)
+        let out_len: [u64; 1] = [0u64]
+        let rc = QjsHost.eval_script(handle.raw, fname_bytes, src_bytes, mut buf, mut out_len)
+        finish_text_call(handle.raw, rc, buf, out_len[0u64])?
+    }
+
+    fn compile_bytecode(handle: RuntimeHandle, filename: str, source: str) -> Vec<u8> fails { Error } {
+        let fname_bytes = std.bytes.of_str(filename)
+        let src_bytes = std.bytes.of_str(source)
+        let buf = Vec.filled<u8>(65536u64, 0u8)
+        let out_len: [u64; 1] = [0u64]
+        let rc = QjsHost.compile_bytecode(handle.raw, fname_bytes, src_bytes, mut buf, mut out_len)
+        if rc == BREACT_OK || rc == BREACT_ERR_BUFFER_TOO_SMALL {
+            return fetch_bytes_with_overflow(handle.raw, rc, buf, out_len[0u64])?
+        }
+        if rc == BREACT_ERR_JS_EXCEPTION {
+            let msg = fetch_error_message(handle.raw, buf, out_len[0u64])
+            fail Error.JsException { message: msg }
+        }
+        fail map_error(rc, "bytecode compilation failed")
+    }
+
+    fn eval_bytecode(handle: RuntimeHandle, bytecode: [u8]) -> str fails { Error } {
+        let buf = Vec.filled<u8>(4096u64, 0u8)
+        let out_len: [u64; 1] = [0u64]
+        let rc = QjsHost.eval_bytecode(handle.raw, bytecode, mut buf, mut out_len)
+        finish_text_call(handle.raw, rc, buf, out_len[0u64])?
+    }
+
+    fn post_message(
+        handle: RuntimeHandle,
+        kind: u32,
+        root_id: u32,
+        epoch: u64,
+        seq: u64,
+        payload: [u8],
+    ) fails { Error } {
+        let rc = QjsHost.post_message(handle.raw, kind, root_id, epoch, seq, payload)
+        if rc != BREACT_OK {
+            fail map_error(rc, "post_message failed")
+        }
+    }
+
+    fn post_vsync(handle: RuntimeHandle, timestamp_ms: f64) fails { Error } {
+        let rc = QjsHost.post_vsync(handle.raw, timestamp_ms)
+        if rc != BREACT_OK {
+            fail map_error(rc, "post_vsync failed")
+        }
+    }
+
+    fn poll_event(handle: RuntimeHandle, timeout_ms: u32) -> Option<RuntimeEvent> fails { Error } {
+        let ev = RawEvent {}
+        let text_buf = Vec.filled<u8>(1024u64, 0u8)
+        let text_len: [u64; 1] = [0u64]
+        let rc = QjsHost.poll_event(handle.raw, timeout_ms, mut ev, mut text_buf, mut text_len)
+        if rc == BREACT_ERR_TIMEOUT {
+            return .None
+        }
+        if rc != BREACT_OK && rc != BREACT_ERR_BUFFER_TOO_SMALL {
+            fail map_error(rc, "poll_event failed")
+        }
+
+        let text = if text_len[0u64] > 0u64 {
+            let bytes = fetch_bytes_with_overflow(handle.raw, rc, text_buf, text_len[0u64])?
+            decode_utf8_lossy(bytes)
+        } else {
+            ""
+        }
+
+        match ev.kind {
+            1u32 => .Some(.ApplyCommit {
+                root_id: ev.root_id,
+                epoch: ev.epoch,
+                commit_seq: ev.commit_seq,
+                slot_id: ev.slot_id,
+                generation: ev.generation,
+                byte_len: ev.byte_len,
+            }),
+            2u32 => .Some(.MeasureRequest {
+                request_id: ev.request_id,
+                root_id: ev.root_id,
+                epoch: ev.epoch,
+                commit_seq: ev.commit_seq,
+                node_id: ev.node_id,
+            }),
+            3u32 => .Some(.PresentAuth {
+                root_id: ev.root_id,
+                epoch: ev.epoch,
+                commit_seq: ev.commit_seq,
+            }),
+            4u32 => {
+                let level = match ev.commit_seq {
+                    1u64 => ConsoleLevel.Warn,
+                    2u64 => ConsoleLevel.Error,
+                    _ => ConsoleLevel.Log,
+                }
+                .Some(.Console { level, text })
+            },
+            5u32 => .Some(.Trace {
+                root_id: ev.root_id,
+                epoch: ev.epoch,
+                seq: ev.commit_seq,
+                tag: text,
+            }),
+            6u32 => .Some(.JsException { message: text }),
+            7u32 => .Some(.Shutdown),
+            _ => .None,
+        }
+    }
+
+    fn read_commit_buffer(
+        handle: RuntimeHandle,
+        slot_id: u32,
+        generation: u64,
+        byte_len: u32,
+    ) -> Vec<u8> fails { Error } {
+        let cap = byte_len.to_u64()
+        if cap == 0u64 {
+            let empty_probe = Vec.filled<u8>(1u64, 0u8)
+            let got: [u64; 1] = [0u64]
+            let rc = QjsHost.read_ui_buffer(handle.raw, slot_id, generation, mut empty_probe, mut got)
+            if rc != BREACT_OK {
+                fail map_error(rc, "read_commit_buffer failed")
+            }
+            return Vec.new<u8>()
+        }
+        let out = Vec.filled<u8>(cap, 0u8)
+        let got: [u64; 1] = [0u64]
+        let rc = QjsHost.read_ui_buffer(handle.raw, slot_id, generation, mut out, mut got)
+        if rc != BREACT_OK {
+            fail map_error(rc, "read_commit_buffer failed")
+        }
+        let actual = got[0u64]
+        if actual < out.len() {
+            out.view_of()[0u64..actual].to_vec()
+        } else {
+            out
+        }
+    }
+
+    fn recycle_commit_buffer(handle: RuntimeHandle, slot_id: u32, generation: u64) fails { Error } {
+        let rc = QjsHost.recycle_buffer(handle.raw, slot_id, generation)
+        if rc != BREACT_OK {
+            fail map_error(rc, "recycle_commit_buffer rejected invalid slot state or generation")
+        }
+    }
+
+    fn reply_measure(
+        handle: RuntimeHandle,
+        request_id: u64,
+        status: MeasureStatus,
+        metrics: LayoutMetrics,
+    ) fails { Error } {
+        let rc = QjsHost.reply_measure(handle.raw, request_id, status.to_raw(), metrics)
+        if rc != BREACT_OK {
+            fail map_error(rc, "reply_measure failed")
+        }
+    }
+
+    fn cancel_root(handle: RuntimeHandle, root_id: u32, epoch: u64) fails { Error } {
+        let rc = QjsHost.cancel_root(handle.raw, root_id, epoch)
+        if rc != BREACT_OK {
+            fail map_error(rc, "cancel_root failed")
+        }
+    }
+
+    fn resize_root(handle: RuntimeHandle, root_id: u32, old_epoch: u64, new_epoch: u64) fails { Error } {
+        let rc = QjsHost.resize_root(handle.raw, root_id, old_epoch, new_epoch)
+        if rc != BREACT_OK {
+            fail map_error(rc, "resize_root failed")
+        }
+    }
+
+    fn run_gc(handle: RuntimeHandle) fails { Error } {
+        let rc = QjsHost.run_gc(handle.raw)
+        if rc != BREACT_OK {
+            fail map_error(rc, "run_gc failed")
+        }
+    }
+
+    fn drain_idle(handle: RuntimeHandle, timeout_ms: u32) fails { Error } {
+        let rc = QjsHost.drain_idle(handle.raw, timeout_ms)
+        if rc != BREACT_OK {
+            fail map_error(rc, "drain_idle failed")
+        }
+    }
+
+    fn stats(handle: RuntimeHandle) -> RuntimeStats fails { Error } {
+        let raw = RawStats {}
+        let rc = QjsHost.stats(handle.raw, mut raw)
+        if rc != BREACT_OK {
+            fail map_error(rc, "stats failed")
+        }
+        RuntimeStats {
+            actual_os_stack_bytes: raw.actual_os_stack_bytes,
+            js_max_stack_bytes: raw.js_max_stack_bytes,
+            js_thread_id: raw.js_thread_id,
+            total_acquires: raw.total_acquires,
+            total_commits: raw.total_commits,
+            total_recycles: raw.total_recycles,
+            total_gc_reclaims: raw.total_gc_reclaims,
+            total_detach_commits: raw.total_detach_commits,
+            total_pool_exhausted: raw.total_pool_exhausted,
+            total_invalid_state_events: raw.total_invalid_state_events,
+            total_macrotasks_run: raw.total_macrotasks_run,
+            total_microtasks_drained: raw.total_microtasks_drained,
+            total_measures_requested: raw.total_measures_requested,
+            total_measures_completed: raw.total_measures_completed,
+            total_measures_cancelled: raw.total_measures_cancelled,
+            qjs_memory_used_bytes: raw.qjs_memory_used_bytes,
+            qjs_malloc_size_bytes: raw.qjs_malloc_size_bytes,
+            qjs_obj_count: raw.qjs_obj_count,
+            slot0: BufferState.from_raw(raw.slot_states[0u64]) ?? .Recycled,
+            slot1: BufferState.from_raw(raw.slot_states[1u64]) ?? .Recycled,
+            slot2: BufferState.from_raw(raw.slot_states[2u64]) ?? .Recycled,
+            pending_ui_events: raw.pending_ui_events,
+        }
+    }
+
+    fn engine_version() -> EngineVersion {
+        let maj: [u32; 1] = [0u32]
+        let min: [u32; 1] = [0u32]
+        let pat: [u32; 1] = [0u32]
+        let _ = QjsHost.engine_version(mut maj, mut min, mut pat)
+        EngineVersion {
+            major: maj[0u64],
+            minor: min[0u64],
+            patch: pat[0u64],
+        }
+    }
+}

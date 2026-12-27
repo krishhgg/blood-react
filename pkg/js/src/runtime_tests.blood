@@ -1,0 +1,359 @@
+/// Core runtime, dedicated-thread stack, event-loop, bytecode, and buffer pool tests for `breact.js`.
+namespace breact.js
+
+test "engine version is QuickJS-ng 0.19.0 and dedicated JS thread gets at least 2 MB OS stack" {
+    provide { QjsHost, QuickJs } {
+        let ver = breact.JsRuntime.engine_version()
+        assert ver.major == 0u32
+        assert ver.minor == 19u32
+        assert ver.patch == 0u32
+
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let st = breact.JsRuntime.stats(rt)?
+        assert st.actual_os_stack_bytes >= DEFAULT_STACK_BYTES
+        assert st.js_max_stack_bytes == DEFAULT_STACK_BYTES
+        assert st.js_thread_id != 0u64
+        assert st.all_recycled()
+        assert st.total_invalid_state_events == 0u64
+
+        let out = breact.JsRuntime.eval_script(rt, "smoke.js", "globalThis.__breact_version() + ':' + (21 * 2)")?
+        assert out == "0.19.0:42"
+    }
+}
+
+test "deep recursion succeeds on 2 MB JS stack and infinite recursion catches RangeError cleanly" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        // Deep JS recursion (500 frames fits within 2 MB even with ASan stack redzones).
+        let deep_res = breact.JsRuntime.eval_script(
+            rt,
+            "deep.js",
+            "function descend(d, acc) { if (d === 0) return acc; return descend(d - 1, acc + 1); } descend(500, 0)"
+        )?
+        assert deep_res == "500"
+
+        // Unbounded recursion throws a catchable JS RangeError rather than crashing the OS stack.
+        let caught = breact.JsRuntime.eval_script(
+            rt,
+            "overflow.js",
+            "try { (function bomb(n) { return bomb(n + 1) + 1; })(0); 'no-throw' } catch (e) { e.name }"
+        )?
+        assert caught == "RangeError"
+    }
+}
+
+test "host event loop enforces microtasks before true macrotask MessageChannel, timers, rAF, and console" {
+    provide { QjsHost, QuickJs } {
+        let cfg = RuntimeConfig { raf_interval_ms: RAF_MANUAL_ONLY, ..RuntimeConfig.default() }
+        let rt = breact.JsRuntime.open(cfg)?
+        defer breact.JsRuntime.close(move rt)
+
+        let script = r#"
+            const log = [];
+            const t0 = performance.now();
+            const ch = new MessageChannel();
+            const port = ch.port2;
+            ch.port1.onmessage = (ev) => {
+                log.push('mc:' + ev.data);
+                queueMicrotask(() => log.push('mc-micro'));
+            };
+            port.postMessage('first');
+            queueMicrotask(() => {
+                log.push('micro-1');
+                Promise.resolve().then(() => log.push('promise-micro'));
+            });
+            const cancelledTimer = setTimeout(() => log.push('cancelled-timer'), 0);
+            clearTimeout(cancelledTimer);
+            setTimeout((tag) => log.push('timer:' + tag), 5, 'ok');
+            const cancelledRaf = requestAnimationFrame(() => log.push('cancelled-raf'));
+            cancelAnimationFrame(cancelledRaf);
+            requestAnimationFrame((ts) => log.push('raf:' + (ts >= 0 ? 'ts' : 'bad')));
+            console.log('hello', 123);
+            console.error('err-line');
+            globalThis.__testLog = log;
+            globalThis.__t0 = t0;
+            'armed'
+        "#
+        let armed = breact.JsRuntime.eval_script(rt, "loop.js", script)?
+        assert armed == "armed"
+
+        // Drain MessageChannel macrotask and verify ordering before timer/rAF.
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let before_raf = breact.JsRuntime.eval_script(rt, "check1.js", "globalThis.__testLog.join(',')")?
+        assert before_raf.starts_with("micro-1,promise-micro,mc:first,mc-micro")
+
+        // Post explicit vsync to fire rAF and wait for 5ms timer.
+        breact.JsRuntime.post_vsync(rt, 16.66)?
+        let seen_log = false
+        let seen_err = false
+        for _ in 0..8 {
+            if breact.JsRuntime.poll_event(rt, 20u32)? is .Some(ev) {
+                match ev {
+                    .Console { level, text } => {
+                        if level == .Log && text == "hello 123" { seen_log = true }
+                        if level == .Error && text == "err-line" { seen_err = true }
+                    },
+                    .JsException { message } => {
+                        std.test.fail_msg("unexpected JS exception: $message")
+                    },
+                    _ => {},
+                }
+            }
+        }
+        assert seen_log
+        assert seen_err
+
+        // Drain once more after 20ms+ elapsed so 5ms timer has fired.
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let final_log = breact.JsRuntime.eval_script(rt, "check2.js", "globalThis.__testLog.join(',')")?
+        assert final_log.contains("micro-1,promise-micro,mc:first,mc-micro")
+        assert final_log.contains("raf:ts")
+        assert final_log.contains("timer:ok")
+        assert !final_log.contains("cancelled-timer")
+        assert !final_log.contains("cancelled-raf")
+
+        let mono_ok = breact.JsRuntime.eval_script(rt, "mono.js", "String(performance.now() >= globalThis.__t0)")?
+        assert mono_ok == "true"
+    }
+}
+
+test "precompiled bytecode round-trips and rejects engine version mismatch or corruption" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let bc = breact.JsRuntime.compile_bytecode(rt, "calc.js", "const a = 19; const b = 23; String(a + b)")?
+        assert bc.len() > 20u64
+
+        // Valid bytecode runs cleanly.
+        let out = breact.JsRuntime.eval_bytecode(rt, bc)?
+        assert out == "42"
+
+        // Tamper engine minor version tag (byte 6: 19 -> 18) -> must reject with BytecodeVersionMismatch.
+        let bad_ver = bc.clone()
+        bad_ver[6u64] = 18u8
+        let ver_res = try breact.JsRuntime.eval_bytecode(rt, bad_ver)
+        assert ver_res is .Err(.BytecodeVersionMismatch { .. })
+
+        // Tamper payload byte -> must reject with BytecodeInvalid before JS_ReadObject.
+        let bad_crc = bc.clone()
+        let last_idx = bad_crc.len() - 1u64
+        bad_crc[last_idx] = bad_crc[last_idx] ^ 1u8
+        let crc_res = try breact.JsRuntime.eval_bytecode(rt, bad_crc)
+        assert crc_res is .Err(.BytecodeInvalid { .. })
+
+        // Truncated envelope -> must reject with BytecodeInvalid.
+        let short_bc = bc.view_of()[0u64..10u64].to_vec()
+        let short_res = try breact.JsRuntime.eval_bytecode(rt, short_bc)
+        assert short_res is .Err(.BytecodeInvalid { .. })
+    }
+}
+
+test "cancelAnimationFrame cancels pending callbacks inside an active rAF batch and its microtask" {
+    provide { QjsHost, QuickJs } {
+        let cfg = RuntimeConfig { raf_interval_ms: RAF_MANUAL_ONLY, ..RuntimeConfig.default() }
+        let rt = breact.JsRuntime.open(cfg)?
+        defer breact.JsRuntime.close(move rt)
+
+        let script = r#"
+            const log = [];
+            let id2 = 0;
+            let id3 = 0;
+            requestAnimationFrame(() => {
+                log.push('cb1');
+                cancelAnimationFrame(id2);
+                queueMicrotask(() => {
+                    log.push('cb1-micro');
+                    cancelAnimationFrame(id3);
+                });
+                requestAnimationFrame(() => log.push('next-frame'));
+            });
+            id2 = requestAnimationFrame(() => log.push('cb2-should-not-run'));
+            id3 = requestAnimationFrame(() => log.push('cb3-should-not-run'));
+            requestAnimationFrame(() => log.push('cb4'));
+            globalThis.__rafLog = log;
+            'armed'
+        "#
+        assert breact.JsRuntime.eval_script(rt, "raf_cancel.js", script)? == "armed"
+
+        breact.JsRuntime.post_vsync(rt, 16.0)?
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let frame1 = breact.JsRuntime.eval_script(rt, "raf_check1.js", "globalThis.__rafLog.join(',')")?
+        assert frame1 == "cb1,cb1-micro,cb4"
+
+        breact.JsRuntime.post_vsync(rt, 32.0)?
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        let frame2 = breact.JsRuntime.eval_script(rt, "raf_check2.js", "globalThis.__rafLog.join(',')")?
+        assert frame2 == "cb1,cb1-micro,cb4,next-frame"
+    }
+}
+
+test "eval_script and eval_bytecode propagate stringify_result exceptions" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let boom_src = "({ toString() { throw new Error('boom'); } })"
+        let null_proto_src = "Object.create(null)"
+
+        let r1 = try breact.JsRuntime.eval_script(rt, "boom.js", boom_src)
+        assert r1 is .Err(.JsException { .. })
+        if r1 is .Err(.JsException { message }) {
+            assert message.contains("boom")
+        }
+
+        let r2 = try breact.JsRuntime.eval_script(rt, "nullproto.js", null_proto_src)
+        assert r2 is .Err(.JsException { .. })
+
+        let bc_boom = breact.JsRuntime.compile_bytecode(rt, "boom.js", boom_src)?
+        let r3 = try breact.JsRuntime.eval_bytecode(rt, bc_boom)
+        assert r3 is .Err(.JsException { .. })
+        if r3 is .Err(.JsException { message }) {
+            assert message.contains("boom")
+        }
+
+        let bc_null = breact.JsRuntime.compile_bytecode(rt, "nullproto.js", null_proto_src)?
+        let r4 = try breact.JsRuntime.eval_bytecode(rt, bc_null)
+        assert r4 is .Err(.JsException { .. })
+    }
+}
+
+test "drain_idle honors timeout cleanly when JS thread is blocked in synchronous Measure" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let _ = breact.JsRuntime.eval_script(
+            rt,
+            "block_measure.js",
+            r#"
+            __breact_set_message_handler((kind, rootId, epoch) => {
+                if (kind !== 300) return;
+                const rect = __breact_measure_sync(rootId, epoch, 1, 10);
+                __breact_emit_trace(rect.ok ? 'measure-unblocked-ok' : 'measure-unblocked-other', rootId, epoch, 1);
+            });
+            'ok'
+            "#
+        )?
+
+        breact.JsRuntime.post_message(rt, 300u32, 1u32, 1u64, 0u64, Vec.new<u8>())?
+
+        // Wait for the MeasureRequest so we know JS is blocked inside __breact_measure_sync.
+        let req_id = 0u64
+        for _ in 0..20 {
+            if breact.JsRuntime.poll_event(rt, 200u32)? is .Some(.MeasureRequest { request_id, .. }) {
+                req_id = request_id
+                break
+            }
+        }
+        assert req_id != 0u64
+
+        // drain_idle with a 5ms timeout must return Timeout rather than deadlocking the UI thread.
+        let timed_out = try breact.JsRuntime.drain_idle(rt, 5u32)
+        assert timed_out is .Err(.Timeout)
+
+        // Unblock Measure; JS thread must clean up the abandoned drain_idle reply with zero UAF/leak.
+        breact.JsRuntime.reply_measure(rt, req_id, .Ok, LayoutMetrics { x: 0.0, y: 0.0, width: 50.0, height: 20.0 })?
+
+        let saw_unblocked = false
+        for _ in 0..20 {
+            if breact.JsRuntime.poll_event(rt, 200u32)? is .Some(.Trace { tag, .. }) {
+                if tag == "measure-unblocked-ok" {
+                    saw_unblocked = true
+                    break
+                }
+            }
+        }
+        assert saw_unblocked
+
+        // Runtime remains responsive after abandoned timed-out drain_idle.
+        breact.JsRuntime.drain_idle(rt, 1000u32)?
+        assert breact.JsRuntime.eval_script(rt, "after.js", "String(2 + 2)")? == "4"
+    }
+}
+
+test "drain_idle timeout and close exit promptly during self-replenishing MessageChannel storm" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        errdefer breact.JsRuntime.close(move rt)
+
+        // Arm a self-replenishing MessageChannel producer that keeps macro_head non-empty.
+        let armed = breact.JsRuntime.eval_script(
+            rt,
+            "self_replenish.js",
+            r#"
+            (function() {
+                const ch = new MessageChannel();
+                let count = 0;
+                ch.port1.onmessage = () => {
+                    count++;
+                    ch.port2.postMessage(count);
+                };
+                ch.port2.postMessage(1);
+                globalThis.__stormPort = ch.port2;
+                return 'storm-armed';
+            })();
+            "#
+        )?
+        assert armed == "storm-armed"
+
+        let t0 = std.perf.now_ns()
+        let drain_res = try breact.JsRuntime.drain_idle(rt, 10u32)
+        let drain_ms = (std.perf.now_ns() - t0) / 1000000u64
+        assert drain_res is .Err(.Timeout)
+        assert drain_ms < 500u64
+
+        // Shutdown must stop the self-replenishing macrotask loop promptly without hanging.
+        let t1 = std.perf.now_ns()
+        breact.JsRuntime.close(move rt)
+        let close_ms = (std.perf.now_ns() - t1) / 1000000u64
+        assert close_ms < 500u64
+    }
+}
+
+test "drain_idle timeout and close exit promptly during replenishing 9ms microtask storm" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        errdefer breact.JsRuntime.close(move rt)
+
+        // Arm a MessageChannel producer that schedules replenishing ~9ms microtask jobs.
+        let armed = breact.JsRuntime.eval_script(
+            rt,
+            "micro_storm.js",
+            r#"
+            (function() {
+                const ch = new MessageChannel();
+                function spinMicro() {
+                    const end = performance.now() + 9;
+                    while (performance.now() < end) {}
+                    queueMicrotask(spinMicro);
+                }
+                ch.port1.onmessage = () => {
+                    queueMicrotask(spinMicro);
+                    ch.port2.postMessage(1);
+                };
+                ch.port2.postMessage(1);
+                globalThis.__microStormPort = ch.port2;
+                return 'micro-storm-armed';
+            })();
+            "#
+        )?
+        assert armed == "micro-storm-armed"
+
+        let t0 = std.perf.now_ns()
+        let drain_res = try breact.JsRuntime.drain_idle(rt, 10u32)
+        let drain_ms = (std.perf.now_ns() - t0) / 1000000u64
+        assert drain_res is .Err(.Timeout)
+        assert drain_ms < 500u64
+
+        // Shutdown must interrupt between single microtask jobs without waiting for a 64-job batch.
+        let t1 = std.perf.now_ns()
+        breact.JsRuntime.close(move rt)
+        let close_ms = (std.perf.now_ns() - t1) / 1000000u64
+        assert close_ms < 500u64
+    }
+}
