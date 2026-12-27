@@ -25,13 +25,13 @@ script_count=0
 for script in scripts/*.sh; do
   [ -e "$script" ] || continue
   script_count=$((script_count + 1))
-  if ! bash -n "$script"; then
+  if ! bash -n "$script" >/dev/null 2>&1; then
     fail "bash syntax check failed for $script"
   fi
   IFS= read -r shebang < "$script" || shebang=""
   case "$shebang" in
     "#!/bin/sh"|"#!/bin/sh "*|"#!/usr/bin/env sh"|"#!/usr/bin/env sh "*)
-      if ! sh -n "$script"; then
+      if ! sh -n "$script" >/dev/null 2>&1; then
         fail "POSIX sh syntax check failed for $script"
       fi
       ;;
