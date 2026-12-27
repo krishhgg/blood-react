@@ -1,0 +1,312 @@
+/// Minimal `breact.host.Window` adapter over Blood `0.0.23`'s `ui.Window` and `ui.WindowHost`.
+///
+/// Wraps `ui.Window` lifecycle and helper methods while submitting custom frames and accessibility
+/// updates directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`. Never
+/// uses `ui.Scene`, `ui.View`, `ui.Window.flush`, `ui.Window.core.fb`, or `ui.Window.a11y_*`.
+namespace breact.host
+
+/// Per-present flags forwarded directly to `ui.WindowHost.present_frame`.
+@derive(Copy, Eq, Show)
+pub struct PresentOptions {
+    /// Keep the native display link armed for active animations (`bit 0`).
+    pub active: bool = false
+    /// Render into the offscreen target without acquiring a swapchain drawable (`PRESENT_OFFSCREEN`).
+    pub offscreen: bool = false
+    /// Commit inside a synchronous `CATransaction` on macOS (`PRESENT_SYNC_TX`).
+    pub sync_tx: bool = false
+    /// Optional sidebar width in logical points (`sidebar_w_milli = sidebar_w_pt * 256`).
+    pub sidebar_w_pt: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn encode_present_flags(options: PresentOptions) -> (u64, u64) {
+    // Bit 1 (`2u64`) marks a paint present (`FrameKind.Paint`), matching `ShellCore.present_args`.
+    let flags: u64 = 2u64
+        | (if options.active { 1u64 } else { 0u64 })
+        | (if options.offscreen { ui.PRESENT_OFFSCREEN } else { 0u64 })
+        | (if options.sync_tx { ui.PRESENT_SYNC_TX } else { 0u64 })
+    let sw = ui.nonneg_f32(options.sidebar_w_pt)
+    let sidebar_w_milli: u64 = if sw >= 1048576.0 { 268435456u64 } else { (sw * 256.0).to_u64() }
+    (flags, sidebar_w_milli)
+}
+
+/// Thin Blood React host window wrapping `ui.Window` with direct `WindowHost` frame/a11y submits
+/// and explicit fence-guarded GPU resource retirement.
+///
+/// `EventWake` exposes `blood_ui_post_event` as a `shareable extern service` so Blood worker
+/// tasks (`fork {}`) can wake `Window.poll` without marking all 59 UI-thread `ui.WindowHost`
+/// operations shareable.
+pub shareable extern service EventWake {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// Posts a thread-safe `HostEvent` to `host_handle` from any Blood worker task.
+@budget(max_heap_allocs: 0)
+pub fn post_wake_event(host_handle: u64, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { EventWake } {
+    host_handle != 0u64 && EventWake.post_event(host_handle, kind.to_u64(), mods.to_u64(), a.to_i64(), b.to_i64()) == 1u64
+}
+
+pub struct Window {
+    priv inner: ui.Window
+    priv caps: ui.Capabilities
+    priv retirer: ResourceRetirer
+    priv present_count: u64
+    priv a11y_count: u64
+}
+
+priv fn from_inner(move inner: ui.Window, caps: ui.Capabilities) -> Window {
+    let handle = inner.host_handle()
+    let probe = detect_fence_support(handle, caps, std.os.target_os())
+    Window {
+        inner: move inner
+        caps
+        retirer: ResourceRetirer.new(probe)
+        present_count: 0u64
+        a11y_count: 0u64
+    }
+}
+
+/// Opens a native or GPU-backed offscreen window with explicit `ui.SurfaceMode`.
+pub fn Window.open(
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> Window needs { ui.WindowHost } {
+    let inner = ui.Window.open(w, h, title, theme, mode)
+    let caps = ui.host_capabilities()
+    from_inner(move inner, caps)
+}
+
+/// Convenience constructor for a GPU-backed offscreen surface (`ui.SurfaceMode.Headless`).
+pub fn Window.open_headless(
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme = ui.tokens.Theme.Dark,
+    scale: ui.BackingScale = ui.BackingScale.Scale1x,
+) -> Window needs { ui.WindowHost } {
+    Window.open(w, h, title, theme, ui.SurfaceMode.Headless { scale })
+}
+
+/// Constructs a hostless `Window` (`host_handle() == 0`) for unit tests without a GPU backend.
+pub fn Window.headless(theme: ui.tokens.Theme = ui.tokens.Theme.Dark) -> Window {
+    from_inner(ui.Window.headless(theme), ui.Capabilities.none())
+}
+
+/// Releases all tracked GPU image handles and closes the underlying `ui.Window`.
+pub fn Window.close(mut w: Window) needs { ui.WindowHost } {
+    let to_free = w.retirer.drain_all()
+    if w.inner.is_open() {
+        for id in to_free {
+            w.inner.release_image(id)
+        }
+    }
+    w.inner.close()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.is_open(w: Window) -> bool {
+    w.inner.is_open()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.host_handle(w: Window) -> u64 {
+    w.inner.host_handle()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.capabilities(w: Window) -> ui.Capabilities {
+    w.caps
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.has_cap(w: Window, bit: u64) -> bool {
+    w.inner.has_cap(bit)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.fence_probe(w: Window) -> FenceProbe {
+    w.retirer.probe()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.retire_stats(w: Window) -> RetireStats {
+    w.retirer.stats()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.present_count(w: Window) -> u64 {
+    w.present_count
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.a11y_count(w: Window) -> u64 {
+    w.a11y_count
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.now_ns(_w: Window) -> u64 needs { ui.WindowHost } {
+    ui.WindowHost.now_ns()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.gpu_fence(w: Window, token: u64 = 0u64) -> u64 needs { ui.WindowHost } {
+    let handle = w.inner.host_handle()
+    if handle == 0u64 { 0u64 } else { ui.WindowHost.gpu_fence(handle, token) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.set_visible(mut w: Window, visible: bool) needs { ui.WindowHost } {
+    w.inner.set_visible(visible)
+}
+
+pub fn Window.set_title(w: Window, title: str) -> bool needs { ui.WindowHost } {
+    w.inner.set_title(title)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.set_logical_size(mut w: Window, w_pt: u32, h_pt: u32) needs { ui.WindowHost } {
+    w.inner.set_logical_size(w_pt, h_pt)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.post_event(w: Window, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { ui.WindowHost } {
+    w.inner.post_event(kind, mods, a, b)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.poll(w: Window, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
+    w.inner.poll(wait_ms, mut ev)
+}
+
+pub fn Window.poll_live(
+    w: Window,
+    wait_ms: u64,
+    mut ev: [ui.engine.HostEvent],
+    on_live: std.ffi.CFn<ui.LiveEventCAbi>,
+    ctx: u64,
+) -> u64 needs { ui.WindowHost } {
+    w.inner.poll_live(wait_ms, mut ev, on_live, ctx)
+}
+
+pub fn Window.font(mut w: Window, face: u8, spec: str, weight: u8 = 0u8) -> bool needs { ui.WindowHost } {
+    w.inner.font(face, spec, weight)
+}
+
+pub fn Window.measure_text(w: Window, text: str, size_pt: f32, weight: u8 = 0u8, family: str = "") -> f32 needs { ui.WindowHost } {
+    w.inner.measure_text(text, size_pt, weight, family)
+}
+
+pub fn Window.upload_image(mut w: Window, rgba: [u8], width: u64, height: u64) -> ui.ImageId needs { ui.WindowHost } {
+    let id = w.inner.upload_image(rgba, width, height)
+    if !id.is_none() {
+        w.retirer.track_image(id)
+    }
+    id
+}
+
+pub fn Window.replace_image(mut w: Window, id: ui.ImageId, rgba: [u8], width: u64, height: u64) -> ui.ImageId needs { ui.WindowHost } {
+    let next = w.inner.replace_image(id, rgba, width, height)
+    if !next.is_none() {
+        w.retirer.track_image(next)
+    }
+    next
+}
+
+/// Schedules `id` for fence-guarded GPU retirement instead of immediately dropping the host slot.
+pub fn Window.release_image(mut w: Window, id: ui.ImageId) -> bool {
+    w.retirer.schedule_release(id)
+}
+
+/// Polls `WindowHost.gpu_fence` (or the conservative frame-ring window on unsupported hosts)
+/// and releases every retired image handle whose GPU work has safely completed.
+pub fn Window.reclaim_resources(mut w: Window) -> u64 needs { ui.WindowHost } {
+    let handle = w.inner.host_handle()
+    let ready = w.retirer.take_ready { token =>
+        if handle == 0u64 { 0u64 } else { ui.WindowHost.gpu_fence(handle, token) }
+    }
+    let released = ready.len()
+    if handle != 0u64 {
+        for id in ready {
+            w.inner.release_image(id)
+        }
+    }
+    released
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.set_ime_cursor(mut w: Window, cursor: ui.ImeCursor) -> bool needs { ui.WindowHost } {
+    w.inner.set_ime_cursor(cursor)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.ime_preedit(w: Window, mut out: [u8]) -> u64 needs { ui.WindowHost } {
+    w.inner.ime_preedit(mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.ime_commit(w: Window, mut out: [u8]) -> u64 needs { ui.WindowHost } {
+    w.inner.ime_commit(mut out)
+}
+
+pub fn Window.screenshot(w: Window, path: str) -> bool needs { ui.WindowHost } {
+    w.inner.screenshot(path)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.pixel_size(w: Window) -> ui.PixelSize needs { ui.WindowHost } {
+    w.inner.pixel_size()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Window.read_pixels(w: Window, mut dst: [u8]) -> u64 needs { ui.WindowHost } {
+    w.inner.read_pixels(mut dst)
+}
+
+/// Submits `frame` directly through `ui.WindowHost.present_frame` without `ui.Scene`, `ui.View`,
+/// `ui.Window.flush`, or `ui.Window.core.fb`. Returns host GPU encode/submit microseconds.
+pub fn Window.present(mut w: Window, frame: Frame, options: PresentOptions = PresentOptions {}) -> u64 needs { ui.WindowHost } {
+    let handle = w.inner.host_handle()
+    if handle == 0u64 { return 0u64 }
+    let _ = w.reclaim_resources()
+    let prev_token = ui.WindowHost.gpu_fence(handle, 0u64)
+    let (flags, sidebar_w_milli) = encode_present_flags(options)
+    let us = ui.WindowHost.present_frame(
+        handle,
+        frame.quads.view_of(),
+        frame.tris.view_of(),
+        frame.icons.view_of(),
+        frame.runs.view_of(),
+        frame.text.view_of(),
+        frame.strokes.view_of(),
+        frame.images.view_of(),
+        frame.clips.view_of(),
+        flags,
+        sidebar_w_milli,
+    )
+    let post_token = ui.WindowHost.gpu_fence(handle, 0u64)
+    w.retirer.note_present(prev_token, post_token)
+    w.present_count = w.present_count + 1u64
+    let _ = w.reclaim_resources()
+    us
+}
+
+/// Submits an accessibility tree update directly through `ui.WindowHost.a11y_update`
+/// without mutating `ui.Window.a11y_*`.
+pub fn Window.submit_a11y(mut w: Window, batch: A11yBatch) -> bool needs { ui.WindowHost } {
+    let handle = w.inner.host_handle()
+    if handle == 0u64 || !w.inner.has_cap(ui.CAP_A11Y) { return false }
+    let focus_flag: u64 = if batch.focus_changed { 1u64 } else { 0u64 }
+    let ok = ui.WindowHost.a11y_update(
+        handle,
+        batch.nodes.view_of(),
+        batch.removed.view_of(),
+        batch.text.view_of(),
+        batch.focus_id,
+        focus_flag,
+    ) == 1u64
+    if ok { w.a11y_count = w.a11y_count + 1u64 }
+    ok
+}

@@ -1,0 +1,283 @@
+/// Shared multi-plane spike scene builder and standalone profiling binary (`spike_main`).
+///
+/// Used both by automated headless/visible tests and by standalone memory/binary-size profiling runs.
+namespace breact.host
+
+/// Builds a square RGBA8 4-quadrant test pattern (TL red, TR green, BL blue, BR yellow).
+pub fn quadrant_rgba(side: u64) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(side * side * 4u64)
+    let half = side / 2u64
+    for y in 0u64..side {
+        for x in 0u64..side {
+            let r: u8 = if y < half && x < half { 235u8 } else if y >= half && x >= half { 245u8 } else { 20u8 }
+            let g: u8 = if y < half && x >= half { 225u8 } else if y >= half && x >= half { 220u8 } else { 20u8 }
+            let b: u8 = if y >= half && x < half { 240u8 } else { 20u8 }
+            px.push(r)
+            px.push(g)
+            px.push(b)
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+/// Converts tight BGRA8 rows (from `Window.read_pixels`) into RGBA8 bytes.
+pub fn bgra_to_rgba(bgra: [u8]) -> Vec<u8> {
+    let n = bgra.len()
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        out.push(bgra[i + 2u64])
+        out.push(bgra[i + 1u64])
+        out.push(bgra[i])
+        out.push(bgra[i + 3u64])
+        i = i + 4u64
+    }
+    out
+}
+
+/// Builds the canonical 320x200 interleaved multi-plane scene using `BandPlanner`:
+/// - Band 0: dark slate background quad `(0, 0, 320, 200)`
+/// - Band 0: bright green bold text `"MMMMMM"` at `(16, 20, 240, 44)`
+/// - Band 1: semi-transparent blue overlay quad `(108, 12, 132, 92)` covering the right half of band-0 text
+/// - Band 1: bright yellow bold overlay text `"TOP"` at `(120, 58, 108, 36)` above the band-1 quad
+/// - Band 0 (disjoint): uploaded 48x48 RGBA quadrant image at `(24, 124, 48, 48)` inside a 16 pt rounded `ClipRect`
+pub fn build_interleaved_scene(image_id: ui.ImageId) -> Frame fails { Error } {
+    let frame = Frame.new()
+    let planner = BandPlanner.new()
+
+    let bg_rect = BandRect.new(0.0, 0.0, 320.0, 200.0)
+    let bg_band = planner.assign(bg_rect, DrawPlane.Quad)?
+    frame.push_quad(bg_rect, ui.Color.srgb(24u8, 30u8, 44u8, 1.0), [0.0, 0.0, 0.0, 0.0], bg_band, .None)?
+
+    let base_text_rect = BandRect.new(16.0, 20.0, 240.0, 44.0)
+    let base_text_band = planner.assign(base_text_rect, DrawPlane.Glyph)?
+    frame.push_text(
+        base_text_rect,
+        "MMMMMM",
+        32.0,
+        [0u8, 255u8, 0u8, 255u8],
+        ui.FACE_BOLD,
+        ui.engine.RUN_TRIM_CAP,
+        base_text_band,
+        .None,
+    )?
+
+    let ov_rect = BandRect.new(108.0, 12.0, 132.0, 92.0)
+    let ov_band = planner.assign(ov_rect, DrawPlane.Quad)?
+    frame.push_quad(ov_rect, ui.Color.srgb(20u8, 90u8, 240u8, 0.65), [8.0, 8.0, 8.0, 8.0], ov_band, .None)?
+
+    let ov_text_rect = BandRect.new(120.0, 58.0, 108.0, 36.0)
+    let ov_text_band = planner.assign(ov_text_rect, DrawPlane.Glyph)?
+    frame.push_text(
+        ov_text_rect,
+        "TOP",
+        24.0,
+        [255u8, 240u8, 0u8, 255u8],
+        ui.FACE_BOLD,
+        ui.engine.RUN_TRIM_CAP,
+        ov_text_band,
+        .None,
+    )?
+
+    let img_rect = BandRect.new(24.0, 124.0, 48.0, 48.0)
+    let img_clip = frame.push_uniform_clip(img_rect, 16.0)?
+    let img_band = planner.assign(img_rect, DrawPlane.Image)?
+    frame.push_image(img_rect, image_id, 1.0, img_band, .Some(img_clip))?
+
+    frame
+}
+
+priv fn parse_flag_u64(args: Vec<str>, flag: str, fallback: u64) -> u64 {
+    let i: u64 = 0u64
+    while i + 1u64 < args.len() {
+        if args[i] == flag {
+            return std.num.parse_u64(args[i + 1u64]) catch {
+                std.Malformed {} | std.Overflow {} => fallback
+            }
+        }
+        i = i + 1u64
+    }
+    fallback
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+priv fn parse_size_flags(args: Vec<str>, def_w: f32, def_h: f32) -> (f32, f32) {
+    let i: u64 = 0u64
+    while i + 2u64 < args.len() {
+        if args[i] == "--size" {
+            let w = std.num.parse_u64(args[i + 1u64]) catch {
+                std.Malformed {} | std.Overflow {} => def_w.to_u64()
+            }
+            let h = std.num.parse_u64(args[i + 2u64]) catch {
+                std.Malformed {} | std.Overflow {} => def_h.to_u64()
+            }
+            return (w.to_f32(), h.to_f32())
+        }
+        i = i + 1u64
+    }
+    (def_w, def_h)
+}
+
+priv fn run_wakeup_bench(win: Window, samples: u64) -> (u64, u64, u64, u64) needs { ui.WindowHost, EventWake, std.tasks.Tasks } {
+    let evs: [ui.engine.HostEvent; 16] = [
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 16
+    ]
+    // Prime custom_headless inbox mode before benchmarking.
+    let _ = win.post_event(100u32, 0u32, 0, 0)
+    let _ = win.poll(0u64, mut evs)
+
+    let handle = win.host_handle()
+    let lats = Vec.with_capacity<u64>(samples)
+    for iter in 0u64..samples {
+        let posted_ns = std.sync.Atomic.new<u64>(0u64)
+        let go = std.sync.WaitFlag.new()
+        let tag = 200u32 + (iter % 32u64).to_u32()
+        scope {
+            let sender = fork {
+                let _ = go.wait_timeout(50_000_000u64)
+                let slept = match (try std.tasks.sleep(std.time.millis(2))) {
+                    .Ok(_) => true
+                    .Err(std.tasks.Cancelled {}) => false
+                }
+                if slept {
+                    posted_ns.store(std.perf.now_ns(), std.sync.Ordering.Release)
+                    post_wake_event(handle, tag, 0u32, iter.to_i32(), 0)
+                } else {
+                    false
+                }
+            }
+            go.notify_all()
+            let got = false
+            let recv_ns: u64 = 0u64
+            while !got {
+                let n = win.poll(250u64, mut evs)
+                recv_ns = std.perf.now_ns()
+                for j in 0u64..n {
+                    if evs[j].kind == tag { got = true }
+                }
+                if n == 0u64 { break }
+            }
+            let _ = std.tasks.Task.join_ok(move sender)
+            let t0 = posted_ns.load(std.sync.Ordering.Acquire)
+            if got && t0 > 0u64 && recv_ns >= t0 {
+                lats.push((recv_ns - t0) / 1000u64)
+            }
+        }
+        std.sync.WaitFlag.close(move go)
+    }
+    if lats.len() == 0u64 { return (0u64, 0u64, 0u64, 0u64) }
+    lats.sort()
+    let n = lats.len()
+    let min_us = lats[0u64]
+    let med_us = lats[n / 2u64]
+    let p95_ix = if n >= 20u64 { (n * 95u64) / 100u64 } else { n - 1u64 }
+    let p95_us = lats[p95_ix]
+    let max_us = lats[n - 1u64]
+    (min_us, med_us, p95_us, max_us)
+}
+
+/// Standalone spike and profiling runner.
+///
+/// Modes:
+/// - default / `--headless`: renders the interleaved scene on headless Metal, checks fence/a11y/IME.
+/// - `--visible`: opens a real visible native window, presents, optionally holds or benchmarks wakeup.
+/// - `--retina`: uses `BackingScale.Retina2x` for headless targets (default is `Scale1x`).
+/// - `--quad-only`: renders a single background quad (isolates Metal/AppKit memory from CoreText/atlas).
+/// - `--size W H`: sets logical window dimensions in points (default `320 200`).
+/// - `--hold-ms N`: holds the window open for `N` ms (for attaching macOS `footprint`/`vmmap`).
+/// - `--wakeup-bench N`: measures `N` cross-thread `EventWake.post_event` -> `poll` wakeup latencies.
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, ui.WindowHost, EventWake, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let visible = has_flag(args, "--visible")
+        let retina = has_flag(args, "--retina")
+        let quad_only = has_flag(args, "--quad-only")
+        let hold_ms = parse_flag_u64(args, "--hold-ms", 0u64)
+        let bench_n = parse_flag_u64(args, "--wakeup-bench", 0u64)
+        let (w_pt, h_pt) = parse_size_flags(args, 320.0, 200.0)
+
+        let mode = if visible {
+            ui.SurfaceMode.Standard { min_w_pt: 240.0, min_h_pt: 160.0 }
+        } else {
+            let scale = if retina { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x }
+            ui.SurfaceMode.Headless { scale }
+        }
+        let win = Window.open(w_pt, h_pt, "Blood React Host Spike", ui.tokens.Theme.Dark, mode)
+        if !win.is_open() {
+            let _ = std.sys.Stdio.eprintln("breact.host: failed to open window")
+            return 2u8
+        }
+        defer win.close()
+
+        let frame = if quad_only {
+            let qf = Frame.new()
+            qf.push_quad(
+                BandRect.new(0.0, 0.0, w_pt, h_pt),
+                ui.Color.srgb(24u8, 30u8, 44u8, 1.0),
+                [0.0, 0.0, 0.0, 0.0],
+                0u8,
+                .None,
+            ) catch {
+                Error.BandOverflow { .. } | Error.InvalidClipSlot { .. } => return 4u8
+            }
+            move qf
+        } else {
+            let rgba = quadrant_rgba(48u64)
+            let img = win.upload_image(rgba.view_of(), 48u64, 48u64)
+            if img.is_none() {
+                let _ = std.sys.Stdio.eprintln("breact.host: failed to upload test image")
+                return 3u8
+            }
+            build_interleaved_scene(img) catch {
+                Error.BandOverflow { .. } | Error.InvalidClipSlot { .. } => {
+                    let _ = std.sys.Stdio.eprintln("breact.host: scene band error")
+                    return 4u8
+                }
+            }
+        }
+
+        let us = win.present(frame, PresentOptions { offscreen: !visible })
+        let a11y_ok = false
+        let ime_ok = false
+        if !quad_only {
+            let a11y = A11yBatch.new()
+            a11y.push_node(1u64, 0u64, BandRect.new(0.0, 0.0, w_pt, h_pt), ui.engine.Role.Group, "Spike Root", "")
+            a11y.push_node(2u64, 1u64, BandRect.new(108.0, 12.0, 132.0, 92.0), ui.engine.Role.Button, "TOP", "ready")
+            a11y.set_focus(2u64)
+            a11y_ok = win.submit_a11y(a11y)
+            ime_ok = win.set_ime_cursor(ui.ImeCursor.at(ui.Rect { x: 16.0, y: 20.0, w: 2.0, h: 32.0 }, 0u32, 0u32))
+        }
+
+        if bench_n > 0u64 {
+            let (min_us, med_us, p95_us, max_us) = run_wakeup_bench(win, bench_n)
+            let bench_line = "wakeup_bench mode=${if visible { "visible" } else { "headless" }} samples=$bench_n min_us=$min_us median_us=$med_us p95_us=$p95_us max_us=$max_us\n"
+            let bench_bytes = std.bytes.of_str(bench_line)
+            std.sys.Stdio.write_out(bench_bytes.view_of()) catch { std.sys.IoError { .. } => return 5u8 }
+        }
+
+        if hold_ms > 0u64 {
+            let evs: [ui.engine.HostEvent; 16] = [
+                ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 16
+            ]
+            let start = std.perf.now_ns()
+            let limit = hold_ms * 1_000_000u64
+            while std.perf.now_ns() - start < limit {
+                let _ = win.poll(50u64, mut evs)
+            }
+        }
+
+        let px = win.pixel_size()
+        let probe = win.fence_probe()
+        let line = "ok mode=${if visible { "visible" } else { "headless" }} quad_only=$quad_only px=${px.w}x${px.h} present_us=$us a11y=$a11y_ok ime=$ime_ok caps=${win.capabilities().bits} fence_support=${std.text.show(probe.support)}\n"
+        let out_bytes = std.bytes.of_str(line)
+        std.sys.Stdio.write_out(out_bytes.view_of()) catch { std.sys.IoError { .. } => return 5u8 }
+        0u8
+    }
+}

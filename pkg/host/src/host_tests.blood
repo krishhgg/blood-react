@@ -1,0 +1,483 @@
+/// End-to-end and unit tests for `breact.host` (`Window`, `BandPlanner`, `ResourceRetirer`).
+namespace breact.host
+
+priv fn abs_diff_u8(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn pixel_at(rgba: [u8], w: u64, x: u64, y: u64) -> [u8; 4] {
+    let at = (y * w + x) * 4u64
+    [rgba[at], rgba[at + 1u64], rgba[at + 2u64], rgba[at + 3u64]]
+}
+
+priv fn approx_rgb(px: [u8; 4], r: u8, g: u8, b: u8, tol: u8) -> bool {
+    abs_diff_u8(px[0u64], r) <= tol
+        && abs_diff_u8(px[1u64], g) <= tol
+        && abs_diff_u8(px[2u64], b) <= tol
+}
+
+priv fn make_solid_rgba(side: u64, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(side * side * 4u64)
+    for _ in 0u64..(side * side) {
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(a)
+    }
+    px
+}
+
+test "draw band planner handles disjoint, plane-interleaved, and strict overlap depths" {
+    let planner = BandPlanner.new()
+    let bg = BandRect.new(0.0, 0.0, 320.0, 200.0)
+    let base_text = BandRect.new(16.0, 20.0, 240.0, 44.0)
+    let overlay_quad = BandRect.new(108.0, 12.0, 132.0, 92.0)
+    let overlay_text = BandRect.new(120.0, 58.0, 108.0, 36.0)
+    let overlap_image = BandRect.new(124.0, 62.0, 48.0, 48.0)
+    let disjoint_image = BandRect.new(24.0, 124.0, 48.0, 48.0)
+
+    assert planner.assign(bg, DrawPlane.Quad)? == 0u8
+    assert planner.assign(base_text, DrawPlane.Glyph)? == 0u8
+    assert planner.assign(overlay_quad, DrawPlane.Quad)? == 1u8
+    assert planner.assign(overlay_text, DrawPlane.Glyph)? == 1u8
+    // Image (rank 2) overlapping band-1 Glyph (rank 5) must advance to band 2.
+    assert planner.assign(overlap_image, DrawPlane.Image)? == 2u8
+    // Disjoint from earlier higher-rank primitives, overlaps only band-0 bg Quad (rank 0 <= 2).
+    assert planner.assign(disjoint_image, DrawPlane.Image)? == 0u8
+    assert planner.highest_band() == 2u8
+    assert planner.len() == 6u64
+
+    let rects = [
+        BandRect.new(0.0, 0.0, 50.0, 50.0),
+        BandRect.new(10.0, 10.0, 50.0, 50.0),
+        BandRect.new(20.0, 20.0, 50.0, 50.0),
+        BandRect.new(200.0, 200.0, 20.0, 20.0),
+    ]
+    let strict = assign_overlap_depths(rects)?
+    assert strict.len() == 4u64
+    assert strict[0u64] == 0u8
+    assert strict[1u64] == 1u8
+    assert strict[2u64] == 2u8
+    assert strict[3u64] == 0u8
+
+    // Zero-area and edge-touching rectangles do not overlap.
+    assert !BandRect.new(0.0, 0.0, 10.0, 10.0).overlaps(BandRect.new(10.0, 0.0, 10.0, 10.0))
+    assert !BandRect.new(0.0, 0.0, 0.0, 10.0).overlaps(BandRect.new(0.0, 0.0, 10.0, 10.0))
+}
+
+test "draw band planner explicitly detects overflow past 255 without saturating" {
+    let strict = BandPlanner.new()
+    let box = BandRect.new(0.0, 0.0, 64.0, 64.0)
+    for i in 0u32..256u32 {
+        let band = strict.assign_strict(box)?
+        assert band == i.to_u8()
+    }
+    assert strict.highest_band() == 255u8
+    let overflow_strict = try strict.assign_strict(box)
+    assert overflow_strict == .Err(Error.BandOverflow { required: 256u32, limit: 255u32 })
+    assert strict.len() == 256u64
+
+    // Plane-aware overflow: alternating Glyph (rank 5) and Quad (rank 0) advances band by 1 per pair.
+    let interleaved = BandPlanner.new()
+    for i in 0u32..256u32 {
+        let q_band = interleaved.assign(box, DrawPlane.Quad)?
+        assert q_band == i.to_u8()
+        let g_band = interleaved.assign(box, DrawPlane.Glyph)?
+        assert g_band == i.to_u8()
+    }
+    let overflow_plane = try interleaved.assign(box, DrawPlane.Quad)
+    assert overflow_plane == .Err(Error.BandOverflow { required: 256u32, limit: 255u32 })
+    assert interleaved.len() == 512u64
+}
+
+test "gpu resource retirer distinguishes unsupported linux fence from supported zero completion" {
+    let hostless = detect_fence_support(0u64, ui.Capabilities.from_bits(ui.CAP_MAC_ALL), 1u8)
+    assert hostless.support == FenceSupport.Hostless
+
+    // Linux (`target_os == 0`) unconditionally returns 0 in shell_linux.c:2274.
+    let linux_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_UI_SCALE), 0u8)
+    assert linux_probe.support == FenceSupport.UnsupportedConservative
+    assert !linux_probe.has_external_tex_cap
+
+    let mac_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_MAC_ALL), 1u8)
+    assert mac_probe.support == FenceSupport.Supported
+    assert mac_probe.has_external_tex_cap
+
+    let win_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_EXTERNAL_TEX), 2u8)
+    assert win_probe.support == FenceSupport.Supported
+
+    // 1. Supported host where gpu_fence returns 0 immediately (synchronous headless completion).
+    let sup = ResourceRetirer.new(mac_probe)
+    let id1 = ui.ImageId { raw: 1u32 }
+    sup.track_image(id1)
+    sup.note_present(0u64, 0u64)
+    assert sup.schedule_release(id1)
+    let r1 = sup.take_ready { _ => 0u64 }
+    assert r1.len() == 1u64 && r1[0u64] == id1
+    let st1 = sup.stats()
+    assert st1.immediate_zero_completions == 1u64
+    assert st1.retired_total == 1u64
+    assert st1.pending_count == 0u64
+
+    // 2. Supported host with in-flight fence token 42: must defer until gpu_fence(42) == 0.
+    let id2 = ui.ImageId { raw: 2u32 }
+    sup.track_image(id2)
+    sup.note_present(0u64, 42u64)
+    assert sup.schedule_release(id2)
+    let still_busy = sup.take_ready { tok => tok }
+    assert still_busy.len() == 0u64
+    assert sup.stats().deferred_by_fence == 1u64
+    assert sup.stats().pending_count == 1u64
+    let now_done = sup.take_ready { _ => 0u64 }
+    assert now_done.len() == 1u64 && now_done[0u64] == id2
+    assert sup.stats().retired_total == 2u64
+    assert sup.stats().pending_count == 0u64
+
+    // 3. Unsupported Linux fence returning 0 unconditionally: MUST NOT retire immediately!
+    let unsup = ResourceRetirer.new(linux_probe)
+    let id3 = ui.ImageId { raw: 3u32 }
+    unsup.track_image(id3)
+    unsup.note_present(0u64, 0u64)
+    assert unsup.schedule_release(id3)
+    assert unsup.take_ready { _ => 0u64 }.len() == 0u64
+    assert unsup.stats().immediate_zero_completions == 0u64
+    assert unsup.stats().deferred_by_conservative_window == 1u64
+
+    // Advance 2 more frames (still within CONSERVATIVE_RETIRE_FRAMES = 3).
+    unsup.note_present(0u64, 0u64)
+    assert unsup.take_ready { _ => 0u64 }.len() == 0u64
+    unsup.note_present(0u64, 0u64)
+    assert unsup.take_ready { _ => 0u64 }.len() == 0u64
+
+    // 3rd frame after retirement reaches retire_after_epoch -> safe to release.
+    unsup.note_present(0u64, 0u64)
+    let linux_ready = unsup.take_ready { _ => 0u64 }
+    assert linux_ready.len() == 1u64 && linux_ready[0u64] == id3
+    assert unsup.stats().immediate_zero_completions == 0u64
+    assert unsup.stats().retired_total == 1u64
+    assert unsup.stats().pending_count == 0u64
+}
+
+priv fn is_stub_linux_host() -> bool needs { ui.WindowHost } {
+    std.os.target_os() == 0u8 && ui.host_capabilities().is_empty()
+}
+
+test "headless Metal renders interleaved multi-plane scene verified via read_pixels and image.diff" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, ui.WindowHost } {
+        let win = Window.open_headless(320.0, 200.0, "breact-host-render", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
+        if !win.is_open() {
+            // Linux CI without libwgpu_native compiles pkg/ui's stub shell (caps == 0).
+            // macOS and real GPU hosts must always open cleanly.
+            assert is_stub_linux_host()
+            return
+        }
+        defer win.close()
+
+        let quad_px = quadrant_rgba(48u64)
+        let img = win.upload_image(quad_px.view_of(), 48u64, 48u64)
+        assert !img.is_none()
+
+        let frame = build_interleaved_scene(img)?
+        let _ = win.present(frame, PresentOptions { offscreen: true })
+        assert win.present_count() == 1u64
+
+        let sz = win.pixel_size()
+        assert sz.w == 320u32 && sz.h == 200u32
+        let bgra = Vec.filled<u8>(sz.byte_len(), 0u8)
+        let copied = win.read_pixels(mut bgra.items.slice_mut(0u64, sz.byte_len()))
+        assert copied == sz.byte_len()
+        let rgba = bgra_to_rgba(bgra.view_of())
+
+        // Cross-verify read_pixels against screenshot PNG via `image.decode` + `image.diff`.
+        let dir = std.r#test.TempDir.with_prefix("breact-host-spike-")?
+        defer { let _ = try dir.close() }
+        let png_path = std.path.join(dir.path(), "interleaved.png")
+        assert win.screenshot(png_path)
+        let png_bytes = std.sys.Fs.read(png_path)?
+        let decoded = image.decode(png_bytes.view_of(), image.Caps.default())?
+        let actual = image.Image { w: sz.w, h: sz.h, pixels: rgba.clone() }
+        let diff_report = image.diff(decoded, actual, image.DiffOptions.within(1u8))?
+        assert diff_report.passed()
+
+        let w = sz.w.to_u64()
+
+        // 1. Background-only region matches dark slate (24, 30, 44).
+        let bg_px = pixel_at(rgba.view_of(), w, 4u64, 4u64)
+        assert approx_rgb(bg_px, 24u8, 30u8, 44u8, 3u8)
+
+        // 2. Uncovered band-0 green text ("MMMMMM" left portion x=16..104, y=20..64) has bright green glyphs.
+        let uncovered_green: u64 = 0u64
+        for y in 20u64..64u64 {
+            for x in 16u64..104u64 {
+                let p = pixel_at(rgba.view_of(), w, x, y)
+                if p[1u64] >= 180u8 && p[0u64] <= 40u8 && p[2u64] <= 60u8 {
+                    uncovered_green = uncovered_green + 1u64
+                }
+            }
+        }
+        assert uncovered_green >= 50u64
+
+        // 3. Overlap region (x=116..228, y=20..54): band-1 semi-transparent blue overlay quad
+        //    (20, 90, 240, a=0.65) over band-0 bright green text (0, 255, 0).
+        //    Sample pure overlay-over-bg at (114, 15) above the band-0 text box.
+        let pure_ov = pixel_at(rgba.view_of(), w, 114u64, 15u64)
+        assert pure_ov[2u64] > 140u8 && pure_ov[1u64] < 110u8
+
+        let blended_text_under_ov: u64 = 0u64
+        let leaked_base_text_above_ov: u64 = 0u64
+        for y in 20u64..54u64 {
+            for x in 116u64..228u64 {
+                let p = pixel_at(rgba.view_of(), w, x, y)
+                // If band-0 pure green text drew underneath band-1 blue quad, green rises
+                // noticeably while blue stays dominant (band-1 blended on top).
+                if p[1u64] >= pure_ov[1u64] + 25u8 && p[2u64] >= 130u8 {
+                    blended_text_under_ov = blended_text_under_ov + 1u64
+                }
+                // If band-0 green text had bled ABOVE band-1, pure green glyphs would show
+                // G > 220 with low blue (B < 80).
+                if p[1u64] > 220u8 && p[2u64] < 80u8 {
+                    leaked_base_text_above_ov = leaked_base_text_above_ov + 1u64
+                }
+            }
+        }
+        assert blended_text_under_ov >= 20u64
+        assert leaked_base_text_above_ov == 0u64
+
+        // 4. Band-1 overlay yellow text ("TOP" at x=120..220, y=58..92) draws cleanly ABOVE band-1 quad.
+        let overlay_yellow: u64 = 0u64
+        for y in 58u64..92u64 {
+            for x in 120u64..220u64 {
+                let p = pixel_at(rgba.view_of(), w, x, y)
+                if p[0u64] >= 180u8 && p[1u64] >= 170u8 && p[2u64] <= 90u8 {
+                    overlay_yellow = overlay_yellow + 1u64
+                }
+            }
+        }
+        assert overlay_yellow >= 30u64
+
+        // 5. Uploaded 48x48 RGBA quadrant image at (24, 124) inside a 16pt rounded ClipRect.
+        let tl_img = pixel_at(rgba.view_of(), w, 38u64, 138u64)
+        let tr_img = pixel_at(rgba.view_of(), w, 58u64, 138u64)
+        let bl_img = pixel_at(rgba.view_of(), w, 38u64, 158u64)
+        let br_img = pixel_at(rgba.view_of(), w, 58u64, 158u64)
+        assert tl_img[0u64] > 180u8 && tl_img[1u64] < 60u8 && tl_img[2u64] < 60u8
+        assert tr_img[1u64] > 180u8 && tr_img[0u64] < 60u8 && tr_img[2u64] < 60u8
+        assert bl_img[2u64] > 180u8 && bl_img[0u64] < 60u8 && bl_img[1u64] < 60u8
+        assert br_img[0u64] > 180u8 && br_img[1u64] > 180u8 && br_img[2u64] < 60u8
+
+        // 6. Rounded ClipRect corner pixel (25, 125) lies inside the image's AABB but outside
+        //    the 16pt corner arc, so it must show dark slate background rather than red texels.
+        let clipped_corner = pixel_at(rgba.view_of(), w, 25u64, 125u64)
+        assert approx_rgb(clipped_corner, 24u8, 30u8, 44u8, 4u8)
+    }
+}
+
+test "gpu texture upload replace and fence-guarded retirement across repeated close reopen cycles" {
+    provide { ui.WindowHost } {
+        let red_px = make_solid_rgba(32u64, 230u8, 30u8, 30u8, 255u8)
+        let cyan_px = make_solid_rgba(32u64, 25u8, 225u8, 230u8, 255u8)
+
+        for _cycle in 0u64..5u64 {
+            let win = Window.open_headless(128.0, 128.0, "breact-retire-cycle", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
+            if !win.is_open() {
+                assert is_stub_linux_host()
+                return
+            }
+
+            if std.os.target_os() == 1u8 {
+                assert win.fence_probe().support == FenceSupport.Supported
+            }
+
+            let img_a = win.upload_image(red_px.view_of(), 32u64, 32u64)
+            let img_b = win.upload_image(cyan_px.view_of(), 32u64, 32u64)
+            assert !img_a.is_none() && !img_b.is_none() && img_a != img_b
+            assert win.retire_stats().active_count == 2u64
+
+            let f1 = Frame.new()
+            f1.push_quad(BandRect.new(0.0, 0.0, 128.0, 128.0), ui.Color.srgb(10u8, 10u8, 10u8, 1.0), [0.0, 0.0, 0.0, 0.0], 0u8, .None)?
+            f1.push_image(BandRect.new(16.0, 16.0, 32.0, 32.0), img_a, 1.0, 0u8, .None)?
+            let _ = win.present(f1, PresentOptions { offscreen: true })
+
+            let sz = win.pixel_size()
+            let buf1 = Vec.filled<u8>(sz.byte_len(), 0u8)
+            assert win.read_pixels(mut buf1.items.slice_mut(0u64, sz.byte_len())) == sz.byte_len()
+            let rgba1 = bgra_to_rgba(buf1.view_of())
+            let p1 = pixel_at(rgba1.view_of(), sz.w.to_u64(), 32u64, 32u64)
+            assert p1[0u64] > 180u8 && p1[2u64] < 60u8
+
+            // Replace img_a in place with cyan pixels and re-present.
+            let replaced = win.replace_image(img_a, cyan_px.view_of(), 32u64, 32u64)
+            assert replaced == img_a
+            let _ = win.present(f1, PresentOptions { offscreen: true })
+            assert win.read_pixels(mut buf1.items.slice_mut(0u64, sz.byte_len())) == sz.byte_len()
+            let rgba2 = bgra_to_rgba(buf1.view_of())
+            let p2 = pixel_at(rgba2.view_of(), sz.w.to_u64(), 32u64, 32u64)
+            assert p2[1u64] > 180u8 && p2[2u64] > 180u8 && p2[0u64] < 60u8
+
+            // Schedule fence-guarded retirement of both images and present an image-free frame.
+            assert win.release_image(img_a)
+            assert win.release_image(img_b)
+            let empty_f = Frame.new()
+            empty_f.push_quad(BandRect.new(0.0, 0.0, 128.0, 128.0), ui.Color.srgb(10u8, 10u8, 10u8, 1.0), [0.0, 0.0, 0.0, 0.0], 0u8, .None)?
+            let _ = win.present(empty_f, PresentOptions { offscreen: true })
+
+            // On unsupported hosts, advance conservative frames; on supported Metal/D3D12, already retired.
+            if win.fence_probe().support == FenceSupport.UnsupportedConservative {
+                for _ in 0u64..CONSERVATIVE_RETIRE_FRAMES {
+                    let _ = win.present(empty_f, PresentOptions { offscreen: true })
+                }
+            }
+            let _ = win.reclaim_resources()
+            let st = win.retire_stats()
+            assert st.active_count == 0u64
+            assert st.pending_count == 0u64
+            assert st.retired_total == 2u64
+
+            win.close()
+            assert !win.is_open()
+        }
+    }
+}
+
+test "audit a11y_update ime font measurement and post_event wakeup latency" {
+    provide { ui.WindowHost, EventWake, std.tasks.PoolTasks } {
+        let win = Window.open_headless(320.0, 200.0, "breact-audit", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
+        if !win.is_open() {
+            assert is_stub_linux_host()
+            return
+        }
+        defer win.close()
+
+        // 1. Font registration and measurement.
+        let wide = win.measure_text("MMMMMM", 16.0, 0u8, "")
+        let narrow = win.measure_text("i", 16.0, 0u8, "")
+        assert wide > narrow && narrow > 0.0
+        let _ = win.font(ui.FACE_USER, "Menlo", 0u8)
+
+        // 2. IME cursor snapshot and staging buffers.
+        if win.has_cap(ui.CAP_IME) {
+            assert win.set_ime_cursor(ui.ImeCursor.at(ui.Rect { x: 20.0, y: 30.0, w: 2.0, h: 18.0 }, 0u32, 0u32))
+            let pre_buf: [u8; 64] = [0u8; 64]
+            let com_buf: [u8; 64] = [0u8; 64]
+            assert win.ime_preedit(mut pre_buf) == 0u64
+            assert win.ime_commit(mut com_buf) == 0u64
+            assert win.set_ime_cursor(ui.ImeCursor.inactive())
+        }
+
+        // 3. Direct WindowHost.a11y_update submission (without Window.a11y_*).
+        if win.has_cap(ui.CAP_A11Y) {
+            let batch1 = A11yBatch.new()
+            batch1.push_node(1u64, 0u64, BandRect.new(0.0, 0.0, 320.0, 200.0), ui.engine.Role.Group, "Root", "")
+            batch1.push_node(2u64, 1u64, BandRect.new(16.0, 16.0, 120.0, 36.0), ui.engine.Role.Button, "Submit", "")
+            batch1.push_node(3u64, 1u64, BandRect.new(16.0, 64.0, 200.0, 32.0), ui.engine.Role.TextField, "Query", "hello")
+            batch1.set_focus(3u64)
+            assert win.submit_a11y(batch1)
+            assert win.a11y_count() == 1u64
+
+            let batch2 = A11yBatch.new()
+            batch2.push_removed(2u64)
+            batch2.set_focus(0u64)
+            assert win.submit_a11y(batch2)
+            assert win.a11y_count() == 2u64
+        }
+
+        // 4. Cross-thread post_event wakeup latency on headless poll.
+        // Prime custom_headless mode before measuring wakeup latency.
+        assert win.post_event(100u32, 0u32, 1, 2)
+        let evs: [ui.engine.HostEvent; 8] = [
+            ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 8
+        ]
+        let primed = win.poll(0u64, mut evs)
+        assert primed >= 1u64 && evs[0u64].kind == 100u32
+
+        let handle = win.host_handle()
+        let posted_ns = std.sync.Atomic.new<u64>(0u64)
+        let go = std.sync.WaitFlag.new()
+        let wake_ns: u64 = 0u64
+        let got_match = false
+        scope {
+            let sender = fork {
+                let _ = go.wait_timeout(50_000_000u64)
+                posted_ns.store(std.perf.now_ns(), std.sync.Ordering.Release)
+                post_wake_event(handle, 101u32, 0u32, 1234, 5678)
+            }
+            go.notify_all()
+            let n = win.poll(500u64, mut evs)
+            let recv_ns = std.perf.now_ns()
+            let sent_ok = std.tasks.Task.join_ok(move sender)
+            assert sent_ok
+            let t0 = posted_ns.load(std.sync.Ordering.Acquire)
+            if t0 > 0u64 && recv_ns >= t0 { wake_ns = recv_ns - t0 }
+            for i in 0u64..n {
+                if evs[i].kind == 101u32 && evs[i].a == 1234 && evs[i].b == 5678 {
+                    got_match = true
+                }
+            }
+        }
+        std.sync.WaitFlag.close(move go)
+        assert got_match
+        // Must wake cleanly from condition variable well before the 500 ms timeout.
+        assert wake_ns < 200_000_000u64
+    }
+}
+
+test "visible window creation resize poll_live and close reopen lifecycle" {
+    provide { std.sys.SystemEnv, ui.WindowHost } {
+        let enabled = match std.sys.Env.var("BREACT_RUN_VISIBLE_TESTS") {
+            .Some(v) => v == "1"
+            .None => false
+        }
+        if !enabled {
+            // Headless CI guard: verify hostless wrapper still initializes and closes cleanly.
+            let stub = Window.headless(ui.tokens.Theme.Dark)
+            assert !stub.is_open()
+            assert stub.fence_probe().support == FenceSupport.Hostless
+            stub.close()
+            return
+        }
+
+        let quad_px = quadrant_rgba(48u64)
+        for cycle in 0u64..2u64 {
+            let win = Window.open(
+                320.0,
+                200.0,
+                "breact-host-visible-$cycle",
+                ui.tokens.Theme.Dark,
+                ui.SurfaceMode.Standard { min_w_pt: 240.0, min_h_pt: 160.0 },
+            )
+            assert win.is_open()
+            assert win.fence_probe().support == FenceSupport.Supported
+
+            let img = win.upload_image(quad_px.view_of(), 48u64, 48u64)
+            assert !img.is_none()
+            let frame = build_interleaved_scene(img)?
+            let _ = win.present(frame)
+            let before_px = win.pixel_size()
+            assert before_px.w >= 320u32 && before_px.h >= 200u32
+
+            // Resize programmatically and pump via poll_live.
+            win.set_logical_size(480u32, 300u32)
+            let evs: [ui.engine.HostEvent; 16] = [
+                ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 16
+            ]
+            assert win.post_event(102u32, 0u32, 480, 300)
+            let n = win.poll_live(50u64, mut evs, std.ffi.CFn.null<ui.LiveEventCAbi>(), 0u64)
+            let saw_post = false
+            for i in 0u64..n {
+                if evs[i].kind == 102u32 && evs[i].a == 480 && evs[i].b == 300 {
+                    saw_post = true
+                }
+            }
+            assert saw_post
+            let _ = win.present(frame)
+            let after_px = win.pixel_size()
+            assert after_px.w > before_px.w && after_px.h > before_px.h
+
+            assert win.release_image(img)
+            win.close()
+            assert !win.is_open()
+            assert win.retire_stats().active_count == 0u64
+            assert win.retire_stats().pending_count == 0u64
+        }
+    }
+}

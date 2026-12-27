@@ -1,0 +1,257 @@
+/// Fence-guarded GPU resource retirement manager for `breact.host`.
+///
+/// Explicitly distinguishes hosts whose `WindowHost.gpu_fence` reports real GPU completion
+/// (macOS Metal `dispatch_group_t` ring tickets, Windows D3D12 `ID3D12Fence` values) from hosts
+/// where `blood_ui_gpu_fence` returns `0` unconditionally (Linux `pkg/ui/linux/shell_linux.c:2274`).
+/// On unsupported hosts, a zero return is never treated as immediate GPU completion; retired
+/// handles wait across `CONSERVATIVE_RETIRE_FRAMES` subsequent submissions (or window close).
+namespace breact.host
+
+/// Conservative frame-ring latency window used when `WindowHost.gpu_fence` is unsupported
+/// (matches `RING_COUNT = 3` across macOS Metal, Linux wgpu, and Windows D3D12).
+pub const CONSERVATIVE_RETIRE_FRAMES: u64 = 3u64
+
+/// Platform `WindowHost.gpu_fence` support classification.
+@derive(Copy, Eq, Show)
+pub enum FenceSupport {
+    /// Host provides real GPU completion fences (`gpu_fence == 0` proves completion).
+    Supported
+    /// Host stub always returns `0` (Linux `shell_linux.c:2274`); retire only after conservative ring frames.
+    UnsupportedConservative
+    /// Hostless window (`host_handle == 0`); no live GPU resources exist.
+    Hostless
+}
+
+/// Result of probing whether the current host supports real GPU completion fences.
+@derive(Copy, Eq, Show)
+pub struct FenceProbe {
+    pub support: FenceSupport
+    pub target_os: u8
+    pub has_external_tex_cap: bool
+    pub has_handle: bool
+}
+
+/// Classifies `WindowHost.gpu_fence` support from host handle, advertised capabilities, and OS tag.
+///
+/// Blood `0.0.23` implements real completion fences on macOS (`target_os == 1`, Metal) and Windows
+/// (`target_os == 2`, D3D12), both of which also advertise `UI_CAP_EXTERNAL_TEX`. Linux
+/// (`target_os == 0`, `shell_linux.c:2274`) omits `UI_CAP_EXTERNAL_TEX` and returns `0`
+/// unconditionally. Checking both OS tag and `CAP_EXTERNAL_TEX` ensures Linux never mistakes `0`
+/// for synchronous completion.
+@budget(max_heap_allocs: 0)
+pub fn detect_fence_support(handle: u64, caps: ui.Capabilities, target_os: u8) -> FenceProbe {
+    let has_handle = handle != 0u64
+    let has_external_tex_cap = caps.has(ui.CAP_EXTERNAL_TEX)
+    let support = if !has_handle {
+        FenceSupport.Hostless
+    } else if target_os == 0u8 || !has_external_tex_cap {
+        FenceSupport.UnsupportedConservative
+    } else {
+        FenceSupport.Supported
+    }
+    FenceProbe { support, target_os, has_external_tex_cap, has_handle }
+}
+
+/// Pending retired image awaiting GPU fence completion or conservative frame-ring expiry.
+@derive(Copy, Eq, Show)
+pub struct PendingImage {
+    pub id: ui.ImageId
+    pub fence_token: u64
+    pub submitted_epoch: u64
+    pub retire_after_epoch: u64
+}
+
+/// Diagnostic counters proving retirement safety and zero handle leaks.
+@derive(Copy, Eq, Show)
+pub struct RetireStats {
+    pub active_count: u64
+    pub pending_count: u64
+    pub retired_total: u64
+    pub submitted_epochs: u64
+    pub fence_polls: u64
+    pub immediate_zero_completions: u64
+    pub deferred_by_fence: u64
+    pub deferred_by_conservative_window: u64
+}
+
+/// Tracks active and retiring GPU image handles against `WindowHost.gpu_fence` or ring epochs.
+pub struct ResourceRetirer {
+    priv probe: FenceProbe
+    priv epoch: u64
+    priv last_fence_token: u64
+    priv active: Vec<ui.ImageId>
+    priv pending: Vec<PendingImage>
+    priv retired_total: u64
+    priv fence_polls: u64
+    priv immediate_zero_completions: u64
+    priv deferred_by_fence: u64
+    priv deferred_by_conservative_window: u64
+}
+
+pub fn ResourceRetirer.new(probe: FenceProbe) -> ResourceRetirer {
+    ResourceRetirer {
+        probe
+        epoch: 0u64
+        last_fence_token: 0u64
+        active: []
+        pending: []
+        retired_total: 0u64
+        fence_polls: 0u64
+        immediate_zero_completions: 0u64
+        deferred_by_fence: 0u64
+        deferred_by_conservative_window: 0u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceRetirer.probe(r: ResourceRetirer) -> FenceProbe {
+    r.probe
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceRetirer.support(r: ResourceRetirer) -> FenceSupport {
+    r.probe.support
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceRetirer.stats(r: ResourceRetirer) -> RetireStats {
+    RetireStats {
+        active_count: r.active.len()
+        pending_count: r.pending.len()
+        retired_total: r.retired_total
+        submitted_epochs: r.epoch
+        fence_polls: r.fence_polls
+        immediate_zero_completions: r.immediate_zero_completions
+        deferred_by_fence: r.deferred_by_fence
+        deferred_by_conservative_window: r.deferred_by_conservative_window
+    }
+}
+
+priv fn find_active(ids: Vec<ui.ImageId>, id: ui.ImageId) -> Option<u64> {
+    for i in 0u64..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn has_pending(entries: Vec<PendingImage>, id: ui.ImageId) -> bool {
+    for e in entries {
+        if e.id == id { return true }
+    }
+    false
+}
+
+/// Registers an uploaded image handle as live (idempotent for existing active handles).
+pub fn ResourceRetirer.track_image(mut r: ResourceRetirer, id: ui.ImageId) {
+    if id.is_none() || id.is_external() { return }
+    if find_active(r.active, id) is .None {
+        r.active.push(id)
+    }
+}
+
+/// Records one completed `present_frame` submission with pre- and post-submit `gpu_fence(host, 0)` tokens.
+@budget(max_heap_allocs: 0)
+pub fn ResourceRetirer.note_present(mut r: ResourceRetirer, prev_token: u64, post_token: u64) {
+    r.epoch = r.epoch + 1u64
+    match r.probe.support {
+        .Supported => {
+            if post_token != 0u64 && post_token != prev_token {
+                r.last_fence_token = post_token
+            } else {
+                // Supported fence returned 0 (e.g. synchronous headless submit) or frame dropped.
+                r.last_fence_token = 0u64
+            }
+        }
+        .UnsupportedConservative | .Hostless => {
+            // Never interpret a zero fence token on unsupported hosts as immediate GPU completion.
+            r.last_fence_token = 0u64
+        }
+    }
+}
+
+/// Schedules `id` for fence-guarded retirement. Returns `false` for invalid/external/unknown handles.
+pub fn ResourceRetirer.schedule_release(mut r: ResourceRetirer, id: ui.ImageId) -> bool {
+    if id.is_none() || id.is_external() { return false }
+    let removed = if find_active(r.active, id) is .Some(idx) {
+        let _ = r.active.swap_remove(idx) catch { std.NotFound {} => ui.ImageId.none() }
+        true
+    } else {
+        false
+    }
+    if !removed || has_pending(r.pending, id) { return false }
+    let retire_after = match r.probe.support {
+        .Supported => r.epoch
+        .UnsupportedConservative => r.epoch + CONSERVATIVE_RETIRE_FRAMES
+        .Hostless => r.epoch
+    }
+    let token = match r.probe.support {
+        .Supported => r.last_fence_token
+        .UnsupportedConservative | .Hostless => 0u64
+    }
+    r.pending.push(PendingImage {
+        id
+        fence_token: token
+        submitted_epoch: r.epoch
+        retire_after_epoch: retire_after
+    })
+    true
+}
+
+/// Removes and returns all pending image handles that are safe to release according to `probe_fence`.
+/// `probe_fence(token)` mirrors `WindowHost.gpu_fence(host, token)` (`0` means complete, non-zero pending).
+pub fn ResourceRetirer.take_ready(mut r: ResourceRetirer, probe_fence: (u64) -> u64) -> Vec<ui.ImageId> {
+    let ready: Vec<ui.ImageId> = []
+    let i: u64 = 0u64
+    while i < r.pending.len() {
+        let entry = r.pending[i]
+        let can_release = match r.probe.support {
+            .Hostless => true
+            .Supported => {
+                if entry.fence_token == 0u64 {
+                    r.immediate_zero_completions = r.immediate_zero_completions + 1u64
+                    true
+                } else {
+                    r.fence_polls = r.fence_polls + 1u64
+                    if probe_fence(entry.fence_token) == 0u64 {
+                        true
+                    } else {
+                        r.deferred_by_fence = r.deferred_by_fence + 1u64
+                        false
+                    }
+                }
+            }
+            .UnsupportedConservative => {
+                if r.epoch >= entry.retire_after_epoch {
+                    true
+                } else {
+                    r.deferred_by_conservative_window = r.deferred_by_conservative_window + 1u64
+                    false
+                }
+            }
+        }
+        if can_release {
+            let done = r.pending.swap_remove(i) catch { std.NotFound {} => entry }
+            r.retired_total = r.retired_total + 1u64
+            ready.push(done.id)
+        } else {
+            i = i + 1u64
+        }
+    }
+    ready
+}
+
+/// Drains all remaining pending and active image handles for deterministic teardown on window close.
+pub fn ResourceRetirer.drain_all(mut r: ResourceRetirer) -> Vec<ui.ImageId> {
+    let out = Vec.with_capacity<ui.ImageId>(r.pending.len() + r.active.len())
+    for e in r.pending {
+        out.push(e.id)
+        r.retired_total = r.retired_total + 1u64
+    }
+    r.pending.clear()
+    for id in r.active {
+        out.push(id)
+        r.retired_total = r.retired_total + 1u64
+    }
+    r.active.clear()
+    out
+}
