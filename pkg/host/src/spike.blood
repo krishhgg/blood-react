@@ -101,6 +101,15 @@ priv fn parse_flag_u64(args: Vec<str>, flag: str, fallback: u64) -> u64 {
     fallback
 }
 
+priv fn parse_flag_str(args: Vec<str>, flag: str) -> str {
+    let i: u64 = 0u64
+    while i + 1u64 < args.len() {
+        if args[i] == flag { return args[i + 1u64].clone() }
+        i = i + 1u64
+    }
+    ""
+}
+
 priv fn has_flag(args: Vec<str>, flag: str) -> bool {
     for a in args {
         if a == flag { return true }
@@ -223,6 +232,7 @@ priv fn run_wakeup_bench(win: Window, samples: u64) -> WakeupBenchResult needs {
 /// - `--retina`: uses `BackingScale.Retina2x` for headless targets (default is `Scale1x`).
 /// - `--quad-only`: renders a single background quad (isolates Metal/AppKit memory from CoreText/atlas).
 /// - `--size W H`: sets logical window dimensions in points (default `320 200`).
+/// - `--screenshot PATH`: saves the rendered frame as a PNG at `PATH` (exits `7` on write error).
 /// - `--hold-ms N`: holds the window open for `N` ms (for attaching macOS `footprint`/`vmmap`).
 /// - `--wakeup-bench N`: measures `N` cross-thread `EventWake.post_event` -> `poll` wakeup latencies.
 pub fn main() -> u8 {
@@ -233,6 +243,7 @@ pub fn main() -> u8 {
         let quad_only = has_flag(args, "--quad-only")
         let hold_ms = parse_flag_u64(args, "--hold-ms", 0u64)
         let bench_n = parse_flag_u64(args, "--wakeup-bench", 0u64)
+        let screenshot_path = parse_flag_str(args, "--screenshot")
         let (w_pt, h_pt) = parse_size_flags(args, 320.0, 200.0)
 
         let mode = if visible {
@@ -276,6 +287,12 @@ pub fn main() -> u8 {
         }
 
         let us = win.present(frame, PresentOptions { offscreen: !visible })
+        if screenshot_path.len > 0u64 {
+            if !win.screenshot(screenshot_path) {
+                let _ = std.sys.Stdio.eprintln("breact.host: failed to write screenshot to $screenshot_path")
+                return 7u8
+            }
+        }
         let a11y_ok = false
         let ime_ok = false
         if !quad_only {

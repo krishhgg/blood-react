@@ -109,7 +109,7 @@ test "gpu resource retirer distinguishes unsupported linux fence from supported 
     // 1. Supported host where gpu_fence returns 0 immediately (synchronous headless completion).
     let sup = ResourceRetirer.new(mac_probe)
     let id1 = ui.ImageId { raw: 1u32 }
-    sup.track_image(id1)
+    assert sup.track_image(id1)
     sup.note_present(0u64, 0u64)
     assert sup.schedule_release(id1)
     let r1 = sup.take_ready { _ => 0u64 }
@@ -121,7 +121,7 @@ test "gpu resource retirer distinguishes unsupported linux fence from supported 
 
     // 2. Supported host with in-flight fence token 42: must defer until gpu_fence(42) == 0.
     let id2 = ui.ImageId { raw: 2u32 }
-    sup.track_image(id2)
+    assert sup.track_image(id2)
     sup.note_present(0u64, 42u64)
     assert sup.schedule_release(id2)
     let still_busy = sup.take_ready { tok => tok }
@@ -135,7 +135,7 @@ test "gpu resource retirer distinguishes unsupported linux fence from supported 
 
     // 2b. Dropped present with unchanged nonzero fence token 42 must preserve fence 42.
     let id2b = ui.ImageId { raw: 4u32 }
-    sup.track_image(id2b)
+    assert sup.track_image(id2b)
     sup.note_present(0u64, 42u64)
     sup.note_present(42u64, 42u64)
     assert sup.schedule_release(id2b)
@@ -150,7 +150,7 @@ test "gpu resource retirer distinguishes unsupported linux fence from supported 
     // 3. Unsupported Linux fence returning 0 unconditionally: MUST NOT retire immediately!
     let unsup = ResourceRetirer.new(linux_probe)
     let id3 = ui.ImageId { raw: 3u32 }
-    unsup.track_image(id3)
+    assert unsup.track_image(id3)
     unsup.note_present(0u64, 0u64)
     assert unsup.schedule_release(id3)
     assert unsup.take_ready { _ => 0u64 }.len() == 0u64
@@ -493,10 +493,89 @@ test "visible window creation resize poll_live and close reopen lifecycle" {
             assert after_px.w > before_px.w && after_px.h > before_px.h
 
             assert win.release_image(img)
-            win.close()
+            assert win.try_close()
             assert !win.is_open()
             assert win.retire_stats().active_count == 0u64
             assert win.retire_stats().pending_count == 0u64
         }
+    }
+}
+
+test "pending release rejects reactivation prevents duplicate drain and rejected close preserves ownership" {
+    let mac_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_MAC_ALL), 1u8)
+    let r = ResourceRetirer.new(mac_probe)
+    let id_live = ui.ImageId { raw: 10u32 }
+    let id_pending = ui.ImageId { raw: 11u32 }
+
+    assert r.track_image(id_live)
+    assert r.track_image(id_pending)
+    r.note_present(0u64, 77u64)
+    assert r.schedule_release(id_pending)
+    assert r.is_active(id_live) && !r.is_pending(id_live)
+    assert !r.is_active(id_pending) && r.is_pending(id_pending)
+
+    // Reactivating a handle currently pending retirement must be rejected so active and pending
+    // sets remain mutually exclusive and drain_all can never produce duplicate IDs.
+    assert !r.track_image(id_pending)
+    assert !r.is_active(id_pending) && r.is_pending(id_pending)
+    assert r.stats().active_count == 1u64
+    assert r.stats().pending_count == 1u64
+
+    // Rejected native close (e.g. CLOSE_WRONG_THREAD) must preserve both active and pending sets.
+    assert !r.finish_close(false)
+    assert r.is_active(id_live) && r.is_pending(id_pending)
+    assert r.stats().active_count == 1u64
+    assert r.stats().pending_count == 1u64
+    assert r.stats().retired_total == 0u64
+
+    // Confirmed drain emits each handle exactly once with zero duplicates.
+    let drained = r.drain_all()
+    assert drained.len() == 2u64
+    assert drained[0u64] != drained[1u64]
+    assert (drained[0u64] == id_live && drained[1u64] == id_pending)
+        || (drained[0u64] == id_pending && drained[1u64] == id_live)
+    assert r.stats().active_count == 0u64
+    assert r.stats().pending_count == 0u64
+    assert r.stats().retired_total == 2u64
+
+    // Verify rejected replace_image and rejected close on a live Window instance.
+    provide { ui.WindowHost } {
+        let red_px = make_solid_rgba(32u64, 230u8, 30u8, 30u8, 255u8)
+        let cyan_px = make_solid_rgba(32u64, 25u8, 225u8, 230u8, 255u8)
+
+        let win = Window.open_headless(64.0, 64.0, "breact-close-guard", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
+        if !win.is_open() {
+            assert is_stub_linux_host()
+            return
+        }
+
+        let live_img = win.upload_image(red_px.view_of(), 32u64, 32u64)
+        let retiring_img = win.upload_image(cyan_px.view_of(), 32u64, 32u64)
+        assert !live_img.is_none() && !retiring_img.is_none() && live_img != retiring_img
+        assert win.release_image(retiring_img)
+
+        // Replacing a handle currently pending retirement fails cleanly instead of colliding.
+        let rejected = win.replace_image(retiring_img, red_px.view_of(), 32u64, 32u64)
+        assert rejected.is_none()
+        assert win.retire_stats().active_count == 1u64
+        assert win.retire_stats().pending_count == 1u64
+
+        // Confirm the live texture still renders intact after rejecting pending replacement.
+        let f = Frame.new()
+        f.push_quad(BandRect.new(0.0, 0.0, 64.0, 64.0), ui.Color.srgb(10u8, 10u8, 10u8, 1.0), [0.0, 0.0, 0.0, 0.0], 0u8, .None)?
+        f.push_image(BandRect.new(16.0, 16.0, 32.0, 32.0), live_img, 1.0, 0u8, .None)?
+        let _ = win.present(f, PresentOptions { offscreen: true })
+        let sz = win.pixel_size()
+        let buf = Vec.filled<u8>(sz.byte_len(), 0u8)
+        assert win.read_pixels(mut buf.items.slice_mut(0u64, sz.byte_len())) == sz.byte_len()
+        let rgba = bgra_to_rgba(buf.view_of())
+        let px = pixel_at(rgba.view_of(), sz.w.to_u64(), 32u64, 32u64)
+        assert px[0u64] > 180u8 && px[2u64] < 60u8
+
+        // Confirmed native close succeeds and clears remaining active/pending accounting cleanly.
+        assert win.try_close()
+        assert !win.is_open()
+        assert win.retire_stats().active_count == 0u64
+        assert win.retire_stats().pending_count == 0u64
     }
 }

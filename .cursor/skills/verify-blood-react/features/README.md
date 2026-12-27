@@ -1,0 +1,41 @@
+# Blood React verification map
+
+This directory is the maintained source for verifying user-facing behavior in Blood React. Read this index before driving the application, then follow the matching feature file.
+
+## Baseline preconditions
+
+- Run from the repository root with Blood `0.0.23` (`blood`) on `PATH`.
+- Set a unique `RUN_ID`, disposable `VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"`, and surviving `EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"`.
+- Build `breact.host.main` once into `$VERIFY_DIR/breact-host` after running `blood pkg fetch`.
+- Run the Doctor checks in [SKILL.md](../SKILL.md) and confirm `blood 0.0.23`, `scripts/hygiene-check.sh`, and `"$VERIFY_DIR/breact-host" --size 64 64` succeed before driving GPU features.
+- Never run two `--visible` sessions concurrently against the same desktop display.
+
+## Driving conventions
+
+- Treat every command and flag in each feature file as literal.
+- Drive the compiled `"$VERIFY_DIR/breact-host"` binary directly from the shell and capture stdout, stderr, exit codes, and output files under `$EVIDENCE_DIR/<feature-id>/`.
+- Use `BLOOD_NO_VERDICT_CACHE=1 blood test` to confirm automated pixel-level and resource-lifetime invariants alongside CLI output.
+- Keep proof artifacts in `$EVIDENCE_DIR` intact during cleanup; delete only `$VERIFY_DIR`.
+
+## Proof and skip reporting
+
+- Capture both the invoked command and the resulting state or artifact, not only an exit status.
+- Rendering proof includes stdout from `breact-host`, the written PNG file verified for format and pixel dimensions, and the `blood test` pixel-diff result.
+- Benchmark proof includes `requested`, `samples`, `failed=0`, and measured microsecond percentiles (`min_us`, `median_us`, `p95_us`, `max_us`).
+- Record the feature ID and entry point used with every proof run.
+- Report an unreachable path (for example `--visible` in headless CI or GPU rendering on stub Linux without `wgpu_native`) with the attempted command and exact error or exit code. Never report a skipped entry point as verified through another path.
+
+## Feature entry contract
+
+Each feature file starts with an H1 title and one paragraph describing the user-visible behavior. It then uses exactly four H2 sections in this order.
+
+1. `Sub-features` lists short IDs with one line for each behavior.
+2. `How to get to it (user POV)` lists every user entry point.
+3. `Driving it with <harness>` starts with `Preconditions:` and uses labeled bullets that pair each user action with an exact command and observable result.
+4. `Gotchas` lists traps that can waste or invalidate a verification run.
+
+Keep internal implementation details out of the map. Name only user entry points, flags, required state, commands, and observable proof.
+
+## Features
+
+- [Host Metal multi-plane render](./host-metal-render.md) covers headless multi-plane GPU rendering with PNG screenshot capture, quad-only baseline mode, cross-thread wakeup benchmarking, and interactive visible window lifecycles.

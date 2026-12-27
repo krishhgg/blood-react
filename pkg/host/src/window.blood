@@ -95,15 +95,25 @@ pub fn Window.headless(theme: ui.tokens.Theme = ui.tokens.Theme.Dark) -> Window 
     from_inner(ui.Window.headless(theme), ui.Capabilities.none())
 }
 
-/// Releases all tracked GPU image handles and closes the underlying `ui.Window`.
-pub fn Window.close(mut w: Window) needs { ui.WindowHost } {
-    let to_free = w.retirer.drain_all()
-    if w.inner.is_open() {
-        for id in to_free {
-            w.inner.release_image(id)
-        }
-    }
+priv fn Window.complete_close(mut w: Window, native_closed: bool) -> bool {
+    w.retirer.finish_close(native_closed)
+}
+
+/// Attempts to close the underlying native `ui.Window`.
+///
+/// Closes the native surface before finalizing `ResourceRetirer` ownership so a rejected close
+/// (for example `ui.engine.CLOSE_WRONG_THREAD` on macOS or Windows) leaves `is_open() == true`
+/// and keeps all active and pending GPU texture ownership intact for retry on the owning thread.
+/// When native close succeeds, the platform backend (`ui_metal_destroy` / `ui_gpu_destroy`)
+/// drains in-flight GPU work and releases every uploaded texture slot before returning.
+pub fn Window.try_close(mut w: Window) -> bool needs { ui.WindowHost } {
     w.inner.close()
+    w.complete_close(!w.inner.is_open())
+}
+
+/// Closes the underlying `ui.Window`, preserving tracked GPU resources if native close fails.
+pub fn Window.close(mut w: Window) needs { ui.WindowHost } {
+    let _ = w.try_close()
 }
 
 @budget(max_heap_allocs: 0)
@@ -202,15 +212,21 @@ pub fn Window.measure_text(w: Window, text: str, size_pt: f32, weight: u8 = 0u8,
 pub fn Window.upload_image(mut w: Window, rgba: [u8], width: u64, height: u64) -> ui.ImageId needs { ui.WindowHost } {
     let id = w.inner.upload_image(rgba, width, height)
     if !id.is_none() {
-        w.retirer.track_image(id)
+        let _ = w.retirer.track_image(id)
     }
     id
 }
 
+/// Replaces an active uploaded image in place, or allocates one when `id.is_none()`.
+/// Rejects handles currently pending retirement (`ui.ImageId.none()`) so a live replacement
+/// can never collide with a scheduled GPU release or duplicate IDs during teardown.
 pub fn Window.replace_image(mut w: Window, id: ui.ImageId, rgba: [u8], width: u64, height: u64) -> ui.ImageId needs { ui.WindowHost } {
+    if !id.is_none() && w.retirer.is_pending(id) {
+        return ui.ImageId.none()
+    }
     let next = w.inner.replace_image(id, rgba, width, height)
     if !next.is_none() {
-        w.retirer.track_image(next)
+        let _ = w.retirer.track_image(next)
     }
     next
 }
@@ -309,4 +325,31 @@ pub fn Window.submit_a11y(mut w: Window, batch: A11yBatch) -> bool needs { ui.Wi
     ) == 1u64
     if ok { w.a11y_count = w.a11y_count + 1u64 }
     ok
+}
+
+test "Window.complete_close preserves live texture ownership when native close is rejected" {
+    provide { ui.WindowHost } {
+        let win = Window.open_headless(64.0, 64.0, "breact-rejected-close", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
+        if !win.is_open() {
+            assert std.os.target_os() == 0u8 && ui.host_capabilities().is_empty()
+            return
+        }
+        let px = Vec.filled<u8>(16u64 * 16u64 * 4u64, 220u8)
+        let img_a = win.upload_image(px.view_of(), 16u64, 16u64)
+        let img_b = win.upload_image(px.view_of(), 16u64, 16u64)
+        assert !img_a.is_none() && !img_b.is_none()
+        assert win.release_image(img_b)
+
+        // Rejected native close must leave window open and keep both active and pending tracking.
+        assert !win.complete_close(false)
+        assert win.is_open()
+        assert win.retire_stats().active_count == 1u64
+        assert win.retire_stats().pending_count == 1u64
+
+        // Confirmed close clears remaining tracking cleanly.
+        assert win.try_close()
+        assert !win.is_open()
+        assert win.retire_stats().active_count == 0u64
+        assert win.retire_stats().pending_count == 0u64
+    }
 }

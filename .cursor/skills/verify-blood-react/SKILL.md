@@ -1,0 +1,119 @@
+---
+name: verify-blood-react
+description: "End-to-end verification skill for Blood React native host executables (`breact.host.main`) and workspace checks. Use when verifying multi-plane Metal or wgpu rendering, accessibility and IME host wiring, visible window lifecycles, or cross-thread wakeup latency."
+---
+
+# Verify Blood React
+
+This skill drives the compiled Blood React native host executable (`breact.host.main`) and captures reproducible proof artifacts. Read [features/README.md](./features/README.md) before driving a feature, then follow the matching feature recipe.
+
+## Surface and isolation
+
+- **Primary runnable surface:** `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
+- **Isolation:** Each run uses a unique `RUN_ID` with two separate directories outside the repository checkout:
+  - Disposable build and scratch state: `VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"`
+  - Surviving proof artifacts: `EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"`
+- Headless invocations run independently and can run side by side across distinct `RUN_ID` directories.
+- Visible invocations (`--visible` or `BREACT_RUN_VISIBLE_TESTS=1`) attach to the active desktop GUI session. Never run two visible verification sessions concurrently against the same desktop session.
+
+## Launch
+
+Run all commands from the repository root with `blood` (`0.0.23`) on `PATH`.
+
+```bash
+export RUN_ID="verify-$(date +%Y%m%d-%H%M%S)-$$"
+export VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"
+export EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"
+mkdir -p "$VERIFY_DIR" "$EVIDENCE_DIR"
+
+# Fetch locked Blood dependencies if not cached, then build the standalone binary once.
+blood pkg fetch
+blood build breact.host.main --release -o "$VERIFY_DIR/breact-host"
+```
+
+**Ready check:** `"$VERIFY_DIR/breact-host"` exists and is executable (`test -x "$VERIFY_DIR/breact-host"`). Because `breact-host` is a short-lived native binary rather than a background daemon, no server stays running between feature drives.
+
+## Doctor
+
+Run this read-only check before driving features or whenever output looks unexpected:
+
+```bash
+set -euo pipefail
+blood --version
+bash scripts/hygiene-check.sh
+test -x "$VERIFY_DIR/breact-host"
+"$VERIFY_DIR/breact-host" --size 64 64
+```
+
+Expected healthy output on macOS (or Linux with `wgpu_native` and a GPU adapter):
+
+- `blood --version` starts with `blood 0.0.23`.
+- `scripts/hygiene-check.sh` ends with `ok: all repository hygiene checks passed`.
+- `"$VERIFY_DIR/breact-host" --size 64 64` exits `0` and prints a single line beginning with `ok mode=headless quad_only=false px=64x64 present_us=`.
+
+On headless Linux without `libwgpu_native`, `breact-host` exits `2` with `breact.host: failed to open window` because `pkg/ui` compiles its fail-closed Linux stub. Report GPU feature journeys as blocked by missing `wgpu_native` rather than claiming them verified.
+
+## Drive
+
+Drive mapped features using the compiled `"$VERIFY_DIR/breact-host"` executable and the workspace test suite.
+
+- **Headless interleaved render + PNG capture:**
+  ```bash
+  mkdir -p "$EVIDENCE_DIR/host-metal-render"
+  "$VERIFY_DIR/breact-host" --size 320 200 \
+    --screenshot "$EVIDENCE_DIR/host-metal-render/interleaved.png" \
+    > "$EVIDENCE_DIR/host-metal-render/headless.stdout.txt" \
+    2> "$EVIDENCE_DIR/host-metal-render/headless.stderr.txt"
+  ```
+- **Quad-only baseline render:**
+  ```bash
+  "$VERIFY_DIR/breact-host" --quad-only --size 320 200 \
+    > "$EVIDENCE_DIR/host-metal-render/quad-only.stdout.txt"
+  ```
+- **Cross-thread wakeup latency benchmark:**
+  ```bash
+  "$VERIFY_DIR/breact-host" --wakeup-bench 20 \
+    > "$EVIDENCE_DIR/host-metal-render/wakeup-bench.stdout.txt"
+  ```
+- **Visible native window lifecycle (interactive desktop session only):**
+  ```bash
+  "$VERIFY_DIR/breact-host" --visible --size 320 200 --hold-ms 500 \
+    > "$EVIDENCE_DIR/host-metal-render/visible.stdout.txt"
+  BLOOD_NO_VERDICT_CACHE=1 BREACT_RUN_VISIBLE_TESTS=1 blood test -k "visible window" \
+    > "$EVIDENCE_DIR/host-metal-render/visible-test.stdout.txt"
+  ```
+- **Automated pixel-diff and resource-lifetime tests:**
+  ```bash
+  BLOOD_NO_VERDICT_CACHE=1 blood test \
+    > "$EVIDENCE_DIR/host-metal-render/blood-test.stdout.txt"
+  ```
+
+## Evidence
+
+Store all proof artifacts under `$EVIDENCE_DIR/<feature-id>/`.
+
+Required proof standards:
+
+- Exercise the real compiled `breact-host` binary from the user CLI entry points, not internal setters.
+- Record the exact command, stdout, stderr, and exit code alongside side-effect artifacts.
+- For rendering features, verify the written PNG file is non-empty, has the expected pixel dimensions (`320 x 200` for `--size 320 200` at 1x), and passes the pixel-region and `image.diff` assertions in `blood test`.
+- For wakeup benchmarks, verify `samples` equals `requested` and `failed=0`.
+- If a path requires an interactive display or GPU driver that is absent on the current host, record the exact command and exit code as blocked. Never mark an unreachable entry point as passed via a different path.
+
+## Cleanup
+
+Tear down only processes and disposable build directories created by this run. Never kill processes by name (`pkill` or `killall`). Never delete `$EVIDENCE_DIR`.
+
+```bash
+# If any command was started in the background with --hold-ms, stop only its recorded PID:
+if [ -n "${HOLD_PID:-}" ]; then
+  kill "$HOLD_PID" 2>/dev/null || true
+  wait "$HOLD_PID" 2>/dev/null || true
+fi
+
+# Remove disposable binary and scratch files only.
+rm -rf "$VERIFY_DIR"
+
+# Confirm proof artifacts survived cleanup.
+ls -la "$EVIDENCE_DIR"
+```

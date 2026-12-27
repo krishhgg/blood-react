@@ -141,12 +141,27 @@ priv fn has_pending(entries: Vec<PendingImage>, id: ui.ImageId) -> bool {
     false
 }
 
+@budget(max_heap_allocs: 0)
+pub fn ResourceRetirer.is_active(r: ResourceRetirer, id: ui.ImageId) -> bool {
+    find_active(r.active, id) is .Some(_)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceRetirer.is_pending(r: ResourceRetirer, id: ui.ImageId) -> bool {
+    has_pending(r.pending, id)
+}
+
 /// Registers an uploaded image handle as live (idempotent for existing active handles).
-pub fn ResourceRetirer.track_image(mut r: ResourceRetirer, id: ui.ImageId) {
-    if id.is_none() || id.is_external() { return }
+/// Returns `false` if `id` is invalid, external, or currently pending retirement so active
+/// and pending ownership remain strictly mutually exclusive.
+pub fn ResourceRetirer.track_image(mut r: ResourceRetirer, id: ui.ImageId) -> bool {
+    if id.is_none() || id.is_external() || has_pending(r.pending, id) {
+        return false
+    }
     if find_active(r.active, id) is .None {
         r.active.push(id)
     }
+    true
 }
 
 /// Records one `present_frame` submission with pre- and post-submit `gpu_fence(host, 0)` tokens.
@@ -253,4 +268,15 @@ pub fn ResourceRetirer.drain_all(mut r: ResourceRetirer) -> Vec<ui.ImageId> {
     }
     r.active.clear()
     out
+}
+
+/// Finalizes resource teardown only when native close succeeded (`native_closed == true`).
+/// When native close fails or is rejected (for example `CLOSE_WRONG_THREAD`), all active
+/// and pending handles stay intact for continued rendering or retry on the owning thread.
+pub fn ResourceRetirer.finish_close(mut r: ResourceRetirer, native_closed: bool) -> bool {
+    if !native_closed {
+        return false
+    }
+    let _ = r.drain_all()
+    true
 }
