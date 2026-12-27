@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_VERSION: "0.0.23"
+
+jobs:
+  hygiene:
+    name: Repo hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run repository hygiene checks
+        run: bash scripts/hygiene-check.sh
+
+  blood-ci:
+    name: Blood CI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure Clang 16+ (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major=0
+          if command -v clang >/dev/null 2>&1; then
+            clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+            clang_major=${clang_major:-0}
+          fi
+          if [ "$clang_major" -lt 16 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+            clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+            clang_major=${clang_major:-0}
+          fi
+          clang --version
+          if [ "$clang_major" -lt 16 ]; then
+            echo "Clang 16+ is required, found version ${clang_major}" >&2
+            exit 1
+          fi
+
+      - name: Check Clang version (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: clang --version
+
+      - name: Cache Blood release archive
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood-ci
+          key: blood-archive-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: bash scripts/install-blood-ci.sh
+
+      - name: Verify Blood version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_output=$(blood --version)
+          echo "${version_output}"
+          case "${version_output}" in
+            "blood ${BLOOD_VERSION}"|"blood ${BLOOD_VERSION} "*) ;;
+            *)
+              echo "Expected Blood ${BLOOD_VERSION}, got: ${version_output}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Blood check
+        run: blood check
+
+      - name: Blood lint
+        run: blood lint
+
+      - name: Blood test
+        run: blood test
+
+  wasm-check:
+    name: Wasm toolchain check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install lld (wasm-ld)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v wasm-ld >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends lld
+          fi
+          wasm-ld --version
+
+      - name: Cache Blood release archive
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood-ci
+          key: blood-archive-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: bash scripts/install-blood-ci.sh
+
+      - name: Verify Wasm toolchain readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_output=$(blood --version)
+          echo "${version_output}"
+          case "${version_output}" in
+            "blood ${BLOOD_VERSION}"|"blood ${BLOOD_VERSION} "*) ;;
+            *)
+              echo "Expected Blood ${BLOOD_VERSION}, got: ${version_output}" >&2
+              exit 1
+              ;;
+          esac
+          wasm-ld --version
