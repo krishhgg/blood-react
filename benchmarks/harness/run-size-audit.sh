@@ -288,6 +288,38 @@ run_self_test() {
     '
     echo "  [ok] Non-cyclic diamond symlink DAG succeeded with exact dereferenced file count"
 
+    # 7e. Regression test: acyclic symlink-plus-`..` target path MUST NOT trigger a false cycle
+    #     from lexical abspath() parent seeding; auditing via `virtual/link/../payload` must match
+    #     auditing `physical/payload` directly (exit 0, identical binary counts and sizes).
+    mkdir -p "$tmp/lex-dag/virtual" "$tmp/lex-dag/physical/child" "$tmp/lex-dag/physical/payload"
+    cp "$clean_bin" "$tmp/lex-dag/physical/child/copy"
+    cp "$clean_bin" "$tmp/lex-dag/physical/payload/elf"
+    ln -s "../physical/child" "$tmp/lex-dag/virtual/link"
+    ln -s "../../virtual" "$tmp/lex-dag/physical/payload/also"
+    local j_phys="" j_virt=""
+    j_phys="$("$0" --kind desktop --name lex-dag-physical "$tmp/lex-dag/physical/payload")"
+    j_virt="$("$0" --kind desktop --name lex-dag-virtual "$tmp/lex-dag/virtual/link/../payload")"
+    node -e '
+        const a = JSON.parse(process.argv[1]);
+        const b = JSON.parse(process.argv[2]);
+        for (const [label, d] of [["physical", a], ["virtual/link/../payload", b]]) {
+            if (d.release_eligible !== true || d.totals.file_count !== 2 || d.no_webview_audit.checked_binaries !== 2) {
+                console.error(`Expected 2 checked binaries and release_eligible=true for ${label}, got`, d);
+                process.exit(1);
+            }
+        }
+        if (
+            a.totals.file_count !== b.totals.file_count ||
+            a.totals.installed_bytes !== b.totals.installed_bytes ||
+            a.totals.packaged_bytes !== b.totals.packaged_bytes ||
+            a.no_webview_audit.checked_binaries !== b.no_webview_audit.checked_binaries
+        ) {
+            console.error("Mismatch between physical/payload and virtual/link/../payload:", a.totals, b.totals);
+            process.exit(1);
+        }
+    ' "$j_phys" "$j_virt"
+    echo "  [ok] Acyclic symlink-plus-.. target path matched direct physical audit (2 binaries, identical sizes)"
+
     # 8. Regression test: magic-byte inspection error (od exiting 2 on one binary in a mixed
     #    package containing another clean ELF) MUST fail closed instead of skipping the binary!
     mkdir -p "$tmp/mixed-od-fail" "$tmp/wrap-bin"
@@ -505,15 +537,12 @@ def seed_parent_ancestors(start_b):
         cur = parent
 
 
-# Seed true filesystem ancestors of target_b (both realpath and abspath parents)
-# so symlinks pointing above target_b fail closed immediately without walking
-# outside target_b.
+# Seed strictly resolved filesystem ancestors of os.path.realpath(target_b)
+# (never lexical os.path.abspath(target_b)) so real ancestor loops such as
+# `loop -> ..` fail closed immediately without falsely flagging acyclic
+# symlink-plus-`..` target paths.
 try:
     seed_parent_ancestors(os.path.realpath(target_b))
-except OSError:
-    pass
-try:
-    seed_parent_ancestors(os.path.abspath(target_b))
 except OSError:
     pass
 
