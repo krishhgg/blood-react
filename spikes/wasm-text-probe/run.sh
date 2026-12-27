@@ -60,4 +60,20 @@ if [ -n "${SPIKE_JSON_OUT:-}" ]; then
   EXTRA_ARGS+=(--json-out "${SPIKE_JSON_OUT}")
 fi
 
-node "${SCRIPT_DIR}/src/runner.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" "${EXTRA_ARGS[@]}" "$@"
+FONT_DIR_ARGS=()
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--font-dir" ] && [ $# -ge 2 ]; then
+    FONT_DIR_ARGS+=(--font-dir "$2")
+    EXTRA_ARGS+=(--font-dir "$2")
+    shift 2
+  else
+    EXTRA_ARGS+=("$1")
+    shift
+  fi
+done
+
+node "${SCRIPT_DIR}/src/runner.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+
+echo ""
+echo "=== 5. Run OpenType/TTC font validator negative & positive regression suite ==="
+node "${SCRIPT_DIR}/src/font_validator_test.mjs" --wasm "${BUILD_DIR}/web_text_probe.wasm" ${FONT_DIR_ARGS[@]+"${FONT_DIR_ARGS[@]}"}

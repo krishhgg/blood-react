@@ -447,12 +447,12 @@ export async function runBrowserSuite({
   };
 
   const fontMap = {
-    1: '"ProbeLatin", "Noto Sans", "DejaVu Sans", sans-serif',
-    2: '"ProbeGaramond", "EB Garamond", "Noto Serif", "DejaVu Serif", serif',
-    3: '"ProbeArabic", "Noto Sans Arabic", "DejaVu Sans", sans-serif',
-    4: '"ProbeDevanagari", "Noto Sans Devanagari", "DejaVu Sans", sans-serif',
+    1: '"ProbeLatin", "DejaVu Sans", sans-serif',
+    2: '"ProbeGaramond", "DejaVu Serif", serif',
+    3: '"ProbeArabic", "DejaVu Sans", sans-serif',
+    4: '"ProbeDevanagari", "DejaVu Sans", sans-serif',
     5: '"ProbeCJK", "ProbeLatin", sans-serif',
-    6: '"ProbeEmoji", "Noto Color Emoji", "ProbeLatin", sans-serif',
+    6: '"ProbeEmoji", "ProbeLatin", sans-serif',
     7: '"DynamicEBGaramond", "DejaVu Sans", sans-serif',
     8: '"NonExistentCustomFont", "ProbeArabic", "ProbeDevanagari", "ProbeCJK", "ProbeEmoji", "DejaVu Sans", sans-serif',
   };
@@ -966,6 +966,20 @@ export async function runBrowserSuite({
     ];
 
     for (const sc of scriptCases) {
+      const refId = fontIdToRefId[sc.fontId];
+      if (refId && !hasRefFont(refId)) {
+        results.roundCountsTable.push({
+          caseName: `${sc.label} [summed wrap]`,
+          status: "unavailable",
+          reason: `missing reference font (${refId})`,
+        });
+        results.roundCountsTable.push({
+          caseName: `${sc.label} [whole-line verified]`,
+          status: "unavailable",
+          reason: `missing reference font (${refId})`,
+        });
+        continue;
+      }
       const drvSum = await makeDriver();
       const drvVer = await makeDriver();
       try {
@@ -1335,21 +1349,36 @@ export async function runBrowserSuite({
   // =========================================================================
   {
     const caretSamples = [
-      { label: "Latin + NFD combining (Cafe\\u0301)", fontId: 1, text: "Cafe\u0301!" },
-      { label: "Emoji ZWJ family + flag", fontId: 6, text: "A👨‍👩‍👧‍👦🇺🇸B" },
-      { label: "Devanagari conjunct क्षत्रिय", fontId: 4, text: "क्षत्रिय" },
-      { label: "Devanagari Virama+ZWJ (क + ् + ZWJ + ष)", fontId: 4, text: "\u0915\u094D\u200D\u0937" },
-      { label: "Devanagari Virama+ZWNJ (क + ् + ZWNJ + ष)", fontId: 4, text: "\u0915\u094D\u200C\u0937" },
-      { label: "Arabic مرحبا", fontId: 3, rtl: true, text: "مرحبا" },
-      { label: "CJK 日本語テスト", fontId: 5, text: "日本語テスト" },
+      { label: "Latin + NFD combining (Cafe\\u0301)", fontId: 1, requiredRefs: ["latin"], text: "Cafe\u0301!" },
+      { label: "Emoji ZWJ family + flag", fontId: 6, requiredRefs: ["emoji"], text: "A👨‍👩‍👧‍👦🇺🇸B" },
+      { label: "Devanagari conjunct क्षत्रिय", fontId: 4, requiredRefs: ["devanagari"], text: "क्षत्रिय" },
+      { label: "Devanagari Virama+ZWJ (क + ् + ZWJ + ष)", fontId: 4, requiredRefs: ["devanagari"], text: "\u0915\u094D\u200D\u0937" },
+      { label: "Devanagari Virama+ZWNJ (क + ् + ZWNJ + ष)", fontId: 4, requiredRefs: ["devanagari"], text: "\u0915\u094D\u200C\u0937" },
+      { label: "Arabic مرحبا", fontId: 3, rtl: true, requiredRefs: ["arabic"], text: "مرحبا" },
+      { label: "CJK 日本語テスト", fontId: 5, requiredRefs: ["cjk"], text: "日本語テスト" },
       {
         label: "Mixed multi-script (ASCII + combining + ZWJ + Devanagari + CJK)",
         fontId: 8,
+        requiredRefs: ["latin", "devanagari", "cjk", "emoji"],
         text: "Hi e\u0301 👨‍👩‍👧‍👦 क्ष 日!",
       },
     ];
 
     for (const cs of caretSamples) {
+      const missingRef = cs.requiredRefs.find((rid) => !hasRefFont(rid));
+      if (missingRef) {
+        results.caretRoundTrips.push({
+          label: cs.label,
+          status: "unavailable",
+          reason: `missing reference font (${missingRef})`,
+        });
+        results.roundCountsTable.push({
+          caseName: `Caret computation: ${cs.label}`,
+          status: "unavailable",
+          reason: `missing reference font (${missingRef})`,
+        });
+        continue;
+      }
       const drv = await makeDriver();
       try {
         drv.setNodeText(1, cs.text, {

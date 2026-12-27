@@ -16,7 +16,7 @@ Key measured outcomes (compiled with Blood `0.0.23`, LLVM/LLD `18.1.3`, Binaryen
    - **Word/token summing** achieves `0.000 px` error on space-delimited Latin, Arabic, Devanagari, and Emoji on Chromium subpixel Canvas2D, **but STILL hits `+8.000 px` error (`> 0.5 px`) on CJK text with fullwidth brackets** (`「日本語」（テキスト）の『折り返し』テスト。`) due to OpenType contextual half-width spacing across split tokens, and loses intra-word shaping on any mid-word break.
    - **Phase 2 conclusion**: Keep word/token batching in Round 1 for fast candidate wrapping, and **require Round-2 whole-line measurement** (`TEXT_FLAG_VERIFY_LINES`) for CJK with punctuation, mid-word breaks, ellipsis candidates (`prefix + "…"`), caret prefixes, and cross-platform subpixel accuracy.
 4. **UTF-8 <-> UTF-16 caret round trips match browser ICU `Intl.Segmenter` 100% — and uncovered a key Arabic caret shaping requirement**:
-   - All `8/8` multi-script test cases (`45/45` boundaries, including NFD `e\u0301`, 25B/11u ZWJ emoji `👨‍👩‍👧‍👦`, Devanagari conjuncts `क्षत्रिय`, Devanagari Virama+ZWJ `क + ् + ZWJ + ष` -> `[0, 4]`, Devanagari Virama+ZWNJ `क + ् + ZWNJ + ष` -> `[0, 3, 4]`, Arabic `مرحبا`, and CJK) passed strict `Intl.Segmenter` equality assertions, `0` UTF-8/UTF-16 mismatches, `<= 0.0001 px` max x-error, and non-trivial quarter-span & out-of-bounds hit-test assertions.
+   - All `8/8` multi-script test cases (`45/45` boundaries, including NFD `e\u0301`, 25B/11u ZWJ emoji `👨‍👩‍👧‍👦`, Devanagari conjuncts `क्षत्रिय`, Devanagari Virama+ZWJ `क + ् + ZWJ + ष` -> `[0, 4]`, Devanagari Virama+ZWNJ `क + ् + ZWNJ + ष` -> `[0, 3, 4]`, Arabic `مرحبا`, and CJK) passed strict `Intl.Segmenter` equality assertions, `0` UTF-8/UTF-16 mismatches, `<= 0.0002 px` max x-error, and non-trivial quarter-span & out-of-bounds hit-test assertions.
    - **Arabic medial-joining caret discovery**: Measuring raw cumulative prefix `"مرحب"` of `"مرحبا"` forces `ب` into wide final form (`51.26 px > 42.08 px` full word!), causing a `-9.18 px` non-monotonic caret regression. Appending `ZWJ (U+200D)` on interior Arabic-joining boundaries (`"مرحب\u200D"` -> `36.26 px`) preserves medial joining form and restores strictly monotonic, accurate caret positions (`10.50 < 18.42 < 29.40 < 36.26 < 42.08 px`).
 5. **Wasm `memory.grow` safety verified across 13 growth transitions**: Both explicit `2 MiB` `probe_alloc` growth (`1.12 MiB -> 3.12 MiB`) and internal Blood allocator growth from an 80-node `1.56 MiB` UTF-8 tree (`3.12 MiB -> 15.94 MiB`) safely detached old `ArrayBuffer`s and reacquired views with zero errors.
 6. **Browser rendering parity proven end-to-end (Canvas2D = OffscreenCanvas = WebGL2 = WebGPU)**: `HTMLCanvasElement` vs `OffscreenCanvas` had **`0` diff pixels** across all 5 scripts; `WebGL2` `texImage2D` had **`0` diff pixels** across all 5 scripts; `WebGPU` `copyExternalImageToTexture` had **`0` diff pixels** on all 4 monochrome vector scripts (Latin, Arabic, Devanagari, CJK) and `1` pixel (`maxChannelDelta = 1` LSB out of `40,960` pixels) on color emoji unpremultiplication. Rasterized ink matched `measureText` bounding boxes within `0.000–0.289 px` on all vector fonts, while naive per-codepoint rendering diverged by `24–175 px` of ink width.
@@ -31,8 +31,8 @@ Key measured outcomes (compiled with Blood `0.0.23`, LLVM/LLD `18.1.3`, Binaryen
 | Compiler / Linker | `clang 18.1.3`, `wasm-ld (LLD 18.1.3)` |
 | Wasm post-optimizer | Binaryen `wasm-opt 108` (`--enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals`) |
 | Browser engine | Headless `Chromium 161.0.8219.4` (Blink + HarfBuzz + Skia + FreeType subpixel slight hinting + Dawn WebGPU + ANGLE SwiftShader WebGL2) |
-| Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc` (JP face extracted into standalone SFNT and loaded via `FontFace`), `NotoColorEmoji.ttf` (fail-closed SFNT/TTC table + `name` family verification + Chromium `FontFace` OTS + CJK glyph/tofu check; `--allow-missing-fonts` marks affected rows `unavailable`) |
-| Automated assertions | `16/16` native Blood unit tests + `464/464` Chromium browser assertions (`0` failures) |
+| Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc` (JP face repacked into spec-valid standalone SFNT with recomputed table checksums & `head.checkSumAdjustment`, loaded via `FontFace`), `NotoColorEmoji.ttf` — validated fail-closed by `src/font_validator.mjs` (full-TTC face validation, strict `name.length` bounds, exact family matching, direct OpenType `cmap` format-4/12 code-point coverage, overflow-safe alignment, plus Chromium `FontFace` OTS & CJK canvas tofu checks; `--allow-missing-fonts` marks affected wrapping, shaping, caret, and parity rows `unavailable`) |
+| Automated assertions | `16/16` native Blood unit tests + `464/464` Chromium browser assertions + `7/7` positive/negative OpenType/TTC font validator regressions (`0` failures) |
 
 Reproduce end-to-end from the repository root:
 
@@ -40,7 +40,7 @@ Reproduce end-to-end from the repository root:
 ./spikes/wasm-text-probe/run.sh
 ```
 
-Pass `SPIKE_FONT_DIR=/path/to/fonts ./spikes/wasm-text-probe/run.sh` when Noto/EB Garamond fonts live outside `/usr/share/fonts`. Without the reference fonts installed, `runner.mjs` fails closed by default; pass `--allow-missing-fonts` only for partial smoke checks (affected script metrics report `status: "unavailable"` rather than `0 px`).
+Pass `SPIKE_FONT_DIR=/path/to/fonts ./spikes/wasm-text-probe/run.sh` (or `--font-dir /path/to/fonts`) when Noto/EB Garamond fonts live outside `/usr/share/fonts`. Without valid reference fonts installed, `runner.mjs` fails closed by default; pass `--allow-missing-fonts` only for partial smoke checks (affected wrapping, shaping, caret, and rendering parity rows report `status: "unavailable"` rather than `0 px`). `run.sh` also runs `src/font_validator_test.mjs`, covering genuine font + `0xB1B0AFBA` repacked SFNT checksum verification alongside 6 negative fixtures (ASCII-only `Noto Sans CJK JP` subset + fallback CJK, renamed `Noto Sans Arabic`, `Noto Sans CJK SC`-only TTC, truncated `name` table, TTC with corrupt `0xffffffff` second face offset, and 16-byte TTC stub + fallback CJK).
 
 ---
 
@@ -86,7 +86,7 @@ All rows below were measured inside `Chromium 161.0.8219.4` driving `web_text_pr
 | Arabic + Latin mixed bidi `[summed / verified]` | **1 / 2** | 7 / 9 | 2 | `avail=180px`, `max \|sum-shaped\| = 0.000px` |
 | Devanagari conjuncts & matras `[summed / verified]` | **1 / 2** | 8 / 10 | 2 | `avail=180px`, `max \|sum-shaped\| = 0.000px` |
 | CJK line breaking + kinsoku `[summed / verified]` | **1 / 2** | 25 / 29 | 4 | `avail=150px`, `max \|sum-shaped\| = 0.001px` |
-| Emoji ZWJ sequences `[summed / verified]` | **1 / 2** | 11 / 15 | 5 | `avail=140px`, `max \|sum-shaped\| = 0.000px` |
+| Emoji ZWJ sequences `[summed / verified]` | **1 / 2** | 11 / 15 | 5 | `avail=140px`, `max \|sum-shaped\| = 0.001px` |
 | `document.fonts` webfont load + `probe_bump_font_epoch` | **1** | 7 | 1 | Width `524.1px -> 402.1px` (`-122.0px`), 7 entries evicted |
 | Caret prefix computation (8 scripts, single line) | **1–2** | 1–17 | 1 | `1` round for 1-cluster `क+्+ZWJ+ष`, `2` rounds for multi-cluster strings |
 
@@ -126,7 +126,7 @@ Every row compares exact subpixel `CanvasRenderingContext2D.measureText(fullLine
 | Devanagari conjunct word (`क्षत्रिय`, 24px) | 50.4718 | 0.0000 | 0.0000 | +62.0398 | **CP `>0.5px!`** (+122.9%) |
 | Devanagari fractional `15.3px` multi-word | 214.7078 | 0.0000 | 0.0000 | +150.9197 | **CP `>0.5px!`** |
 | **CJK sentence + brackets (`「日本語」（テキスト）の『折り返し』テスト。`, 16px)** | **343.6807** | **+8.0000** | **+8.3200** | **+8.3200** | **WORD, Grapheme & CP `>0.5px!`** |
-| Emoji ZWJ sentence (`Family 👨‍👩‍👧‍👦 flag 🇺🇸 wave 👋🏽`, 20px) | 344.7598 | 0.0000 | 0.0000 | +125.0000 | **CP `>0.5px!`** |
+| Emoji ZWJ sentence (`Family 👨‍👩‍👧‍👦 flag 🇺🇸 wave 👋🏽`, 20px) | 344.1339 | 0.0000 | 0.0000 | +124.7706 | **CP `>0.5px!`** |
 
 ### Analysis of Shaping Error Findings
 
@@ -143,7 +143,7 @@ Every caret boundary computed in pure Blood Wasm (`byte_offset`, `utf16_offset`,
 | Test String | UTF-8 Bytes | UTF-16 Units | Wasm Carets | `Intl.Segmenter` Boundaries | Exact Match (Asserted) | Offset Mismatches | Max `x` Err (px) | Rounds |
 |---|---:|---:|---:|---:|:---:|---:|---:|---:|
 | `Cafe\u0301!` (Latin + NFD combining) | 7 | 6 | 6 | 6 | `true` | 0 | `0.0001` | 2 |
-| `A👨‍👩‍👧‍👦🇺🇸B` (Emoji ZWJ + flag) | 35 | 17 | 5 | 5 | `true` | 0 | `0.0000` | 2 |
+| `A👨‍👩‍👧‍👦🇺🇸B` (Emoji ZWJ + flag) | 35 | 17 | 5 | 5 | `true` | 0 | `0.0002` | 2 |
 | `क्षत्रिय` (Devanagari Virama conjuncts) | 24 | 8 | 4 | 4 | `true` | 0 | `0.0000` | 2 |
 | `क + ् + ZWJ + ष` (Devanagari Virama+ZWJ) | 12 | 4 | 2 | 2 | `true` | 0 | `0.0000` | 1 |
 | `क + ् + ZWNJ + ष` (Devanagari Virama+ZWNJ) | 12 | 4 | 3 | 3 | `true` | 0 | `0.0000` | 2 |
@@ -163,7 +163,7 @@ Every caret boundary computed in pure Blood Wasm (`byte_offset`, `utf16_offset`,
 - **`document.fonts` dynamic webfont load**: Measuring `"AVATAR Typography waffle efficiency 12345"` at 24px with fallback `DejaVu Sans` yielded `524.086 px` (`font_epoch = 1`). Dynamically loading `EBGaramond12-Regular.otf` via `FontFace` + `document.fonts.add()` and calling `probe_bump_font_epoch(handle, 1000)` advanced `font_epoch` to `2`, evicted all `7` stale cache entries, and re-laid out in **1 round** at `402.095 px` (`-121.991 px` delta).
 - **Stale same-epoch & cross-epoch response rejection**: Request batches carry a strictly monotonic `batch_id: u32` and each request carries a strictly monotonic `request_id: u32` that never resets to `0`. Replaying an earlier same-epoch supply buffer (or tampering `batch_id` with an old `request_id`) returns `0` accepted and never pollutes the cache (verified in both Blood unit tests and compiled Wasm inside Chromium).
 - **Collision-safe cache buckets**: `ProbeState.cache` maps `MeasureKey` -> `Vec<CacheEntry { text: str, metrics: TextMetrics }>` and checks exact UTF-8 byte equality on lookup so 64-bit hash collisions can never cross-contaminate widths (verified in unit test with two distinct strings inserted under an identical `MeasureKey`).
-- **Fallback stack & DPI**: Multi-script fallback stack measured `214.815 px`; `probe_bump_font_epoch(handle, 2000)` advanced `font_epoch` to `3`, set `dpi_scale_milli = 2000`, evicted stale entries, and re-measured in **1 round**.
+- **Fallback stack & DPI**: Multi-script fallback stack measured `215.274 px`; `probe_bump_font_epoch(handle, 2000)` advanced `font_epoch` to `3`, set `dpi_scale_milli = 2000`, evicted stale entries, and re-measured in **1 round**.
 - **Ancestor-width invalidation**: Shrinking `FlexCol -> Grid(2) -> FlexRow` from `640px -> 420px` (unchanged children) bumped child `layoutGeneration` (`1 -> 2`), set `OUT_FLAG_INVALIDATED_BY_WIDTH`, wrapped child 10 from `3 -> 4` lines, and completed in **0 JS rounds** (`0` segments measured, `+325` cache hits). Shrinking `420px -> 260px` forced a mid-word break inside the inner `FlexRow` (`gen 2 -> 3`, `4 -> 7` lines) in **1 JS round** (`20` new graphemes, `+550` cache hits).
 
 ### 6.2 Wasm `memory.grow` Safety & Trusted Host-Runtime Pointer Contract
