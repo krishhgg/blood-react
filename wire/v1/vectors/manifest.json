@@ -2,8 +2,8 @@
   "schema_version": 1,
   "wire_version": 1,
   "magic": "BRW1",
-  "valid_count": 30,
-  "malformed_count": 23,
+  "valid_count": 31,
+  "malformed_count": 29,
   "multichunk_groups": [
     {
       "group": "commit_multichunk_seq10",
@@ -290,6 +290,57 @@
                 "key": "enabled",
                 "val_kind": 4,
                 "value": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_utf8_leading_bom_ufeff",
+      "relPath": "valid/commit_utf8_leading_bom_ufeff.bin",
+      "description": "Leading U+FEFF (EF BB BF) preserved verbatim in OP_SET_TEXT and OP_SET_PROPS keys/values (ignoreBOM regression vector).",
+      "byte_len": 122,
+      "sha256": "a2f99f6d06edb2a2b7d1e96b5a3a2d6cbb78aff34d6392a7d6f38c4c9fc0942c",
+      "fnv1a64": "0xe6b7d9379aa5db0b",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "3",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 62
+        },
+        "ops": [
+          {
+            "opcode": 8,
+            "node_id": {
+              "index": 2,
+              "gen": 1
+            },
+            "text_flags": 0,
+            "ack_edit_rev": "0",
+            "text": "﻿A"
+          },
+          {
+            "opcode": 6,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "mode_flags": 0,
+            "entries": [
+              {
+                "key": "﻿",
+                "val_kind": 1,
+                "value": "﻿hello"
               }
             ]
           }
@@ -969,10 +1020,10 @@
     {
       "name": "ctrl_measure_req",
       "relPath": "valid/ctrl_measure_req.bin",
-      "description": "CTRL_MEASURE_REQ synchronous layout measurement request fenced by root_incarnation, resize_epoch, commit_seq, and request_id.",
-      "byte_len": 60,
-      "sha256": "058ae9551c5edc3def45e7e1ee9da8710f35f537e604380ba84e692db5b0c8d0",
-      "fnv1a64": "0xb87313407a9e79a8",
+      "description": "CTRL_MEASURE_REQ synchronous layout measurement request fenced by root_incarnation, structural_epoch, resize_epoch, commit_seq, and request_id.",
+      "byte_len": 68,
+      "sha256": "a569191fcca4c6f8f561633d21ff9bda3557dd87d09f0049505b90c96242cca1",
+      "fnv1a64": "0xd1643beb18b7f5d2",
       "frame_kind": 2,
       "expected": {
         "frame_kind": 2,
@@ -980,6 +1031,7 @@
         "ctrl_flags": 0,
         "root_id": 1,
         "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
         "resize_epoch": "3",
         "commit_seq": "1",
         "request_id": "18014398509482001",
@@ -992,10 +1044,10 @@
     {
       "name": "ctrl_measure_reply_ok",
       "relPath": "valid/ctrl_measure_reply_ok.bin",
-      "description": "CTRL_MEASURE_REPLY Ok with integer milli-px bounding box.",
-      "byte_len": 80,
-      "sha256": "838fb32391e9c072c35eb88fb28da2015436c1e3fc55b5d5105b2a4139bec0f4",
-      "fnv1a64": "0x59c6f716ac2d71a3",
+      "description": "CTRL_MEASURE_REPLY Ok fenced by structural_epoch with integer milli-px bounding box.",
+      "byte_len": 88,
+      "sha256": "39d02e71f242f73c92b1b94bfa4a64bcb777f7f364d5d83e39f13c5205e88bbe",
+      "fnv1a64": "0xd5e71df319ab7c71",
       "frame_kind": 2,
       "expected": {
         "frame_kind": 2,
@@ -1003,6 +1055,7 @@
         "ctrl_flags": 0,
         "root_id": 1,
         "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
         "resize_epoch": "3",
         "commit_seq": "1",
         "request_id": "18014398509482001",
@@ -1020,10 +1073,10 @@
     {
       "name": "ctrl_measure_reply_closed",
       "relPath": "valid/ctrl_measure_reply_closed.bin",
-      "description": "CTRL_MEASURE_REPLY Closed with zeroed rect after resize/close cancellation.",
-      "byte_len": 80,
-      "sha256": "62e25f641ab422918cfe2d4b0831bf94775f24198861d22b17c11825dcbea50d",
-      "fnv1a64": "0x932a95d6bcd812b0",
+      "description": "CTRL_MEASURE_REPLY Closed fenced by structural_epoch with zeroed rect after resize/resync/close cancellation.",
+      "byte_len": 88,
+      "sha256": "1a495065c243fa55073b8f138c0b125cb384d80dc4f208bfea1f13cf6ce5e334",
+      "fnv1a64": "0x44a699210e30b11a",
       "frame_kind": 2,
       "expected": {
         "frame_kind": 2,
@@ -1031,6 +1084,7 @@
         "ctrl_flags": 0,
         "root_id": 1,
         "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
         "resize_epoch": "1",
         "commit_seq": "1",
         "request_id": "18014398509482001",
@@ -1048,10 +1102,10 @@
     {
       "name": "ctrl_present_auth",
       "relPath": "valid/ctrl_present_auth.bin",
-      "description": "CTRL_PRESENT_AUTH authorizing frame presentation on (root_incarnation, resize_epoch=3, commit_seq=2).",
-      "byte_len": 44,
-      "sha256": "80f497204193691065741d8d1563b3f0df819ef08d5a01bc5b9f87b72b79fce2",
-      "fnv1a64": "0x9246bb1186b6249c",
+      "description": "CTRL_PRESENT_AUTH authorizing frame presentation on (root_incarnation, structural_epoch=2, resize_epoch=3, commit_seq=2).",
+      "byte_len": 52,
+      "sha256": "6b2ebd95469c24cdb6b16db53fffb3a64f8023d46518dedc9e4e7bea2fa1fee0",
+      "fnv1a64": "0x14d334d65df281e6",
       "frame_kind": 2,
       "expected": {
         "frame_kind": 2,
@@ -1059,6 +1113,7 @@
         "ctrl_flags": 0,
         "root_id": 1,
         "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
         "resize_epoch": "3",
         "commit_seq": "2"
       }
@@ -1429,6 +1484,72 @@
       "expected_error_code": 24,
       "expected_error_name": "ERR_CONFLICTING_FLAGS",
       "expected_failed_op_index": 0
+    },
+    {
+      "name": "precedence_commit_invalid_kind_then_truncated",
+      "relPath": "malformed/precedence_commit_invalid_kind_then_truncated.bin",
+      "description": "Sequential precedence (Commit): OP_CREATE_NODE with valid NodeId, invalid node_kind=0, and truncated tail MUST fail ERR_INVALID_ENUM_VALUE (not ERR_TRUNCATED).",
+      "byte_len": 70,
+      "sha256": "1bb157a1a918f8d92c1e33d78ffccf07dbbc54f69cde516ee48bb35ec718814a",
+      "fnv1a64": "0x72029efee0894cc7",
+      "expected_error_code": 23,
+      "expected_error_name": "ERR_INVALID_ENUM_VALUE",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "precedence_event_invalid_phase_then_truncated",
+      "relPath": "malformed/precedence_event_invalid_phase_then_truncated.bin",
+      "description": "Sequential precedence (Event): EV_POINTER with valid routing header + NodeId, invalid phase=99, and truncated tail MUST fail ERR_INVALID_ENUM_VALUE.",
+      "byte_len": 53,
+      "sha256": "d3d079c4a909b7b4580699b1ea8e9a6812667501b97acd68c1a7c1b15fc85ab3",
+      "fnv1a64": "0xc37c4d1ea71fe92d",
+      "expected_error_code": 23,
+      "expected_error_name": "ERR_INVALID_ENUM_VALUE",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_ime_cancel_ufeff_nonempty",
+      "relPath": "malformed/event_ime_cancel_ufeff_nonempty.bin",
+      "description": "U+FEFF BOM preservation regression: EV_IME Cancel carrying 3-byte U+FEFF string MUST fail ERR_INVALID_HEADER_FIELD identically in Blood and JS.",
+      "byte_len": 79,
+      "sha256": "3b4409e18b4e01bb9720d8077c423d1815515cdc98fafbd7e18b6da818ccc182",
+      "fnv1a64": "0xba47a9ba43f8be29",
+      "expected_error_code": 9,
+      "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_control_invalid_status_then_truncated",
+      "relPath": "malformed/precedence_control_invalid_status_then_truncated.bin",
+      "description": "Sequential precedence (Control): CTRL_MEASURE_REPLY with invalid status=9 and truncated tail MUST fail ERR_INVALID_ENUM_VALUE.",
+      "byte_len": 69,
+      "sha256": "e0dc037ef47c80e4afefa10ca3ef13d8d374ecacd411c6da93f851f8a63be809",
+      "fnv1a64": "0x4577d793fee14b9a",
+      "expected_error_code": 23,
+      "expected_error_name": "ERR_INVALID_ENUM_VALUE",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_text_limit_before_bad_round",
+      "relPath": "malformed/precedence_text_limit_before_bad_round.bin",
+      "description": "Sequential precedence (TextMeasure): TEXT_MEASURE_BATCH_REQ with item_count=4097 followed by round_index=0 MUST fail ERR_LIMIT_EXCEEDED (not ERR_INVALID_HEADER_FIELD).",
+      "byte_len": 48,
+      "sha256": "cf0ba756455e9cb5192acd101a82295ef758d38d673230be03cd4de1d9819d2a",
+      "fnv1a64": "0x4a3ec7909db757ea",
+      "expected_error_code": 8,
+      "expected_error_name": "ERR_LIMIT_EXCEEDED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_text_zero_batch_then_truncated",
+      "relPath": "malformed/precedence_text_zero_batch_then_truncated.bin",
+      "description": "Sequential precedence (TextMeasure): TEXT_MEASURE_BATCH_REQ with batch_id=0 and truncated tail MUST fail ERR_INVALID_HEADER_FIELD (not ERR_TRUNCATED).",
+      "byte_len": 24,
+      "sha256": "f27a4aa34dbb4dc7f8403b6dbae93320ceb5c48f2ba9340a4789e68b795f79a1",
+      "fnv1a64": "0x191ede2a3cae1b06",
+      "expected_error_code": 9,
+      "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
     }
   ]
 }

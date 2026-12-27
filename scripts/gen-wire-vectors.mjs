@@ -12,10 +12,11 @@ import path from 'node:path';
 import {
   C,
   REPO_ROOT,
+  RootSim,
   WireWriter,
   decodeFrame,
-  decodeCommitOps,
   encodeCommitBatch,
+  encodeCommitBatches,
   encodeCommitChunk,
   encodeControlFrame,
   encodeEventFrame,
@@ -33,7 +34,6 @@ const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_f
 
 const NULL_ID = { index: 0, gen: 0 };
 // Deterministic > 2^53 64-bit counters proving zero lossy IEEE-754 Number truncation.
-const BIG_INCARNATION = 0x0001_0000_0000_0007n; // 281474976710663 > 2^53? Let's use > 2^53!
 const BIG_U64_INC = 9007199254740995n; // 2^53 + 3
 const BIG_U64_SEQ = 9007199254741234n; // 2^53 + 242
 const BIG_U64_REV = 9007199254745678n; // 2^53 + 4686
@@ -47,6 +47,19 @@ function sha256Hex(bytes) {
 
 function bytesToHex(bytes) {
   return Buffer.from(bytes).toString('hex');
+}
+
+function makeEnvelopeRaw(frameKind, kindByte, subFlags, bodyBytes) {
+  const w = new WireWriter(C.ENVELOPE_HEADER_BYTES + bodyBytes.length);
+  w.u32(C.WIRE_MAGIC_U32);
+  w.u16(C.WIRE_VERSION);
+  w.u16(frameKind);
+  w.u8(kindByte);
+  w.u8(subFlags);
+  w.u16(0);
+  w.u32(bodyBytes.length);
+  w.bytes(bodyBytes);
+  return w.finish();
 }
 
 export function buildAllArtifacts() {
@@ -99,7 +112,6 @@ export function buildAllArtifacts() {
   // 1. VALID COMMIT VECTORS
   // =========================================================================
 
-  // 1.1 Empty commit
   addValid(
     'commit_empty',
     'Empty single-chunk commit batch (0 ops, 0 payload bytes, exact 60-byte header).',
@@ -109,7 +121,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.2 Single create + insert
   addValid(
     'commit_create_insert',
     'Create a focusable View node {1,1} and append it to the root container.',
@@ -132,7 +143,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.3 Ordered InsertBefore + MoveBefore + RemoveChild
   addValid(
     'commit_insert_move_order',
     'Create nodes, insert before explicit sibling, reorder via OP_MOVE_BEFORE, and unlink via OP_REMOVE_CHILD.',
@@ -151,7 +161,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.4 OP_SET_PROPS exercising PatchProps + ReplaceAllProps + all 6 PropValKinds
   addValid(
     'commit_props_all_modes',
     'OP_SET_PROPS exercising ReplaceAllProps and PatchProps across String, Int64, Float64, Bool, Null, and RemoveProp.',
@@ -183,7 +192,31 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.5 OP_SET_STYLE with static Tailwind table + all dynamic override types including Unset
+  addValid(
+    'commit_utf8_leading_bom_ufeff',
+    'Leading U+FEFF (EF BB BF) preserved verbatim in OP_SET_TEXT and OP_SET_PROPS keys/values (ignoreBOM regression vector).',
+    encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 3n },
+      [
+        {
+          opcode: C.OP_SET_TEXT,
+          node_id: { index: 2, gen: 1 },
+          text_flags: 0,
+          ack_edit_rev: 0n,
+          text: '\uFEFFA',
+        },
+        {
+          opcode: C.OP_SET_PROPS,
+          node_id: { index: 1, gen: 1 },
+          mode_flags: C.PROPS_MODE_PATCH,
+          entries: [
+            { key: '\uFEFF', val_kind: C.PROP_VAL_SET_STRING, value: '\uFEFFhello' },
+          ],
+        },
+      ]
+    )
+  );
+
   addValid(
     'commit_style_table_and_overrides',
     'OP_SET_STYLE with static Tailwind style_table_version/id plus all 8 dynamic override kinds.',
@@ -211,7 +244,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.6 OP_SET_TEXT (plain + ack_edit_rev) + OP_SET_EDIT_STATE
   addValid(
     'commit_text_and_edit_state',
     'OP_SET_TEXT (multi-script UTF-8 with and without ack_edit_rev) and OP_SET_EDIT_STATE with dual UTF-8/UTF-16 offsets.',
@@ -247,7 +279,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.7 OP_SET_HIDDEN (Suspense hide and unhide)
   addValid(
     'commit_suspense_hidden',
     'OP_SET_HIDDEN toggling Suspense hidden state on and off.',
@@ -260,7 +291,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.8 OP_SET_EVENT_MASK + OP_EVENT_ACK (> 2^53 event_seq)
   addValid(
     'commit_event_mask_and_ack',
     'OP_SET_EVENT_MASK (capture/bubble/passive/preventDefault) and OP_EVENT_ACK with >2^53 event_seq.',
@@ -286,7 +316,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.9 OP_SET_A11Y with all 4 relation NodeIds + ClearAll
   addValid(
     'commit_a11y_relations_and_clear',
     'OP_SET_A11Y setting ARIA role, label, value, description, state flags, and all 4 generation-safe relation NodeIds, followed by A11Y_OP_CLEAR_ALL.',
@@ -331,7 +360,6 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.10 OP_DELETE_SUBTREE
   addValid(
     'commit_delete_subtree',
     'OP_DELETE_SUBTREE targeting subtree root {5, 1}.',
@@ -341,13 +369,11 @@ export function buildAllArtifacts() {
     )
   );
 
-  // 1.11 Oversized (>64 KiB) multi-chunk commit pair with boundary-spanning OP_SET_TEXT!
-  // Build deterministic 69,500-byte text payload so total op payload = 69,538 bytes (> 65,476 chunk limit),
-  // split cleanly into chunk 0 (65,476 bytes payload -> exact 65,536-byte frame!) and chunk 1 (4,062 bytes payload).
+  // Oversized (>64 KiB) multi-chunk commit pair via auto-segmenting encodeCommitBatches!
   const MULTICHUNK_TEXT_LEN = 69500;
   const multiTextChars = [];
   for (let i = 0; i < MULTICHUNK_TEXT_LEN; i++) {
-    multiTextChars.push(String.fromCharCode(65 + (i % 26))); // deterministic 'A'..'Z' cycle
+    multiTextChars.push(String.fromCharCode(65 + (i % 26)));
   }
   const multiText = multiTextChars.join('');
   const multiOps = [
@@ -366,31 +392,17 @@ export function buildAllArtifacts() {
     },
   ];
   const multiPayload = encodeOpsPayload(multiOps);
-  if (multiPayload.length <= C.MAX_CHUNK_PAYLOAD_BYTES) {
-    throw new Error('Multi-chunk payload must exceed MAX_CHUNK_PAYLOAD_BYTES');
+  const multiChunks = encodeCommitBatches(
+    { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 10n },
+    multiOps
+  );
+  if (multiChunks.length !== 2) {
+    throw new Error(`Expected 2 chunks for multi-chunk golden pair, got ${multiChunks.length}`);
   }
-  const part0Payload = multiPayload.subarray(0, C.MAX_CHUNK_PAYLOAD_BYTES);
-  const part1Payload = multiPayload.subarray(C.MAX_CHUNK_PAYLOAD_BYTES);
-  const multiPart0 = encodeCommitChunk({
-    root_id: 1,
-    root_incarnation: 1n,
-    structural_epoch: 1n,
-    commit_seq: 10n,
-    chunk_index: 0,
-    chunk_count: 2,
-    op_count: multiOps.length,
-    payload: part0Payload,
-  });
-  const multiPart1 = encodeCommitChunk({
-    root_id: 1,
-    root_incarnation: 1n,
-    structural_epoch: 1n,
-    commit_seq: 10n,
-    chunk_index: 1,
-    chunk_count: 2,
-    op_count: multiOps.length,
-    payload: part1Payload,
-  });
+  const [multiPart0, multiPart1] = multiChunks;
+  const part0PayloadLen = multiPart0.length - C.COMMIT_HEADER_BYTES;
+  const part1PayloadLen = multiPart1.length - C.COMMIT_HEADER_BYTES;
+
   addValid(
     'commit_multichunk_part0',
     'Chunk 0/2 (exact 65,536-byte frame) of an oversized >64 KiB atomic multi-chunk commit with OP_SET_TEXT spanning the chunk boundary.',
@@ -408,9 +420,9 @@ export function buildAllArtifacts() {
           chunk_index: 0,
           chunk_count: 2,
           op_count: 2,
-          payload_len: part0Payload.length,
+          payload_len: part0PayloadLen,
         },
-        chunk_payload_len: part0Payload.length,
+        chunk_payload_len: part0PayloadLen,
       },
       meta: { multichunk_group: 'commit_multichunk_seq10', is_oversized_fixture: true },
     }
@@ -432,9 +444,9 @@ export function buildAllArtifacts() {
           chunk_index: 1,
           chunk_count: 2,
           op_count: 2,
-          payload_len: part1Payload.length,
+          payload_len: part1PayloadLen,
         },
-        chunk_payload_len: part1Payload.length,
+        chunk_payload_len: part1PayloadLen,
       },
       meta: { multichunk_group: 'commit_multichunk_seq10', is_oversized_fixture: true },
     }
@@ -553,7 +565,7 @@ export function buildAllArtifacts() {
       timestamp_us: 1700000000128000n,
       target_node: { index: 9, gen: 1 },
       scroll_x_milli: -12500n,
-      scroll_y_milli: 32000000000n, // 32,000,000 px = 1M rows * 32px in milli-px!
+      scroll_y_milli: 32000000000n,
       delta_x_milli: 0,
       delta_y_milli: 120000,
       scroll_phase: C.SCROLL_PHASE_MOMENTUM,
@@ -608,7 +620,7 @@ export function buildAllArtifacts() {
   );
 
   // =========================================================================
-  // 3. VALID PROTOCOL CONTROL & REPLY VECTORS
+  // 3. VALID PROTOCOL CONTROL & REPLY VECTORS (WITH structural_epoch!)
   // =========================================================================
 
   addValid(
@@ -643,11 +655,12 @@ export function buildAllArtifacts() {
 
   addValid(
     'ctrl_measure_req',
-    'CTRL_MEASURE_REQ synchronous layout measurement request fenced by root_incarnation, resize_epoch, commit_seq, and request_id.',
+    'CTRL_MEASURE_REQ synchronous layout measurement request fenced by root_incarnation, structural_epoch, resize_epoch, commit_seq, and request_id.',
     encodeControlFrame({
       ctrl_kind: C.CTRL_MEASURE_REQ,
       root_id: 1,
       root_incarnation: BIG_U64_INC,
+      structural_epoch: 2n,
       resize_epoch: 3n,
       commit_seq: 1n,
       request_id: BIG_U64_REQ,
@@ -657,11 +670,12 @@ export function buildAllArtifacts() {
 
   addValid(
     'ctrl_measure_reply_ok',
-    'CTRL_MEASURE_REPLY Ok with integer milli-px bounding box.',
+    'CTRL_MEASURE_REPLY Ok fenced by structural_epoch with integer milli-px bounding box.',
     encodeControlFrame({
       ctrl_kind: C.CTRL_MEASURE_REPLY,
       root_id: 1,
       root_incarnation: BIG_U64_INC,
+      structural_epoch: 2n,
       resize_epoch: 3n,
       commit_seq: 1n,
       request_id: BIG_U64_REQ,
@@ -676,11 +690,12 @@ export function buildAllArtifacts() {
 
   addValid(
     'ctrl_measure_reply_closed',
-    'CTRL_MEASURE_REPLY Closed with zeroed rect after resize/close cancellation.',
+    'CTRL_MEASURE_REPLY Closed fenced by structural_epoch with zeroed rect after resize/resync/close cancellation.',
     encodeControlFrame({
       ctrl_kind: C.CTRL_MEASURE_REPLY,
       root_id: 1,
       root_incarnation: BIG_U64_INC,
+      structural_epoch: 2n,
       resize_epoch: 1n,
       commit_seq: 1n,
       request_id: BIG_U64_REQ,
@@ -695,12 +710,13 @@ export function buildAllArtifacts() {
 
   addValid(
     'ctrl_present_auth',
-    'CTRL_PRESENT_AUTH authorizing frame presentation on (root_incarnation, resize_epoch=3, commit_seq=2).',
+    'CTRL_PRESENT_AUTH authorizing frame presentation on (root_incarnation, structural_epoch=2, resize_epoch=3, commit_seq=2).',
     encodeControlFrame({
       ctrl_kind: C.CTRL_PRESENT_AUTH,
       ctrl_flags: 0,
       root_id: 1,
       root_incarnation: BIG_U64_INC,
+      structural_epoch: 2n,
       resize_epoch: 3n,
       commit_seq: 2n,
     })
@@ -808,20 +824,17 @@ export function buildAllArtifacts() {
   // 5. ADVERSARIAL MALFORMED BINARY VECTORS
   // =========================================================================
 
-  // 5.1 Counterexample #1 (partial commit truncation): valid OP_CREATE_NODE followed by truncated 2nd OP_CREATE_NODE!
+  // 5.1 Counterexample #1: valid OP_CREATE_NODE followed by truncated 2nd OP_CREATE_NODE
   {
     const w = new WireWriter();
-    // Valid op 0: OP_CREATE_NODE {1, 1} View
     w.u8(C.OP_CREATE_NODE);
     w.nodeId({ index: 1, gen: 1 });
     w.u8(C.NODE_KIND_VIEW);
     w.u8(0);
     w.u16(0);
-    // Truncated op 1: OP_CREATE_NODE missing final 5 bytes!
     w.u8(C.OP_CREATE_NODE);
     w.u32(2);
-    w.u32(1); // missing node_kind(1) + initial_flags(1) + reserved(2)
-    const truncatedPayload = w.finish();
+    w.u32(1);
     const frame = encodeCommitChunk({
       root_id: 1,
       root_incarnation: 1n,
@@ -830,7 +843,7 @@ export function buildAllArtifacts() {
       chunk_index: 0,
       chunk_count: 1,
       op_count: 2,
-      payload: truncatedPayload,
+      payload: w.finish(),
     });
     addMalformed(
       'ce1_valid_then_truncated_create',
@@ -844,7 +857,7 @@ export function buildAllArtifacts() {
   // 5.2 Bad magic
   {
     const frame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
-    frame[3] = 0x30; // "BRW0"
+    frame[3] = 0x30;
     addMalformed('bad_magic', 'Bad magic "BRW0" instead of "BRW1".', frame, C.ERR_BAD_MAGIC, C.NO_OP_INDEX);
   }
 
@@ -859,7 +872,7 @@ export function buildAllArtifacts() {
   // 5.4 Non-zero reserved bits in envelope flags
   {
     const frame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, []);
-    frame[6] = 0x10; // reserved bit 4 set
+    frame[6] = 0x10;
     addMalformed('reserved_bits_flags', 'Non-zero reserved bit (0x0010) in envelope flags.', frame, C.ERR_RESERVED_BITS_NON_ZERO, C.NO_OP_INDEX);
   }
 
@@ -869,7 +882,7 @@ export function buildAllArtifacts() {
       { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n },
       [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }]
     );
-    frame[frame.length - 1] = 0x01; // non-zero reserved u16 inside OP_CREATE_NODE
+    frame[frame.length - 1] = 0x01;
     addMalformed('reserved_bits_op_padding', 'Non-zero reserved padding byte inside OP_CREATE_NODE.', frame, C.ERR_RESERVED_BITS_NON_ZERO, 0);
   }
 
@@ -916,7 +929,7 @@ export function buildAllArtifacts() {
     const w = new WireWriter();
     w.u8(C.OP_CREATE_NODE);
     w.u32(7);
-    w.u32(0); // invalid: index != 0 with gen == 0
+    w.u32(0);
     w.u8(C.NODE_KIND_VIEW);
     w.u8(0);
     w.u16(0);
@@ -959,7 +972,7 @@ export function buildAllArtifacts() {
     w.u8(0);
     w.zeros(3);
     w.u64(0n);
-    w.rawStrBytes(new Uint8Array([0xed, 0xa0, 0x80])); // CESU-8 / UTF-16 high surrogate
+    w.rawStrBytes(new Uint8Array([0xed, 0xa0, 0x80]));
     const frame = encodeCommitChunk({
       root_id: 1,
       root_incarnation: 1n,
@@ -981,7 +994,7 @@ export function buildAllArtifacts() {
     w.u16(1);
     w.utf8Str('label');
     w.u8(C.PROP_VAL_SET_STRING);
-    w.rawStrBytes(new Uint8Array([0xc0, 0xaf])); // overlong '/'
+    w.rawStrBytes(new Uint8Array([0xc0, 0xaf]));
     const frame = encodeCommitChunk({
       root_id: 1,
       root_incarnation: 1n,
@@ -993,12 +1006,12 @@ export function buildAllArtifacts() {
     addMalformed('invalid_utf8_prop_value', 'OP_SET_PROPS with overlong UTF-8 sequence (C0 AF).', frame, C.ERR_INVALID_UTF8, 0);
   }
 
-  // 5.13 Unknown opcode at op index 1 (after valid op 0)
+  // 5.13 Unknown opcode at op index 1
   {
     const w = new WireWriter();
     w.u8(C.OP_DELETE_SUBTREE);
     w.nodeId({ index: 1, gen: 1 });
-    w.u8(0xfe); // unknown opcode
+    w.u8(0xfe);
     const frame = encodeCommitChunk({
       root_id: 1,
       root_incarnation: 1n,
@@ -1083,7 +1096,7 @@ export function buildAllArtifacts() {
     addMalformed('limit_exceeded_chunk_payload', 'payload_len = MAX_CHUNK_PAYLOAD_BYTES + 1 rejected with ERR_LIMIT_EXCEEDED before reading body.', frame, C.ERR_LIMIT_EXCEEDED, C.NO_OP_INDEX);
   }
 
-  // 5.19 Error precedence: BadMagic beats Truncated (5-byte buffer with bad magic)
+  // 5.19 Error precedence: BadMagic beats Truncated
   {
     const frame = new Uint8Array([0x58, 0x58, 0x58, 0x58, 0x01]);
     addMalformed('precedence_bad_magic_over_truncated', 'Precedence check: 5-byte frame with bad magic "XXXX" MUST fail ERR_BAD_MAGIC (not ERR_TRUNCATED).', frame, C.ERR_BAD_MAGIC, C.NO_OP_INDEX);
@@ -1095,7 +1108,7 @@ export function buildAllArtifacts() {
       { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n },
       []
     );
-    frame[7] = 0x01; // flags = 0x0100 (reserved bit 8 set)
+    frame[7] = 0x01;
     addMalformed('precedence_reserved_flags_over_tx_group', 'Precedence check: reserved envelope flags bit (0x0100) + tx_group_id=9 MUST fail ERR_RESERVED_BITS_NON_ZERO.', frame, C.ERR_RESERVED_BITS_NON_ZERO, C.NO_OP_INDEX);
   }
 
@@ -1130,7 +1143,7 @@ export function buildAllArtifacts() {
     w.u8(0);
     w.u8(C.A11Y_ROLE_BUTTON);
     w.u16(C.A11Y_FIELD_ROLE | C.A11Y_FIELD_LABEL);
-    w.u16(C.A11Y_FIELD_LABEL); // conflicts with present_mask!
+    w.u16(C.A11Y_FIELD_LABEL);
     w.u16(0);
     w.u32(0);
     w.utf8Str('Click');
@@ -1143,6 +1156,127 @@ export function buildAllArtifacts() {
       payload: w.finish(),
     });
     addMalformed('conflicting_a11y_masks', 'OP_SET_A11Y with overlapping present_mask & clear_mask bit rejected with ERR_CONFLICTING_FLAGS.', frame, C.ERR_CONFLICTING_FLAGS, 0);
+  }
+
+  // 5.24 Sequential precedence (COMMIT): invalid node_kind=0 followed by truncated tail!
+  {
+    const w = new WireWriter();
+    w.u8(C.OP_CREATE_NODE);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(0); // invalid node_kind, missing initial_flags + reserved!
+    const frame = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      op_count: 1,
+      payload: w.finish(),
+    });
+    addMalformed(
+      'precedence_commit_invalid_kind_then_truncated',
+      'Sequential precedence (Commit): OP_CREATE_NODE with valid NodeId, invalid node_kind=0, and truncated tail MUST fail ERR_INVALID_ENUM_VALUE (not ERR_TRUNCATED).',
+      frame,
+      C.ERR_INVALID_ENUM_VALUE,
+      0
+    );
+  }
+
+  // 5.25 Sequential precedence (EVENT): EV_POINTER with invalid phase=99 followed by truncated tail!
+  {
+    const w = new WireWriter();
+    w.u32(1);
+    w.u64(1n);
+    w.u64(1n);
+    w.u64(100n);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(99); // invalid pointer phase, missing button/type/reserved/coords
+    const frame = makeEnvelopeRaw(C.FRAME_KIND_EVENT, C.EV_POINTER, 0, w.finish());
+    addMalformed(
+      'precedence_event_invalid_phase_then_truncated',
+      'Sequential precedence (Event): EV_POINTER with valid routing header + NodeId, invalid phase=99, and truncated tail MUST fail ERR_INVALID_ENUM_VALUE.',
+      frame,
+      C.ERR_INVALID_ENUM_VALUE,
+      C.NO_OP_INDEX
+    );
+  }
+
+  // 5.26 Leading U+FEFF BOM regression (EVENT): EV_IME Cancel with "\uFEFF" MUST fail ERR_INVALID_HEADER_FIELD!
+  {
+    const frame = encodeEventFrame({
+      event_kind: C.EV_IME,
+      root_id: 1,
+      root_incarnation: 1n,
+      event_seq: 20n,
+      timestamp_us: 1700000000132000n,
+      target_node: { index: 4, gen: 1 },
+      ime_phase: C.IME_PHASE_CANCEL,
+      cursor_start_utf8: 0,
+      cursor_end_utf8: 0,
+      cursor_start_utf16: 0,
+      cursor_end_utf16: 0,
+      text: '\uFEFF',
+    });
+    addMalformed(
+      'event_ime_cancel_ufeff_nonempty',
+      'U+FEFF BOM preservation regression: EV_IME Cancel carrying 3-byte U+FEFF string MUST fail ERR_INVALID_HEADER_FIELD identically in Blood and JS.',
+      frame,
+      C.ERR_INVALID_HEADER_FIELD,
+      C.NO_OP_INDEX
+    );
+  }
+
+  // 5.27 Sequential precedence (CONTROL): CTRL_MEASURE_REPLY invalid status=9 followed by truncated tail!
+  {
+    const w = new WireWriter();
+    w.u32(1);
+    w.u64(1n);
+    w.u64(1n);
+    w.u64(1n);
+    w.u64(1n);
+    w.u64(1n);
+    w.nodeId({ index: 1, gen: 1 });
+    w.u8(9); // invalid status, missing reserved + rect
+    const frame = makeEnvelopeRaw(C.FRAME_KIND_CONTROL, C.CTRL_MEASURE_REPLY, 0, w.finish());
+    addMalformed(
+      'precedence_control_invalid_status_then_truncated',
+      'Sequential precedence (Control): CTRL_MEASURE_REPLY with invalid status=9 and truncated tail MUST fail ERR_INVALID_ENUM_VALUE.',
+      frame,
+      C.ERR_INVALID_ENUM_VALUE,
+      C.NO_OP_INDEX
+    );
+  }
+
+  // 5.28 Sequential precedence (TEXT_MEASURE): item_count=4097 (> limit) followed by round_index=0!
+  {
+    const w = new WireWriter();
+    w.u64(1n); // batch_id
+    w.u64(1n); // font_epoch
+    w.u32(1000); // dpi_scale_milli
+    w.u32(C.MAX_TEXT_MEASURE_ITEMS + 1); // item_count exceeds limit -> ERR_LIMIT_EXCEEDED!
+    w.u32(0); // round_index invalid (comes AFTER item_count)
+    w.u32(0); // req_batch_flags
+    const frame = makeEnvelopeRaw(C.FRAME_KIND_TEXT_MEASURE, C.TEXT_MEASURE_BATCH_REQ, 0, w.finish());
+    addMalformed(
+      'precedence_text_limit_before_bad_round',
+      'Sequential precedence (TextMeasure): TEXT_MEASURE_BATCH_REQ with item_count=4097 followed by round_index=0 MUST fail ERR_LIMIT_EXCEEDED (not ERR_INVALID_HEADER_FIELD).',
+      frame,
+      C.ERR_LIMIT_EXCEEDED,
+      C.NO_OP_INDEX
+    );
+  }
+
+  // 5.29 Sequential precedence (TEXT_MEASURE): batch_id=0 followed by truncated tail!
+  {
+    const w = new WireWriter();
+    w.u64(0n); // invalid batch_id=0, missing font_epoch/dpi/count/round/flags
+    const frame = makeEnvelopeRaw(C.FRAME_KIND_TEXT_MEASURE, C.TEXT_MEASURE_BATCH_REQ, 0, w.finish());
+    addMalformed(
+      'precedence_text_zero_batch_then_truncated',
+      'Sequential precedence (TextMeasure): TEXT_MEASURE_BATCH_REQ with batch_id=0 and truncated tail MUST fail ERR_INVALID_HEADER_FIELD (not ERR_TRUNCATED).',
+      frame,
+      C.ERR_INVALID_HEADER_FIELD,
+      C.NO_OP_INDEX
+    );
   }
 
   // =========================================================================
@@ -1169,7 +1303,83 @@ export function buildAllArtifacts() {
   };
 
   // =========================================================================
-  // 7. GOLDEN STATEFUL SCHEDULER TRACES
+  // 7. COMPUTE DETERMINISTIC CANONICAL HASHES FOR FULL-MUTATION TRACE
+  // =========================================================================
+  const mutSim = new RootSim(1, 1n, 1n, 1n);
+  const mutStep1Ops = [
+    { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+    { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_INPUT, initial_flags: C.NODE_FLAG_FOCUSABLE },
+    { opcode: C.OP_CREATE_NODE, node_id: { index: 3, gen: 1 }, node_kind: C.NODE_KIND_TEXT, initial_flags: 0 },
+    { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: { index: 1, gen: 1 }, before_sibling: NULL_ID },
+    { opcode: C.OP_INSERT_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 2, gen: 1 }, before_sibling: NULL_ID },
+    { opcode: C.OP_INSERT_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 3, gen: 1 }, before_sibling: NULL_ID },
+  ];
+  mutSim.applyCommitFrameBytes(encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, mutStep1Ops));
+  const hashAfterCreate = mutSim.canonicalTreeHashHex();
+
+  // Same-parent OP_MOVE_BEFORE moving child 2 to end after child 3 -> children MUST be [3, 2]!
+  const mutStep2Ops = [
+    { opcode: C.OP_MOVE_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 2, gen: 1 }, before_sibling: NULL_ID },
+  ];
+  mutSim.applyCommitFrameBytes(encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n }, mutStep2Ops));
+  const hashAfterSameParentMove = mutSim.canonicalTreeHashHex();
+
+  // OP_SET_PROPS (with U+FEFF), OP_SET_HIDDEN, OP_SET_EVENT_MASK, OP_SET_A11Y, OP_SET_EDIT_STATE, OP_EVENT_ACK
+  const mutStep3Ops = [
+    {
+      opcode: C.OP_SET_PROPS,
+      node_id: { index: 1, gen: 1 },
+      mode_flags: C.PROPS_MODE_REPLACE_ALL,
+      entries: [
+        { key: '\uFEFF', val_kind: C.PROP_VAL_SET_STRING, value: '\uFEFFbom' },
+        { key: 'count', val_kind: C.PROP_VAL_SET_INT64, value: '42' },
+        { key: 'empty', val_kind: C.PROP_VAL_SET_NULL },
+      ],
+    },
+    { opcode: C.OP_SET_HIDDEN, node_id: { index: 3, gen: 1 }, hidden: true },
+    {
+      opcode: C.OP_SET_EVENT_MASK,
+      node_id: { index: 2, gen: 1 },
+      capture_mask: C.EVENT_MASK_POINTER_DOWN,
+      bubble_mask: C.EVENT_MASK_KEY_DOWN,
+      passive_mask: C.EVENT_MASK_SCROLL,
+      prevent_default_mask: C.EVENT_MASK_KEY_DOWN,
+    },
+    {
+      opcode: C.OP_SET_A11Y,
+      node_id: { index: 2, gen: 1 },
+      a11y_flags: 0,
+      role: C.A11Y_ROLE_TEXTBOX,
+      present_mask: C.A11Y_FIELD_ROLE | C.A11Y_FIELD_LABEL | C.A11Y_FIELD_LABELLED_BY,
+      clear_mask: 0,
+      state_flags: 0,
+      label: 'Search',
+      labelled_by: { index: 3, gen: 1 },
+    },
+    {
+      opcode: C.OP_SET_EDIT_STATE,
+      node_id: { index: 2, gen: 1 },
+      ack_edit_rev: '1',
+      sel_start_utf8: 0,
+      sel_end_utf8: 4,
+      sel_start_utf16: 0,
+      sel_end_utf16: 4,
+      ime_behavior: C.IME_BEHAVIOR_PRESERVE,
+      edit_flags: C.EDIT_FLAG_HAS_SELECTION,
+    },
+    {
+      opcode: C.OP_EVENT_ACK,
+      node_id: { index: 2, gen: 1 },
+      event_seq: '101',
+      event_bit: C.EVENT_MASK_KEY_DOWN,
+      prevented: true,
+    },
+  ];
+  mutSim.applyCommitFrameBytes(encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 3n }, mutStep3Ops));
+  const hashAfterAllOps = mutSim.canonicalTreeHashHex();
+
+  // =========================================================================
+  // 8. GOLDEN STATEFUL SCHEDULER TRACES (10 TRACES, ALL BINARY-WIRE REPLAYED)
   // =========================================================================
   const traces = {
     schema_version: 1,
@@ -1235,15 +1445,17 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '1',
             commit_seq: '1',
             expect: { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' },
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '1',
             commit_seq: '2',
-            expect: { status: 'authorized', presented_frames: [{ resize_epoch: '1', commit_seq: '2' }] },
+            expect: { status: 'authorized', presented_frames: [{ structural_epoch: '1', resize_epoch: '1', commit_seq: '2' }] },
           },
         ],
       },
@@ -1267,6 +1479,7 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '1',
             commit_seq: '1',
             expect: { status: 'authorized' },
@@ -1279,13 +1492,14 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '2',
             commit_seq: '1',
             expect: {
               status: 'authorized',
               presented_frames: [
-                { resize_epoch: '1', commit_seq: '1' },
-                { resize_epoch: '2', commit_seq: '1' },
+                { structural_epoch: '1', resize_epoch: '1', commit_seq: '1' },
+                { structural_epoch: '1', resize_epoch: '2', commit_seq: '1' },
               ],
             },
           },
@@ -1312,6 +1526,7 @@ export function buildAllArtifacts() {
           {
             action: 'measure_req',
             request_id: '1',
+            structural_epoch: '1',
             resize_epoch: '1',
             commit_seq: '1',
             node_id: { index: 1, gen: 1 },
@@ -1326,12 +1541,14 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '1',
             commit_seq: '1',
             expect: { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' },
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '2',
             commit_seq: '1',
             expect: { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' },
@@ -1344,6 +1561,7 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '3',
             commit_seq: '1',
             expect: { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' },
@@ -1351,6 +1569,7 @@ export function buildAllArtifacts() {
           {
             action: 'measure_req',
             request_id: '2',
+            structural_epoch: '1',
             resize_epoch: '3',
             commit_seq: '1',
             node_id: { index: 1, gen: 1 },
@@ -1358,6 +1577,7 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '3',
             commit_seq: '1',
             expect: { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' },
@@ -1379,19 +1599,20 @@ export function buildAllArtifacts() {
           },
           {
             action: 'present_auth',
+            structural_epoch: '1',
             resize_epoch: '3',
             commit_seq: '2',
             expect: {
               status: 'authorized',
-              presented_frames: [{ resize_epoch: '3', commit_seq: '2' }],
+              presented_frames: [{ structural_epoch: '1', resize_epoch: '3', commit_seq: '2' }],
             },
           },
         ],
       },
       {
-        id: 'generation_exhaustion_permanent_retirement',
+        id: 'generation_exhaustion_survives_resync_until_close',
         description:
-          'Slot 1 freed at gen=0xFFFFFFFF is permanently retired (NEVER wraps to gen=1) until root_incarnation closes; remounting under root_incarnation=2 starts fresh at {1,1}.',
+          'Slot 1 freed at gen=0xFFFFFFFF retires permanently; even AFTER structural resync within the same root_incarnation, OP_CREATE_NODE {1,1} STILL fails ERR_SLOT_RETIRED. Only EV_CLOSE + remount under root_incarnation=2 allows fresh {1,1}.',
         root_id: 1,
         root_incarnation: '1',
         structural_epoch: '1',
@@ -1417,6 +1638,17 @@ export function buildAllArtifacts() {
             expect: { status: 'rejected', error_code: C.ERR_SLOT_RETIRED, error_name: 'ERR_SLOT_RETIRED', requires_resync: 1 },
           },
           {
+            action: 'resync',
+            expect: { status: 'resynced', structural_epoch: '2', preserved_retired_slots: [1] },
+          },
+          {
+            action: 'apply_commit',
+            structural_epoch: '2',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'rejected', error_code: C.ERR_SLOT_RETIRED, error_name: 'ERR_SLOT_RETIRED', requires_resync: 1, slot_1_state: C.SLOT_STATE_RETIRED },
+          },
+          {
             action: 'close',
             expect: { status: 'closed' },
           },
@@ -1427,9 +1659,98 @@ export function buildAllArtifacts() {
           },
           {
             action: 'apply_commit',
+            structural_epoch: '1',
             commit_seq: '1',
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
             expect: { status: 'accepted' },
+          },
+        ],
+      },
+      {
+        id: 'resync_fences_present_and_cancels_pending_measures',
+        description:
+          'After presenting commit 1 and queueing a pending Measure on structural_epoch=1, rejection + resync advances structural_epoch -> 2, cancels old pending measures, rejects pre-resync PresentAuth/Measure, preserves ordinary resize presentation, and cleanly authorizes restarted commit_seq=1 under structural_epoch=2.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            structural_epoch: '1',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'present_auth',
+            structural_epoch: '1',
+            resize_epoch: '1',
+            commit_seq: '1',
+            expect: { status: 'authorized' },
+          },
+          {
+            action: 'measure_req',
+            request_id: '10',
+            structural_epoch: '1',
+            resize_epoch: '1',
+            commit_seq: '1',
+            node_id: { index: 1, gen: 1 },
+            defer_until_resize: true,
+            expect: { status: 'pending' },
+          },
+          {
+            action: 'apply_commit',
+            structural_epoch: '1',
+            commit_seq: '1',
+            ops: [],
+            expect: { status: 'rejected', error_code: C.ERR_DUPLICATE_COMMIT_SEQ, error_name: 'ERR_DUPLICATE_COMMIT_SEQ', requires_resync: 1 },
+          },
+          {
+            action: 'resync',
+            expect: { status: 'resynced', structural_epoch: '2', cancelled_requests: ['10'] },
+          },
+          {
+            action: 'measure_req',
+            request_id: '11',
+            structural_epoch: '1',
+            resize_epoch: '1',
+            commit_seq: '1',
+            node_id: { index: 1, gen: 1 },
+            expect: { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED },
+          },
+          {
+            action: 'resize',
+            old_resize_epoch: '1',
+            new_resize_epoch: '2',
+            expect: { status: 'resized', cancelled_requests: [], measure_recovery_stage: 'None' },
+          },
+          {
+            action: 'apply_commit',
+            structural_epoch: '2',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'present_auth',
+            structural_epoch: '1',
+            resize_epoch: '2',
+            commit_seq: '1',
+            expect: { status: 'rejected', error_code: C.ERR_STALE_STRUCTURAL_EPOCH, error_name: 'ERR_STALE_STRUCTURAL_EPOCH' },
+          },
+          {
+            action: 'present_auth',
+            structural_epoch: '2',
+            resize_epoch: '2',
+            commit_seq: '1',
+            expect: {
+              status: 'authorized',
+              presented_frames: [
+                { structural_epoch: '1', resize_epoch: '1', commit_seq: '1' },
+                { structural_epoch: '2', resize_epoch: '2', commit_seq: '1' },
+              ],
+            },
           },
         ],
       },
@@ -1495,9 +1816,9 @@ export function buildAllArtifacts() {
         ],
       },
       {
-        id: 'multichunk_staging_duplicate_and_close_discard',
+        id: 'multichunk_staging_mixed_chunk_count_wrong_root_and_close_discard',
         description:
-          'Multi-chunk commit stages chunk 0/2 without mutating tree, rejects duplicate chunk 0/2 with ERR_DUPLICATE_CHUNK and discards staged buffer; also verifies EV_CLOSE discards staged chunk cleanly.',
+          'All chunks decoded as full BRW1 binary frames: verifies staging isolation, duplicate chunk rejection, single-chunk replacement rejection (ERR_CHUNK_HEADER_MISMATCH + staging discard), wrong root_id chunk rejection (ERR_ROOT_MISMATCH + staging discard), and EV_CLOSE staging discard.',
         root_id: 1,
         root_incarnation: '1',
         structural_epoch: '1',
@@ -1530,6 +1851,7 @@ export function buildAllArtifacts() {
               error_code: C.ERR_DUPLICATE_CHUNK,
               error_name: 'ERR_DUPLICATE_CHUNK',
               requires_resync: 1,
+              staged_chunks_cleared: true,
               tree_hash_equals: 'pre_chunk',
               allocator_snapshot_equals: 'pre_chunk',
             },
@@ -1546,6 +1868,68 @@ export function buildAllArtifacts() {
             chunk_count: 2,
             op_count: 1,
             payload_hex: '010200000001000000',
+            expect: { status: 'staged', snapshot_label: 'se2_pre' },
+          },
+          {
+            action: 'apply_commit',
+            structural_epoch: '2',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_CHUNK_HEADER_MISMATCH,
+              error_name: 'ERR_CHUNK_HEADER_MISMATCH',
+              requires_resync: 1,
+              staged_chunks_cleared: true,
+              tree_hash_equals: 'se2_pre',
+              allocator_snapshot_equals: 'se2_pre',
+            },
+          },
+          {
+            action: 'resync',
+            expect: { status: 'resynced', structural_epoch: '3' },
+          },
+          {
+            action: 'stage_chunk',
+            structural_epoch: '3',
+            commit_seq: '1',
+            chunk_index: 0,
+            chunk_count: 2,
+            op_count: 1,
+            payload_hex: '010200000001000000',
+            expect: { status: 'staged', snapshot_label: 'se3_pre' },
+          },
+          {
+            action: 'stage_chunk',
+            root_id: 2,
+            structural_epoch: '3',
+            commit_seq: '1',
+            chunk_index: 1,
+            chunk_count: 2,
+            op_count: 1,
+            payload_hex: '01000000',
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_ROOT_MISMATCH,
+              error_name: 'ERR_ROOT_MISMATCH',
+              requires_resync: 1,
+              staged_chunks_cleared: true,
+              tree_hash_equals: 'se3_pre',
+              allocator_snapshot_equals: 'se3_pre',
+            },
+          },
+          {
+            action: 'resync',
+            expect: { status: 'resynced', structural_epoch: '4' },
+          },
+          {
+            action: 'stage_chunk',
+            structural_epoch: '4',
+            commit_seq: '1',
+            chunk_index: 0,
+            chunk_count: 2,
+            op_count: 1,
+            payload_hex: '010200000001000000',
             expect: { status: 'staged' },
           },
           {
@@ -1554,11 +1938,106 @@ export function buildAllArtifacts() {
           },
         ],
       },
+      {
+        id: 'full_canonical_mutation_coverage_and_rollback',
+        description:
+          'Verifies same-parent OP_MOVE_BEFORE child ordering [3, 2], all 6 stateful opcodes (OP_SET_PROPS with U+FEFF, OP_SET_HIDDEN, OP_SET_EVENT_MASK, OP_SET_A11Y, OP_SET_EDIT_STATE, OP_EVENT_ACK) mutate canonical tree hash deterministically, and targeting a nonexistent node rolls back atomically.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: mutStep1Ops,
+            expect: {
+              status: 'accepted',
+              expected_tree_hash: hashAfterCreate,
+              node_children: { node_index: 1, child_indices: [2, 3] },
+            },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: mutStep2Ops,
+            expect: {
+              status: 'accepted',
+              expected_tree_hash: hashAfterSameParentMove,
+              node_children: { node_index: 1, child_indices: [3, 2] },
+            },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '3',
+            ops: mutStep3Ops,
+            expect: {
+              status: 'accepted',
+              expected_tree_hash: hashAfterAllOps,
+              snapshot_label: 'after_all_ops',
+              event_ack_count: 1,
+            },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '4',
+            ops: [
+              { opcode: C.OP_SET_HIDDEN, node_id: { index: 1, gen: 1 }, hidden: true },
+              { opcode: C.OP_EVENT_ACK, node_id: { index: 99, gen: 1 }, event_seq: '102', event_bit: C.EVENT_MASK_KEY_DOWN, prevented: false },
+            ],
+            expect: {
+              status: 'rejected',
+              error_code: C.ERR_NODE_NOT_FOUND,
+              error_name: 'ERR_NODE_NOT_FOUND',
+              failed_op_index: 1,
+              requires_resync: 1,
+              tree_hash_equals: 'after_all_ops',
+              allocator_snapshot_equals: 'after_all_ops',
+              event_ack_count: 1,
+            },
+          },
+        ],
+      },
+      {
+        id: 'future_commit_measure_waits_for_apply',
+        description:
+          'CTRL_MEASURE_REQ targeting future commit_seq=2 while latest_applied_commit=1 queues in pending state and resolves with MEASURE_STATUS_OK when commit 2 applies.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          {
+            action: 'apply_commit',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'accepted' },
+          },
+          {
+            action: 'measure_req',
+            request_id: '50',
+            structural_epoch: '1',
+            resize_epoch: '1',
+            commit_seq: '2',
+            node_id: { index: 2, gen: 1 },
+            expect: { status: 'pending', waiting_for_commit: true },
+          },
+          {
+            action: 'apply_commit',
+            commit_seq: '2',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: {
+              status: 'accepted',
+              resolved_measures: [{ request_id: '50', measure_status: C.MEASURE_STATUS_OK }],
+            },
+          },
+        ],
+      },
     ],
   };
 
   // =========================================================================
-  // 8. PURE-BLOOD VECTOR FIXTURES (`pkg/wire/src/vectors_fixture.blood`)
+  // 9. PURE-BLOOD VECTOR FIXTURES (`pkg/wire/src/vectors_fixture.blood`)
   // =========================================================================
   const bloodLines = [
     '/// Generated from `wire/v1/vectors/` by `scripts/gen-wire-vectors.mjs`.',
@@ -1642,7 +2121,6 @@ function main() {
   fs.mkdirSync(MALFORMED_DIR, { recursive: true });
   fs.mkdirSync(path.dirname(TRACES_PATH), { recursive: true });
 
-  // Clean stale .bin files first so manifest and disk always match 1:1.
   for (const dir of [VALID_DIR, MALFORMED_DIR]) {
     for (const file of fs.readdirSync(dir)) {
       if (file.endsWith('.bin')) {

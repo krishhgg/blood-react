@@ -102,8 +102,8 @@ export const MAX_CHUNK_FRAME_BYTES: number = 65536;
 export const MAX_CHUNK_PAYLOAD_BYTES: number = 65476;
 /** Maximum number of chunks allowed in one atomic multi-chunk commit. */
 export const MAX_CHUNKS_PER_COMMIT: number = 256;
-/** Maximum reassembled payload bytes across all chunks of one commit (16 MiB). */
-export const MAX_COMMIT_PAYLOAD_BYTES: number = 16777216;
+/** Maximum reassembled payload bytes across all chunks of one commit (256 * 65476). */
+export const MAX_COMMIT_PAYLOAD_BYTES: number = 16761856;
 /** Maximum payload bytes for Event, Control, or TextMeasure frames (16 MiB). */
 export const MAX_FRAME_PAYLOAD_BYTES: number = 16777216;
 /** Maximum operations allowed in a single commit batch. */
@@ -907,6 +907,8 @@ export const ERR_STALE_STRUCTURAL_EPOCH: number = 47;
 export const ERR_UNKNOWN_ROOT: number = 48;
 /** Root incarnation has closed. */
 export const ERR_ROOT_CLOSED: number = 49;
+/** Incoming frame or chunk root_id did not match the target or staged root. */
+export const ERR_ROOT_MISMATCH: number = 50;
 /** OP_CREATE_NODE targeted a currently live slot. */
 export const ERR_NODE_ALREADY_EXISTS: number = 60;
 /** Operation referenced a non-existent or deleted node. */
@@ -982,6 +984,7 @@ export const ERROR_CODE_NAMES: Readonly<Record<number, string>> = Object.freeze(
   [ERR_STALE_STRUCTURAL_EPOCH]: "ERR_STALE_STRUCTURAL_EPOCH",
   [ERR_UNKNOWN_ROOT]: "ERR_UNKNOWN_ROOT",
   [ERR_ROOT_CLOSED]: "ERR_ROOT_CLOSED",
+  [ERR_ROOT_MISMATCH]: "ERR_ROOT_MISMATCH",
   [ERR_NODE_ALREADY_EXISTS]: "ERR_NODE_ALREADY_EXISTS",
   [ERR_NODE_NOT_FOUND]: "ERR_NODE_NOT_FOUND",
   [ERR_GENERATION_MISMATCH]: "ERR_GENERATION_MISMATCH",

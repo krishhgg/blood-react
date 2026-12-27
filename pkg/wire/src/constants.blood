@@ -103,8 +103,8 @@ pub const MAX_CHUNK_FRAME_BYTES: u32 = 65536u32
 pub const MAX_CHUNK_PAYLOAD_BYTES: u32 = 65476u32
 /// Maximum number of chunks allowed in one atomic multi-chunk commit.
 pub const MAX_CHUNKS_PER_COMMIT: u32 = 256u32
-/// Maximum reassembled payload bytes across all chunks of one commit (16 MiB).
-pub const MAX_COMMIT_PAYLOAD_BYTES: u32 = 16777216u32
+/// Maximum reassembled payload bytes across all chunks of one commit (256 * 65476).
+pub const MAX_COMMIT_PAYLOAD_BYTES: u32 = 16761856u32
 /// Maximum payload bytes for Event, Control, or TextMeasure frames (16 MiB).
 pub const MAX_FRAME_PAYLOAD_BYTES: u32 = 16777216u32
 /// Maximum operations allowed in a single commit batch.
@@ -908,6 +908,8 @@ pub const ERR_STALE_STRUCTURAL_EPOCH: u16 = 47u16
 pub const ERR_UNKNOWN_ROOT: u16 = 48u16
 /// Root incarnation has closed.
 pub const ERR_ROOT_CLOSED: u16 = 49u16
+/// Incoming frame or chunk root_id did not match the target or staged root.
+pub const ERR_ROOT_MISMATCH: u16 = 50u16
 /// OP_CREATE_NODE targeted a currently live slot.
 pub const ERR_NODE_ALREADY_EXISTS: u16 = 60u16
 /// Operation referenced a non-existent or deleted node.

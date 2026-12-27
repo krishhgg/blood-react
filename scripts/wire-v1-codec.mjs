@@ -1,6 +1,7 @@
 /**
- * Reference Wire V1 (`BRW1`) codec, strict RFC 3629 UTF-8 validator,
- * FNV-1a-64 canonical tree hasher, and authoritative scheduler simulator.
+ * Reference Wire V1 (`BRW1`) codec, strict RFC 3629 UTF-8 validator (preserving leading U+FEFF),
+ * FNV-1a-64 canonical tree hasher, stateful text-measurement replay-fencing session,
+ * and authoritative scheduler + retained-tree simulator.
  *
  * Loads all constants directly from `wire/v1/schema.json` so there is
  * a single source of truth across Blood, TypeScript, and verification tooling.
@@ -42,16 +43,75 @@ export const C = loadConstants();
 
 const U64_MASK = 0xffffffffffffffffn;
 const I64_SIGN = 0x8000000000000000n;
-const U32_MOD = 0x100000000n;
 
 /**
- * Splits a BigInt u64 into explicit paired (lo, hi) u32 limbs (never lossy Number > 53 bits).
+ * Coerces a 64-bit unsigned integer input strictly, rejecting unsafe IEEE-754 Numbers
+ * (> Number.MAX_SAFE_INTEGER, non-integer, or negative). Accepts BigInt, safe-integer Number,
+ * exact decimal/hex string, or paired `{ lo: u32, hi: u32 }` limbs.
  */
-export function splitU64(val) {
-  const b = BigInt(val);
-  if (b < 0n || b > U64_MASK) {
-    throw new RangeError(`u64 out of range: ${val}`);
+export function coerceU64(val) {
+  if (typeof val === 'bigint') {
+    if (val < 0n || val > U64_MASK) throw new RangeError(`u64 out of range: ${val}`);
+    return val;
   }
+  if (typeof val === 'number') {
+    if (!Number.isSafeInteger(val) || val < 0) {
+      throw new RangeError(`Unsafe JS Number for u64 (use BigInt or {lo, hi}): ${val}`);
+    }
+    return BigInt(val);
+  }
+  if (typeof val === 'string') {
+    if (!/^(0x[0-9a-fA-F]+|[0-9]+)$/.test(val)) {
+      throw new RangeError(`Invalid u64 string: ${val}`);
+    }
+    const b = BigInt(val);
+    if (b < 0n || b > U64_MASK) throw new RangeError(`u64 out of range: ${val}`);
+    return b;
+  }
+  if (val && typeof val === 'object' && Number.isInteger(val.lo) && Number.isInteger(val.hi)) {
+    if (val.lo < 0 || val.lo > 0xffffffff || val.hi < 0 || val.hi > 0xffffffff) {
+      throw new RangeError(`u64 limbs out of u32 range: {lo: ${val.lo}, hi: ${val.hi}}`);
+    }
+    return joinU64(val.lo, val.hi);
+  }
+  throw new TypeError(`Unsupported u64 input type: ${typeof val}`);
+}
+
+/**
+ * Coerces a 64-bit signed integer input strictly, rejecting unsafe IEEE-754 Numbers
+ * outside [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]. Accepts BigInt, safe-integer Number,
+ * exact decimal string, or paired `{ lo: u32, hi: u32 }` two's-complement limbs.
+ */
+export function coerceI64(val) {
+  if (typeof val === 'bigint') {
+    if (val < -I64_SIGN || val >= I64_SIGN) throw new RangeError(`i64 out of range: ${val}`);
+    return val;
+  }
+  if (typeof val === 'number') {
+    if (!Number.isSafeInteger(val)) {
+      throw new RangeError(`Unsafe JS Number for i64 (use BigInt or {lo, hi}): ${val}`);
+    }
+    return BigInt(val);
+  }
+  if (typeof val === 'string') {
+    if (!/^-?[0-9]+$/.test(val)) {
+      throw new RangeError(`Invalid i64 string: ${val}`);
+    }
+    const b = BigInt(val);
+    if (b < -I64_SIGN || b >= I64_SIGN) throw new RangeError(`i64 out of range: ${val}`);
+    return b;
+  }
+  if (val && typeof val === 'object' && Number.isInteger(val.lo) && Number.isInteger(val.hi)) {
+    if (val.lo < 0 || val.lo > 0xffffffff || val.hi < 0 || val.hi > 0xffffffff) {
+      throw new RangeError(`i64 limbs out of u32 range: {lo: ${val.lo}, hi: ${val.hi}}`);
+    }
+    return joinI64(val.lo, val.hi);
+  }
+  throw new TypeError(`Unsupported i64 input type: ${typeof val}`);
+}
+
+export function splitU64(val) {
+  const b = coerceU64(val);
   return {
     lo: Number(b & 0xffffffffn),
     hi: Number((b >> 32n) & 0xffffffffn),
@@ -63,10 +123,7 @@ export function joinU64(lo, hi) {
 }
 
 export function splitI64(val) {
-  let b = BigInt(val);
-  if (b < -I64_SIGN || b >= I64_SIGN) {
-    throw new RangeError(`i64 out of range: ${val}`);
-  }
+  let b = coerceI64(val);
   if (b < 0n) {
     b += U64_MASK + 1n;
   }
@@ -108,7 +165,6 @@ export function isValidUtf8(bytes) {
       if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return false;
       i += 3;
     } else if (b0 === 0xed) {
-      // Surrogates U+D800..U+DFFF are b1 in 0xA0..0xBF — forbidden!
       if (i + 2 >= n) return false;
       const b1 = bytes[i + 1];
       const b2 = bytes[i + 2];
@@ -143,7 +199,8 @@ export function isValidUtf8(bytes) {
 }
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM: true guarantees leading U+FEFF bytes (EF BB BF) are preserved verbatim identically to Blood!
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function fnv1a64(bytes) {
   let hash = C.FNV1A_64_OFFSET_BASIS;
@@ -306,14 +363,18 @@ class WireReader {
   }
 
   u64() {
-    const lo = this.u32();
-    const hi = this.u32();
+    this.need(8);
+    const lo = this.view.getUint32(this.pos, true);
+    const hi = this.view.getUint32(this.pos + 4, true);
+    this.pos += 8;
     return joinU64(lo, hi);
   }
 
   i64() {
-    const lo = this.u32();
-    const hi = this.u32();
+    this.need(8);
+    const lo = this.view.getUint32(this.pos, true);
+    const hi = this.view.getUint32(this.pos + 4, true);
+    this.pos += 8;
     return joinI64(lo, hi);
   }
 
@@ -331,18 +392,37 @@ class WireReader {
     return slice;
   }
 
-  expectZeroBytes(n) {
-    const slice = this.takeBytes(n);
-    for (let i = 0; i < slice.length; i++) {
-      if (slice[i] !== 0) {
+  /**
+   * Validates `reserved: [u8; N]` strictly one byte at a time so an invalid byte
+   * followed by EOF produces ERR_RESERVED_BITS_NON_ZERO identically in Blood and JS.
+   */
+  expectZeroBytesEach(n) {
+    for (let i = 0; i < n; i++) {
+      const b = this.u8();
+      if (b !== 0) {
         throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, this.opIndex);
       }
     }
   }
 
+  expectU16Zero() {
+    if (this.u16() !== 0) {
+      throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, this.opIndex);
+    }
+  }
+
+  expectU32Zero() {
+    if (this.u32() !== 0) {
+      throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, this.opIndex);
+    }
+  }
+
+  /** Indivisible 8-byte NodeId primitive: checks 8 bytes first, then validates NodeId. */
   nodeId(allowNull) {
-    const index = this.u32();
-    const gen = this.u32();
+    this.need(8);
+    const index = this.view.getUint32(this.pos, true);
+    const gen = this.view.getUint32(this.pos + 4, true);
+    this.pos += 8;
     if (index === 0 && gen === 0) {
       if (!allowNull) {
         throw new WireDecodeError(C.ERR_BAD_NODE_ID, this.opIndex, 'null NodeId forbidden');
@@ -355,7 +435,7 @@ class WireReader {
     return { index, gen };
   }
 
-  utf8Str() {
+  utf8Str(requireNonEmpty = false) {
     const byteLen = this.u32();
     if (byteLen > C.MAX_STRING_BYTES) {
       throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED, this.opIndex, `string len ${byteLen}`);
@@ -364,7 +444,10 @@ class WireReader {
     if (!isValidUtf8(raw)) {
       throw new WireDecodeError(C.ERR_INVALID_UTF8, this.opIndex);
     }
-    return utf8Decoder.decode(raw);
+    if (requireNonEmpty && byteLen === 0) {
+      throw new WireDecodeError(C.ERR_INVALID_PROP_KEY, this.opIndex);
+    }
+    return { text: utf8Decoder.decode(raw), byteLen };
   }
 }
 
@@ -401,7 +484,7 @@ export function encodeOp(w, op) {
         w.utf8Str(e.key);
         w.u8(e.val_kind);
         if (e.val_kind === C.PROP_VAL_SET_STRING) w.utf8Str(e.value);
-        else if (e.val_kind === C.PROP_VAL_SET_INT64) w.i64(BigInt(e.value));
+        else if (e.val_kind === C.PROP_VAL_SET_INT64) w.i64(e.value);
         else if (e.val_kind === C.PROP_VAL_SET_FLOAT64) w.f64(e.value);
         else if (e.val_kind === C.PROP_VAL_SET_BOOL) w.u8(e.value ? 1 : 0);
         else if (e.val_kind === C.PROP_VAL_SET_NULL || e.val_kind === C.PROP_VAL_REMOVE) {
@@ -446,7 +529,7 @@ export function encodeOp(w, op) {
       w.nodeId(op.node_id);
       w.u8(op.text_flags ?? 0);
       w.zeros(3);
-      w.u64(BigInt(op.ack_edit_rev ?? 0n));
+      w.u64(op.ack_edit_rev ?? 0n);
       w.utf8Str(op.text);
       break;
     case C.OP_SET_HIDDEN:
@@ -482,7 +565,7 @@ export function encodeOp(w, op) {
       break;
     case C.OP_SET_EDIT_STATE:
       w.nodeId(op.node_id);
-      w.u64(BigInt(op.ack_edit_rev ?? 0n));
+      w.u64(op.ack_edit_rev ?? 0n);
       w.u32(op.sel_start_utf8 ?? 0);
       w.u32(op.sel_end_utf8 ?? 0);
       w.u32(op.sel_start_utf16 ?? 0);
@@ -493,7 +576,7 @@ export function encodeOp(w, op) {
       break;
     case C.OP_EVENT_ACK:
       w.nodeId(op.node_id);
-      w.u64(BigInt(op.event_seq));
+      w.u64(op.event_seq);
       w.u32(op.event_bit);
       w.u8(op.prevented ? 1 : 0);
       w.zeros(3);
@@ -521,16 +604,22 @@ export function encodeCommitChunk({
   chunk_count = 1,
   op_count,
   payload,
+  allowInvalidLimits = false,
 }) {
+  if (!allowInvalidLimits && payload.length > C.MAX_CHUNK_PAYLOAD_BYTES) {
+    throw new RangeError(
+      `Commit chunk payload (${payload.length} B) exceeds MAX_CHUNK_PAYLOAD_BYTES (${C.MAX_CHUNK_PAYLOAD_BYTES} B); use encodeCommitBatches() for multi-chunk segmentation`
+    );
+  }
   const w = new WireWriter(C.COMMIT_HEADER_BYTES + payload.length);
   w.u32(C.WIRE_MAGIC_U32);
   w.u16(C.WIRE_VERSION);
   w.u16(C.FRAME_KIND_COMMIT);
   w.u32(root_id);
-  w.u64(BigInt(root_incarnation));
-  w.u64(BigInt(structural_epoch));
-  w.u64(BigInt(commit_seq));
-  w.u64(BigInt(tx_group_id));
+  w.u64(root_incarnation);
+  w.u64(structural_epoch);
+  w.u64(commit_seq);
+  w.u64(tx_group_id);
   w.u32(chunk_index);
   w.u32(chunk_count);
   w.u32(op_count);
@@ -539,8 +628,17 @@ export function encodeCommitChunk({
   return w.finish();
 }
 
+/**
+ * Encodes a single-chunk Commit Batch frame. Rejects payloads > MAX_CHUNK_PAYLOAD_BYTES
+ * so callers never emit an invalid oversized single chunk.
+ */
 export function encodeCommitBatch(header, ops) {
   const payload = encodeOpsPayload(ops);
+  if (payload.length > C.MAX_CHUNK_PAYLOAD_BYTES) {
+    throw new RangeError(
+      `Single-chunk commit payload (${payload.length} B) exceeds MAX_CHUNK_PAYLOAD_BYTES (${C.MAX_CHUNK_PAYLOAD_BYTES} B); use encodeCommitBatches()`
+    );
+  }
   return encodeCommitChunk({
     ...header,
     chunk_index: header.chunk_index ?? 0,
@@ -548,6 +646,49 @@ export function encodeCommitBatch(header, ops) {
     op_count: ops.length,
     payload,
   });
+}
+
+/**
+ * Automatically segments any commit (including > 64 KiB commits) into 1..=MAX_CHUNKS_PER_COMMIT
+ * valid Commit Batch chunk frames.
+ */
+export function encodeCommitBatches(header, ops) {
+  if (ops.length > C.MAX_OPS_PER_COMMIT) {
+    throw new RangeError(`op_count ${ops.length} exceeds MAX_OPS_PER_COMMIT (${C.MAX_OPS_PER_COMMIT})`);
+  }
+  const payload = encodeOpsPayload(ops);
+  if (payload.length > C.MAX_COMMIT_PAYLOAD_BYTES) {
+    throw new RangeError(
+      `Reassembled commit payload (${payload.length} B) exceeds MAX_COMMIT_PAYLOAD_BYTES (${C.MAX_COMMIT_PAYLOAD_BYTES} B)`
+    );
+  }
+  if (payload.length <= C.MAX_CHUNK_PAYLOAD_BYTES) {
+    return [
+      encodeCommitChunk({
+        ...header,
+        chunk_index: 0,
+        chunk_count: 1,
+        op_count: ops.length,
+        payload,
+      }),
+    ];
+  }
+  const chunkCount = Math.ceil(payload.length / C.MAX_CHUNK_PAYLOAD_BYTES);
+  const frames = [];
+  for (let i = 0; i < chunkCount; i++) {
+    const start = i * C.MAX_CHUNK_PAYLOAD_BYTES;
+    const end = Math.min(payload.length, start + C.MAX_CHUNK_PAYLOAD_BYTES);
+    frames.push(
+      encodeCommitChunk({
+        ...header,
+        chunk_index: i,
+        chunk_count: chunkCount,
+        op_count: ops.length,
+        payload: payload.subarray(start, end),
+      })
+    );
+  }
+  return frames;
 }
 
 function encodeEnvelope(frameKind, kindByte, subFlags, bodyBytes) {
@@ -566,9 +707,9 @@ function encodeEnvelope(frameKind, kindByte, subFlags, bodyBytes) {
 export function encodeEventFrame(ev) {
   const w = new WireWriter();
   w.u32(ev.root_id);
-  w.u64(BigInt(ev.root_incarnation));
-  w.u64(BigInt(ev.event_seq));
-  w.u64(BigInt(ev.timestamp_us));
+  w.u64(ev.root_incarnation);
+  w.u64(ev.event_seq);
+  w.u64(ev.timestamp_us);
   switch (ev.event_kind) {
     case C.EV_POINTER:
       w.nodeId(ev.target_node);
@@ -593,7 +734,7 @@ export function encodeEventFrame(ev) {
       break;
     case C.EV_INPUT:
       w.nodeId(ev.target_node);
-      w.u64(BigInt(ev.edit_rev));
+      w.u64(ev.edit_rev);
       w.u32(ev.sel_start_utf8);
       w.u32(ev.sel_end_utf8);
       w.u32(ev.sel_start_utf16);
@@ -614,8 +755,8 @@ export function encodeEventFrame(ev) {
       break;
     case C.EV_SCROLL:
       w.nodeId(ev.target_node);
-      w.i64(BigInt(ev.scroll_x_milli));
-      w.i64(BigInt(ev.scroll_y_milli));
+      w.i64(ev.scroll_x_milli);
+      w.i64(ev.scroll_y_milli);
       w.i32(ev.delta_x_milli);
       w.i32(ev.delta_y_milli);
       w.u8(ev.scroll_phase);
@@ -630,8 +771,8 @@ export function encodeEventFrame(ev) {
       w.zeros(3);
       break;
     case C.EV_RESIZE:
-      w.u64(BigInt(ev.old_resize_epoch));
-      w.u64(BigInt(ev.new_resize_epoch));
+      w.u64(ev.old_resize_epoch);
+      w.u64(ev.new_resize_epoch);
       w.i32(ev.width_milli);
       w.i32(ev.height_milli);
       w.u32(ev.dpi_scale_milli);
@@ -651,18 +792,18 @@ export function encodeControlFrame(ctrl) {
   switch (ctrl.ctrl_kind) {
     case C.CTRL_COMMIT_ACCEPTED:
       w.u32(ctrl.root_id);
-      w.u64(BigInt(ctrl.root_incarnation));
-      w.u64(BigInt(ctrl.structural_epoch));
-      w.u64(BigInt(ctrl.commit_seq));
-      w.u64(BigInt(ctrl.acked_delete_seq));
+      w.u64(ctrl.root_incarnation);
+      w.u64(ctrl.structural_epoch);
+      w.u64(ctrl.commit_seq);
+      w.u64(ctrl.acked_delete_seq);
       w.u32(ctrl.released_node_count);
       w.u32(ctrl.released_image_count);
       break;
     case C.CTRL_COMMIT_REJECTED:
       w.u32(ctrl.root_id);
-      w.u64(BigInt(ctrl.root_incarnation));
-      w.u64(BigInt(ctrl.structural_epoch));
-      w.u64(BigInt(ctrl.commit_seq));
+      w.u64(ctrl.root_incarnation);
+      w.u64(ctrl.structural_epoch);
+      w.u64(ctrl.commit_seq);
       w.u16(ctrl.error_code);
       w.u8(ctrl.requires_resync ?? 1);
       w.u8(0);
@@ -670,18 +811,20 @@ export function encodeControlFrame(ctrl) {
       break;
     case C.CTRL_MEASURE_REQ:
       w.u32(ctrl.root_id);
-      w.u64(BigInt(ctrl.root_incarnation));
-      w.u64(BigInt(ctrl.resize_epoch));
-      w.u64(BigInt(ctrl.commit_seq));
-      w.u64(BigInt(ctrl.request_id));
+      w.u64(ctrl.root_incarnation);
+      w.u64(ctrl.structural_epoch);
+      w.u64(ctrl.resize_epoch);
+      w.u64(ctrl.commit_seq);
+      w.u64(ctrl.request_id);
       w.nodeId(ctrl.node_id);
       break;
     case C.CTRL_MEASURE_REPLY:
       w.u32(ctrl.root_id);
-      w.u64(BigInt(ctrl.root_incarnation));
-      w.u64(BigInt(ctrl.resize_epoch));
-      w.u64(BigInt(ctrl.commit_seq));
-      w.u64(BigInt(ctrl.request_id));
+      w.u64(ctrl.root_incarnation);
+      w.u64(ctrl.structural_epoch);
+      w.u64(ctrl.resize_epoch);
+      w.u64(ctrl.commit_seq);
+      w.u64(ctrl.request_id);
       w.nodeId(ctrl.node_id);
       w.u8(ctrl.status);
       w.zeros(3);
@@ -692,12 +835,13 @@ export function encodeControlFrame(ctrl) {
       break;
     case C.CTRL_PRESENT_AUTH:
       w.u32(ctrl.root_id);
-      w.u64(BigInt(ctrl.root_incarnation));
-      w.u64(BigInt(ctrl.resize_epoch));
-      w.u64(BigInt(ctrl.commit_seq));
+      w.u64(ctrl.root_incarnation);
+      w.u64(ctrl.structural_epoch);
+      w.u64(ctrl.resize_epoch);
+      w.u64(ctrl.commit_seq);
       break;
     case C.CTRL_FONT_EPOCH:
-      w.u64(BigInt(ctrl.font_epoch));
+      w.u64(ctrl.font_epoch);
       w.u32(ctrl.dpi_scale_milli);
       w.u32(0);
       break;
@@ -710,14 +854,14 @@ export function encodeControlFrame(ctrl) {
 export function encodeTextMeasureFrame(msg) {
   const w = new WireWriter();
   if (msg.measure_kind === C.TEXT_MEASURE_BATCH_REQ) {
-    w.u64(BigInt(msg.batch_id));
-    w.u64(BigInt(msg.font_epoch));
+    w.u64(msg.batch_id);
+    w.u64(msg.font_epoch);
     w.u32(msg.dpi_scale_milli);
     w.u32(msg.items.length);
     w.u32(msg.round_index);
     w.u32(msg.req_batch_flags ?? 0);
     for (const item of msg.items) {
-      w.u64(BigInt(item.request_id));
+      w.u64(item.request_id);
       w.u32(item.font_id);
       w.u32(item.size_milli);
       w.u16(item.weight);
@@ -728,13 +872,13 @@ export function encodeTextMeasureFrame(msg) {
       w.utf8Str(item.text);
     }
   } else if (msg.measure_kind === C.TEXT_MEASURE_BATCH_RESP) {
-    w.u64(BigInt(msg.batch_id));
-    w.u64(BigInt(msg.font_epoch));
+    w.u64(msg.batch_id);
+    w.u64(msg.font_epoch);
     w.u32(msg.items.length);
     w.u32(0);
     for (const item of msg.items) {
-      w.u64(BigInt(item.request_id));
-      w.u64(BigInt(item.font_epoch));
+      w.u64(item.request_id);
+      w.u64(item.font_epoch);
       w.i32(item.advance_milli);
       w.i32(item.ascent_milli);
       w.i32(item.descent_milli);
@@ -748,7 +892,7 @@ export function encodeTextMeasureFrame(msg) {
   return encodeEnvelope(C.FRAME_KIND_TEXT_MEASURE, msg.measure_kind, msg.measure_flags ?? 0, w.finish());
 }
 
-// --- Decoders implementing exact error precedence (§2.4) ---
+// --- Decoders implementing strict field-by-field sequential precedence (§2.4) ---
 
 export function decodeCommitOps(payloadBytes, opCount) {
   const r = new WireReader(payloadBytes, 0, payloadBytes.length);
@@ -767,10 +911,7 @@ export function decodeCommitOps(payloadBytes, opCount) {
         if ((initial_flags & C.NODE_FLAG_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
-        const reserved = r.u16();
-        if (reserved !== 0) {
-          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
-        }
+        r.expectU16Zero();
         ops.push({ opcode, node_id, node_kind, initial_flags });
         break;
       }
@@ -809,13 +950,10 @@ export function decodeCommitOps(payloadBytes, opCount) {
         }
         const entries = [];
         for (let k = 0; k < entryCount; k++) {
-          const key = r.utf8Str();
-          if (key.length === 0) {
-            throw new WireDecodeError(C.ERR_INVALID_PROP_KEY, i);
-          }
+          const { text: key } = r.utf8Str(true);
           const val_kind = r.u8();
           if (val_kind === C.PROP_VAL_SET_STRING) {
-            entries.push({ key, val_kind, value: r.utf8Str() });
+            entries.push({ key, val_kind, value: r.utf8Str(false).text });
           } else if (val_kind === C.PROP_VAL_SET_INT64) {
             entries.push({ key, val_kind, value: r.i64().toString() });
           } else if (val_kind === C.PROP_VAL_SET_FLOAT64) {
@@ -848,8 +986,11 @@ export function decodeCommitOps(payloadBytes, opCount) {
           throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED, i);
         }
         const style_table_version = r.u32();
+        if ((style_flags & C.STYLE_FLAG_APPLY_TABLE) === 0 && style_table_version !== 0) {
+          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
+        }
         const style_table_id = r.u32();
-        if ((style_flags & C.STYLE_FLAG_APPLY_TABLE) === 0 && (style_table_version !== 0 || style_table_id !== 0)) {
+        if ((style_flags & C.STYLE_FLAG_APPLY_TABLE) === 0 && style_table_id !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
         const overrides = [];
@@ -878,7 +1019,7 @@ export function decodeCommitOps(payloadBytes, opCount) {
           } else if (val_kind === C.STYLE_VAL_FLOAT64) {
             overrides.push({ prop_id, val_kind, value: r.f64() });
           } else if (val_kind === C.STYLE_VAL_STRING) {
-            overrides.push({ prop_id, val_kind, value: r.utf8Str() });
+            overrides.push({ prop_id, val_kind, value: r.utf8Str(false).text });
           }
         }
         ops.push({ opcode, node_id, style_flags, style_table_version, style_table_id, overrides });
@@ -890,12 +1031,12 @@ export function decodeCommitOps(payloadBytes, opCount) {
         if ((text_flags & C.SET_TEXT_FLAG_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
-        r.expectZeroBytes(3);
+        r.expectZeroBytesEach(3);
         const ack_edit_rev = r.u64();
         if ((text_flags & C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV) === 0 && ack_edit_rev !== 0n) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
-        const text = r.utf8Str();
+        const { text } = r.utf8Str(false);
         ops.push({ opcode, node_id, text_flags, ack_edit_rev: ack_edit_rev.toString(), text });
         break;
       }
@@ -905,22 +1046,26 @@ export function decodeCommitOps(payloadBytes, opCount) {
         if (hiddenByte > 1) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE, i);
         }
-        r.expectZeroBytes(3);
+        r.expectZeroBytesEach(3);
         ops.push({ opcode, node_id, hidden: hiddenByte === 1 });
         break;
       }
       case C.OP_SET_EVENT_MASK: {
         const node_id = r.nodeId(false);
         const capture_mask = r.u32();
+        if (((capture_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0) {
+          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
+        }
         const bubble_mask = r.u32();
+        if (((bubble_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0) {
+          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
+        }
         const passive_mask = r.u32();
+        if (((passive_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0) {
+          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
+        }
         const prevent_default_mask = r.u32();
-        if (
-          ((capture_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0 ||
-          ((bubble_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0 ||
-          ((passive_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0 ||
-          ((prevent_default_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0
-        ) {
+        if (((prevent_default_mask & C.EVENT_MASK_RESERVED_BITS) >>> 0) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
         ops.push({ opcode, node_id, capture_mask, bubble_mask, passive_mask, prevent_default_mask });
@@ -932,39 +1077,43 @@ export function decodeCommitOps(payloadBytes, opCount) {
         if ((a11y_flags & C.A11Y_OP_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
+        const clearAll = (a11y_flags & C.A11Y_OP_CLEAR_ALL) !== 0;
         const role = r.u8();
         if (role > C.A11Y_ROLE_MAX_V1) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE, i);
+        }
+        if (clearAll && role !== 0) {
+          throw new WireDecodeError(C.ERR_CONFLICTING_FLAGS, i);
         }
         const present_mask = r.u16();
         if ((present_mask & C.A11Y_FIELD_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
+        if (clearAll && present_mask !== 0) {
+          throw new WireDecodeError(C.ERR_CONFLICTING_FLAGS, i);
+        }
         const clear_mask = r.u16();
         if ((clear_mask & C.A11Y_FIELD_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
-        const reserved = r.u16();
-        if (reserved !== 0) {
-          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
+        if ((clearAll && clear_mask !== 0) || (present_mask & clear_mask) !== 0) {
+          throw new WireDecodeError(C.ERR_CONFLICTING_FLAGS, i);
         }
+        r.expectU16Zero();
         const state_flags = r.u32();
         if (((state_flags & C.A11Y_STATE_RESERVED_BITS) >>> 0) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
-        if ((a11y_flags & C.A11Y_OP_CLEAR_ALL) !== 0) {
-          if (role !== 0 || present_mask !== 0 || clear_mask !== 0 || state_flags !== 0) {
-            throw new WireDecodeError(C.ERR_CONFLICTING_FLAGS, i);
-          }
+        if (clearAll && state_flags !== 0) {
+          throw new WireDecodeError(C.ERR_CONFLICTING_FLAGS, i);
+        }
+        if (clearAll) {
           ops.push({ opcode, node_id, a11y_flags, role, present_mask, clear_mask, state_flags });
         } else {
-          if ((present_mask & clear_mask) !== 0) {
-            throw new WireDecodeError(C.ERR_CONFLICTING_FLAGS, i);
-          }
           const rec = { opcode, node_id, a11y_flags, role, present_mask, clear_mask, state_flags };
-          if (present_mask & C.A11Y_FIELD_LABEL) rec.label = r.utf8Str();
-          if (present_mask & C.A11Y_FIELD_VALUE) rec.value = r.utf8Str();
-          if (present_mask & C.A11Y_FIELD_DESCRIPTION) rec.description = r.utf8Str();
+          if (present_mask & C.A11Y_FIELD_LABEL) rec.label = r.utf8Str(false).text;
+          if (present_mask & C.A11Y_FIELD_VALUE) rec.value = r.utf8Str(false).text;
+          if (present_mask & C.A11Y_FIELD_DESCRIPTION) rec.description = r.utf8Str(false).text;
           if (present_mask & C.A11Y_FIELD_LABELLED_BY) rec.labelled_by = r.nodeId(true);
           if (present_mask & C.A11Y_FIELD_DESCRIBED_BY) rec.described_by = r.nodeId(true);
           if (present_mask & C.A11Y_FIELD_CONTROLS) rec.controls = r.nodeId(true);
@@ -988,10 +1137,7 @@ export function decodeCommitOps(payloadBytes, opCount) {
         if ((edit_flags & C.EDIT_FLAG_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
         }
-        const reserved = r.u16();
-        if (reserved !== 0) {
-          throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO, i);
-        }
+        r.expectU16Zero();
         ops.push({
           opcode,
           node_id,
@@ -1019,7 +1165,7 @@ export function decodeCommitOps(payloadBytes, opCount) {
         if (preventedByte > 1) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE, i);
         }
-        r.expectZeroBytes(3);
+        r.expectZeroBytesEach(3);
         ops.push({
           opcode,
           node_id,
@@ -1080,27 +1226,21 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
     const op_count = r.u32();
     const payload_len = r.u32();
 
-    // Precedence 9: tx_group_id
     if (tx_group_id !== 0n) {
       throw new WireDecodeError(C.ERR_UNSUPPORTED_TX_GROUP);
     }
-    // Precedence 10: header non-zero invariants
     if (root_id === 0 || root_incarnation === 0n || structural_epoch === 0n || commit_seq === 0n) {
       throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     }
-    // Precedence 11: chunk header bounds
     if (chunk_count === 0 || chunk_count > C.MAX_CHUNKS_PER_COMMIT || chunk_index >= chunk_count) {
       throw new WireDecodeError(C.ERR_INVALID_CHUNK_HEADER);
     }
-    // Precedence 12: limits
     if (op_count > C.MAX_OPS_PER_COMMIT || payload_len > C.MAX_CHUNK_PAYLOAD_BYTES) {
       throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED);
     }
-    // Precedence 13: empty chunk forbidden in multi-chunk commit
     if (chunk_count > 1 && payload_len === 0) {
       throw new WireDecodeError(C.ERR_INVALID_CHUNK_HEADER);
     }
-    // Precedence 14..15: exact frame length vs payload_len
     const expectedLen = C.COMMIT_HEADER_BYTES + payload_len;
     if (bytes.length < expectedLen) {
       throw new WireDecodeError(C.ERR_PAYLOAD_LENGTH_MISMATCH);
@@ -1185,12 +1325,12 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
 
   if (frame_kind === C.FRAME_KIND_EVENT) {
     const root_id = br.u32();
+    if (root_id === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const root_incarnation = br.u64();
+    if (root_incarnation === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const event_seq = br.u64();
+    if (event_seq === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const timestamp_us = br.u64();
-    if (root_id === 0 || root_incarnation === 0n || event_seq === 0n) {
-      throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-    }
     const base = {
       frame_kind,
       event_kind: kind,
@@ -1216,7 +1356,8 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (pointer_type < C.POINTER_TYPE_MOUSE || pointer_type > C.POINTER_TYPE_PEN) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(1);
+        const res_b = br.u8();
+        if (res_b !== 0) throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO);
         const pointer_id = br.u32();
         const mods = br.u32();
         if (((mods & C.MOD_RESERVED_BITS) >>> 0) !== 0) {
@@ -1237,14 +1378,14 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if ((key_flags & C.KEY_FLAG_RESERVED_MASK) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO);
         }
-        br.expectZeroBytes(2);
+        br.expectU16Zero();
         const mods = br.u32();
         if (((mods & C.MOD_RESERVED_BITS) >>> 0) !== 0) {
           throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO);
         }
         const key_code = br.u32();
-        const key = br.utf8Str();
-        const code = br.utf8Str();
+        const key = br.utf8Str(false).text;
+        const code = br.utf8Str(false).text;
         ev = { ...base, target_node, phase, key_flags, mods, key_code, key, code };
         break;
       }
@@ -1259,8 +1400,8 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (input_kind !== C.INPUT_KIND_OPTIMISTIC && input_kind !== C.INPUT_KIND_PREVENTABLE) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(3);
-        const text = br.utf8Str();
+        br.expectZeroBytesEach(3);
+        const text = br.utf8Str(false).text;
         ev = {
           ...base,
           target_node,
@@ -1280,13 +1421,13 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (ime_phase < C.IME_PHASE_PREEDIT || ime_phase > C.IME_PHASE_CANCEL) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(3);
+        br.expectZeroBytesEach(3);
         const cursor_start_utf8 = br.u32();
         const cursor_end_utf8 = br.u32();
         const cursor_start_utf16 = br.u32();
         const cursor_end_utf16 = br.u32();
-        const text = br.utf8Str();
-        if (ime_phase === C.IME_PHASE_CANCEL && text.length !== 0) {
+        const { text, byteLen } = br.utf8Str(false);
+        if (ime_phase === C.IME_PHASE_CANCEL && byteLen !== 0) {
           throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         }
         ev = {
@@ -1311,7 +1452,7 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (scroll_phase > C.SCROLL_PHASE_MOMENTUM) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(3);
+        br.expectZeroBytesEach(3);
         const viewport_w_milli = br.i32();
         const viewport_h_milli = br.i32();
         ev = {
@@ -1334,25 +1475,25 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (focus_kind < C.FOCUS_GAINED || focus_kind > C.FOCUS_WINDOW_LOST) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(3);
+        br.expectZeroBytesEach(3);
         ev = { ...base, target_node, related_node, focus_kind };
         break;
       }
       case C.EV_RESIZE: {
         const old_resize_epoch = br.u64();
-        const new_resize_epoch = br.u64();
-        const width_milli = br.i32();
-        const height_milli = br.i32();
-        const dpi_scale_milli = br.u32();
-        if (
-          old_resize_epoch === 0n ||
-          new_resize_epoch !== old_resize_epoch + 1n ||
-          width_milli < 0 ||
-          height_milli < 0 ||
-          dpi_scale_milli === 0
-        ) {
+        if (old_resize_epoch === 0n || old_resize_epoch === C.U64_MAX_SENTINEL) {
           throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         }
+        const new_resize_epoch = br.u64();
+        if (new_resize_epoch !== old_resize_epoch + 1n) {
+          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        }
+        const width_milli = br.i32();
+        if (width_milli < 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        const height_milli = br.i32();
+        if (height_milli < 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        const dpi_scale_milli = br.u32();
+        if (dpi_scale_milli === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         ev = {
           ...base,
           old_resize_epoch: old_resize_epoch.toString(),
@@ -1368,7 +1509,7 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (close_reason < C.CLOSE_REASON_USER || close_reason > C.CLOSE_REASON_SYSTEM_SHUTDOWN) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(3);
+        br.expectZeroBytesEach(3);
         ev = { ...base, close_reason };
         break;
       }
@@ -1382,15 +1523,16 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
     switch (kind) {
       case C.CTRL_COMMIT_ACCEPTED: {
         const root_id = br.u32();
+        if (root_id === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const root_incarnation = br.u64();
+        if (root_incarnation === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const structural_epoch = br.u64();
+        if (structural_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const commit_seq = br.u64();
+        if (commit_seq === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const acked_delete_seq = br.u64();
         const released_node_count = br.u32();
         const released_image_count = br.u32();
-        if (root_id === 0 || root_incarnation === 0n || structural_epoch === 0n || commit_seq === 0n) {
-          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        }
         ctrl = {
           frame_kind,
           ctrl_kind: kind,
@@ -1414,7 +1556,8 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         if (error_code === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const requires_resync = br.u8();
         if (requires_resync !== 1) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        br.expectZeroBytes(1);
+        const res_b = br.u8();
+        if (res_b !== 0) throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO);
         const failed_op_index = br.u32();
         ctrl = {
           frame_kind,
@@ -1432,13 +1575,17 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
       }
       case C.CTRL_MEASURE_REQ: {
         const root_id = br.u32();
+        if (root_id === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const root_incarnation = br.u64();
+        if (root_incarnation === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        const structural_epoch = br.u64();
+        if (structural_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const resize_epoch = br.u64();
+        if (resize_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const commit_seq = br.u64();
+        if (commit_seq === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const request_id = br.u64();
-        if (root_id === 0 || root_incarnation === 0n || resize_epoch === 0n || commit_seq === 0n || request_id === 0n) {
-          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        }
+        if (request_id === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const node_id = br.nodeId(false);
         ctrl = {
           frame_kind,
@@ -1446,6 +1593,7 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
           ctrl_flags: sub_flags,
           root_id,
           root_incarnation: root_incarnation.toString(),
+          structural_epoch: structural_epoch.toString(),
           resize_epoch: resize_epoch.toString(),
           commit_seq: commit_seq.toString(),
           request_id: request_id.toString(),
@@ -1455,32 +1603,38 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
       }
       case C.CTRL_MEASURE_REPLY: {
         const root_id = br.u32();
+        if (root_id === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const root_incarnation = br.u64();
+        if (root_incarnation === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        const structural_epoch = br.u64();
+        if (structural_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const resize_epoch = br.u64();
+        if (resize_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const commit_seq = br.u64();
+        if (commit_seq === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const request_id = br.u64();
-        if (root_id === 0 || root_incarnation === 0n || resize_epoch === 0n || commit_seq === 0n || request_id === 0n) {
-          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        }
+        if (request_id === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const node_id = br.nodeId(false);
         const status = br.u8();
         if (status > C.MEASURE_STATUS_INVALID_NODE) {
           throw new WireDecodeError(C.ERR_INVALID_ENUM_VALUE);
         }
-        br.expectZeroBytes(3);
+        br.expectZeroBytesEach(3);
         const x_milli = br.i32();
+        if (status !== C.MEASURE_STATUS_OK && x_milli !== 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const y_milli = br.i32();
+        if (status !== C.MEASURE_STATUS_OK && y_milli !== 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const width_milli = br.i32();
+        if (status !== C.MEASURE_STATUS_OK && width_milli !== 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const height_milli = br.i32();
-        if (status !== C.MEASURE_STATUS_OK && (x_milli !== 0 || y_milli !== 0 || width_milli !== 0 || height_milli !== 0)) {
-          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        }
+        if (status !== C.MEASURE_STATUS_OK && height_milli !== 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         ctrl = {
           frame_kind,
           ctrl_kind: kind,
           ctrl_flags: sub_flags,
           root_id,
           root_incarnation: root_incarnation.toString(),
+          structural_epoch: structural_epoch.toString(),
           resize_epoch: resize_epoch.toString(),
           commit_seq: commit_seq.toString(),
           request_id: request_id.toString(),
@@ -1495,18 +1649,22 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
       }
       case C.CTRL_PRESENT_AUTH: {
         const root_id = br.u32();
+        if (root_id === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const root_incarnation = br.u64();
+        if (root_incarnation === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        const structural_epoch = br.u64();
+        if (structural_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const resize_epoch = br.u64();
+        if (resize_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const commit_seq = br.u64();
-        if (root_id === 0 || root_incarnation === 0n || resize_epoch === 0n || commit_seq === 0n) {
-          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        }
+        if (commit_seq === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         ctrl = {
           frame_kind,
           ctrl_kind: kind,
           ctrl_flags: sub_flags,
           root_id,
           root_incarnation: root_incarnation.toString(),
+          structural_epoch: structural_epoch.toString(),
           resize_epoch: resize_epoch.toString(),
           commit_seq: commit_seq.toString(),
         };
@@ -1514,11 +1672,10 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
       }
       case C.CTRL_FONT_EPOCH: {
         const font_epoch = br.u64();
+        if (font_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
         const dpi_scale_milli = br.u32();
-        if (font_epoch === 0n || dpi_scale_milli === 0) {
-          throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-        }
-        br.expectZeroBytes(4);
+        if (dpi_scale_milli === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+        br.expectU32Zero();
         ctrl = {
           frame_kind,
           ctrl_kind: kind,
@@ -1533,41 +1690,41 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
     return ctrl;
   }
 
-  // FRAME_KIND_TEXT_MEASURE
+  // FRAME_KIND_TEXT_MEASURE — strictly field-by-field!
   let msg;
   if (kind === C.TEXT_MEASURE_BATCH_REQ) {
     const batch_id = br.u64();
+    if (batch_id === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const font_epoch = br.u64();
+    if (font_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const dpi_scale_milli = br.u32();
+    if (dpi_scale_milli === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const item_count = br.u32();
+    if (item_count > C.MAX_TEXT_MEASURE_ITEMS) throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED);
     const round_index = br.u32();
-    const req_batch_flags = br.u32();
-    if (batch_id === 0n || font_epoch === 0n || dpi_scale_milli === 0 || round_index === 0 || round_index > C.MAX_TEXT_MEASURE_ROUNDS) {
+    if (round_index === 0 || round_index > C.MAX_TEXT_MEASURE_ROUNDS) {
       throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     }
+    const req_batch_flags = br.u32();
     if (((req_batch_flags & C.TEXT_BATCH_FLAG_RESERVED_BITS) >>> 0) !== 0) {
       throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO);
-    }
-    if (item_count > C.MAX_TEXT_MEASURE_ITEMS) {
-      throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED);
     }
     const items = [];
     for (let k = 0; k < item_count; k++) {
       const request_id = br.u64();
+      if (request_id === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
       const font_id = br.u32();
       const size_milli = br.u32();
+      if (size_milli === 0) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
       const weight = br.u16();
       const req_flags = br.u16();
-      const features = br.u32();
-      const letter_spacing_milli = br.i32();
-      if (request_id === 0n || size_milli === 0) {
-        throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-      }
       if ((req_flags & C.TEXT_REQ_FLAG_RESERVED_MASK) !== 0) {
         throw new WireDecodeError(C.ERR_RESERVED_BITS_NON_ZERO);
       }
-      br.expectZeroBytes(4);
-      const text = br.utf8Str();
+      const features = br.u32();
+      const letter_spacing_milli = br.i32();
+      br.expectU32Zero();
+      const text = br.utf8Str(false).text;
       items.push({
         request_id: request_id.toString(),
         font_id,
@@ -1592,28 +1749,24 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
     };
   } else {
     const batch_id = br.u64();
+    if (batch_id === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const font_epoch = br.u64();
+    if (font_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
     const item_count = br.u32();
-    if (batch_id === 0n || font_epoch === 0n) {
-      throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-    }
-    if (item_count > C.MAX_TEXT_MEASURE_ITEMS) {
-      throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED);
-    }
-    br.expectZeroBytes(4);
+    if (item_count > C.MAX_TEXT_MEASURE_ITEMS) throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED);
+    br.expectU32Zero();
     const items = [];
     for (let k = 0; k < item_count; k++) {
       const request_id = br.u64();
+      if (request_id === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
       const item_font_epoch = br.u64();
-      if (request_id === 0n || item_font_epoch === 0n) {
-        throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
-      }
+      if (item_font_epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
       const advance_milli = br.i32();
       const ascent_milli = br.i32();
       const descent_milli = br.i32();
       const bbox_left_milli = br.i32();
       const bbox_right_milli = br.i32();
-      br.expectZeroBytes(4);
+      br.expectU32Zero();
       items.push({
         request_id: request_id.toString(),
         font_epoch: item_font_epoch.toString(),
@@ -1637,7 +1790,133 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
   return msg;
 }
 
+// --- Stateful Text Measurement Replay-Fencing Session (§8.2) ---
+
+export class TextMeasureSession {
+  constructor(initialFontEpoch = 1n, initialBatchId = 0n, initialReqId = 0n) {
+    this.font_epoch = coerceU64(initialFontEpoch);
+    this.next_batch_id = coerceU64(initialBatchId);
+    this.next_request_id = coerceU64(initialReqId);
+    this.active_batch_id = 0n;
+    this.pending_requests = new Map(); // BigInt(request_id) -> { text }
+    this.cache = new Map(); // `${font_epoch}:${text}` -> metrics
+  }
+
+  bumpFontEpoch() {
+    if (this.font_epoch === C.U64_MAX_SENTINEL) {
+      return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED };
+    }
+    this.font_epoch += 1n;
+    this.pending_requests.clear();
+    this.active_batch_id = 0n;
+    this.cache.clear();
+    return { status: 'ok', font_epoch: this.font_epoch.toString() };
+  }
+
+  emitBatch(texts) {
+    if (this.next_batch_id === C.U64_MAX_SENTINEL) {
+      return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED };
+    }
+    if (BigInt(texts.length) > C.U64_MAX_SENTINEL - this.next_request_id) {
+      return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED };
+    }
+    this.next_batch_id += 1n;
+    this.active_batch_id = this.next_batch_id;
+    this.pending_requests.clear();
+    const items = [];
+    for (const text of texts) {
+      this.next_request_id += 1n;
+      const reqId = this.next_request_id;
+      this.pending_requests.set(reqId, { text });
+      items.push({ request_id: reqId.toString(), text });
+    }
+    return {
+      status: 'ok',
+      batch_id: this.active_batch_id.toString(),
+      font_epoch: this.font_epoch.toString(),
+      items,
+    };
+  }
+
+  /**
+   * Atomically validates and applies a decoded TEXT_MEASURE_BATCH_RESP.
+   * Rejects mismatched batch_id, mismatched batch or per-item font_epoch,
+   * duplicate request_id within the batch, or unknown/already-consumed request_id
+   * with ERR_STALE_MEASURE_BATCH and ZERO cache mutations.
+   */
+  supplyResponse(respFrameBytes) {
+    const resp = decodeFrame(respFrameBytes, C.FRAME_KIND_TEXT_MEASURE);
+    if (resp.measure_kind !== C.TEXT_MEASURE_BATCH_RESP) {
+      return { status: 'rejected', error_code: C.ERR_UNKNOWN_OPCODE };
+    }
+    const batchId = coerceU64(resp.batch_id);
+    const batchEpoch = coerceU64(resp.font_epoch);
+    if (this.active_batch_id === 0n || batchId !== this.active_batch_id || batchEpoch !== this.font_epoch) {
+      return { status: 'rejected', error_code: C.ERR_STALE_MEASURE_BATCH };
+    }
+    // Atomic pre-validation pass (zero cache mutation on any failure!)
+    const seenIds = new Set();
+    for (const item of resp.items) {
+      const reqId = coerceU64(item.request_id);
+      const itemEpoch = coerceU64(item.font_epoch);
+      if (itemEpoch !== this.font_epoch) {
+        return { status: 'rejected', error_code: C.ERR_STALE_MEASURE_BATCH };
+      }
+      if (seenIds.has(reqId)) {
+        return { status: 'rejected', error_code: C.ERR_STALE_MEASURE_BATCH };
+      }
+      if (!this.pending_requests.has(reqId)) {
+        return { status: 'rejected', error_code: C.ERR_STALE_MEASURE_BATCH };
+      }
+      seenIds.add(reqId);
+    }
+    // Commit all items and consume request_ids permanently.
+    for (const item of resp.items) {
+      const reqId = coerceU64(item.request_id);
+      const meta = this.pending_requests.get(reqId);
+      this.pending_requests.delete(reqId);
+      this.cache.set(`${this.font_epoch}:${meta.text}`, {
+        advance_milli: item.advance_milli,
+        ascent_milli: item.ascent_milli,
+        descent_milli: item.descent_milli,
+        bbox_left_milli: item.bbox_left_milli,
+        bbox_right_milli: item.bbox_right_milli,
+      });
+    }
+    return { status: 'accepted', accepted_count: resp.items.length };
+  }
+}
+
 // --- Authoritative Scheduler & Retained Tree Reference Simulator ---
+
+function defaultA11y() {
+  return {
+    role: 0,
+    state_flags: 0,
+    label: '',
+    value: '',
+    description: '',
+    labelled_by: { index: 0, gen: 0 },
+    described_by: { index: 0, gen: 0 },
+    controls: { index: 0, gen: 0 },
+    active_descendant: { index: 0, gen: 0 },
+  };
+}
+
+function cloneA11y(a) {
+  if (!a) return null;
+  return {
+    role: a.role,
+    state_flags: a.state_flags,
+    label: a.label,
+    value: a.value,
+    description: a.description,
+    labelled_by: { ...a.labelled_by },
+    described_by: { ...a.described_by },
+    controls: { ...a.controls },
+    active_descendant: { ...a.active_descendant },
+  };
+}
 
 function cloneNode(n) {
   return {
@@ -1661,7 +1940,7 @@ function cloneNode(n) {
     bubble_mask: n.bubble_mask,
     passive_mask: n.passive_mask,
     prevent_default_mask: n.prevent_default_mask,
-    a11y: n.a11y ? { ...n.a11y } : null,
+    a11y: cloneA11y(n.a11y),
   };
 }
 
@@ -1681,17 +1960,18 @@ function compareNodeIds(a, b) {
 export class RootSim {
   constructor(root_id, root_incarnation, structural_epoch = 1n, resize_epoch = 1n) {
     this.root_id = root_id;
-    this.root_incarnation = BigInt(root_incarnation);
-    this.structural_epoch = BigInt(structural_epoch);
-    this.resize_epoch = BigInt(resize_epoch);
+    this.root_incarnation = coerceU64(root_incarnation);
+    this.structural_epoch = coerceU64(structural_epoch);
+    this.resize_epoch = coerceU64(resize_epoch);
     this.alive = true;
     this.requires_resync = false;
     this.latest_applied_commit = 0n;
     this.acked_delete_seq = 0n;
+    this.latest_presented_structural_epoch = 0n;
     this.latest_presented_resize_epoch = 0n;
     this.latest_presented_commit = 0n;
     this.measure_recovery = { stage: 'None', floor_commit: 0n };
-    this.active_measures = new Map();
+    this.active_measures = new Map(); // BigInt(request_id) -> { structural_epoch, resize_epoch, commit_seq, node_id, waiting_for_commit }
     this.staged_chunks = null;
 
     this.root_children = [];
@@ -1699,11 +1979,12 @@ export class RootSim {
     this.slots = new Map(); // index -> { index, gen, state, delete_commit_seq }
     this.high_water_index = 0;
     this.presented_frames = [];
+    this.event_acks = [];
   }
 
   preAdvanceSlot(index, gen, state = C.SLOT_STATE_REUSABLE, delete_commit_seq = 0n) {
     if (index > this.high_water_index) this.high_water_index = index;
-    this.slots.set(index, { index, gen, state, delete_commit_seq: BigInt(delete_commit_seq) });
+    this.slots.set(index, { index, gen, state, delete_commit_seq: coerceU64(delete_commit_seq) });
   }
 
   allocatorSnapshot() {
@@ -1800,7 +2081,7 @@ export class RootSim {
         w.utf8Str(pk);
         w.u8(pv.val_kind);
         if (pv.val_kind === C.PROP_VAL_SET_STRING) w.utf8Str(pv.value);
-        else if (pv.val_kind === C.PROP_VAL_SET_INT64) w.i64(BigInt(pv.value));
+        else if (pv.val_kind === C.PROP_VAL_SET_INT64) w.i64(pv.value);
         else if (pv.val_kind === C.PROP_VAL_SET_FLOAT64) {
           if (Number.isNaN(pv.value)) w.u64(C.CANONICAL_NAN_BITS);
           else w.f64(pv.value);
@@ -1859,12 +2140,34 @@ export class RootSim {
     };
   }
 
+  /**
+   * Decodes and processes a raw Wire V1 Commit Batch binary frame.
+   */
+  applyCommitFrameBytes(frameBytes) {
+    let decoded;
+    try {
+      decoded = decodeFrame(frameBytes, C.FRAME_KIND_COMMIT);
+    } catch (err) {
+      if (err instanceof WireDecodeError) {
+        return this.rejectCommit(0n, err.code, err.failedOpIndex);
+      }
+      throw err;
+    }
+    return this.applyCommitChunk(
+      decoded.header,
+      decoded.header.chunk_count > 1 ? decoded.chunk_payload : decoded.ops
+    );
+  }
+
   applyCommitChunk(header, opsOrPayload) {
-    const inc = BigInt(header.root_incarnation);
-    const se = BigInt(header.structural_epoch);
-    const cseq = BigInt(header.commit_seq);
+    const inc = coerceU64(header.root_incarnation);
+    const se = coerceU64(header.structural_epoch);
+    const cseq = coerceU64(header.commit_seq);
 
     if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
+    if (header.root_id !== this.root_id) {
+      return this.rejectCommit(cseq, C.ERR_ROOT_MISMATCH);
+    }
     if (inc !== this.root_incarnation) {
       return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, error_name: 'ERR_STALE_INCARNATION' };
     }
@@ -1878,25 +2181,11 @@ export class RootSim {
     const chunkCount = header.chunk_count ?? 1;
     const chunkIndex = header.chunk_index ?? 0;
 
-    if (chunkCount > 1) {
-      const payload = opsOrPayload;
-      if (!this.staged_chunks) {
-        if (chunkIndex !== 0) {
-          return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
-        }
-        this.staged_chunks = {
-          commit_seq: cseq,
-          structural_epoch: se,
-          chunk_count: chunkCount,
-          op_count: header.op_count,
-          next_index: 1,
-          total_bytes: payload.length,
-          parts: [payload],
-        };
-        return { status: 'staged', chunk_index: 0, chunk_count: chunkCount };
-      }
+    // Validate against active multi-chunk staging BEFORE branching on chunkCount === 1!
+    if (this.staged_chunks) {
       const st = this.staged_chunks;
       if (
+        st.root_id !== header.root_id ||
         st.commit_seq !== cseq ||
         st.structural_epoch !== se ||
         st.chunk_count !== chunkCount ||
@@ -1910,6 +2199,7 @@ export class RootSim {
       if (chunkIndex > st.next_index) {
         return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
       }
+      const payload = opsOrPayload;
       if (st.total_bytes + payload.length > C.MAX_COMMIT_PAYLOAD_BYTES) {
         return this.rejectCommit(cseq, C.ERR_LIMIT_EXCEEDED);
       }
@@ -1938,6 +2228,24 @@ export class RootSim {
       return this.applyDecodedOps(cseq, decodedOps);
     }
 
+    if (chunkCount > 1) {
+      if (chunkIndex !== 0) {
+        return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
+      }
+      const payload = opsOrPayload;
+      this.staged_chunks = {
+        root_id: header.root_id,
+        commit_seq: cseq,
+        structural_epoch: se,
+        chunk_count: chunkCount,
+        op_count: header.op_count,
+        next_index: 1,
+        total_bytes: payload.length,
+        parts: [payload],
+      };
+      return { status: 'staged', chunk_index: 0, chunk_count: chunkCount };
+    }
+
     return this.applyDecodedOps(cseq, opsOrPayload);
   }
 
@@ -1949,12 +2257,12 @@ export class RootSim {
       return this.rejectCommit(cseq, C.ERR_COMMIT_SEQ_GAP);
     }
 
-    // Stage copies for strict atomic commit/rollback!
     const stagedNodes = new Map();
     for (const [k, v] of this.nodes.entries()) stagedNodes.set(k, cloneNode(v));
     const stagedRootChildren = this.root_children.map((c) => ({ ...c }));
     const stagedSlots = new Map();
     for (const [k, v] of this.slots.entries()) stagedSlots.set(k, { ...v });
+    const stagedEventAcks = this.event_acks.map((a) => ({ ...a }));
     let stagedHighWater = this.high_water_index;
     const deletedInCommit = [];
     let releasedImageCount = 0;
@@ -1988,11 +2296,17 @@ export class RootSim {
       return false;
     };
 
+    const getChildList = (parentId) => {
+      if (isNullId(parentId)) return stagedRootChildren;
+      return stagedNodes.get(parentId.index).children;
+    };
+
     const unlinkFromCurrentParent = (childNode) => {
       if (!isNullId(childNode.parent_id)) {
         const oldParent = stagedNodes.get(childNode.parent_id.index);
         if (oldParent) {
-          oldParent.children = oldParent.children.filter((c) => !sameId(c, childNode.id));
+          const idx = oldParent.children.findIndex((c) => sameId(c, childNode.id));
+          if (idx >= 0) oldParent.children.splice(idx, 1);
         }
         childNode.parent_id = { index: 0, gen: 0 };
       } else {
@@ -2058,16 +2372,13 @@ export class RootSim {
           case C.OP_INSERT_BEFORE: {
             const child = getLive(op.child, i);
             if (isAttached(op.child)) throw new WireDecodeError(C.ERR_ALREADY_ATTACHED, i);
-            let list;
-            if (isNullId(op.parent)) {
-              list = stagedRootChildren;
-            } else {
-              const parent = getLive(op.parent, i);
+            if (!isNullId(op.parent)) {
+              getLive(op.parent, i);
               if (sameId(op.parent, op.child) || isAncestor(op.child, op.parent)) {
                 throw new WireDecodeError(C.ERR_CYCLE_DETECTED, i);
               }
-              list = parent.children;
             }
+            const list = getChildList(op.parent);
             if (isNullId(op.before_sibling)) {
               list.push({ ...op.child });
             } else {
@@ -2082,24 +2393,22 @@ export class RootSim {
           }
           case C.OP_MOVE_BEFORE: {
             const child = getLive(op.child, i);
-            let list;
-            if (isNullId(op.parent)) {
-              list = stagedRootChildren;
-            } else {
-              const parent = getLive(op.parent, i);
+            if (!isNullId(op.parent)) {
+              getLive(op.parent, i);
               if (sameId(op.parent, op.child) || isAncestor(op.child, op.parent)) {
                 throw new WireDecodeError(C.ERR_CYCLE_DETECTED, i);
               }
-              list = parent.children;
             }
             if (!isNullId(op.before_sibling)) {
               if (sameId(op.before_sibling, op.child)) throw new WireDecodeError(C.ERR_INVALID_SIBLING, i);
               getLive(op.before_sibling, i);
-              if (!list.some((c) => sameId(c, op.before_sibling))) {
+              const preList = getChildList(op.parent);
+              if (!preList.some((c) => sameId(c, op.before_sibling))) {
                 throw new WireDecodeError(C.ERR_INVALID_SIBLING, i);
               }
             }
             unlinkFromCurrentParent(child);
+            const list = getChildList(op.parent);
             if (isNullId(op.before_sibling)) {
               list.push({ ...op.child });
             } else {
@@ -2111,13 +2420,8 @@ export class RootSim {
           }
           case C.OP_REMOVE_CHILD: {
             const child = getLive(op.child, i);
-            let list;
-            if (isNullId(op.parent)) {
-              list = stagedRootChildren;
-            } else {
-              const parent = getLive(op.parent, i);
-              list = parent.children;
-            }
+            if (!isNullId(op.parent)) getLive(op.parent, i);
+            const list = getChildList(op.parent);
             const pos = list.findIndex((c) => sameId(c, op.child));
             if (pos < 0) throw new WireDecodeError(C.ERR_NOT_CHILD_OF_PARENT, i);
             list.splice(pos, 1);
@@ -2149,6 +2453,24 @@ export class RootSim {
             }
             break;
           }
+          case C.OP_SET_PROPS: {
+            const n = getLive(op.node_id, i);
+            if ((op.mode_flags & C.PROPS_MODE_REPLACE_ALL) !== 0) {
+              n.props.clear();
+            }
+            for (const entry of op.entries) {
+              if (entry.val_kind === C.PROP_VAL_REMOVE) {
+                n.props.delete(entry.key);
+              } else if (entry.val_kind === C.PROP_VAL_SET_NULL) {
+                n.props.set(entry.key, { val_kind: C.PROP_VAL_SET_NULL });
+              } else if (entry.val_kind === C.PROP_VAL_SET_INT64) {
+                n.props.set(entry.key, { val_kind: C.PROP_VAL_SET_INT64, value: coerceI64(entry.value) });
+              } else {
+                n.props.set(entry.key, { val_kind: entry.val_kind, value: entry.value });
+              }
+            }
+            break;
+          }
           case C.OP_SET_STYLE: {
             const n = getLive(op.node_id, i);
             if ((op.style_flags & C.STYLE_FLAG_APPLY_TABLE) !== 0) {
@@ -2175,7 +2497,7 @@ export class RootSim {
               throw new WireDecodeError(C.ERR_NODE_KIND_MISMATCH, i);
             }
             const hasAck = (op.text_flags & C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV) !== 0;
-            const ackRev = BigInt(op.ack_edit_rev ?? 0n);
+            const ackRev = coerceU64(op.ack_edit_rev ?? 0n);
             if (!hasAck || ackRev >= n.edit_rev) {
               n.text = op.text;
               if (hasAck && ackRev > n.synced_edit_rev) n.synced_edit_rev = ackRev;
@@ -2184,8 +2506,82 @@ export class RootSim {
             }
             break;
           }
-          default:
+          case C.OP_SET_HIDDEN: {
+            const n = getLive(op.node_id, i);
+            if (op.hidden) {
+              n.flags |= C.NODE_FLAG_HIDDEN;
+            } else {
+              n.flags &= ~C.NODE_FLAG_HIDDEN;
+            }
             break;
+          }
+          case C.OP_SET_EVENT_MASK: {
+            const n = getLive(op.node_id, i);
+            n.capture_mask = op.capture_mask;
+            n.bubble_mask = op.bubble_mask;
+            n.passive_mask = op.passive_mask;
+            n.prevent_default_mask = op.prevent_default_mask;
+            break;
+          }
+          case C.OP_SET_A11Y: {
+            const n = getLive(op.node_id, i);
+            if ((op.a11y_flags & C.A11Y_OP_CLEAR_ALL) !== 0) {
+              n.a11y = null;
+            } else {
+              if (!n.a11y) n.a11y = defaultA11y();
+              const cm = op.clear_mask ?? 0;
+              const pm = op.present_mask ?? 0;
+              if (cm & C.A11Y_FIELD_ROLE) n.a11y.role = 0;
+              if (cm & C.A11Y_FIELD_STATE_FLAGS) n.a11y.state_flags = 0;
+              if (cm & C.A11Y_FIELD_LABEL) n.a11y.label = '';
+              if (cm & C.A11Y_FIELD_VALUE) n.a11y.value = '';
+              if (cm & C.A11Y_FIELD_DESCRIPTION) n.a11y.description = '';
+              if (cm & C.A11Y_FIELD_LABELLED_BY) n.a11y.labelled_by = { index: 0, gen: 0 };
+              if (cm & C.A11Y_FIELD_DESCRIBED_BY) n.a11y.described_by = { index: 0, gen: 0 };
+              if (cm & C.A11Y_FIELD_CONTROLS) n.a11y.controls = { index: 0, gen: 0 };
+              if (cm & C.A11Y_FIELD_ACTIVE_DESCENDANT) n.a11y.active_descendant = { index: 0, gen: 0 };
+
+              if (pm & C.A11Y_FIELD_ROLE) n.a11y.role = op.role;
+              if (pm & C.A11Y_FIELD_STATE_FLAGS) n.a11y.state_flags = op.state_flags;
+              if (pm & C.A11Y_FIELD_LABEL) n.a11y.label = op.label;
+              if (pm & C.A11Y_FIELD_VALUE) n.a11y.value = op.value;
+              if (pm & C.A11Y_FIELD_DESCRIPTION) n.a11y.description = op.description;
+              if (pm & C.A11Y_FIELD_LABELLED_BY) n.a11y.labelled_by = { ...op.labelled_by };
+              if (pm & C.A11Y_FIELD_DESCRIBED_BY) n.a11y.described_by = { ...op.described_by };
+              if (pm & C.A11Y_FIELD_CONTROLS) n.a11y.controls = { ...op.controls };
+              if (pm & C.A11Y_FIELD_ACTIVE_DESCENDANT) n.a11y.active_descendant = { ...op.active_descendant };
+            }
+            break;
+          }
+          case C.OP_SET_EDIT_STATE: {
+            const n = getLive(op.node_id, i);
+            if (n.kind !== C.NODE_KIND_INPUT && n.kind !== C.NODE_KIND_TEXT_AREA) {
+              throw new WireDecodeError(C.ERR_NODE_KIND_MISMATCH, i);
+            }
+            const ackRev = coerceU64(op.ack_edit_rev ?? 0n);
+            if (ackRev > n.synced_edit_rev) n.synced_edit_rev = ackRev;
+            if ((op.edit_flags & C.EDIT_FLAG_HAS_SELECTION) !== 0 && ackRev >= n.edit_rev) {
+              n.sel_start_utf8 = op.sel_start_utf8;
+              n.sel_end_utf8 = op.sel_end_utf8;
+              n.sel_start_utf16 = op.sel_start_utf16;
+              n.sel_end_utf16 = op.sel_end_utf16;
+            }
+            break;
+          }
+          case C.OP_EVENT_ACK: {
+            if (!isNullId(op.node_id)) {
+              getLive(op.node_id, i);
+            }
+            stagedEventAcks.push({
+              node_id: { ...op.node_id },
+              event_seq: coerceU64(op.event_seq).toString(),
+              event_bit: op.event_bit,
+              prevented: Boolean(op.prevented),
+            });
+            break;
+          }
+          default:
+            throw new WireDecodeError(C.ERR_UNKNOWN_OPCODE, i);
         }
       }
     } catch (err) {
@@ -2207,11 +2603,38 @@ export class RootSim {
     this.root_children = stagedRootChildren;
     this.slots = stagedSlots;
     this.high_water_index = stagedHighWater;
+    this.event_acks = stagedEventAcks;
     this.latest_applied_commit = cseq;
     this.acked_delete_seq = cseq;
 
     if (this.measure_recovery.stage === 'AwaitingCorrectiveCommit' && cseq > this.measure_recovery.floor_commit) {
       this.measure_recovery = { stage: 'None', floor_commit: 0n };
+    }
+
+    // Resolve any pending future-commit Measure requests whose target commit_seq is now applied (§9.2).
+    const resolvedMeasures = [];
+    for (const [reqId, info] of Array.from(this.active_measures.entries())) {
+      if (
+        info.waiting_for_commit &&
+        info.structural_epoch === this.structural_epoch &&
+        info.resize_epoch === this.resize_epoch &&
+        info.commit_seq <= this.latest_applied_commit
+      ) {
+        this.active_measures.delete(reqId);
+        const slot = this.slots.get(info.node_id.index);
+        if (!slot || slot.state !== C.SLOT_STATE_LIVE || slot.gen !== info.node_id.gen) {
+          resolvedMeasures.push({ request_id: reqId.toString(), measure_status: C.MEASURE_STATUS_INVALID_NODE });
+        } else {
+          if (this.measure_recovery.stage === 'AwaitingLiveMeasure') {
+            this.measure_recovery = { stage: 'AwaitingCorrectiveCommit', floor_commit: this.latest_applied_commit };
+          }
+          resolvedMeasures.push({
+            request_id: reqId.toString(),
+            measure_status: C.MEASURE_STATUS_OK,
+            rect: { x_milli: 0, y_milli: 0, width_milli: 120000, height_milli: 40000 },
+          });
+        }
+      }
     }
 
     return {
@@ -2221,24 +2644,46 @@ export class RootSim {
       acked_delete_seq: cseq.toString(),
       released_node_count: deletedInCommit.length,
       released_image_count: releasedImageCount,
+      resolved_measures: resolvedMeasures,
     };
   }
 
   requestMeasure(req) {
-    const inc = BigInt(req.root_incarnation);
-    const epoch = BigInt(req.resize_epoch);
-    const cseq = BigInt(req.commit_seq);
-    const reqId = BigInt(req.request_id);
+    const inc = coerceU64(req.root_incarnation);
+    const se = coerceU64(req.structural_epoch);
+    const epoch = coerceU64(req.resize_epoch);
+    const cseq = coerceU64(req.commit_seq);
+    const reqId = coerceU64(req.request_id);
 
-    if (!this.alive || inc !== this.root_incarnation || epoch !== this.resize_epoch) {
+    if (
+      !this.alive ||
+      (req.root_id !== undefined && req.root_id !== this.root_id) ||
+      inc !== this.root_incarnation ||
+      se !== this.structural_epoch ||
+      epoch !== this.resize_epoch
+    ) {
       return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
     }
-    if (req.defer_until_resize) {
-      this.active_measures.set(reqId, { resize_epoch: epoch, commit_seq: cseq, node_id: req.node_id });
-      return { status: 'pending', request_id: reqId.toString() };
+    if (cseq > this.latest_applied_commit) {
+      // Queue waiting for future commit_seq per §9.2!
+      this.active_measures.set(reqId, {
+        structural_epoch: se,
+        resize_epoch: epoch,
+        commit_seq: cseq,
+        node_id: { ...req.node_id },
+        waiting_for_commit: true,
+      });
+      return { status: 'pending', request_id: reqId.toString(), waiting_for_commit: true };
     }
-    if (cseq === 0n || cseq > this.latest_applied_commit) {
-      return { status: 'replied', measure_status: C.MEASURE_STATUS_CANCELLED };
+    if (req.defer_until_resize) {
+      this.active_measures.set(reqId, {
+        structural_epoch: se,
+        resize_epoch: epoch,
+        commit_seq: cseq,
+        node_id: { ...req.node_id },
+        waiting_for_commit: false,
+      });
+      return { status: 'pending', request_id: reqId.toString() };
     }
     const slot = this.slots.get(req.node_id.index);
     if (!slot || slot.state !== C.SLOT_STATE_LIVE || slot.gen !== req.node_id.gen) {
@@ -2255,10 +2700,13 @@ export class RootSim {
   }
 
   resize(ev) {
-    const inc = BigInt(ev.root_incarnation);
-    const oldEp = BigInt(ev.old_resize_epoch);
-    const newEp = BigInt(ev.new_resize_epoch);
+    const inc = coerceU64(ev.root_incarnation);
+    const oldEp = coerceU64(ev.old_resize_epoch);
+    const newEp = coerceU64(ev.new_resize_epoch);
     if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED };
+    if (ev.root_id !== undefined && ev.root_id !== this.root_id) {
+      return { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH };
+    }
     if (inc !== this.root_incarnation) return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION };
     if (oldEp !== this.resize_epoch || newEp !== oldEp + 1n) {
       return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
@@ -2283,17 +2731,28 @@ export class RootSim {
   }
 
   authorizePresent(auth) {
-    const inc = BigInt(auth.root_incarnation);
-    const epoch = BigInt(auth.resize_epoch);
-    const cseq = BigInt(auth.commit_seq);
+    const inc = coerceU64(auth.root_incarnation);
+    const se = coerceU64(auth.structural_epoch);
+    const epoch = coerceU64(auth.resize_epoch);
+    const cseq = coerceU64(auth.commit_seq);
     const flags = auth.ctrl_flags ?? 0;
 
     if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
+    if (auth.root_id !== undefined && auth.root_id !== this.root_id) {
+      return { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH, error_name: 'ERR_ROOT_MISMATCH' };
+    }
     if (inc !== this.root_incarnation) {
       return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, error_name: 'ERR_STALE_INCARNATION' };
     }
     if (this.requires_resync) {
       return { status: 'rejected', error_code: C.ERR_RESYNC_REQUIRED, error_name: 'ERR_RESYNC_REQUIRED' };
+    }
+    if (se !== this.structural_epoch) {
+      return {
+        status: 'rejected',
+        error_code: C.ERR_STALE_STRUCTURAL_EPOCH,
+        error_name: 'ERR_STALE_STRUCTURAL_EPOCH',
+      };
     }
     if (cseq > this.latest_applied_commit) {
       return { status: 'rejected', error_code: C.ERR_COMMIT_NOT_APPLIED, error_name: 'ERR_COMMIT_NOT_APPLIED' };
@@ -2301,9 +2760,13 @@ export class RootSim {
     if (epoch !== this.resize_epoch || cseq !== this.latest_applied_commit || cseq === 0n) {
       return { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' };
     }
+    // Lexicographic monotonicity over (structural_epoch, resize_epoch, commit_seq)!
     const strictlyNewer =
-      epoch > this.latest_presented_resize_epoch ||
-      (epoch === this.latest_presented_resize_epoch && cseq > this.latest_presented_commit);
+      se > this.latest_presented_structural_epoch ||
+      (se === this.latest_presented_structural_epoch && epoch > this.latest_presented_resize_epoch) ||
+      (se === this.latest_presented_structural_epoch &&
+        epoch === this.latest_presented_resize_epoch &&
+        cseq > this.latest_presented_commit);
     if (!strictlyNewer) {
       return { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' };
     }
@@ -2317,24 +2780,67 @@ export class RootSim {
       this.measure_recovery = { stage: 'None', floor_commit: 0n };
     }
 
+    this.latest_presented_structural_epoch = se;
     this.latest_presented_resize_epoch = epoch;
     this.latest_presented_commit = cseq;
-    this.presented_frames.push({ resize_epoch: epoch.toString(), commit_seq: cseq.toString() });
-    return { status: 'authorized', resize_epoch: epoch.toString(), commit_seq: cseq.toString() };
+    this.presented_frames.push({
+      structural_epoch: se.toString(),
+      resize_epoch: epoch.toString(),
+      commit_seq: cseq.toString(),
+    });
+    return {
+      status: 'authorized',
+      structural_epoch: se.toString(),
+      resize_epoch: epoch.toString(),
+      commit_seq: cseq.toString(),
+    };
   }
 
+  /**
+   * Complete atomic structural resync barrier (§9.2 / §9.3):
+   * - Increments structural_epoch (rejects if maxed at U64_MAX_SENTINEL).
+   * - Cancels and wakes ALL pending old-structural_epoch measurements as Closed.
+   * - Resets commit_seq watermarks, clears measure_recovery and staged_chunks.
+   * - Clears tree state and non-retired slots while STRICTLY PRESERVING
+   *   permanently retired (0xFFFF_FFFF) slots for the remainder of root_incarnation!
+   */
   resync() {
+    if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
+    if (this.structural_epoch === C.U64_MAX_SENTINEL) {
+      return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED, error_name: 'ERR_COUNTER_EXHAUSTED' };
+    }
     this.structural_epoch += 1n;
     this.requires_resync = false;
     this.latest_applied_commit = 0n;
     this.acked_delete_seq = 0n;
     this.staged_chunks = null;
+    this.measure_recovery = { stage: 'None', floor_commit: 0n };
+
+    const cancelledMeasures = Array.from(this.active_measures.keys()).map((k) => k.toString());
+    this.active_measures.clear();
+
     this.root_children = [];
     this.nodes.clear();
-    this.slots.clear();
-    this.high_water_index = 0;
-    this.measure_recovery = { stage: 'None', floor_commit: 0n };
-    return { status: 'resynced', structural_epoch: this.structural_epoch.toString() };
+    this.event_acks = [];
+
+    // Preserve ALL permanently retired 0xFFFF_FFFF slot indices across structural resync!
+    const preservedRetired = new Map();
+    let maxRetired = 0;
+    for (const [idx, slot] of this.slots.entries()) {
+      if (slot.state === C.SLOT_STATE_RETIRED) {
+        preservedRetired.set(idx, { ...slot });
+        if (idx > maxRetired) maxRetired = idx;
+      }
+    }
+    this.slots = preservedRetired;
+    this.high_water_index = maxRetired;
+
+    return {
+      status: 'resynced',
+      structural_epoch: this.structural_epoch.toString(),
+      cancelled_requests: cancelledMeasures,
+      preserved_retired_slots: Array.from(preservedRetired.keys()).sort((a, b) => a - b),
+    };
   }
 
   close() {
@@ -2345,6 +2851,7 @@ export class RootSim {
     this.root_children = [];
     this.nodes.clear();
     this.slots.clear();
+    this.event_acks = [];
     this.high_water_index = 0;
     return { status: 'closed', cancelled_requests: cancelled };
   }

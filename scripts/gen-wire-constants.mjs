@@ -151,9 +151,16 @@ function validateSchema(schema) {
   const maxChunkFrame = seen.get('MAX_CHUNK_FRAME_BYTES').bigVal;
   const commitHeader = seen.get('COMMIT_HEADER_BYTES').bigVal;
   const maxChunkPayload = seen.get('MAX_CHUNK_PAYLOAD_BYTES').bigVal;
+  const maxChunks = seen.get('MAX_CHUNKS_PER_COMMIT').bigVal;
+  const maxCommitPayload = seen.get('MAX_COMMIT_PAYLOAD_BYTES').bigVal;
   if (maxChunkFrame - commitHeader !== maxChunkPayload) {
     throw new Error(
       `MAX_CHUNK_PAYLOAD_BYTES (${maxChunkPayload}) != MAX_CHUNK_FRAME_BYTES - COMMIT_HEADER_BYTES (${maxChunkFrame - commitHeader})`
+    );
+  }
+  if (maxChunks * maxChunkPayload !== maxCommitPayload) {
+    throw new Error(
+      `MAX_COMMIT_PAYLOAD_BYTES (${maxCommitPayload}) != MAX_CHUNKS_PER_COMMIT * MAX_CHUNK_PAYLOAD_BYTES (${maxChunks * maxChunkPayload})`
     );
   }
   return seen;

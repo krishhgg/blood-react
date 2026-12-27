@@ -27,7 +27,7 @@ All numeric IDs, offsets, limits, flags, and error codes referenced in this spec
 1. **Byte Order:** Every multi-byte integer (`u16`, `u32`, `i32`, `u64`, `i64`) and IEEE-754 float (`f64`) is encoded in **strict little-endian** order.
 2. **Packing Rule:** Wire V1 is **strictly packed with zero implicit struct padding**. Every field starts at the exact byte offset tabulated below. Decoders MUST read multi-byte fields via endian-explicit byte reads (`DataView`, `std.bytes.Reader`, or shift/mask) and MUST NEVER cast raw byte buffers to aligned C/Blood struct pointers.
 3. **Reserved Bits & Explicit Padding:** Every `reserved` byte/integer and every undefined flag bit in V1 MUST be written as `0` by encoders and MUST be rejected with `ERR_RESERVED_BITS_NON_ZERO (4)` by decoders.
-4. **Strict UTF-8 Validation:** Every `Utf8Str` (`byte_len: u32` followed by `byte_len` bytes) MUST satisfy strict RFC 3629 UTF-8: no overlong encodings, no UTF-16 surrogates (`U+D800..U+DFFF`), no code points above `U+10FFFF`, and no truncated multi-byte sequences. Violations fail with `ERR_INVALID_UTF8 (22)`.
+4. **Strict UTF-8 Validation & BOM Preservation:** Every `Utf8Str` (`byte_len: u32` followed by `byte_len` bytes) MUST satisfy strict RFC 3629 UTF-8: no overlong encodings, no UTF-16 surrogates (`U+D800..U+DFFF`), no code points above `U+10FFFF`, and no truncated multi-byte sequences. Violations fail with `ERR_INVALID_UTF8 (22)`. Leading `U+FEFF` (`EF BB BF`) bytes are valid data and MUST be preserved verbatim (JavaScript decoders MUST pass `{ fatal: true, ignoreBOM: true }` to `TextDecoder`).
 5. **Exact 64-Bit Counters Across JS & Wasm:** ALL 64-bit identifiers and counters — `root_incarnation`, `structural_epoch`, `resize_epoch`, `commit_seq`, `tx_group_id`, `acked_delete_seq`, `edit_rev`, `ack_edit_rev`, `batch_id`, `request_id`, `font_epoch`, `event_seq`, `timestamp_us`, `scroll_x_milli`, and `scroll_y_milli` — are encoded as explicit **8-byte little-endian `u64`/`i64`**. JavaScript/TypeScript codecs MUST read and write them as paired `(lo: u32, hi: u32)` limbs or `BigInt` (`DataView.getBigUint64` / `getBigInt64`), **NEVER** as lossy IEEE-754 `Number` values exceeding 53 bits.
 6. **Trailing Bytes Forbidden:** Every frame MUST terminate at the exact end of its declared payload (`frame.len() == header_bytes + payload_len`), and every body decoder MUST consume the entire declared payload (`cursor == header_bytes + payload_len`). Any unconsumed byte fails with `ERR_TRAILING_BYTES (6)`.
 
@@ -61,7 +61,7 @@ Decoders MUST enforce all limits BEFORE heap allocation (`ERR_LIMIT_EXCEEDED = 8
 | `MAX_CHUNK_FRAME_BYTES` | `65,536` | Maximum bytes of one commit chunk frame (header + payload). |
 | `MAX_CHUNK_PAYLOAD_BYTES` | `65,476` | Maximum `payload_len` of one commit chunk (`65,536 - 60`). |
 | `MAX_CHUNKS_PER_COMMIT` | `256` | Maximum chunks per atomic multi-chunk commit. |
-| `MAX_COMMIT_PAYLOAD_BYTES` | `16,777,216` (16 MiB) | Maximum reassembled commit payload bytes across all chunks. |
+| `MAX_COMMIT_PAYLOAD_BYTES` | `16,761,856` (`256 × 65,476`) | Maximum reassembled commit payload bytes across all chunks (exact `MAX_CHUNKS_PER_COMMIT × MAX_CHUNK_PAYLOAD_BYTES`). |
 | `MAX_FRAME_PAYLOAD_BYTES` | `16,777,216` (16 MiB) | Maximum `payload_len` for Event, Control, or TextMeasure frames. |
 | `MAX_OPS_PER_COMMIT` | `65,536` | Maximum mutation operations in one commit batch. |
 | `MAX_STRING_BYTES` | `4,194,304` (4 MiB) | Maximum UTF-8 byte length of a single string field. |
@@ -98,8 +98,8 @@ When a malformed input triggers multiple error conditions simultaneously, EVERY 
    - `payload_len > MAX_FRAME_PAYLOAD_BYTES` -> `ERR_LIMIT_EXCEEDED (8)`
 10. `frame.len() < header_bytes + payload_len` -> `ERR_PAYLOAD_LENGTH_MISMATCH (7)`
 11. `frame.len() > header_bytes + payload_len` -> `ERR_TRAILING_BYTES (6)`
-12. **Body decode in strict sequential wire order** (for `COMMIT`, `op_index = 0 .. op_count - 1`, reported in `failed_op_index`; for non-commit frames, `failed_op_index = NO_OP_INDEX`):
-    - At each field read: check remaining payload bytes -> `ERR_TRUNCATED (1)`, then validate field constraints immediately before advancing:
+12. **Body decode in strict sequential field-by-field wire order** (for `COMMIT`, `op_index = 0 .. op_count - 1`, reported in `failed_op_index`; for non-commit frames, `failed_op_index = NO_OP_INDEX`):
+    - Decoders MUST NEVER batch-check remaining bytes across multiple distinct fields before validating earlier already-available fields. For each single field in ascending byte order, check availability for **that field only** (`ERR_TRUNCATED (1)` if insufficient bytes remain — `NodeId` is treated as one indivisible 8-byte primitive; fixed `reserved: u16`/`u32` as one 2-byte/4-byte primitive; `reserved: [u8; N]` byte-by-byte), then immediately validate **that field's** constraints before advancing to the next field:
       - opcode / kind unknown -> `ERR_UNKNOWN_OPCODE (20)`
       - `NodeId` invalid (`gen == 0 && index != 0`, or `{0, 0}` where non-null is required) -> `ERR_BAD_NODE_ID (21)`
       - enum or boolean byte out of range -> `ERR_INVALID_ENUM_VALUE (23)`
@@ -150,14 +150,14 @@ When a slot at **`gen == MAX_NODE_GEN (0xFFFF_FFFF)`** is deleted and committed:
 - Its state transitions to `SLOT_STATE_RETIRED (4)`.
 - Generation numbers **NEVER wrap** (`0xFFFF_FFFF -> 1` is strictly forbidden).
 - Any subsequent `OP_CREATE_NODE` attempting to reuse a `Retired` slot index fails with `ERR_SLOT_RETIRED (63)`.
-- Retired slots remain permanently unavailable until the entire `root_incarnation` closes (`EV_CLOSE`), after which a newly mounted incarnation starts with a fresh empty allocator table.
+- Retired slots remain permanently unavailable for the entire lifetime of `root_incarnation`, **including across structural resyncs (`structural_epoch += 1`)**. They are cleared ONLY when `EV_CLOSE` closes the `root_incarnation`, after which a newly mounted incarnation starts with a fresh empty allocator table.
 
 ### 3.4 Strict Separation of `root_incarnation`, `structural_epoch`, and `resize_epoch`
 
 | Counter | Type | Scope & Lifetime | Advances When | Fences |
 | --- | --- | --- | --- | --- |
 | `root_incarnation` | `u64` (`>= 1`) | Globally unique per mounted root instance | On every root mount; never reused after `EV_CLOSE` | All frames (`Apply`, `Event`, `Control`); prevents closed/recreated root aliasing. |
-| `structural_epoch` | `u64` (`>= 1`) | Structural tree snapshot epoch within one `root_incarnation` | Starts at `1`; increments ONLY on explicit full-tree resync after `CTRL_COMMIT_REJECTED (requires_resync = 1)` | `Apply` commit batches; **survives viewport resizes untouched**. |
+| `structural_epoch` | `u64` (`>= 1`) | Structural tree snapshot epoch within one `root_incarnation` | Starts at `1`; increments ONLY on explicit full-tree resync after `CTRL_COMMIT_REJECTED (requires_resync = 1)` | `Apply` commit batches, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, and `CTRL_PRESENT_AUTH`; **survives viewport resizes untouched** while cleanly fencing restarted `commit_seq = 1` across resyncs. |
 | `resize_epoch` | `u64` (`>= 1`) | Monotonic viewport geometry epoch within one `root_incarnation` | Starts at `1`; increments by `+1` on every `EV_RESIZE` | `EV_RESIZE`, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, `CTRL_PRESENT_AUTH`; **never drops structural `Apply` commits**. |
 
 ---
@@ -190,11 +190,13 @@ When a slot at **`gen == MAX_NODE_GEN (0xFFFF_FFFF)`** is deleted and committed:
 Because desktop commit pool buffers default to `65,536` bytes (`60`-byte header + up to `65,476`-byte chunk payload), any commit whose serialized op stream exceeds `65,476` bytes MUST be segmented into `chunk_count >= 2` sequential chunks (`chunk_index = 0, 1, ..., chunk_count - 1`):
 
 1. **Byte-Stream Segmentation:** The encoder serializes all `op_count` operations into one contiguous op payload byte stream and splits it into `chunk_count` slices of `1 ..= 65,476` bytes each. Individual operations (e.g., large `OP_SET_TEXT` strings) MAY span chunk boundaries.
-2. **Repeated Commit Metadata:** Every chunk `0 .. chunk_count - 1` carries identical `(root_id, root_incarnation, structural_epoch, commit_seq, tx_group_id = 0, chunk_count, op_count)`. Any disagreement with staged chunk `0` rejects with `ERR_CHUNK_HEADER_MISMATCH (40)`.
+2. **Repeated Commit Metadata & Active-Staging Lock:** Every chunk `0 .. chunk_count - 1` carries identical `(root_id, root_incarnation, structural_epoch, commit_seq, tx_group_id = 0, chunk_count, op_count)`. While a multi-chunk commit is staged for a root, **every** incoming commit frame (including a `chunk_count == 1` frame!) is validated against the active staging metadata BEFORE branching on `chunk_count`:
+   - Wrong `root_id` -> `ERR_ROOT_MISMATCH (50)` (and discard staging / latch `requires_resync`).
+   - Any disagreement in `(root_incarnation, structural_epoch, commit_seq, chunk_count, op_count)` (including sending `chunk_count == 1` while `chunk_count > 1` is staged) -> `ERR_CHUNK_HEADER_MISMATCH (40)` (and discard staging / latch `requires_resync`).
 3. **Strict Sequential Staging:** Chunks are staged under `(root_id, root_incarnation, structural_epoch, commit_seq)`.
    - Duplicate `chunk_index` -> `ERR_DUPLICATE_CHUNK (42)`.
    - `chunk_index != next_expected_chunk_index` -> `ERR_CHUNK_OUT_OF_ORDER (41)`.
-   - Cumulative staged bytes `> MAX_COMMIT_PAYLOAD_BYTES (16 MiB)` -> `ERR_LIMIT_EXCEEDED (8)`.
+   - Cumulative staged bytes `> MAX_COMMIT_PAYLOAD_BYTES (16,761,856)` -> `ERR_LIMIT_EXCEEDED (8)`.
    - Empty chunk (`payload_len == 0`) when `chunk_count > 1` -> `ERR_INVALID_CHUNK_HEADER (11)`.
 4. **Atomic Final-Chunk Execution:** No tree mutation occurs while chunks `0 .. chunk_count - 2` are staged. ONLY upon receiving the final chunk (`chunk_index == chunk_count - 1`) does Blood concatenate all staged bytes, decode all `op_count` ops, validate atomically, and either commit everything (`CTRL_COMMIT_ACCEPTED`) or roll back everything (`CTRL_COMMIT_REJECTED`, `requires_resync = 1`).
 5. **Cleanup on Failure or Close:** Any chunk error, `CTRL_COMMIT_REJECTED`, or `EV_CLOSE` immediately frees and discards all staged chunks for that root.
@@ -435,12 +437,12 @@ All Control frames use the 16-byte envelope (`magic="BRW1"`, `version=1`, `flags
    `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `commit_seq: u64` (`> 0`, 20..28), `acked_delete_seq: u64` (28..36), `released_node_count: u32` (36..40), `released_image_count: u32` (40..44).
 2. **`CTRL_COMMIT_REJECTED (2)` (36 B payload):**
    `root_id: u32` (0..4), `root_incarnation: u64` (4..12), `structural_epoch: u64` (12..20), `commit_seq: u64` (20..28), `error_code: u16` (`!= 0`, 28..30), `requires_resync: u8` (MUST be `1`, 30), `reserved: u8 = 0` (31), `failed_op_index: u32` (32..36).
-3. **`CTRL_MEASURE_REQ (3)` (44 B payload):**
-   `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `resize_epoch: u64` (`> 0`, 12..20), `commit_seq: u64` (`> 0`, 20..28), `request_id: u64` (`> 0`, 28..36), `node_id: NodeId` (non-null, 36..44).
-4. **`CTRL_MEASURE_REPLY (4)` (64 B payload):**
-   `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `resize_epoch: u64` (`> 0`, 12..20), `commit_seq: u64` (`> 0`, 20..28), `request_id: u64` (`> 0`, 28..36), `node_id: NodeId` (non-null, 36..44), `status: u8` (`0=Ok, 1=Closed, 2=Cancelled, 3=InvalidNode`, 44), `reserved: [u8; 3] = 0` (45..48), `x_milli: i32` (48..52), `y_milli: i32` (52..56), `width_milli: i32` (56..60), `height_milli: i32` (60..64). When `status != MEASURE_STATUS_OK`, all four rect fields MUST be `0` (`ERR_INVALID_HEADER_FIELD`).
-5. **`CTRL_PRESENT_AUTH (5)` (28 B payload):**
-   `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `resize_epoch: u64` (`> 0`, 12..20), `commit_seq: u64` (`> 0`, 20..28).
+3. **`CTRL_MEASURE_REQ (3)` (52 B payload):**
+   `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `resize_epoch: u64` (`> 0`, 20..28), `commit_seq: u64` (`> 0`, 28..36), `request_id: u64` (`> 0`, 36..44), `node_id: NodeId` (non-null, 44..52).
+4. **`CTRL_MEASURE_REPLY (4)` (72 B payload):**
+   `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `resize_epoch: u64` (`> 0`, 20..28), `commit_seq: u64` (`> 0`, 28..36), `request_id: u64` (`> 0`, 36..44), `node_id: NodeId` (non-null, 44..52), `status: u8` (`0=Ok, 1=Closed, 2=Cancelled, 3=InvalidNode`, 52), `reserved: [u8; 3] = 0` (53..56), `x_milli: i32` (56..60), `y_milli: i32` (60..64), `width_milli: i32` (64..68), `height_milli: i32` (68..72). When `status != MEASURE_STATUS_OK`, all four rect fields MUST be `0` (`ERR_INVALID_HEADER_FIELD`).
+5. **`CTRL_PRESENT_AUTH (5)` (36 B payload):**
+   `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `resize_epoch: u64` (`> 0`, 20..28), `commit_seq: u64` (`> 0`, 28..36).
 6. **`CTRL_FONT_EPOCH (6)` (16 B payload):**
    `font_epoch: u64` (`> 0`, 0..8), `dpi_scale_milli: u32` (`> 0`, 8..12), `reserved: u32 = 0` (12..16).
 
@@ -455,10 +457,15 @@ Incorporates all 6 Phase 0 contracts proven in [`docs/architecture/phase0-wasm-t
 - All text metrics and dimensions use **signed integer milli-pixels (`i32`, `1/1000 px`)** for cross-platform determinism and `0.001 px` subpixel precision.
 - Zero-import Wasm pull-supply loop: `prepare` -> `TEXT_STATUS_NEED_TEXT` -> JS `CanvasRenderingContext2D.measureText` -> `supply_metrics` -> `layout` -> `read_layout`.
 
-### 8.2 Contract 2 — Monotonic 64-Bit Replay Fencing & Exhaustion Contract
+### 8.2 Contract 2 — Monotonic 64-Bit Replay Fencing, Stateless vs Stateful Boundary & Exhaustion Contract
 
 - `batch_id: u64`, `request_id: u64`, and `font_epoch: u64` are strictly monotonic (`>= 1`) and encoded as 8-byte little-endian `u64` (paired `(lo, hi)` `u32` limbs or `BigInt` on JS/Wasm).
-- `request_id` NEVER resets to `0` across batches; each accepted response consumes its `request_id`. Any response with a mismatched `batch_id`, mismatched `font_epoch`, unknown `request_id`, or already-consumed `request_id` is rejected with `ERR_STALE_MEASURE_BATCH (84)` without mutating the cache.
+- **Stateless Wire Decoding Boundary:** `validate_frame` / `decodeFrame` checks structural wire validity only (`batch_id > 0`, `font_epoch > 0`, `item_count <= MAX_TEXT_MEASURE_ITEMS`, per-item `request_id > 0`, per-item `font_epoch > 0`, reserved zero fields, strict UTF-8, exact frame length).
+- **Stateful Session Replay-Fencing Boundary:** The text measurement session enforces all cross-item and cross-batch replay checks atomically BEFORE mutating the metric cache:
+  1. `resp.batch_id == active_pending_batch_id` and `resp.font_epoch == active_font_epoch`;
+  2. Every item's `item.font_epoch == active_font_epoch` (mismatched per-item `font_epoch` rejects the entire response batch with `ERR_STALE_MEASURE_BATCH (84)` and zero cache mutation);
+  3. Every `item.request_id` exists in the active unconsumed pending request set AND does NOT appear more than once within the same response batch (duplicate `request_id` within a batch, unknown `request_id`, or previously consumed `request_id` rejects the entire batch with `ERR_STALE_MEASURE_BATCH (84)` and zero cache mutation);
+  4. `request_id` NEVER resets to `0` across batches and is permanently consumed upon batch acceptance.
 - **Exhaustion & Reset Contract:** Counters NEVER wrap from `0xFFFF_FFFF_FFFF_FFFF` back to `0` or `1`. If advancing `batch_id`, `request_id`, or `font_epoch` would exceed `U64_MAX_SENTINEL`, the call fails explicitly with `ERR_COUNTER_EXHAUSTED (83)` / `TEXT_STATUS_ERR`, requiring a clean instance reset (fresh state and empty cache).
 
 ### 8.3 Wire Layouts
@@ -547,13 +554,14 @@ RootSchedulerState {
     alive: bool
     requires_resync: bool
     latest_applied_commit: u64
+    latest_presented_structural_epoch: u64
     latest_presented_resize_epoch: u64
     latest_presented_commit: u64
     measure_recovery: MeasureRecoveryStage
         // None
         // AwaitingLiveMeasure
         // AwaitingCorrectiveCommit { floor_commit: u64 }
-    active_measures: Map<u64, PendingMeasure> // request_id -> { resize_epoch, commit_seq, node_id }
+    active_measures: Map<u64, PendingMeasure> // request_id -> { structural_epoch, resize_epoch, commit_seq, node_id }
     staged_chunks: Option<ChunkStaging>
 }
 ```
@@ -562,16 +570,17 @@ RootSchedulerState {
 
 | Action | Required Preconditions | State Transition & Output | Rejection Behavior |
 | --- | --- | --- | --- |
-| **`Apply`** (Commit Batch) | `alive == true`; `root_incarnation` matches; `requires_resync == false`; `structural_epoch` matches; chunks sequential and consistent; `commit_seq == latest_applied_commit + 1`; wire decode + atomic tree/allocator validation pass. *(Does NOT check `resize_epoch`.)* | Commit tree + allocator atomically; `latest_applied_commit = commit_seq`; if `measure_recovery == AwaitingCorrectiveCommit { floor_commit }` and `commit_seq > floor_commit`, clear `measure_recovery = None`; emit `CTRL_COMMIT_ACCEPTED(acked_delete_seq = commit_seq, released_node_count, released_image_count)`. | Roll back 100% of tree + allocator state; discard `staged_chunks`; latch `requires_resync = true`; emit `CTRL_COMMIT_REJECTED(error_code, failed_op_index, requires_resync = 1)`. |
-| **`Measure`** (`CTRL_MEASURE_REQ`) | `alive == true`; `root_incarnation` matches; `resize_epoch == root.resize_epoch`; `1 <= commit_seq <= latest_applied_commit`; `node_id` live with matching generation. | Register active measure, compute layout rect, reply `CTRL_MEASURE_REPLY(MEASURE_STATUS_OK, rect)`. If `measure_recovery == AwaitingLiveMeasure`, transition to `AwaitingCorrectiveCommit { floor_commit: latest_applied_commit }`. | Closed/incarnation/stale `resize_epoch` -> `MEASURE_STATUS_CLOSED`; unapplied commit ahead of `latest_applied_commit` -> wait until applied or cancelled; missing/stale `node_id` -> `MEASURE_STATUS_INVALID_NODE`. |
-| **`Present`** (`CTRL_PRESENT_AUTH`) | `alive == true`; `root_incarnation` matches; `requires_resync == false`; `resize_epoch == root.resize_epoch`; `commit_seq == latest_applied_commit` (`> 0`); `(resize_epoch, commit_seq) > (latest_presented_resize_epoch, latest_presented_commit)` lexicographically; AND either `measure_recovery == None` OR (`measure_recovery == AwaitingCorrectiveCommit` AND `PRESENT_FLAG_NO_CORRECTION_NEEDED` is set). | Advance `(latest_presented_resize_epoch, latest_presented_commit) = (resize_epoch, commit_seq)`; clear `measure_recovery = None`; authorize frame presentation. | `commit_seq > latest_applied_commit` -> `ERR_COMMIT_NOT_APPLIED`; stale `resize_epoch` or `commit_seq < latest_applied_commit` or already presented -> `ERR_STALE_PRESENT_AUTH`; `measure_recovery` blocking -> `ERR_PRESENT_SUPPRESSED`. |
-| **`Resize`** (`EV_RESIZE`) | `alive == true`; `root_incarnation` matches; `old_resize_epoch == root.resize_epoch`; `new_resize_epoch == old_resize_epoch + 1`. | `resize_epoch = new_resize_epoch`; update viewport geometry; cancel every active `Measure` on `old_resize_epoch` with `MEASURE_STATUS_CLOSED`. **Crucial:** If any active measure was cancelled OR `measure_recovery != None`, set `measure_recovery = AwaitingLiveMeasure`. If NO active measure was cancelled and `measure_recovery == None` (ordinary non-measuring root), keep `measure_recovery = None` so ordinary resize presentation stays unblocked! | Closed or incarnation mismatch -> `ERR_ROOT_CLOSED` / `ERR_STALE_INCARNATION`; invalid epoch jump -> `ERR_INVALID_HEADER_FIELD`. |
+| **`Apply`** (Commit Batch) | `alive == true`; `root_id` and `root_incarnation` match; `requires_resync == false`; `structural_epoch` matches; if staging is active, header matches staged `(root_id, root_incarnation, structural_epoch, commit_seq, chunk_count, op_count)` BEFORE branching on `chunk_count`; chunks sequential; `commit_seq == latest_applied_commit + 1`; wire decode + atomic tree/allocator validation pass. *(Does NOT check `resize_epoch`.)* | Commit tree + allocator atomically; `latest_applied_commit = commit_seq`; wake & resolve any pending future-commit `Measure` requests waiting on `<= commit_seq`; if `measure_recovery == AwaitingCorrectiveCommit { floor_commit }` and `commit_seq > floor_commit`, clear `measure_recovery = None`; emit `CTRL_COMMIT_ACCEPTED(acked_delete_seq = commit_seq, released_node_count, released_image_count)`. | Roll back 100% of tree + allocator state; discard `staged_chunks`; latch `requires_resync = true`; emit `CTRL_COMMIT_REJECTED(error_code, failed_op_index, requires_resync = 1)`. |
+| **`Measure`** (`CTRL_MEASURE_REQ`) | `alive == true`; `root_id` and `root_incarnation` match; `structural_epoch == root.structural_epoch`; `resize_epoch == root.resize_epoch`; `commit_seq >= 1`. | If `commit_seq > latest_applied_commit`, enqueue in `active_measures` waiting until `Apply(commit_seq)` completes (or until cancelled by `Resize`, `Resync`, or `Close`). Once `commit_seq <= latest_applied_commit`, verify `node_id` is live with matching generation, compute layout rect, and reply `CTRL_MEASURE_REPLY(MEASURE_STATUS_OK, rect)`. If `measure_recovery == AwaitingLiveMeasure`, transition to `AwaitingCorrectiveCommit { floor_commit: latest_applied_commit }`. | Closed/incarnation/stale `structural_epoch`/stale `resize_epoch` -> `MEASURE_STATUS_CLOSED`; missing/stale `node_id` once applied -> `MEASURE_STATUS_INVALID_NODE`. |
+| **`Present`** (`CTRL_PRESENT_AUTH`) | `alive == true`; `root_id` and `root_incarnation` match; `requires_resync == false`; `structural_epoch == root.structural_epoch`; `resize_epoch == root.resize_epoch`; `commit_seq == latest_applied_commit` (`> 0`); `(structural_epoch, resize_epoch, commit_seq) > (latest_presented_structural_epoch, latest_presented_resize_epoch, latest_presented_commit)` lexicographically; AND either `measure_recovery == None` OR (`measure_recovery == AwaitingCorrectiveCommit` AND `PRESENT_FLAG_NO_CORRECTION_NEEDED` is set). | Advance `(latest_presented_structural_epoch, latest_presented_resize_epoch, latest_presented_commit) = (structural_epoch, resize_epoch, commit_seq)`; clear `measure_recovery = None`; authorize frame presentation. | Stale `structural_epoch` -> `ERR_STALE_STRUCTURAL_EPOCH`; `commit_seq > latest_applied_commit` -> `ERR_COMMIT_NOT_APPLIED`; stale `resize_epoch` or `commit_seq < latest_applied_commit` or already presented -> `ERR_STALE_PRESENT_AUTH`; `measure_recovery` blocking -> `ERR_PRESENT_SUPPRESSED`. |
+| **`Resize`** (`EV_RESIZE`) | `alive == true`; `root_id` and `root_incarnation` match; `old_resize_epoch == root.resize_epoch`; `new_resize_epoch == old_resize_epoch + 1`. | `resize_epoch = new_resize_epoch`; update viewport geometry; cancel every active `Measure` on `old_resize_epoch` with `MEASURE_STATUS_CLOSED`. **Crucial:** If any active measure was cancelled OR `measure_recovery != None`, set `measure_recovery = AwaitingLiveMeasure`. If NO active measure was cancelled and `measure_recovery == None` (ordinary non-measuring root), keep `measure_recovery = None` so ordinary resize presentation stays unblocked! | Closed or incarnation mismatch -> `ERR_ROOT_CLOSED` / `ERR_STALE_INCARNATION`; invalid epoch jump -> `ERR_INVALID_HEADER_FIELD`. |
+| **`Resync`** (Atomic Structural Resync) | `alive == true`; `structural_epoch < U64_MAX_SENTINEL`. | Atomically: increment `structural_epoch += 1`; clear `requires_resync = false`; reset `latest_applied_commit = 0`, `acked_delete_seq = 0`; cancel & wake ALL pending old-`structural_epoch` `active_measures` with `MEASURE_STATUS_CLOSED`; clear `measure_recovery = None`; discard `staged_chunks`; clear retained tree nodes/children/props/styles/a11y; clear non-retired allocator slots while **strictly preserving every `SLOT_STATE_RETIRED` (`0xFFFF_FFFF`) slot record** for the remainder of `root_incarnation`. | `structural_epoch == U64_MAX_SENTINEL` -> `ERR_COUNTER_EXHAUSTED` (must `Close` and remount). |
 | **`Close`** (`EV_CLOSE`) | `root_incarnation` matches. | Set `alive = false`; discard `staged_chunks`; cancel all active `Measure` requests with `MEASURE_STATUS_CLOSED`; release retained tree, images, a11y nodes, and retired slot table for this `root_incarnation`. | Subsequent frames for this `root_incarnation` fail with `ERR_ROOT_CLOSED` / `ERR_STALE_INCARNATION`. |
 
 ### 9.3 Resync Recovery Contract
 
 Once `CTRL_COMMIT_REJECTED (requires_resync = 1)` fires, `root.requires_resync` stays `true` and every incremental commit targeting the old `structural_epoch` is rejected with `ERR_RESYNC_REQUIRED (45)` without modifying tree or allocator state. Recovery requires either:
-1. Full resync handshake advancing `structural_epoch += 1` with fresh tree state and `commit_seq` restarting at `1`, OR
+1. Full atomic structural resync (`structural_epoch += 1`), which resets `commit_seq` to restart at `1`, cancels all pre-resync pending measurements (`MEASURE_STATUS_CLOSED`), clears `measure_recovery`, discards staged chunks, clears tree state, **preserves permanently retired `0xFFFF_FFFF` slot indices**, and allows fresh `(structural_epoch, resize_epoch, commit_seq = 1)` presentation because presentation ordering is lexicographic over `(structural_epoch, resize_epoch, commit_seq)`, OR
 2. Closing the root (`EV_CLOSE`) and remounting with a strictly greater `root_incarnation`.
 
 ### 9.4 Canonical Retained-Tree Serialization (`CANONICAL_TREE_VERSION = 1`) & 64-Bit Hash
@@ -625,12 +634,20 @@ HandleEntry {
 }
 ```
 
-### Rules
+### Rules & Export Surface
 
 1. **No Raw Host Pointer Parameters:** Wasm exports accept `(handle_index: u32, handle_gen: u32)` pairs (never arbitrary raw pointers to free or write).
-2. **Ownership Transitions:**
-   - `handle_alloc(capacity)` allocates a Blood-owned backing slice and returns a `HandleId` in `HANDLE_OWNER_HOST_WRITABLE (1)`.
-   - `handle_info(handle_index, handle_gen)` returns `(offset, capacity, init_len, owner)` so JS can reacquire a fresh `Uint8Array(memory.buffer, offset, capacity)` after every allocating Wasm call (safe across `memory.grow`).
-   - Passing a handle into a consuming export (`commit_apply`, `supply_metrics`) checks `owner == HANDLE_OWNER_HOST_WRITABLE`, transitions to `WasmOwned` for the duration of the call, validates `init_len <= capacity`, and restores `HostWritable` (or transitions to `HostReadable` for output handles) on return.
-   - `handle_free(handle_index, handle_gen)` validates index + generation + non-`WasmOwned` state, frees linear memory once, increments `handle_gen` (retiring permanently at `0xFFFF_FFFF`), and sets `owner = HANDLE_OWNER_RELEASED (0)`.
-   - Invalid index -> `ERR_HANDLE_INVALID (85)`; stale generation -> `ERR_HANDLE_GEN_MISMATCH (86)`; wrong owner state -> `ERR_HANDLE_OWNER_MISMATCH (87)`.
+2. **Handle Allocation & Metadata Query:**
+   - `breact_web_buf_alloc(instance, capacity: u32) -> (handle_index, handle_gen)` allocates a Blood-owned 16-byte-aligned backing slice (`capacity > 0`, table count `<= MAX_HANDLES_PER_INSTANCE`) in `HANDLE_OWNER_HOST_WRITABLE (1)` with `init_len = 0`.
+   - `breact_web_buf_info(instance, handle_index, handle_gen)` returns `(offset, capacity, init_len, owner)` so JS MUST reacquire a fresh `Uint8Array(memory.buffer, offset, capacity)` after every allocating Wasm call (safe across `memory.grow`).
+3. **Publishing Host-Written `init_len` & Ownership Transitions:**
+   - After JS writes `written_len` bytes into `[offset .. offset + written_len)`, JS commits the initialized length via `breact_web_buf_commit_write(instance, handle_index, handle_gen, written_len)` (or passes `written_len` directly to a consuming export). Blood validates `owner == HANDLE_OWNER_HOST_WRITABLE` and `written_len <= capacity` (else `ERR_LIMIT_EXCEEDED`), sets `init_len = written_len`, transitions `owner -> HANDLE_OWNER_WASM_OWNED (2)` for the duration of the consuming call (`commit_apply`, `text_supply`), and restores `HANDLE_OWNER_HOST_WRITABLE (1)` on return.
+   - Producing exports validate `owner == HANDLE_OWNER_HOST_WRITABLE`, write up to `capacity` bytes, set `init_len = bytes_written`, and transition `owner -> HANDLE_OWNER_HOST_READABLE (3)`. Calling `breact_web_buf_reset_writable(instance, handle_index, handle_gen)` resets `init_len = 0` and returns a `HostReadable` handle to `HostWritable` for reuse.
+4. **Separate Oversized Buffer Negotiation Paths (Text Request Batches vs Layout Snapshots):**
+   - **Pre-layout text request batch (`TEXT_MEASURE_BATCH_REQ`):** When `prepare` or `layout` needs text measurements and `dst_handle.capacity < required_bytes`, it returns `TEXT_STATUS_BUF_TOO_SMALL (2)` without mutating `dst_handle`. JS queries `breact_web_text_req_buf_size(instance)` -> allocates a new handle `>= required_bytes` -> calls `breact_web_text_copy_requests(instance, dst_idx, dst_gen)` to copy the already-serialized request batch without re-running layout.
+   - **Oversized layout snapshots (`read_layout`):** When `breact_web_read_layout(instance, node_id, dst_idx, dst_gen)` encounters `dst_handle.capacity < required_bytes`, it returns `TEXT_STATUS_BUF_TOO_SMALL (2)` and exposes exact `required_bytes` via `breact_web_layout_buf_size(instance, node_id)`. JS allocates an independent layout destination handle `>= required_bytes` and retries `breact_web_read_layout`, keeping text-request and layout-snapshot buffers strictly decoupled.
+5. **Handle Release & Typed Rejection Codes:**
+   - `breact_web_buf_free(instance, handle_index, handle_gen)` validates index + generation + non-`WasmOwned` state, frees linear memory once, increments `handle_gen` (permanently retiring the slot at `0xFFFF_FFFF` without wraparound), and sets `owner = HANDLE_OWNER_RELEASED (0)`, `offset = 0`, `capacity = 0`, `init_len = 0`.
+   - Out-of-range or released handle index -> `ERR_HANDLE_INVALID (85)`.
+   - Stale or mismatched `handle_gen` (including `handle_gen == 0`) -> `ERR_HANDLE_GEN_MISMATCH (86)`.
+   - Wrong handle `owner` state (e.g., passing `HostReadable` to `commit_write`, or freeing `WasmOwned`) -> `ERR_HANDLE_OWNER_MISMATCH (87)`.
