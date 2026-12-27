@@ -1,0 +1,187 @@
+name: Windows WARP Toolchain Spike
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "workspace.blood"
+      - "pkg/**"
+      - ".github/workflows/windows-warp-spike.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "workspace.blood"
+      - "pkg/**"
+      - ".github/workflows/windows-warp-spike.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-warp-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_WIN_ASSET: "blood-0.0.23-windows-x86_64.zip"
+  # Verified against https://github.com/anomalyco/blood/releases/download/v0.0.23/SHA256SUMS.txt
+  BLOOD_WIN_SHA256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+  # Forces Blood pkg/ui/win/d3d12_win.c onto IDXGIFactory6::EnumWarpAdapter
+  # so headless Windows runners never depend on hardware GPUs.
+  BLOOD_UI_FORCE_WARP: "1"
+  BLOOD_WIN_DIRECT_LLD: "1"
+
+jobs:
+  windows-warp-readiness:
+    name: Windows x86_64 Blood 0.0.23 + WARP Readiness
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Configure Visual Studio x64 & LLVM toolchain environment
+        id: toolchain
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # Ensure LLVM tools (clang.exe, lld-link.exe, llvm-objdump.exe) are on PATH.
+          $llvmCandidates = @(
+            "C:\Program Files\LLVM\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"
+          )
+          foreach ($dir in $llvmCandidates) {
+            if (Test-Path -LiteralPath (Join-Path $dir "clang.exe")) {
+              $env:PATH = "$dir;$env:PATH"
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              break
+            }
+          }
+
+          # Import Visual Studio x64 Native Tools environment (LIB, INCLUDE, Windows SDK).
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsInstall = ""
+          if (Test-Path -LiteralPath $vswhere) {
+            $vsInstall = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          }
+          if ($vsInstall) {
+            $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path -LiteralPath $vcvars) {
+              $captured = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+              foreach ($line in $captured) {
+                $eq = $line.IndexOf('=')
+                if ($eq -gt 0) {
+                  $k = $line.Substring(0, $eq)
+                  $v = $line.Substring($eq + 1)
+                  if ($k -in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+                    Set-Item -Path "Env:$k" -Value $v
+                    "$k=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+                  }
+                }
+              }
+            }
+          }
+
+          $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
+          $lld = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+          $objdump = Get-Command llvm-objdump.exe -ErrorAction SilentlyContinue
+          $warpDll = Join-Path $env:SystemRoot "System32\d3d10warp.dll"
+          $d3d12Dll = Join-Path $env:SystemRoot "System32\d3d12.dll"
+          $dwriteDll = Join-Path $env:SystemRoot "System32\dwrite.dll"
+
+          $sdkLibDirs = @()
+          if ($env:LIB) {
+            $sdkLibDirs = $env:LIB -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+          }
+          function Test-SdkLib([string]$libName) {
+            foreach ($d in $sdkLibDirs) {
+              if (Test-Path -LiteralPath (Join-Path $d $libName)) { return $true }
+            }
+            return $false
+          }
+
+          $summary = @(
+            "### Windows Toolchain & WARP Readiness (`windows-latest`)",
+            "",
+            "| Component | Status | Detail |",
+            "| --- | --- | --- |",
+            "| Blood archive | Pinned `v$($env:BLOOD_VERSION)` | `$($env:BLOOD_WIN_ASSET)` (experimental in 0.x) |",
+            "| `clang.exe` | $(if ($clang) { 'Available' } else { 'Missing' }) | $(if ($clang) { (& $clang.Source --version | Select-Object -First 1) } else { 'Not found on PATH' }) |",
+            "| `lld-link.exe` | $(if ($lld) { 'Available' } else { 'Missing' }) | $(if ($lld) { (& $lld.Source --version | Select-Object -First 1) } else { 'Not found on PATH' }) |",
+            "| `llvm-objdump.exe` | $(if ($objdump) { 'Available' } else { 'Missing' }) | $(if ($objdump) { 'Ready for PE no-webview audit' } else { 'Not found' }) |",
+            "| Visual Studio x64 | $(if ($vsInstall) { 'Available' } else { 'Missing' }) | Windows SDK `$($env:WindowsSDKVersion)` |",
+            "| D3D12 / DXGI / DWrite / DComp libs | $(if ((Test-SdkLib 'd3d12.lib') -and (Test-SdkLib 'dxgi.lib') -and (Test-SdkLib 'dwrite.lib') -and (Test-SdkLib 'dcomp.lib')) { 'Available' } else { 'Incomplete' }) | Checked in `LIB` search paths |",
+            "| `d3d10warp.dll` (WARP) | $(if (Test-Path -LiteralPath $warpDll) { 'Present' } else { 'Missing' }) | `BLOOD_UI_FORCE_WARP=1` software rasterizer |",
+            "| `d3d12.dll` / `dwrite.dll` | $(if ((Test-Path -LiteralPath $d3d12Dll) -and (Test-Path -LiteralPath $dwriteDll)) { 'Present' } else { 'Missing' }) | System32 runtime DLLs |"
+          )
+          $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          Write-Host ($summary -join "`n")
+
+          if (-not $clang -or -not $lld) {
+            throw "Required LLVM tools (clang.exe / lld-link.exe) are missing on windows-latest."
+          }
+
+      - name: Install and SHA-256 verify pinned Blood 0.0.23 Windows archive
+        run: |
+          $ErrorActionPreference = "Stop"
+          $baseUrl = "https://github.com/anomalyco/blood/releases/download/v$($env:BLOOD_VERSION)"
+          $dlDir = Join-Path $env:RUNNER_TEMP "blood-dl"
+          $installDir = Join-Path $env:RUNNER_TEMP "blood-$($env:BLOOD_VERSION)"
+          New-Item -ItemType Directory -Force -Path $dlDir, $installDir | Out-Null
+
+          $sumsPath = Join-Path $dlDir "SHA256SUMS.txt"
+          $zipPath = Join-Path $dlDir $env:BLOOD_WIN_ASSET
+
+          Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+          $sumLine = Get-Content -LiteralPath $sumsPath | Where-Object { $_ -match ("  " + [regex]::Escape($env:BLOOD_WIN_ASSET) + "$") } | Select-Object -First 1
+          if (-not $sumLine) {
+            throw "SHA256SUMS.txt does not contain an entry for $($env:BLOOD_WIN_ASSET)"
+          }
+          $manifestHash = ($sumLine -split '\s+')[0].ToLowerInvariant()
+          if ($manifestHash -ne $env:BLOOD_WIN_SHA256.ToLowerInvariant()) {
+            throw "SHA256SUMS.txt digest mismatch for $($env:BLOOD_WIN_ASSET): expected $($env:BLOOD_WIN_SHA256), got $manifestHash"
+          }
+
+          Invoke-WebRequest -Uri "$baseUrl/$($env:BLOOD_WIN_ASSET)" -OutFile $zipPath
+          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:BLOOD_WIN_SHA256.ToLowerInvariant()) {
+            throw "Archive SHA-256 verification failed: expected $($env:BLOOD_WIN_SHA256), got $actualHash"
+          }
+          Write-Host "Verified $($env:BLOOD_WIN_ASSET) SHA-256: $actualHash"
+
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $installDir -Force
+          $binDir = Join-Path $installDir "bin"
+          $bloodExe = Join-Path $binDir "blood.exe"
+          if (-not (Test-Path -LiteralPath $bloodExe)) {
+            throw "Expected bin/blood.exe missing after archive extraction."
+          }
+
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $bloodExe --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood.exe --version failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Run Blood check, lint, and test on Windows
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood --version
+          blood check
+          if ($LASTEXITCODE -ne 0) { throw "blood check failed ($LASTEXITCODE)" }
+
+          blood lint
+          if ($LASTEXITCODE -ne 0) { throw "blood lint failed ($LASTEXITCODE)" }
+
+          blood test
+          if ($LASTEXITCODE -ne 0) { throw "blood test (native) failed ($LASTEXITCODE)" }
+
+          # Also verify VM engine parity on Windows.
+          blood test --engine vm
+          if ($LASTEXITCODE -ne 0) { throw "blood test --engine vm failed ($LASTEXITCODE)" }
