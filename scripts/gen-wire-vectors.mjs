@@ -16,8 +16,10 @@ import {
   WireWriter,
   decodeFrame,
   encodeCommitBatch,
+  encodeCommitBatchRawForTesting,
   encodeCommitBatches,
   encodeCommitChunk,
+  encodeCommitChunkRawForTesting,
   encodeControlFrame,
   encodeEventFrame,
   encodeOpsPayload,
@@ -917,7 +919,7 @@ export function buildAllArtifacts() {
 
   // 5.8 Non-zero tx_group_id
   {
-    const frame = encodeCommitBatch(
+    const frame = encodeCommitBatchRawForTesting(
       { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 1n },
       []
     );
@@ -1104,7 +1106,7 @@ export function buildAllArtifacts() {
 
   // 5.20 Error precedence: ReservedBitsNonZero in envelope flags beats UnsupportedTxGroup
   {
-    const frame = encodeCommitBatch(
+    const frame = encodeCommitBatchRawForTesting(
       { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n },
       []
     );
@@ -1114,7 +1116,7 @@ export function buildAllArtifacts() {
 
   // 5.21 Error precedence: UnsupportedTxGroup beats InvalidChunkHeader
   {
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,

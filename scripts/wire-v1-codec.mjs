@@ -594,7 +594,12 @@ export function encodeOpsPayload(ops) {
   return w.finish();
 }
 
-export function encodeCommitChunk({
+/**
+ * Raw chunk encoder ONLY for synthesizing malformed test fixtures (e.g. non-zero tx_group_id,
+ * invalid chunk indices, or oversized limits). Production callers MUST use `encodeCommitBatch`
+ * or `encodeCommitBatches`.
+ */
+export function encodeCommitChunkRawForTesting({
   root_id,
   root_incarnation,
   structural_epoch,
@@ -604,13 +609,7 @@ export function encodeCommitChunk({
   chunk_count = 1,
   op_count,
   payload,
-  allowInvalidLimits = false,
 }) {
-  if (!allowInvalidLimits && payload.length > C.MAX_CHUNK_PAYLOAD_BYTES) {
-    throw new RangeError(
-      `Commit chunk payload (${payload.length} B) exceeds MAX_CHUNK_PAYLOAD_BYTES (${C.MAX_CHUNK_PAYLOAD_BYTES} B); use encodeCommitBatches() for multi-chunk segmentation`
-    );
-  }
   const w = new WireWriter(C.COMMIT_HEADER_BYTES + payload.length);
   w.u32(C.WIRE_MAGIC_U32);
   w.u16(C.WIRE_VERSION);
@@ -629,10 +628,60 @@ export function encodeCommitChunk({
 }
 
 /**
- * Encodes a single-chunk Commit Batch frame. Rejects payloads > MAX_CHUNK_PAYLOAD_BYTES
- * so callers never emit an invalid oversized single chunk.
+ * Raw single-chunk commit encoder ONLY for synthesizing malformed test fixtures.
+ */
+export function encodeCommitBatchRawForTesting(header, ops) {
+  const payload = encodeOpsPayload(ops);
+  return encodeCommitChunkRawForTesting({
+    ...header,
+    chunk_index: header.chunk_index ?? 0,
+    chunk_count: header.chunk_count ?? 1,
+    op_count: ops.length,
+    payload,
+  });
+}
+
+export function encodeCommitChunk({
+  root_id,
+  root_incarnation,
+  structural_epoch,
+  commit_seq,
+  tx_group_id = 0n,
+  chunk_index = 0,
+  chunk_count = 1,
+  op_count,
+  payload,
+}) {
+  if (coerceU64(tx_group_id) !== 0n) {
+    throw new RangeError(`tx_group_id MUST be 0 in Wire V1 (got ${tx_group_id})`);
+  }
+  if (payload.length > C.MAX_CHUNK_PAYLOAD_BYTES) {
+    throw new RangeError(
+      `Commit chunk payload (${payload.length} B) exceeds MAX_CHUNK_PAYLOAD_BYTES (${C.MAX_CHUNK_PAYLOAD_BYTES} B); use encodeCommitBatches() for multi-chunk segmentation`
+    );
+  }
+  return encodeCommitChunkRawForTesting({
+    root_id,
+    root_incarnation,
+    structural_epoch,
+    commit_seq,
+    tx_group_id: 0n,
+    chunk_index,
+    chunk_count,
+    op_count,
+    payload,
+  });
+}
+
+/**
+ * Encodes a single-chunk Commit Batch frame. Enforces tx_group_id === 0n (§4.2)
+ * and rejects payloads > MAX_CHUNK_PAYLOAD_BYTES so callers never emit an invalid
+ * oversized single chunk.
  */
 export function encodeCommitBatch(header, ops) {
+  if (coerceU64(header.tx_group_id ?? 0n) !== 0n) {
+    throw new RangeError(`tx_group_id MUST be 0 in Wire V1 (got ${header.tx_group_id})`);
+  }
   const payload = encodeOpsPayload(ops);
   if (payload.length > C.MAX_CHUNK_PAYLOAD_BYTES) {
     throw new RangeError(
@@ -641,6 +690,7 @@ export function encodeCommitBatch(header, ops) {
   }
   return encodeCommitChunk({
     ...header,
+    tx_group_id: 0n,
     chunk_index: header.chunk_index ?? 0,
     chunk_count: header.chunk_count ?? 1,
     op_count: ops.length,
@@ -650,9 +700,12 @@ export function encodeCommitBatch(header, ops) {
 
 /**
  * Automatically segments any commit (including > 64 KiB commits) into 1..=MAX_CHUNKS_PER_COMMIT
- * valid Commit Batch chunk frames.
+ * valid Commit Batch chunk frames. Enforces tx_group_id === 0n (§4.2).
  */
 export function encodeCommitBatches(header, ops) {
+  if (coerceU64(header.tx_group_id ?? 0n) !== 0n) {
+    throw new RangeError(`tx_group_id MUST be 0 in Wire V1 (got ${header.tx_group_id})`);
+  }
   if (ops.length > C.MAX_OPS_PER_COMMIT) {
     throw new RangeError(`op_count ${ops.length} exceeds MAX_OPS_PER_COMMIT (${C.MAX_OPS_PER_COMMIT})`);
   }
@@ -666,6 +719,7 @@ export function encodeCommitBatches(header, ops) {
     return [
       encodeCommitChunk({
         ...header,
+        tx_group_id: 0n,
         chunk_index: 0,
         chunk_count: 1,
         op_count: ops.length,
@@ -681,6 +735,7 @@ export function encodeCommitBatches(header, ops) {
     frames.push(
       encodeCommitChunk({
         ...header,
+        tx_group_id: 0n,
         chunk_index: i,
         chunk_count: chunkCount,
         op_count: ops.length,
@@ -2012,12 +2067,19 @@ export class RootSim {
 
     const attached = new Set();
     const ordered = [];
-    const visit = (id) => {
-      const n = this.nodes.get(id.index);
-      if (!n) return;
-      attached.add(id.index);
-      ordered.push(n);
-      for (const ch of n.children) visit(ch);
+    // Iterative pre-order DFS (left-to-right) avoids JS call-stack overflow on deep chains.
+    const visit = (startId) => {
+      const stack = [startId];
+      while (stack.length > 0) {
+        const id = stack.pop();
+        const n = this.nodes.get(id.index);
+        if (!n) continue;
+        attached.add(id.index);
+        ordered.push(n);
+        for (let ci = n.children.length - 1; ci >= 0; ci--) {
+          stack.push(n.children[ci]);
+        }
+      }
     };
     for (const c of this.root_children) visit(c);
 
@@ -2163,31 +2225,26 @@ export class RootSim {
     const inc = coerceU64(header.root_incarnation);
     const se = coerceU64(header.structural_epoch);
     const cseq = coerceU64(header.commit_seq);
+    const chunkCount = header.chunk_count ?? 1;
+    const chunkIndex = header.chunk_index ?? 0;
 
     if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
     if (header.root_id !== this.root_id) {
       return this.rejectCommit(cseq, C.ERR_ROOT_MISMATCH);
     }
-    if (inc !== this.root_incarnation) {
-      return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, error_name: 'ERR_STALE_INCARNATION' };
-    }
     if (this.requires_resync) {
       return this.rejectCommit(cseq, C.ERR_RESYNC_REQUIRED);
     }
-    if (se !== this.structural_epoch) {
-      return this.rejectCommit(cseq, C.ERR_STALE_STRUCTURAL_EPOCH);
-    }
 
-    const chunkCount = header.chunk_count ?? 1;
-    const chunkIndex = header.chunk_index ?? 0;
-
-    // Validate against active multi-chunk staging BEFORE branching on chunkCount === 1!
+    // Active multi-chunk staging lock (§4.3): compare against staged metadata BEFORE
+    // standalone incarnation/epoch checks or branching on chunkCount === 1.
     if (this.staged_chunks) {
       const st = this.staged_chunks;
       if (
         st.root_id !== header.root_id ||
-        st.commit_seq !== cseq ||
+        st.root_incarnation !== inc ||
         st.structural_epoch !== se ||
+        st.commit_seq !== cseq ||
         st.chunk_count !== chunkCount ||
         st.op_count !== header.op_count
       ) {
@@ -2199,12 +2256,13 @@ export class RootSim {
       if (chunkIndex > st.next_index) {
         return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
       }
-      const payload = opsOrPayload;
-      if (st.total_bytes + payload.length > C.MAX_COMMIT_PAYLOAD_BYTES) {
+      // Copy chunk bytes into owned storage so caller buffer reuse never aliases staged data!
+      const ownedPayload = Uint8Array.from(opsOrPayload);
+      if (st.total_bytes + ownedPayload.length > C.MAX_COMMIT_PAYLOAD_BYTES) {
         return this.rejectCommit(cseq, C.ERR_LIMIT_EXCEEDED);
       }
-      st.parts.push(payload);
-      st.total_bytes += payload.length;
+      st.parts.push(ownedPayload);
+      st.total_bytes += ownedPayload.length;
       st.next_index += 1;
       if (st.next_index < st.chunk_count) {
         return { status: 'staged', chunk_index: chunkIndex, chunk_count: chunkCount };
@@ -2228,20 +2286,29 @@ export class RootSim {
       return this.applyDecodedOps(cseq, decodedOps);
     }
 
+    if (inc !== this.root_incarnation) {
+      return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, error_name: 'ERR_STALE_INCARNATION' };
+    }
+    if (se !== this.structural_epoch) {
+      return this.rejectCommit(cseq, C.ERR_STALE_STRUCTURAL_EPOCH);
+    }
+
     if (chunkCount > 1) {
       if (chunkIndex !== 0) {
         return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
       }
-      const payload = opsOrPayload;
+      // Copy chunk 0 bytes into owned storage so caller buffer reuse never aliases staged data!
+      const ownedPayload = Uint8Array.from(opsOrPayload);
       this.staged_chunks = {
         root_id: header.root_id,
+        root_incarnation: inc,
         commit_seq: cseq,
         structural_epoch: se,
         chunk_count: chunkCount,
         op_count: header.op_count,
         next_index: 1,
-        total_bytes: payload.length,
-        parts: [payload],
+        total_bytes: ownedPayload.length,
+        parts: [ownedPayload],
       };
       return { status: 'staged', chunk_index: 0, chunk_count: chunkCount };
     }
@@ -2431,14 +2498,22 @@ export class RootSim {
           case C.OP_DELETE_SUBTREE: {
             const target = getLive(op.node_id, i);
             unlinkFromCurrentParent(target);
+            // Iterative deterministic post-order DFS (children left-to-right, then parent).
             const postOrder = [];
-            const collect = (id) => {
-              const n = stagedNodes.get(id.index);
-              if (!n) return;
-              for (const ch of n.children) collect(ch);
-              postOrder.push(n);
-            };
-            collect(op.node_id);
+            const stack = [{ id: op.node_id, expanded: false }];
+            while (stack.length > 0) {
+              const frame = stack.pop();
+              const n = stagedNodes.get(frame.id.index);
+              if (!n) continue;
+              if (frame.expanded) {
+                postOrder.push(n);
+              } else {
+                stack.push({ id: frame.id, expanded: true });
+                for (let ci = n.children.length - 1; ci >= 0; ci--) {
+                  stack.push({ id: n.children[ci], expanded: false });
+                }
+              }
+            }
             for (const n of postOrder) {
               stagedNodes.delete(n.id.index);
               if (n.kind === C.NODE_KIND_IMAGE) releasedImageCount += 1;

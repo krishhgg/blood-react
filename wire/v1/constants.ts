@@ -734,11 +734,11 @@ export const CLOSE_REASON_SYSTEM_SHUTDOWN: number = 3;
 export const CTRL_COMMIT_ACCEPTED: number = 1;
 /** Host rejects commit with typed ErrorCode and requires_resync=1. */
 export const CTRL_COMMIT_REJECTED: number = 2;
-/** JS requests synchronous layout measurement for a node. */
+/** JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). */
 export const CTRL_MEASURE_REQ: number = 3;
-/** Host replies with milli-px rect or Closed/Cancelled/InvalidNode. */
+/** Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch. */
 export const CTRL_MEASURE_REPLY: number = 4;
-/** JS authorizes frame presentation for (root_incarnation, resize_epoch, commit_seq). */
+/** JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq). */
 export const CTRL_PRESENT_AUTH: number = 5;
 /** Host notifies font_epoch and dpi_scale_milli update. */
 export const CTRL_FONT_EPOCH: number = 6;
@@ -747,7 +747,7 @@ export const CTRL_FONT_EPOCH: number = 6;
 
 /** Measurement succeeded with valid milli-px rect. */
 export const MEASURE_STATUS_OK: number = 0;
-/** Root closed or resize_epoch invalidated waiting measurement. */
+/** Root closed or structural_epoch/resize_epoch invalidated waiting measurement. */
 export const MEASURE_STATUS_CLOSED: number = 1;
 /** Measurement explicitly cancelled. */
 export const MEASURE_STATUS_CANCELLED: number = 2;

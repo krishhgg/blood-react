@@ -33,6 +33,7 @@ import {
   encodeCommitChunk,
   encodeControlFrame,
   encodeEventFrame,
+  encodeOpsPayload,
   encodeTextMeasureFrame,
   fnv1a64Hex,
   loadSchema,
@@ -82,32 +83,29 @@ function verifySchemaAndGeneratedConstants() {
     }
   }
 
-  // Verify schema.json error_precedence table is strictly ordered 1..18 and references valid constants.
-  assert.ok(Array.isArray(schema.error_precedence) && schema.error_precedence.length === 18);
-  const expectedOrder = [
-    'ERR_TRUNCATED',
-    'ERR_BAD_MAGIC',
-    'ERR_TRUNCATED',
-    'ERR_UNSUPPORTED_VERSION',
-    'ERR_TRUNCATED',
-    'ERR_RESERVED_BITS_NON_ZERO',
-    'ERR_UNKNOWN_FRAME_KIND',
-    'ERR_TRUNCATED',
-    'ERR_UNSUPPORTED_TX_GROUP',
-    'ERR_INVALID_HEADER_FIELD',
-    'ERR_INVALID_CHUNK_HEADER',
-    'ERR_LIMIT_EXCEEDED',
-    'ERR_INVALID_CHUNK_HEADER',
-    'ERR_PAYLOAD_LENGTH_MISMATCH',
-    'ERR_TRAILING_BYTES',
-    'FIRST_WIRE_ORDER_BODY_ERROR',
-    'ERR_TRAILING_BYTES',
-    'SEMANTIC_OR_SCHEDULER_ERROR',
+  // Verify EVERY field (order, check, error, failed_op_index) of all 18 error_precedence entries.
+  const expectedPrecedence = [
+    { order: 1, check: 'frame_len < 4', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 2, check: 'magic != WIRE_MAGIC_U32 ("BRW1")', error: 'ERR_BAD_MAGIC', failed_op_index: 'NO_OP_INDEX' },
+    { order: 3, check: 'frame_len < 6', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 4, check: 'version != WIRE_VERSION (1)', error: 'ERR_UNSUPPORTED_VERSION', failed_op_index: 'NO_OP_INDEX' },
+    { order: 5, check: 'frame_len < 8', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 6, check: '(flags & FRAME_FLAGS_RESERVED_MASK) != 0', error: 'ERR_RESERVED_BITS_NON_ZERO', failed_op_index: 'NO_OP_INDEX' },
+    { order: 7, check: '(flags & FRAME_KIND_MASK) > 3 or unexpected frame kind for channel', error: 'ERR_UNKNOWN_FRAME_KIND', failed_op_index: 'NO_OP_INDEX' },
+    { order: 8, check: 'frame_len < header_bytes (60 for COMMIT, 16 for EVENT/CONTROL/TEXT_MEASURE)', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 9, check: 'COMMIT: tx_group_id != 0', error: 'ERR_UNSUPPORTED_TX_GROUP', failed_op_index: 'NO_OP_INDEX' },
+    { order: 10, check: 'COMMIT: root_id==0 || root_incarnation==0 || structural_epoch==0 || commit_seq==0', error: 'ERR_INVALID_HEADER_FIELD', failed_op_index: 'NO_OP_INDEX' },
+    { order: 11, check: 'COMMIT: chunk_count==0 || chunk_count>MAX_CHUNKS_PER_COMMIT || chunk_index>=chunk_count', error: 'ERR_INVALID_CHUNK_HEADER', failed_op_index: 'NO_OP_INDEX' },
+    { order: 12, check: 'COMMIT: op_count>MAX_OPS_PER_COMMIT || payload_len>MAX_CHUNK_PAYLOAD_BYTES; OTHER: reserved!=0 -> ERR_RESERVED_BITS_NON_ZERO, unknown kind -> ERR_UNKNOWN_OPCODE, payload_len>MAX_FRAME_PAYLOAD_BYTES -> ERR_LIMIT_EXCEEDED', error: 'ERR_LIMIT_EXCEEDED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 13, check: 'COMMIT: chunk_count > 1 && payload_len == 0', error: 'ERR_INVALID_CHUNK_HEADER', failed_op_index: 'NO_OP_INDEX' },
+    { order: 14, check: 'frame_len < header_bytes + payload_len', error: 'ERR_PAYLOAD_LENGTH_MISMATCH', failed_op_index: 'NO_OP_INDEX' },
+    { order: 15, check: 'frame_len > header_bytes + payload_len', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
+    { order: 16, check: 'Body decode sequentially in wire order (ops 0..op_count-1): Truncated / UnknownOpcode / BadNodeId / InvalidEnumValue / ReservedBitsNonZero / ConflictingFlags / InvalidPropKey / LimitExceeded / InvalidUtf8', error: 'FIRST_WIRE_ORDER_BODY_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
+    { order: 17, check: 'cursor < header_bytes + payload_len after full body decode', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
+    { order: 18, check: 'Stateful chunk staging, commit_seq monotonicity, retained-tree & allocator semantics, scheduler transitions', error: 'SEMANTIC_OR_SCHEDULER_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
   ];
-  for (let i = 0; i < schema.error_precedence.length; i++) {
-    const step = schema.error_precedence[i];
-    assert.equal(step.order, i + 1, `error_precedence order gap at index ${i}`);
-    assert.equal(step.error, expectedOrder[i], `error_precedence step ${i + 1} drifted`);
+  assert.deepEqual(schema.error_precedence, expectedPrecedence, 'schema.json error_precedence table drifted');
+  for (const step of schema.error_precedence) {
     if (step.error.startsWith('ERR_')) {
       assert.ok(C[step.error] !== undefined, `error_precedence references unknown error ${step.error}`);
     }
@@ -152,6 +150,29 @@ function verifyCodecSafetyGuards() {
   assert.equal(coerceU64({ lo: 3, hi: 2 }), (2n << 32n) | 3n);
   assert.equal(coerceU64(9007199254740995n), 9007199254740995n);
 
+  // P2 #5: Public encodeCommitBatch and encodeCommitBatches MUST reject non-zero tx_group_id (§4.2).
+  assert.throws(
+    () => encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n }, []),
+    RangeError
+  );
+  assert.throws(
+    () => encodeCommitBatches({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n }, []),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      encodeCommitChunk({
+        root_id: 1,
+        root_incarnation: 1n,
+        structural_epoch: 1n,
+        commit_seq: 1n,
+        tx_group_id: 1n,
+        op_count: 0,
+        payload: new Uint8Array(0),
+      }),
+    RangeError
+  );
+
   // P2 #8: Oversized single-chunk encodeCommitBatch MUST reject; encodeCommitBatches segments cleanly.
   const hugeOp = [
     {
@@ -171,6 +192,169 @@ function verifyCodecSafetyGuards() {
   for (const ch of chunks) {
     assert.ok(ch.length <= C.MAX_CHUNK_FRAME_BYTES);
     decodeFrame(ch, C.FRAME_KIND_COMMIT);
+  }
+}
+
+function verifyStagingAndDeepTreeRegressions() {
+  // 1. P1 #1: Changed root_incarnation OR structural_epoch on chunk 1 MUST fail
+  // ERR_CHUNK_HEADER_MISMATCH, discard staging, latch requires_resync=true, and reject original continuation!
+  for (const mismatchKind of ['root_incarnation', 'structural_epoch']) {
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const fullOps = [
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+    ];
+    const payload = encodeOpsPayload(fullOps);
+    const part0 = payload.subarray(0, 13);
+    const part1 = payload.subarray(13);
+
+    const f0 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 0,
+      chunk_count: 2,
+      op_count: 2,
+      payload: part0,
+    });
+    assert.equal(sim.applyCommitFrameBytes(f0).status, 'staged');
+    assert.ok(sim.staged_chunks !== null);
+
+    const badF1 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: mismatchKind === 'root_incarnation' ? 99n : 1n,
+      structural_epoch: mismatchKind === 'structural_epoch' ? 2n : 1n,
+      commit_seq: 1n,
+      chunk_index: 1,
+      chunk_count: 2,
+      op_count: 2,
+      payload: part1,
+    });
+    const rej = sim.applyCommitFrameBytes(badF1);
+    assert.equal(rej.status, 'rejected', `${mismatchKind} mismatch must reject`);
+    assert.equal(rej.error_code, C.ERR_CHUNK_HEADER_MISMATCH, `${mismatchKind} mismatch must return ERR_CHUNK_HEADER_MISMATCH`);
+    assert.equal(rej.requires_resync, 1);
+    assert.equal(sim.staged_chunks, null, `${mismatchKind} mismatch must discard staging`);
+    assert.equal(sim.requires_resync, true, `${mismatchKind} mismatch must latch requires_resync`);
+
+    // Subsequent original continuation chunk 1 MUST now be rejected with ERR_RESYNC_REQUIRED!
+    const origF1 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 1,
+      chunk_count: 2,
+      op_count: 2,
+      payload: part1,
+    });
+    const contRes = sim.applyCommitFrameBytes(origF1);
+    assert.equal(contRes.status, 'rejected');
+    assert.equal(contRes.error_code, C.ERR_RESYNC_REQUIRED);
+    assert.equal(sim.nodes.size, 0);
+  }
+
+  // 2. P1 #2: Reusing ONE 64 KiB caller buffer across two CREATE chunks + mutating chunk 0's buffer
+  // immediately after staging MUST NOT alias or corrupt staged bytes!
+  {
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const ops = [
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_TEXT, initial_flags: 0 },
+    ];
+    const fullPayload = encodeOpsPayload(ops);
+    const f0 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 0,
+      chunk_count: 2,
+      op_count: 2,
+      payload: fullPayload.subarray(0, 13),
+    });
+    const f1 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 1,
+      chunk_count: 2,
+      op_count: 2,
+      payload: fullPayload.subarray(13),
+    });
+
+    const reusedPoolBuf = new Uint8Array(C.POOL_BUFFER_DEFAULT_BYTES);
+    reusedPoolBuf.set(f0, 0);
+    assert.equal(sim.applyCommitFrameBytes(reusedPoolBuf.subarray(0, f0.length)).status, 'staged');
+
+    // Mutate chunk 0's node_id byte in place (1 -> 9) and overwrite entire pool buffer with chunk 1!
+    reusedPoolBuf[C.COMMIT_HEADER_BYTES + 1] = 9;
+    reusedPoolBuf.fill(0x55);
+    reusedPoolBuf.set(f1, 0);
+
+    const acc = sim.applyCommitFrameBytes(reusedPoolBuf.subarray(0, f1.length));
+    assert.equal(acc.status, 'accepted');
+    assert.deepEqual(Array.from(sim.nodes.keys()).sort((a, b) => a - b), [1, 2]);
+    assert.equal(sim.nodes.get(1).kind, C.NODE_KIND_VIEW);
+    assert.equal(sim.nodes.get(2).kind, C.NODE_KIND_TEXT);
+  }
+
+  // 3. P2 #3: 12,000-node deep chain (23,999 ops across multiple 64 KiB chunks) commits,
+  // computes canonical hash iteratively, and deletes entire subtree without stack overflow!
+  {
+    const DEPTH = 12000;
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const ops = [];
+    for (let i = 1; i <= DEPTH; i++) {
+      ops.push({
+        opcode: C.OP_CREATE_NODE,
+        node_id: { index: i, gen: 1 },
+        node_kind: C.NODE_KIND_VIEW,
+        initial_flags: 0,
+      });
+    }
+    ops.push({
+      opcode: C.OP_INSERT_BEFORE,
+      parent: { index: 0, gen: 0 },
+      child: { index: 1, gen: 1 },
+      before_sibling: { index: 0, gen: 0 },
+    });
+    for (let i = 2; i <= DEPTH; i++) {
+      ops.push({
+        opcode: C.OP_INSERT_BEFORE,
+        parent: { index: i - 1, gen: 1 },
+        child: { index: i, gen: 1 },
+        before_sibling: { index: 0, gen: 0 },
+      });
+    }
+    const frames = encodeCommitBatches(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n },
+      ops
+    );
+    assert.ok(frames.length >= 6, `Expected >= 6 chunks for 12,000-node chain, got ${frames.length}`);
+    let lastRes = null;
+    for (const frame of frames) {
+      lastRes = sim.applyCommitFrameBytes(frame);
+    }
+    assert.equal(lastRes.status, 'accepted');
+    assert.equal(sim.nodes.size, DEPTH);
+
+    // Must hash cleanly with zero stack overflow
+    const hashBeforeDelete = sim.canonicalTreeHashHex();
+    assert.ok(/^0x[0-9a-f]{16}$/.test(hashBeforeDelete));
+
+    // Must delete entire 12,000-node chain iteratively with zero stack overflow
+    const delFrame = encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n },
+      [{ opcode: C.OP_DELETE_SUBTREE, node_id: { index: 1, gen: 1 } }]
+    );
+    const delRes = sim.applyCommitFrameBytes(delFrame);
+    assert.equal(delRes.status, 'accepted');
+    assert.equal(delRes.released_node_count, DEPTH);
+    assert.equal(sim.nodes.size, 0);
+    assert.equal(sim.root_children.length, 0);
   }
 }
 
@@ -563,12 +747,13 @@ function verifyGeneratedFixtureDrift() {
 function main() {
   const constCount = verifySchemaAndGeneratedConstants();
   verifyCodecSafetyGuards();
+  verifyStagingAndDeepTreeRegressions();
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
   const traceCount = verifySchedulerTraces();
   verifyGeneratedFixtureDrift();
   console.log(
-    `ok: verified ${constCount} Blood+TS schema constants, codec safety & text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, and Blood fixture parity`
+    `ok: verified ${constCount} Blood+TS schema constants + 18-step precedence table, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, and Blood fixture parity`
   );
 }
 

@@ -735,11 +735,11 @@ pub const CLOSE_REASON_SYSTEM_SHUTDOWN: u8 = 3u8
 pub const CTRL_COMMIT_ACCEPTED: u8 = 1u8
 /// Host rejects commit with typed ErrorCode and requires_resync=1.
 pub const CTRL_COMMIT_REJECTED: u8 = 2u8
-/// JS requests synchronous layout measurement for a node.
+/// JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id).
 pub const CTRL_MEASURE_REQ: u8 = 3u8
-/// Host replies with milli-px rect or Closed/Cancelled/InvalidNode.
+/// Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch.
 pub const CTRL_MEASURE_REPLY: u8 = 4u8
-/// JS authorizes frame presentation for (root_incarnation, resize_epoch, commit_seq).
+/// JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq).
 pub const CTRL_PRESENT_AUTH: u8 = 5u8
 /// Host notifies font_epoch and dpi_scale_milli update.
 pub const CTRL_FONT_EPOCH: u8 = 6u8
@@ -748,7 +748,7 @@ pub const CTRL_FONT_EPOCH: u8 = 6u8
 
 /// Measurement succeeded with valid milli-px rect.
 pub const MEASURE_STATUS_OK: u8 = 0u8
-/// Root closed or resize_epoch invalidated waiting measurement.
+/// Root closed or structural_epoch/resize_epoch invalidated waiting measurement.
 pub const MEASURE_STATUS_CLOSED: u8 = 1u8
 /// Measurement explicitly cancelled.
 pub const MEASURE_STATUS_CANCELLED: u8 = 2u8
