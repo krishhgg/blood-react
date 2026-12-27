@@ -85,8 +85,8 @@ pub fn run_first_frame(
     )?
 
     let authorized = for _ in 0..40 {
-        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
-            if root_id == 1u32 {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, epoch, .. }) {
+            if root_id == 1u32 && epoch == 1u64 {
                 break true
             }
         }

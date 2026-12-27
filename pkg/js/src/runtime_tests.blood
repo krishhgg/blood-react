@@ -275,3 +275,42 @@ test "drain_idle honors timeout cleanly when JS thread is blocked in synchronous
         assert breact.JsRuntime.eval_script(rt, "after.js", "String(2 + 2)")? == "4"
     }
 }
+
+test "drain_idle timeout and close exit promptly during self-replenishing MessageChannel storm" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        errdefer breact.JsRuntime.close(move rt)
+
+        // Arm a self-replenishing MessageChannel producer that keeps macro_head non-empty.
+        let armed = breact.JsRuntime.eval_script(
+            rt,
+            "self_replenish.js",
+            r#"
+            (function() {
+                const ch = new MessageChannel();
+                let count = 0;
+                ch.port1.onmessage = () => {
+                    count++;
+                    ch.port2.postMessage(count);
+                };
+                ch.port2.postMessage(1);
+                globalThis.__stormPort = ch.port2;
+                return 'storm-armed';
+            })();
+            "#
+        )?
+        assert armed == "storm-armed"
+
+        let t0 = std.perf.now_ns()
+        let drain_res = try breact.JsRuntime.drain_idle(rt, 10u32)
+        let drain_ms = (std.perf.now_ns() - t0) / 1000000u64
+        assert drain_res is .Err(.Timeout)
+        assert drain_ms < 500u64
+
+        // Shutdown must stop the self-replenishing macrotask loop promptly without hanging.
+        let t1 = std.perf.now_ns()
+        breact.JsRuntime.close(move rt)
+        let close_ms = (std.perf.now_ns() - t1) / 1000000u64
+        assert close_ms < 500u64
+    }
+}

@@ -351,6 +351,7 @@ function createRoot(rootId, epoch) {
     epoch,
     latestCommit: 0,
     alive: true,
+    measureAborted: false,
     children: [],
     pendingOps: [],
     fiberRoot: null,
@@ -423,9 +424,11 @@ function MeasureCorrectiveApp({ root }) {
         root.latestCommit
       );
       if (rect.ok) {
+        root.measureAborted = false;
         setFinalWidth(Math.round(rect.width + 40));
         setPhase("corrected");
       } else if (rect.closed) {
+        root.measureAborted = true;
         globalThis.__breact_emit_trace("measure-closed", root.id, root.epoch, root.latestCommit);
       }
     }
@@ -447,9 +450,8 @@ function SimpleWindowApp({ label, nodeId, width }) {
 
 // Scenario (d): prevent_default_mask input + optimistic edit_rev input (per-root dispatcher).
 function InputScenarioApp({ root }) {
-  const [guardedText, setGuardedText] = React.useState("");
-  const [optText, setOptText] = React.useState("");
-  const [optRev, setOptRev] = React.useState(0);
+  const [guarded, setGuarded] = React.useState({ text: "", rev: 0 });
+  const [opt, setOpt] = React.useState({ text: "", rev: 0 });
 
   React.useLayoutEffect(() => {
     const dispatch = (kind, epoch, seq, payload) => {
@@ -467,13 +469,13 @@ function InputScenarioApp({ root }) {
         if (prevented) {
           flushRootCommit(root);
         } else {
-          // Non-prevented event: update React state (uses real MessageChannel scheduler).
-          setGuardedText("allowed:" + text);
+          // Fresh state object ensures React commits and flushes OP_EVENT_ACK + ackEditRev
+          // even when repeated allowed inputs have identical text.
+          setGuarded({ text: "allowed:" + text, rev: seq });
         }
       } else if (kind === MSG_OPTIMISTIC_EDIT) {
-        // Optimistic edit notification: update React state carrying ack_edit_rev = seq.
-        setOptRev(seq);
-        setOptText(text);
+        // Fresh state object ensures React commits ackEditRev even for identical text.
+        setOpt({ text, rev: seq });
       }
     };
     inputDispatchers.set(root.id, dispatch);
@@ -492,15 +494,16 @@ function InputScenarioApp({ root }) {
       width: 280,
       height: 36,
       preventDefaultMask: EVENT_BIT_KEY_DOWN | EVENT_BIT_TEXT_INPUT,
-      text: guardedText,
+      ackEditRev: guarded.rev,
+      text: guarded.text,
     }),
     React.createElement("input", {
       nodeId: 102,
       width: 280,
       height: 36,
       preventDefaultMask: 0,
-      ackEditRev: optRev,
-      text: optText,
+      ackEditRev: opt.rev,
+      text: opt.text,
     })
   );
 }
@@ -544,6 +547,14 @@ globalThis.__breact_set_message_handler((kind, rootId, epoch, seq, payload) => {
     const nextEpoch = Number(seq);
     if (r && r.alive && nextEpoch > r.epoch) {
       r.epoch = nextEpoch;
+      if (r.latestCommit > 0 && !r.measureAborted) {
+        const commitAtResize = r.latestCommit;
+        queueMicrotask(() => {
+          if (r.alive && r.epoch === nextEpoch && r.latestCommit === commitAtResize) {
+            globalThis.__breact_authorize_present(r.id, nextEpoch, commitAtResize);
+          }
+        });
+      }
     }
     return;
   }

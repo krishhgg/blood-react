@@ -16,9 +16,9 @@ This document records the architecture, verification results, and measured perfo
 - The thread is created with an explicit stack size via `pthread_attr_setstacksize` on POSIX (and `_beginthreadex` with `STACK_SIZE_PARAM_IS_A_RESERVATION` on Windows), sized to at least 2 MiB plus headroom above `JS_SetMaxStackSize(rt, 2 * 1024 * 1024)` so infinite JS recursion throws a catchable `RangeError` rather than faulting on the OS guard page.
 - On macOS arm64, where default secondary `pthread` stacks are 512 KiB, `RuntimeStats.actual_os_stack_bytes` confirms at least 2,097,152 bytes at runtime, and both 500-frame recursive JS calls and 150-level nested React component trees execute without overflow under normal, ASan, and TSan builds.
 
-### Three-buffer zero-copy ownership state machine
+### Three-buffer detach-safe ownership state machine
 
-Commit payloads pass from JS to the UI thread through a fixed pool of three backing buffers (`BREACT_BUFFER_POOL_SIZE = 3`, default 64 KiB each). Each slot transitions through five explicit states guarded by a single runtime mutex:
+Commit payloads pass from JS to the C host pool through a fixed pool of three backing buffers (`BREACT_BUFFER_POOL_SIZE = 3`, default 64 KiB each). `JS_DetachArrayBuffer` transfers buffer ownership out of JS with no JS-side copy; across the C-to-Blood FFI boundary, `breact_qjs_read_ui_buffer` (`pkg/js/c/breact_qjs.c`) copies the committed byte slice into a Blood-owned `Vec<u8>` while the slot is `UiOwned`. Each slot transitions through five explicit states guarded by a single runtime mutex:
 
 ```text
 Recycled -> JsOwned -> DetachingForCommit -> InFlightToUi -> UiOwned -> Recycled
@@ -101,7 +101,7 @@ Phase breakdown for React 19.3.1 bytecode (`-Os`, `N = 35` cold runs, p50):
 | --- | ---: | ---: | --- |
 | QuickJS-ng runtime + 2 MB OS thread startup (`open_ms`) | 0.215 | 0.272 | [0.201, 0.405] |
 | Precompiled bytecode validation + eval (`load_ms`) | 0.932 | 1.261 | [0.860, 1.389] |
-| React 19.3.1 mount + zero-copy commit + `Apply`/`PresentAuth` (`commit_ms`) | 0.129 | 0.203 | [0.108, 0.255] |
+| React 19.3.1 mount + detach-safe commit + `Apply`/`PresentAuth` (`commit_ms`) | 0.129 | 0.203 | [0.108, 0.255] |
 | Headless `ui.Window` open + `ui.Scene` step + offscreen Metal present (`present_ms`) | 19.684 | 24.724 | [17.051, 34.791] |
 | In-process total (`inproc_total_ms`) | 21.362 | 26.101 | [18.275, 36.081] |
 | External process exec/dyld + teardown overhead (`wall - inproc`) | 6.624 | n/a | n/a |
@@ -127,15 +127,15 @@ Phase breakdown for React 19.3.1 bytecode (`-Os`, `N = 35` cold runs, p50):
 
 ## Sanitizer and protocol verification results
 
-All 23 workspace tests across `pkg/core`, `pkg/js`, and `pkg/js/spike` pass under normal, ASan, and TSan builds (run separately because Blood `0.0.23` does not combine `--asan` and `--tsan`):
+All 28 tests across `pkg/core`, `pkg/js`, and `pkg/js/spike` pass under normal, ASan, and TSan builds, and all 37 workspace tests (including `pkg/host`) pass under normal and ASan builds (run separately because Blood `0.0.23` does not combine `--asan` and `--tsan`):
 
 | Command | Result |
 | --- | --- |
 | `blood check` | `ok: check` |
 | `blood lint` | `ok: 0 lint findings` (`blood-lint.json` unchanged: `{"lexicon": true}`) |
-| `blood test` | 23/23 passed, 0 failed, 0 skipped |
-| `blood test --asan` | 23/23 passed, 0 leaks, 0 memory errors |
-| `blood test --tsan` | 23/23 passed, 0 data races |
+| `blood test` | 37/37 workspace tests passed (28/28 in `pkg/core`, `pkg/js`, `pkg/js/spike`), 0 failed, 0 skipped |
+| `blood test --asan` | 37/37 workspace tests passed, 0 leaks, 0 memory errors |
+| `blood test --tsan pkg/core pkg/js pkg/js/spike` | 28/28 passed, 0 data races |
 
 ### React 18.3.1 and React 19.3.1 protocol trace matrix
 

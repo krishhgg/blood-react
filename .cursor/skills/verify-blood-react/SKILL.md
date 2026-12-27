@@ -1,6 +1,6 @@
 ---
 name: verify-blood-react
-description: "End-to-end verification skill for Blood React native host executables (`breact.host.main`) and workspace checks. Use when verifying multi-plane Metal or wgpu rendering, accessibility and IME host wiring, visible window lifecycles, or cross-thread wakeup latency."
+description: "End-to-end verification skill for Blood React native host executables (`breact.host.main`, `breact.js.spike.main`) and workspace checks. Use when verifying multi-plane Metal or wgpu rendering, accessibility and IME host wiring, visible window lifecycles, cross-thread wakeup latency, or dedicated-thread QuickJS-ng React 18.3/19.3 execution and headless first-frame presentation."
 ---
 
 # Verify Blood React
@@ -9,7 +9,9 @@ This skill drives the compiled Blood React native host executable (`breact.host.
 
 ## Surface and isolation
 
-- **Primary runnable surface:** `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
+- **Primary runnable surfaces:**
+  - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
+  - `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), a short-lived native executable that boots QuickJS-ng `v0.19.0` on a dedicated 2 MiB stack OS thread, executes React 18.3.1 or 19.3.1 from source or `BRBC` precompiled bytecode, presents the first frame through Blood `ui`, and prints timing and QuickJS heap metrics.
 - **Isolation:** Each run uses a unique `RUN_ID` with two separate directories outside the repository checkout:
   - Disposable build and scratch state: `VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"`
   - Surviving proof artifacts: `EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"`
@@ -26,9 +28,10 @@ export VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"
 export EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"
 mkdir -p "$VERIFY_DIR" "$EVIDENCE_DIR"
 
-# Fetch locked Blood dependencies if not cached, then build the standalone binary once.
+# Fetch locked Blood dependencies if not cached, then build the standalone binaries once.
 blood pkg fetch
 blood build breact.host.main --release -o "$VERIFY_DIR/breact-host"
+blood build breact.js.spike.main --opt s --lto full -o "$VERIFY_DIR/breact-js-spike"
 ```
 
 **Ready check:** `"$VERIFY_DIR/breact-host"` exists and is executable (`test -x "$VERIFY_DIR/breact-host"`). Because `breact-host` is a short-lived native binary rather than a background daemon, no server stays running between feature drives.
@@ -82,10 +85,24 @@ Drive mapped features using the compiled `"$VERIFY_DIR/breact-host"` executable 
   BLOOD_NO_VERDICT_CACHE=1 BREACT_RUN_VISIBLE_TESTS=1 blood test -k "visible window" \
     > "$EVIDENCE_DIR/host-metal-render/visible-test.stdout.txt"
   ```
-- **Automated pixel-diff and resource-lifetime tests:**
+- **QuickJS React 18.3/19.3 first-frame presentation (source and bytecode):**
+  ```bash
+  mkdir -p "$EVIDENCE_DIR/quickjs-react-runtime"
+  "$VERIFY_DIR/breact-js-spike" --source pkg/js/fixtures/react19_3_1_spike.bundle.js \
+    > "$EVIDENCE_DIR/quickjs-react-runtime/r19-source.stdout.txt"
+  "$VERIFY_DIR/breact-js-spike" --compile-bytecode pkg/js/fixtures/react19_3_1_spike.bundle.js \
+    "$VERIFY_DIR/react19.brbc"
+  "$VERIFY_DIR/breact-js-spike" --bytecode "$VERIFY_DIR/react19.brbc" \
+    > "$EVIDENCE_DIR/quickjs-react-runtime/r19-bytecode.stdout.txt"
+  ```
+- **Automated pixel-diff, sanitizer, and resource-lifetime tests:**
   ```bash
   BLOOD_NO_VERDICT_CACHE=1 blood test \
     > "$EVIDENCE_DIR/host-metal-render/blood-test.stdout.txt"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --asan \
+    > "$EVIDENCE_DIR/quickjs-react-runtime/blood-test-asan.stdout.txt"
+  BLOOD_NO_VERDICT_CACHE=1 blood test --tsan pkg/core pkg/js pkg/js/spike \
+    > "$EVIDENCE_DIR/quickjs-react-runtime/blood-test-tsan.stdout.txt"
   ```
 
 ## Evidence

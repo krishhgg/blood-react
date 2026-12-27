@@ -251,6 +251,8 @@ typedef struct BreactSyncReply {
     int refcount;
     int done;
     int abandoned;
+    int has_deadline;
+    uint64_t deadline_ns;
     int32_t status;
     uint8_t *out_bytes;
     size_t out_len;
@@ -597,6 +599,14 @@ static void drain_microtasks(BreactRuntime *rt) {
     JSContext *job_ctx = NULL;
     uint64_t drained = 0;
     for (;;) {
+        if ((drained & 63u) == 63u) {
+            breact_mutex_lock(&rt->mu);
+            int stop = rt->shutdown;
+            breact_mutex_unlock(&rt->mu);
+            if (stop) {
+                break;
+            }
+        }
         int rc = JS_ExecutePendingJob(rt->qjs_rt, &job_ctx);
         if (rc == 0) {
             break;
@@ -1756,16 +1766,42 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
     }
 
     case CMD_DRAIN_IDLE: {
+        int early_done = 0;
         breact_mutex_lock(&rt->mu);
+        int stop = rt->shutdown;
         int abandoned = (cmd->reply && cmd->reply->abandoned);
+        int has_dl = (cmd->reply && cmd->reply->has_deadline);
+        uint64_t dl = cmd->reply ? cmd->reply->deadline_ns : 0u;
         breact_mutex_unlock(&rt->mu);
-        if (abandoned) {
+        if (stop) {
+            complete_sync_reply(rt, cmd->reply, BREACT_ERR_CLOSED, NULL, 0u);
+            break;
+        }
+        if (abandoned || (has_dl && breact_now_ns() >= dl)) {
             complete_sync_reply(rt, cmd->reply, BREACT_ERR_TIMEOUT, NULL, 0u);
             break;
         }
-        /* Drain all currently queued macrotasks and microtasks before replying. */
+
+        /* Drain queued macrotasks and microtasks while honoring shutdown and deadline. */
         drain_microtasks(rt);
         while (rt->macro_head != NULL) {
+            breact_mutex_lock(&rt->mu);
+            stop = rt->shutdown;
+            abandoned = (cmd->reply && cmd->reply->abandoned);
+            has_dl = (cmd->reply && cmd->reply->has_deadline);
+            dl = cmd->reply ? cmd->reply->deadline_ns : 0u;
+            breact_mutex_unlock(&rt->mu);
+            if (stop) {
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_CLOSED, NULL, 0u);
+                early_done = 1;
+                break;
+            }
+            if (abandoned || (has_dl && breact_now_ns() >= dl)) {
+                complete_sync_reply(rt, cmd->reply, BREACT_ERR_TIMEOUT, NULL, 0u);
+                early_done = 1;
+                break;
+            }
+
             BreactMacroNode *m = rt->macro_head;
             rt->macro_head = m->next;
             if (!rt->macro_head) {
@@ -1791,8 +1827,10 @@ static void exec_cmd(BreactRuntime *rt, BreactCmdNode *cmd) {
 
             drain_microtasks(rt);
         }
-        refresh_qjs_mem_stats(rt);
-        complete_sync_reply(rt, cmd->reply, BREACT_OK, NULL, 0u);
+        if (!early_done) {
+            refresh_qjs_mem_stats(rt);
+            complete_sync_reply(rt, cmd->reply, BREACT_OK, NULL, 0u);
+        }
         break;
     }
     }
@@ -2153,9 +2191,11 @@ static int32_t submit_sync_cmd_timed(
     reply->refcount = 2; /* 1 for caller, 1 for JS thread cmd->reply */
     cmd->reply = reply;
 
-    uint64_t deadline_ns = (has_timeout && timeout_ms > 0u)
+    uint64_t deadline_ns = has_timeout
         ? (breact_now_ns() + (uint64_t)timeout_ms * 1000000ULL)
         : 0u;
+    reply->has_deadline = has_timeout ? 1 : 0;
+    reply->deadline_ns = deadline_ns;
 
     breact_mutex_lock(&rt->mu);
     if (rt->shutdown) {

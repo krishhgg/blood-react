@@ -41,7 +41,7 @@ priv fn assert_measure_corrective_zero_flicker(
     for _ in 0..40 {
         if coord.step_once(rt, 200u32)? is .Some(ev) {
             match ev {
-                .PresentAuth { root_id, .. } => {
+                .PresentAuthorized { root_id, .. } => {
                     if root_id == 1u32 {
                         presented = true
                         break
@@ -111,7 +111,7 @@ priv fn assert_dual_roots_both_present(
         if presented_a && presented_b { break }
         if coord.step_once(rt, 200u32)? is .Some(ev) {
             match ev {
-                .PresentAuth { root_id, .. } => {
+                .PresentAuthorized { root_id, .. } => {
                     if root_id == 1u32 { presented_a = true }
                     if root_id == 2u32 { presented_b = true }
                 },
@@ -276,7 +276,7 @@ priv fn assert_prevent_default_and_optimistic_edit_rev(
     // Wait for initial mount commit & present.
     let mounted = false
     for _ in 0..30 {
-        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, .. }) {
             if root_id == 20u32 {
                 mounted = true
                 break
@@ -366,7 +366,7 @@ priv fn assert_deep_react_tree(
 
     let presented = false
     for _ in 0..40 {
-        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, .. }) {
             if root_id == 30u32 {
                 presented = true
                 break
@@ -511,7 +511,7 @@ priv fn assert_resized_root_stays_alive_and_presents(
     breact.JsRuntime.post_message(rt, MSG_MOUNT_INPUT_SCENARIO, 60u32, 1u64, 0u64, Vec.new<u8>())?
 
     let mounted = for _ in 0..30 {
-        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, .. }) {
             if root_id == 60u32 { break true }
         }
     } else {
@@ -530,7 +530,7 @@ priv fn assert_resized_root_stays_alive_and_presents(
     let presented_epoch2 = false
     let synced = false
     for _ in 0..60 {
-        if coord.step_once(rt, 100u32)? is .Some(.PresentAuth { root_id, epoch, .. }) {
+        if coord.step_once(rt, 100u32)? is .Some(.PresentAuthorized { root_id, epoch, .. }) {
             if root_id == 60u32 && epoch == 2u64 {
                 presented_epoch2 = true
             }
@@ -568,7 +568,7 @@ priv fn assert_step_once_tolerates_precancelled_measure(
     let measure_queued = false
     for _ in 0..40 {
         if !applied {
-            if coord.step_once(rt, 200u32)? is .Some(.ApplyCommit { root_id, .. }) {
+            if coord.step_once(rt, 200u32)? is .Some(.AppliedCommit { root_id, .. }) {
                 if root_id == 70u32 { applied = true }
             }
         } else {
@@ -595,7 +595,7 @@ priv fn assert_step_once_tolerates_precancelled_measure(
         if drained_measure && saw_closed_trace { break }
         if coord.step_once(rt, 200u32)? is .Some(ev) {
             match ev {
-                .MeasureRequest { root_id, .. } => {
+                .HandledMeasure { root_id, .. } => {
                     if root_id == 70u32 { drained_measure = true }
                 },
                 .Trace { tag, .. } => {
@@ -633,7 +633,7 @@ priv fn assert_two_input_roots_isolated_and_unmount_preserves_other(
     let m81 = false
     for _ in 0..60 {
         if m80 && m81 { break }
-        if coord.step_once(rt, 200u32)? is .Some(.PresentAuth { root_id, .. }) {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, .. }) {
             if root_id == 80u32 { m80 = true }
             if root_id == 81u32 { m81 = true }
         }
@@ -781,6 +781,186 @@ test "OP_REMOVE_NODE unlinks parent references and recursively deletes removed s
         if coord.roots.get_view(90u32) is .Some(r_end) {
             assert r_end.root_children.len() == 1u64 && r_end.root_children[0u64] == 5u32
             assert r_end.nodes.len() == 1u64
+        }
+    }
+}
+
+priv fn assert_resize_before_initial_apply_preserves_tree(
+    fixture_path: str,
+    expected_prefix: str,
+) needs { breact.JsRuntime, std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError, std.Malformed } {
+    let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+
+    let info = load_react_bundle(rt, fixture_path, false)?
+    assert info.starts_with(expected_prefix)
+
+    let coord = Coordinator.new()
+    coord.register_root(91u32, 1u64, 320.0, 120.0)
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_INPUT_SCENARIO, 91u32, 1u64, 0u64, Vec.new<u8>())?
+
+    // Wait for JS to finish committing epoch 1 into the UI queue WITHOUT polling it yet.
+    breact.JsRuntime.drain_idle(rt, 1000u32)?
+
+    // Resize BEFORE polling initial Apply (bumps UI root epoch from 1 -> 2).
+    let next_epoch = coord.resize_root(rt, 91u32, 640.0, 480.0)?
+    assert next_epoch == 2u64
+
+    // Drain events: epoch-1 Apply must still populate nodes 100/101/102, stale epoch-1 Present
+    // must be rejected, and fresh epoch-2 Present must be authorized.
+    let saw_epoch1_apply = false
+    let saw_epoch1_rejected = false
+    let saw_epoch2_present = false
+    for _ in 0..40 {
+        if saw_epoch1_apply && saw_epoch1_rejected && saw_epoch2_present { break }
+        if coord.step_once(rt, 200u32)? is .Some(ev) {
+            match ev {
+                .AppliedCommit { root_id, epoch, applied, .. } => {
+                    if root_id == 91u32 && epoch == 1u64 && applied { saw_epoch1_apply = true }
+                },
+                .PresentRejected { root_id, epoch, .. } => {
+                    if root_id == 91u32 && epoch == 1u64 { saw_epoch1_rejected = true }
+                },
+                .PresentAuthorized { root_id, epoch, .. } => {
+                    if root_id == 91u32 && epoch == 2u64 { saw_epoch2_present = true }
+                },
+                .JsException { message } => {
+                    std.test.fail_msg("JS exception during resize-before-apply test: $message")
+                },
+                _ => {},
+            }
+        }
+    }
+    assert saw_epoch1_apply
+    assert saw_epoch1_rejected
+    assert saw_epoch2_present
+
+    // Subsequent updates on epoch 2 must find and mutate the preserved initial nodes cleanly.
+    assert coord.dispatch_input(rt, 91u32, 101u32, EVENT_BIT_TEXT_INPUT, "m")? is .QueuedToJs { .. }
+    assert coord.dispatch_input(rt, 91u32, 102u32, EVENT_BIT_TEXT_INPUT, "q")? == .AppliedOptimistic { edit_rev: 1u64 }
+
+    let updated = false
+    for _ in 0..50 {
+        let _ = coord.step_once(rt, 100u32)?
+        if coord.roots.get_view(91u32) is .Some(r) {
+            let n101_ok = if r.nodes.get_view(101u32) is .Some(n1) { n1.text == "allowed:m" } else { false }
+            let n102_ok = if r.nodes.get_view(102u32) is .Some(n2) { n2.text == "q" && n2.synced_edit_rev == 1u64 } else { false }
+            if n101_ok && n102_ok {
+                updated = true
+                break
+            }
+        }
+    }
+    assert updated
+    assert coord.exceptions.is_empty()
+}
+
+priv fn assert_repeated_identical_inputs_ack_immediately(
+    fixture_path: str,
+    expected_prefix: str,
+) needs { breact.JsRuntime, std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError, std.Malformed } {
+    let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+    defer breact.JsRuntime.close(move rt)
+
+    let info = load_react_bundle(rt, fixture_path, false)?
+    assert info.starts_with(expected_prefix)
+
+    let coord = Coordinator.new()
+    coord.register_root(92u32, 1u64, 320.0, 120.0)
+    breact.JsRuntime.post_message(rt, MSG_MOUNT_INPUT_SCENARIO, 92u32, 1u64, 0u64, Vec.new<u8>())?
+
+    let mounted = for _ in 0..30 {
+        if coord.step_once(rt, 200u32)? is .Some(.PresentAuthorized { root_id, .. }) {
+            if root_id == 92u32 { break true }
+        }
+    } else {
+        false
+    }
+    assert mounted
+
+    // Send 3 consecutive identical allowed masked inputs ("k", "k", "k"):
+    // each must commit and acknowledge immediately without waiting for a 4th different input.
+    for i in 1u64..=3u64 {
+        assert coord.dispatch_input(rt, 92u32, 101u32, EVENT_BIT_TEXT_INPUT, "k")? == .QueuedToJs { event_seq: i }
+        let acked = false
+        for _ in 0..40 {
+            let _ = coord.step_once(rt, 100u32)?
+            if coord.roots.get_view(92u32) is .Some(r) {
+                let rev_ok = if r.nodes.get_view(101u32) is .Some(n1) {
+                    n1.text == "allowed:k" && n1.synced_edit_rev == i
+                } else { false }
+                if r.event_acks.len() == i && rev_ok {
+                    acked = true
+                    break
+                }
+            }
+        }
+        assert acked
+    }
+
+    // Also verify 3 identical-text optimistic edits ("a", "", "") acknowledge edit_rev 1, 2, 3 immediately.
+    let deltas: [str; 3] = ["a", "", ""]
+    for idx in 0u64..3u64 {
+        let want_rev = idx + 1u64
+        assert coord.dispatch_input(rt, 92u32, 102u32, EVENT_BIT_TEXT_INPUT, deltas[idx])? == .AppliedOptimistic { edit_rev: want_rev }
+        let synced = false
+        for _ in 0..40 {
+            let _ = coord.step_once(rt, 100u32)?
+            if coord.roots.get_view(92u32) is .Some(r) {
+                if r.nodes.get_view(102u32) is .Some(n2) {
+                    if n2.text == "a" && n2.synced_edit_rev == want_rev {
+                        synced = true
+                        break
+                    }
+                }
+            }
+        }
+        assert synced
+    }
+    assert coord.exceptions.is_empty()
+}
+
+test "React 18.3.1 and React 19.3.1: resize before initial Apply preserves tree and updates on new epoch" {
+    provide { std.sys.Host, QjsHost, QuickJs } {
+        assert_resize_before_initial_apply_preserves_tree(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
+        assert_resize_before_initial_apply_preserves_tree(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
+    }
+}
+
+test "React 18.3.1 and React 19.3.1: repeated identical allowed inputs acknowledge every edit_rev promptly" {
+    provide { std.sys.Host, QjsHost, QuickJs } {
+        assert_repeated_identical_inputs_ack_immediately(FIXTURE_REACT_18, "react=18.3.1;mode=18")?
+        assert_repeated_identical_inputs_ack_immediately(FIXTURE_REACT_19, "react=19.3.1;mode=19")?
+    }
+}
+
+test "Coordinator rejects bogus PresentAuth with wrong epoch, zero seq, or unapplied commit" {
+    provide { QjsHost, QuickJs } {
+        let rt = breact.JsRuntime.open(RuntimeConfig.default())?
+        defer breact.JsRuntime.close(move rt)
+
+        let coord = Coordinator.new()
+        coord.register_root(1u32, 1u64, 320.0, 200.0)
+
+        let _ = breact.JsRuntime.eval_script(
+            rt,
+            "bogus_present.js",
+            "__breact_authorize_present(1, 999, 10); __breact_authorize_present(1, 1, 0); __breact_authorize_present(1, 1, 5); 'done'"
+        )?
+
+        let rejected = 0u64
+        for _ in 0..10 {
+            if coord.step_once(rt, 100u32)? is .Some(.PresentRejected { .. }) {
+                rejected = rejected + 1u64
+            }
+        }
+        assert rejected == 3u64
+        assert coord.rejected_presents == 3u64
+        if coord.roots.get_view(1u32) is .Some(r) {
+            assert r.presented_commits.is_empty()
+            assert r.presented_frames.is_empty()
+        } else {
+            std.test.fail_msg("root 1 missing")
         }
     }
 }

@@ -56,6 +56,53 @@ pub enum InputDispatch {
     NodeMissing
 }
 
+@derive(Copy, Eq, Show)
+pub struct PresentedFrame {
+    pub epoch: u64
+    pub commit_seq: u64
+}
+
+@derive(Eq, Show)
+pub enum StepOutcome {
+    AppliedCommit {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+        applied: bool
+    }
+    HandledMeasure {
+        request_id: u64
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+        node_id: u32
+    }
+    PresentAuthorized {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+    }
+    PresentRejected {
+        root_id: u32
+        epoch: u64
+        commit_seq: u64
+    }
+    Console {
+        level: ConsoleLevel
+        text: str
+    }
+    Trace {
+        root_id: u32
+        epoch: u64
+        seq: u64
+        tag: str
+    }
+    JsException {
+        message: str
+    }
+    Shutdown
+}
+
 pub struct RootState {
     pub id: u32
     pub epoch: u64
@@ -66,6 +113,7 @@ pub struct RootState {
     pub latest_presented_commit: u64
     pub applied_commits: Vec<u64>
     pub presented_commits: Vec<u64>
+    pub presented_frames: Vec<PresentedFrame>
     pub root_children: Vec<u32>
     pub nodes: Map<u32, RetainedNode>
     pub event_acks: Vec<EventAck>
@@ -74,6 +122,7 @@ pub struct RootState {
 pub struct Coordinator {
     pub roots: Map<u32, RootState>
     pub next_event_seq: u64
+    pub rejected_presents: u64
     pub traces: Vec<str>
     pub exceptions: Vec<str>
     pub console_lines: Vec<str>
@@ -83,6 +132,7 @@ pub fn Coordinator.new() -> Coordinator {
     Coordinator {
         roots: Map.new<u32, RootState>(),
         next_event_seq: 0u64,
+        rejected_presents: 0u64,
         traces: Vec.new<str>(),
         exceptions: Vec.new<str>(),
         console_lines: Vec.new<str>(),
@@ -106,6 +156,7 @@ pub fn Coordinator.register_root(
         latest_presented_commit: 0u64,
         applied_commits: Vec.new<u64>(),
         presented_commits: Vec.new<u64>(),
+        presented_frames: Vec.new<PresentedFrame>(),
         root_children: Vec.new<u32>(),
         nodes: Map.new<u32, RetainedNode>(),
         event_acks: Vec.new<EventAck>(),
@@ -280,6 +331,10 @@ priv fn apply_ops_to_root(mut root: RootState, payload: [u8]) {
     }
 }
 
+/// Applies structural tree mutations for a live root.
+/// Structural `Apply` commits from an earlier epoch (`1 <= epoch <= root.epoch`) are always
+/// applied while the root stays alive so resize never drops `OP_CREATE_NODE` / `OP_APPEND_CHILD`.
+/// Only closed/destroyed roots or invalid epochs (`0` or `> root.epoch`) drop `Apply`.
 pub fn Coordinator.apply_commit(
     mut coord: Coordinator,
     root_id: u32,
@@ -288,7 +343,7 @@ pub fn Coordinator.apply_commit(
     payload: [u8],
 ) -> bool {
     let .Some(root) = coord.roots.remove(root_id) else { return false }
-    let accepted = root.alive && root.epoch == epoch
+    let accepted = root.alive && epoch > 0u64 && epoch <= root.epoch && commit_seq > 0u64
     if accepted {
         apply_ops_to_root(mut root, payload)
         root.applied_commits.push(commit_seq)
@@ -326,19 +381,30 @@ pub fn Coordinator.measure_node(
     })
 }
 
+/// Authorizes presentation strictly when `root.alive`, `epoch == root.epoch`, `commit_seq > 0`,
+/// and `commit_seq <= root.latest_applied_commit`.
 pub fn Coordinator.authorize_present(
     mut coord: Coordinator,
     root_id: u32,
     epoch: u64,
     commit_seq: u64,
 ) -> bool {
-    let .Some(root) = coord.roots.remove(root_id) else { return false }
-    let allowed = root.alive && root.epoch == epoch && root.latest_applied_commit >= commit_seq
+    let .Some(root) = coord.roots.remove(root_id) else {
+        coord.rejected_presents = coord.rejected_presents + 1u64
+        return false
+    }
+    let allowed = root.alive
+        && root.epoch == epoch
+        && commit_seq > 0u64
+        && commit_seq <= root.latest_applied_commit
     if allowed {
         root.presented_commits.push(commit_seq)
+        root.presented_frames.push(PresentedFrame { epoch, commit_seq })
         if commit_seq > root.latest_presented_commit {
             root.latest_presented_commit = commit_seq
         }
+    } else {
+        coord.rejected_presents = coord.rejected_presents + 1u64
     }
     coord.roots.insert(root_id, move root)
     allowed
@@ -432,19 +498,20 @@ pub fn Coordinator.close_root(
 }
 
 /// Polls and processes one event from the JS runtime, handling `ApplyCommit` (including buffer
-/// recycling), `MeasureRequest` (auto-replying or returning `Closed`), and `PresentAuth`.
+/// recycling), `MeasureRequest` (auto-replying or returning `Closed`), and `PresentAuth`
+/// (distinguishing `PresentAuthorized` from `PresentRejected`).
 pub fn Coordinator.step_once(
     mut coord: Coordinator,
     handle: RuntimeHandle,
     timeout_ms: u32,
-) -> Option<RuntimeEvent> needs { breact.JsRuntime } fails { Error } {
+) -> Option<StepOutcome> needs { breact.JsRuntime } fails { Error } {
     let .Some(ev) = breact.JsRuntime.poll_event(handle, timeout_ms)? else { return .None }
     match ev {
         .ApplyCommit { root_id, epoch, commit_seq, slot_id, generation, byte_len } => {
             let payload = breact.JsRuntime.read_commit_buffer(handle, slot_id, generation, byte_len)?
-            let _ = coord.apply_commit(root_id, epoch, commit_seq, payload)
+            let applied = coord.apply_commit(root_id, epoch, commit_seq, payload)
             breact.JsRuntime.recycle_commit_buffer(handle, slot_id, generation)?
-            .Some(.ApplyCommit { root_id, epoch, commit_seq, slot_id, generation, byte_len })
+            .Some(.AppliedCommit { root_id, epoch, commit_seq, applied })
         },
         .MeasureRequest { request_id, root_id, epoch, commit_seq, node_id } => {
             let reply_res = match coord.measure_node(root_id, epoch, commit_seq, node_id) {
@@ -457,11 +524,14 @@ pub fn Coordinator.step_once(
                 .Err(.NotFound) => {},
                 .Err(e) => fail e,
             }
-            .Some(.MeasureRequest { request_id, root_id, epoch, commit_seq, node_id })
+            .Some(.HandledMeasure { request_id, root_id, epoch, commit_seq, node_id })
         },
         .PresentAuth { root_id, epoch, commit_seq } => {
-            let _ = coord.authorize_present(root_id, epoch, commit_seq)
-            .Some(.PresentAuth { root_id, epoch, commit_seq })
+            if coord.authorize_present(root_id, epoch, commit_seq) {
+                .Some(.PresentAuthorized { root_id, epoch, commit_seq })
+            } else {
+                .Some(.PresentRejected { root_id, epoch, commit_seq })
+            }
         },
         .Console { level, text } => {
             coord.console_lines.push(text.clone())
