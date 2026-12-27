@@ -31,7 +31,7 @@ Key measured outcomes (compiled with Blood `0.0.23`, LLVM/LLD `18.1.3`, Binaryen
 | Compiler / Linker | `clang 18.1.3`, `wasm-ld (LLD 18.1.3)` |
 | Wasm post-optimizer | Binaryen `wasm-opt 108` (`--enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals`) |
 | Browser engine | Headless `Chromium 161.0.8219.4` (Blink + HarfBuzz + Skia + FreeType subpixel slight hinting + Dawn WebGPU + ANGLE SwiftShader WebGL2) |
-| Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc`, `NotoColorEmoji.ttf` (fail-closed file `stat` + SFNT/TTC header check + in-browser CJK glyph/tofu verification; explicit `--allow-missing-fonts` marks affected rows `unavailable`) |
+| Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc` (JP face extracted into standalone SFNT and loaded via `FontFace`), `NotoColorEmoji.ttf` (fail-closed SFNT/TTC table + `name` family verification + Chromium `FontFace` OTS + CJK glyph/tofu check; `--allow-missing-fonts` marks affected rows `unavailable`) |
 | Automated assertions | `16/16` native Blood unit tests + `464/464` Chromium browser assertions (`0` failures) |
 
 Reproduce end-to-end from the repository root:
@@ -183,7 +183,7 @@ Each script was measured with `measureText()` and rasterized at `512x80` (`40,96
 | Arabic RTL joining (Noto Sans Arabic 28px) | 209.945 | 209.245 | 209 | `0.245` | `0 px` | `0 px` | **`0 px` (`0`)** | **89.0 px** |
 | Devanagari conjuncts (Noto Sans Devanagari 28px) | 185.165 | 185.205 | 185 | `0.205` | `0 px` | `0 px` | **`0 px` (`0`)** | **158.0 px** |
 | CJK ideographs (Noto Sans CJK 26px) | 234.000 | 229.000 | 229 | `0.000` | `0 px` | `0 px` | **`0 px` (`0`)** | `0.0 px` |
-| Emoji ZWJ (Noto Color Emoji 28px) | 175.000 | 175.000 | 170* | `5.000`* | `0 px` | `0 px` | `1 px` (`1` LSB)** | **175.0 px** |
+| Emoji ZWJ (Noto Color Emoji 28px) | 174.534 | 174.598 | 169* | `5.598`* | `0 px` | `0 px` | `1 px` (`1` LSB)** | **175.0 px** |
 
 \* *Noto Color Emoji bitmap/COLR glyph tiles carry ~2–3px of internal transparent padding per edge inside the reported `175px` glyph tile bbox; opaque pixels (`170px`) stay strictly inside the `measureText` bbox with `0px` clipping.*
 \*\* *1 semi-transparent colored edge pixel out of 40,960 (`0.0024%`) differed by `1` LSB (`maxChannelDelta = 1`) due to CPU Skia `getImageData` vs Dawn GPU unpremultiplication rounding; monochrome alpha-mask text was 100% bit-exact (`0` diff pixels).*

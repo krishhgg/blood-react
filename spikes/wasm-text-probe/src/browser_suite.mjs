@@ -131,7 +131,7 @@ function verifyCjkFontInCanvas(family) {
   //    whereas missing-glyph tofu/hex boxes are tall rectangles (width / height < 1.5).
   // 2. "語" (U+8A9E) is a dense 14-stroke kanji with far more ink pixels and tall height,
   //    distinct from both "一" and a guaranteed PUA missing glyph ("\uE000").
-  const cjkCss = `400 24px "${family}", "Noto Sans CJK SC", "ProbeLatin", sans-serif`;
+  const cjkCss = `400 24px "${family}", "ProbeLatin", sans-serif`;
   const one = renderOne(cjkCss, "一");
   const go = renderOne(cjkCss, "語");
   const tofu = renderOne(cjkCss, "\uE000");
@@ -184,10 +184,38 @@ async function loadProbeFonts(availableFonts, allowMissingFonts) {
       });
       await face.load();
       document.fonts.add(face);
-      loaded.push({ id: item.id, family: item.family, url: item.url, status: face.status });
       if (face.status === "loaded") {
+        if (item.id === "cjk") {
+          const ver = verifyCjkFontInCanvas(item.family);
+          if (!ver.ok) {
+            loaded.push({
+              id: item.id,
+              family: item.family,
+              url: item.url,
+              status: "error",
+              error: ver.reason,
+            });
+            if (!allowMissingFonts) {
+              throw new Error(`CJK FontFace ${item.family} failed glyph check: ${ver.reason}`);
+            }
+            continue;
+          }
+          loaded.push({
+            id: item.id,
+            family: item.family,
+            url: item.url,
+            status: face.status,
+            oneInkBox: ver.oneInkBox,
+            goInkBox: ver.goInkBox,
+            glyphDiffPixels: ver.glyphDiffPixels,
+            vsTofuDiffPixels: ver.vsTofuDiffPixels,
+          });
+        } else {
+          loaded.push({ id: item.id, family: item.family, url: item.url, status: face.status });
+        }
         loadedIds.add(item.id);
       } else if (!allowMissingFonts) {
+        loaded.push({ id: item.id, family: item.family, url: item.url, status: face.status });
         throw new Error(`FontFace ${item.family} loaded with unexpected status: ${face.status}`);
       }
     } catch (err) {
@@ -423,10 +451,10 @@ export async function runBrowserSuite({
     2: '"ProbeGaramond", "EB Garamond", "Noto Serif", "DejaVu Serif", serif',
     3: '"ProbeArabic", "Noto Sans Arabic", "DejaVu Sans", sans-serif',
     4: '"ProbeDevanagari", "Noto Sans Devanagari", "DejaVu Sans", sans-serif',
-    5: '"Noto Sans CJK JP", "Noto Sans CJK SC", "ProbeLatin", sans-serif',
-    6: '"Noto Color Emoji", "ProbeEmoji", "ProbeLatin", sans-serif',
+    5: '"ProbeCJK", "ProbeLatin", sans-serif',
+    6: '"ProbeEmoji", "Noto Color Emoji", "ProbeLatin", sans-serif',
     7: '"DynamicEBGaramond", "DejaVu Sans", sans-serif',
-    8: '"NonExistentCustomFont", "ProbeArabic", "ProbeDevanagari", "Noto Sans CJK JP", "Noto Color Emoji", "DejaVu Sans", sans-serif',
+    8: '"NonExistentCustomFont", "ProbeArabic", "ProbeDevanagari", "ProbeCJK", "ProbeEmoji", "DejaVu Sans", sans-serif',
   };
 
   const wasmResp = await fetch(wasmUrl);

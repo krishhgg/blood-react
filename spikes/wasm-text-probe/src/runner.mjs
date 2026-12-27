@@ -83,36 +83,156 @@ function findChromiumExecutable() {
   return undefined;
 }
 
-function isValidFontFile(filePath) {
+function parseSfntNameFamilies(buf, nameOff, nameLen) {
+  if (nameOff + 6 > buf.length || nameOff + nameLen > buf.length) return [];
+  const count = buf.readUInt16BE(nameOff + 2);
+  const strOff = nameOff + buf.readUInt16BE(nameOff + 4);
+  const families = new Set();
+  for (let i = 0; i < count; i++) {
+    const rec = nameOff + 6 + i * 12;
+    if (rec + 12 > nameOff + nameLen || rec + 12 > buf.length) break;
+    const platformId = buf.readUInt16BE(rec);
+    const nameId = buf.readUInt16BE(rec + 6);
+    const length = buf.readUInt16BE(rec + 8);
+    const offset = buf.readUInt16BE(rec + 10);
+    if (nameId !== 1 && nameId !== 16) continue;
+    const start = strOff + offset;
+    if (start + length > buf.length) continue;
+    if (platformId === 3 || platformId === 0) {
+      let s = "";
+      for (let j = 0; j + 1 < length; j += 2) {
+        s += String.fromCharCode(buf.readUInt16BE(start + j));
+      }
+      if (s) families.add(s);
+    } else if (platformId === 1) {
+      const s = buf.subarray(start, start + length).toString("latin1");
+      if (s) families.add(s);
+    }
+  }
+  return Array.from(families);
+}
+
+/**
+ * Validates that `filePath` resolves to a readable SFNT/OTF/TTF/TTC binary whose
+ * table directory is fully in-bounds, contains core OpenType tables (`cmap`, `head`,
+ * `hhea`, `maxp`, `name`), and declares a family matching `requiredFamilySubstrs`.
+ * For TTC collections, extracts the matching face into a standalone SFNT buffer so
+ * Chromium can load it directly via `FontFace` without relying on system fallback.
+ */
+function validateAndLoadFontFace(filePath, requiredFamilySubstrs = []) {
   try {
     const st = fs.statSync(filePath);
-    if (!st.isFile() || st.size < 16) return false;
+    if (!st.isFile() || st.size < 64) return null;
     fs.accessSync(filePath, fs.constants.R_OK);
-    const fd = fs.openSync(filePath, "r");
-    try {
-      const hdr = Buffer.alloc(4);
-      const n = fs.readSync(fd, hdr, 0, 4, 0);
-      if (n < 4) return false;
-      const tag = hdr.toString("ascii");
-      const isSfnt = hdr[0] === 0x00 && hdr[1] === 0x01 && hdr[2] === 0x00 && hdr[3] === 0x00;
-      return (
-        isSfnt ||
-        tag === "OTTO" ||
-        tag === "ttcf" ||
-        tag === "true" ||
-        tag === "typ1" ||
-        tag === "wOFF" ||
-        tag === "wOF2"
-      );
-    } finally {
-      fs.closeSync(fd);
+    const buf = fs.readFileSync(filePath);
+    if (buf.length < 64) return null;
+
+    const tag = buf.subarray(0, 4).toString("ascii");
+    let faceOffsets = [];
+    if (tag === "ttcf") {
+      const numFonts = buf.readUInt32BE(8);
+      if (numFonts === 0 || numFonts > 64 || 12 + numFonts * 4 > buf.length) {
+        return null;
+      }
+      for (let i = 0; i < numFonts; i++) {
+        faceOffsets.push(buf.readUInt32BE(12 + i * 4));
+      }
+    } else if (
+      tag === "OTTO" ||
+      tag === "true" ||
+      tag === "typ1" ||
+      (buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00)
+    ) {
+      faceOffsets = [0];
+    } else {
+      return null;
     }
+
+    const matchesRequired = (families) =>
+      requiredFamilySubstrs.length === 0 ||
+      families.some((fam) =>
+        requiredFamilySubstrs.some((sub) => fam.toLowerCase().includes(sub.toLowerCase()))
+      );
+
+    let chosen = null;
+    for (const off of faceOffsets) {
+      if (off + 12 > buf.length) return null;
+      const sfntVer = buf.readUInt32BE(off);
+      const numTables = buf.readUInt16BE(off + 4);
+      if (numTables === 0 || numTables > 128 || off + 12 + numTables * 16 > buf.length) {
+        return null;
+      }
+      const tables = [];
+      const tableMap = new Map();
+      for (let i = 0; i < numTables; i++) {
+        const r = off + 12 + i * 16;
+        const tTag = buf.subarray(r, r + 4).toString("ascii");
+        const checksum = buf.readUInt32BE(r + 4);
+        const tOff = buf.readUInt32BE(r + 8);
+        const tLen = buf.readUInt32BE(r + 12);
+        if (tLen === 0 || tOff + tLen > buf.length) return null;
+        const rec = { tTag, checksum, tOff, tLen };
+        tables.push(rec);
+        tableMap.set(tTag, rec);
+      }
+      for (const reqTag of ["cmap", "head", "hhea", "maxp", "name"]) {
+        if (!tableMap.has(reqTag)) return null;
+      }
+      const nameRec = tableMap.get("name");
+      const families = parseSfntNameFamilies(buf, nameRec.tOff, nameRec.tLen);
+      if (families.length === 0) return null;
+      if (matchesRequired(families)) {
+        chosen = { sfntVer, tables, families, isTtc: tag === "ttcf" };
+        // Prefer JP face when extracting from a CJK TTC collection.
+        if (!chosen.isTtc || families.some((f) => f.includes("JP"))) {
+          break;
+        }
+      }
+    }
+    if (!chosen) return null;
+
+    if (!chosen.isTtc) {
+      const mime = tag === "OTTO" ? "font/otf" : "font/ttf";
+      return { fontBytes: buf, mime, families: chosen.families };
+    }
+
+    // Repack matched TTC face into a standalone SFNT binary for direct Chromium FontFace loading.
+    const numTables = chosen.tables.length;
+    let totalSize = 12 + numTables * 16;
+    for (const t of chosen.tables) {
+      totalSize += (t.tLen + 3) & ~3;
+    }
+    const out = Buffer.alloc(totalSize);
+    out.writeUInt32BE(chosen.sfntVer, 0);
+    out.writeUInt16BE(numTables, 4);
+    let maxPow2 = 1;
+    let entrySel = 0;
+    while (maxPow2 * 2 <= numTables) {
+      maxPow2 *= 2;
+      entrySel++;
+    }
+    out.writeUInt16BE(maxPow2 * 16, 6);
+    out.writeUInt16BE(entrySel, 8);
+    out.writeUInt16BE(numTables * 16 - maxPow2 * 16, 10);
+    let dataPos = 12 + numTables * 16;
+    for (let i = 0; i < numTables; i++) {
+      const t = chosen.tables[i];
+      const r = 12 + i * 16;
+      out.write(t.tTag, r, 4, "ascii");
+      out.writeUInt32BE(t.checksum, r + 4);
+      out.writeUInt32BE(dataPos, r + 8);
+      out.writeUInt32BE(t.tLen, r + 12);
+      buf.copy(out, dataPos, t.tOff, t.tOff + t.tLen);
+      dataPos += (t.tLen + 3) & ~3;
+    }
+    const mime = chosen.sfntVer === 0x4f54544f ? "font/otf" : "font/ttf";
+    return { fontBytes: out, mime, families: chosen.families };
   } catch {
-    return false;
+    return null;
   }
 }
 
-function findFontFile(fontDirs, filenames) {
+function findValidatedFont(fontDirs, filenames, requiredFamilySubstrs) {
   const walk = (dir, depth = 0) => {
     if (depth > 5 || !fs.existsSync(dir)) return null;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -121,8 +241,9 @@ function findFontFile(fontDirs, filenames) {
         const hit = walk(full, depth + 1);
         if (hit) return hit;
       } else if (filenames.includes(entry.name)) {
-        if (isValidFontFile(full)) {
-          return full;
+        const loaded = validateAndLoadFontFace(full, requiredFamilySubstrs);
+        if (loaded) {
+          return { filePath: full, ...loaded };
         }
       }
     }
@@ -137,13 +258,16 @@ function findFontFile(fontDirs, filenames) {
 
 function discoverFonts(fontDirs) {
   // Exact reference shaping fonts required for meaningful cross-script measurements.
-  // Do NOT silently substitute DejaVu when shaping fonts are missing.
+  // Every font file is binary-validated against its OpenType SFNT/TTC tables and `name`
+  // family metadata, and served directly to Chromium `FontFace` (including CJK extracted
+  // from `.ttc`) so Chromium never silently masks a corrupt font via system fallback.
   const specs = [
     {
       id: "latin",
       family: "ProbeLatin",
       route: "/fonts/latin.ttf",
       files: ["NotoSans-Regular.ttf"],
+      requiredFamilies: ["Noto Sans"],
       deferred: false,
       webFont: true,
     },
@@ -152,6 +276,7 @@ function discoverFonts(fontDirs) {
       family: "ProbeGaramond",
       route: "/fonts/garamond.otf",
       files: ["EBGaramond12-Regular.otf"],
+      requiredFamilies: ["EB Garamond"],
       deferred: false,
       webFont: true,
     },
@@ -160,6 +285,7 @@ function discoverFonts(fontDirs) {
       family: "DynamicEBGaramond",
       route: "/fonts/dynamic-garamond.otf",
       files: ["EBGaramond12-Regular.otf"],
+      requiredFamilies: ["EB Garamond"],
       deferred: true,
       webFont: true,
     },
@@ -168,6 +294,7 @@ function discoverFonts(fontDirs) {
       family: "ProbeArabic",
       route: "/fonts/arabic.ttf",
       files: ["NotoSansArabic-Regular.ttf"],
+      requiredFamilies: ["Noto Sans Arabic"],
       deferred: false,
       webFont: true,
     },
@@ -176,27 +303,30 @@ function discoverFonts(fontDirs) {
       family: "ProbeDevanagari",
       route: "/fonts/devanagari.ttf",
       files: ["NotoSansDevanagari-Regular.ttf"],
+      requiredFamilies: ["Noto Sans Devanagari"],
       deferred: false,
       webFont: true,
     },
     {
       id: "cjk",
-      family: "Noto Sans CJK JP",
-      route: null, // Loaded via Fontconfig (.ttc collection)
+      family: "ProbeCJK",
+      route: "/fonts/cjk.otf",
       files: [
         "NotoSansCJK-Regular.ttc",
         "NotoSansCJKjp-Regular.otf",
         "NotoSansJP-Regular.otf",
         "NotoSansJP-Regular.ttf",
       ],
+      requiredFamilies: ["Noto Sans CJK", "Noto Sans JP"],
       deferred: false,
-      webFont: false,
+      webFont: true,
     },
     {
       id: "emoji",
       family: "ProbeEmoji",
       route: "/fonts/emoji.ttf",
       files: ["NotoColorEmoji.ttf"],
+      requiredFamilies: ["Noto Color Emoji"],
       deferred: false,
       webFont: true,
     },
@@ -205,14 +335,17 @@ function discoverFonts(fontDirs) {
   const found = [];
   const missing = [];
   for (const s of specs) {
-    const filePath = findFontFile(fontDirs, s.files);
-    if (filePath) {
+    const match = findValidatedFont(fontDirs, s.files, s.requiredFamilies);
+    if (match) {
       found.push({
         id: s.id,
         family: s.family,
         url: s.route,
-        filePath,
-        fileName: path.basename(filePath),
+        filePath: match.filePath,
+        fileName: path.basename(match.filePath),
+        embeddedFamilies: match.families,
+        fontBytes: match.fontBytes,
+        mime: match.mime,
         deferred: s.deferred,
         webFont: s.webFont,
       });
@@ -221,6 +354,7 @@ function discoverFonts(fontDirs) {
         id: s.id,
         family: s.family,
         expectedFiles: s.files,
+        requiredFamilies: s.requiredFamilies,
       });
     }
   }
@@ -301,10 +435,8 @@ async function main() {
     }
     const fontItem = fontRouteMap.get(reqUrl.pathname);
     if (fontItem) {
-      const ext = path.extname(fontItem.filePath).toLowerCase();
-      const mime = ext === ".otf" ? "font/otf" : "font/ttf";
-      res.writeHead(200, { "content-type": mime });
-      res.end(fs.readFileSync(fontItem.filePath));
+      res.writeHead(200, { "content-type": fontItem.mime || "font/otf" });
+      res.end(fontItem.fontBytes);
       return;
     }
     res.writeHead(404);
