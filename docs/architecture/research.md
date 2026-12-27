@@ -66,7 +66,7 @@ Blood `v0.0.23` already ships a substantial native UI and media stack under `pkg
 ### Blood React Positioning
 
 Blood React targets the unserved intersection of **React + TypeScript + Tailwind ergonomics** and **GPUI-class native GPU performance** across desktop and browser:
-- **No Chromium, Electron, or OS WebView** on desktop (enforced in CI via `scripts/audit-no-webview.sh`).
+- **No Chromium, Electron, or OS WebView** on desktop (audited by standalone [scripts/audit-no-webview.sh](../../scripts/audit-no-webview.sh), ready to wire into desktop packaging CI once runnable desktop binaries exist).
 - **One retained Blood core (`pkg/*`)** owning layout, cached style evaluation, sparse/paged virtualization, hit testing, spring animations, SVG/image decoding, and a11y projection — compiled natively for desktop and to freestanding `wasm32-unknown-unknown` for browsers.
 - **Zero-rewrite React authoring** via standard React hooks, Context, Suspense/Transitions, and a build-time Tailwind compiler.
 

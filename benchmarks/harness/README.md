@@ -8,16 +8,19 @@ This directory defines the reproducible measurement scripts and reporting contra
    - Never silently report binary mebibytes (`MiB = 1,048,576 bytes`) as `MB`.
    - When quoting OS or GPU allocator pool granularities defined in powers of two (for example, `wgpu-native`'s `128 MiB` initial device heap block), label them explicitly as `MiB`.
 2. **Three-tier size accounting (`run-size-audit.sh`):**
-   - Every size audit reports **installed bytes** (uncompressed files on disk), **packaged bytes** (complete distributable payload including executables, bundled shared libraries, embedded JS runtime, and required assets, excluding external debug symbol bundles), and **download bytes** (`xz -9`, `zstd -19`, and `gzip -9` compressed archive sizes, or the actual release installer/archive bytes).
-   - Desktop audits fail closed if `scripts/audit-no-webview.sh` detects any Chromium, Electron, CEF, WebKit, WKWebView, WebView2, or `libwebkit` dependency.
+   - Every size audit dereferences symlinks (failing closed on dangling symlinks) and reports **installed bytes** (uncompressed files on disk), **packaged bytes** (complete distributable payload excluding separated debug sidecars such as `.pdb`/`.dwp`/`.debug`/`.dSYM`), and **download bytes** (`xz -9`, `zstd -19`, and `gzip -9` computed over the **exact same non-debug packaged file manifest**, or an explicit release archive).
+   - Desktop audits fail closed if a payload contains **zero inspectable native binaries** or if `scripts/audit-no-webview.sh` detects any Chromium, Electron, CEF, WebKit, WKWebView, WebView2, or `libwebkit` library (direct, transitive, or delay-loaded) or forbidden imported symbol.
    - Predeclared engineering targets:
      - Desktop packaged/installed ceiling: **`<= 5.00 MB` (`5,000,000` bytes)**
      - WebAssembly raw runtime ceiling: **`< 1.00 MB` (`1,000,000` bytes)**
 3. **Startup latency (`run-startup.mjs`):**
-   - **Release-eligible runs require `n >= 100` measured iterations** per target. Runs with `n < 100` are automatically tagged `"mode": "smoke"` and `"release_eligible": false`.
+   - **Release-eligible runs require `n >= 100` measured iterations** per target with zero measured or warmup failures. Every run explicitly emits `release_eligible` and concrete `ineligibility_reasons`:
+     - `cold_page_cache` requires `warmup === 0` AND a verified `--cache-drop-cmd` succeeding before every measured trial.
+     - `warm_page_cache` requires `warmup >= 1` with zero warmup failures (failed warmups are always recorded and fail closed).
    - When comparing multiple candidates, execution order is **randomized/interleaved** across targets using a recorded deterministic PRNG seed so CPU frequency scaling, thermal throttling, or OS cache drift cannot bias one candidate.
-   - Reports **`p50`, `p95`, `p99`, `min`, `max`, `mean`, `stddev`, `iqr`, sample count `n`, failure count, hardware profile, target event (`process_exit` vs `ready_marker`), and cache state (`warm_page_cache` | `cold_page_cache` | `uncontrolled`)**.
-   - Never drop outliers, never report best-of-N, and never claim cold startup when OS file caches were warmed without an explicit cold-cache drop step.
+   - On `--ready-marker`, the harness captures the exact nanosecond marker timestamp and still waits for child termination (`SIGTERM` -> bounded `--cleanup-grace-ms` -> `SIGKILL`) before advancing, preventing overlapping process launches.
+   - Reports **`p50`, `p95`, `p99`, `min`, `max`, `mean`, `stddev`, `iqr`, sample count `n`, failure count, warmup failure count, hardware profile, target event (`process_exit` vs `ready_marker`), and cache state (`warm_page_cache` | `cold_page_cache` | `uncontrolled`)**.
+   - Never drop outliers, never report best-of-N, and never claim cold startup when OS file caches were warmed without verified cache eviction.
 4. **Memory footprint separation:**
    - Process memory measurements must explicitly record the OS-native metric rather than conflating shared system frameworks with per-app memory:
      - **macOS:** `phys_footprint` (`footprint` / `task_vm_info.phys_footprint`) reported alongside `RSS`.
@@ -25,7 +28,15 @@ This directory defines the reproducible measurement scripts and reporting contra
      - **Windows:** `Private Working Set` (`WorkingSetPrivate`) and `Commit` reported alongside total `WorkingSet`.
    - Target budget: `< 20 MB` (`20,000,000` bytes) idle memory.
 5. **Privacy / artifact hygiene:**
-   - Harness JSON outputs never emit hostnames, usernames, local home directories, or IP addresses.
+   - Harness JSON outputs never emit hostnames, usernames, local home directories, IP addresses, or raw filesystem paths (spawn errors are emitted strictly as structured error codes + sanitized target basenames).
+
+## Self-tests
+
+```sh
+./scripts/audit-no-webview.sh --self-test
+./benchmarks/harness/run-size-audit.sh --self-test
+node benchmarks/harness/run-startup.mjs --self-test
+```
 
 ## Scripts
 
