@@ -32,7 +32,7 @@ Key measured outcomes (compiled with Blood `0.0.23`, LLVM/LLD `18.1.3`, Binaryen
 | Wasm post-optimizer | Binaryen `wasm-opt 108` (`--enable-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals`) |
 | Browser engine | Headless `Chromium 161.0.8219.4` (Blink + HarfBuzz + Skia + FreeType subpixel slight hinting + Dawn WebGPU + ANGLE SwiftShader WebGL2) |
 | Verified reference fonts | `NotoSans-Regular.ttf`, `EBGaramond12-Regular.otf`, `NotoSansArabic-Regular.ttf`, `NotoSansDevanagari-Regular.ttf`, `NotoSansCJK-Regular.ttc` (or standalone JP OTF; TTC JP face repacked into spec-valid standalone SFNT with recomputed table checksums & `head.checkSumAdjustment`, loaded via `FontFace`), `NotoColorEmoji.ttf` — validated fail-closed by `src/font_validator.mjs` (full-TTC face validation, strict `name.length` bounds, exact family matching, direct OpenType `cmap` code-point coverage in the single preferred Unicode subtable `(3,10)` fmt-12 > `(0,4)` fmt-12 > `(3,1)` fmt-4 > `(0,3)` fmt-4 without subtable unioning, overflow-safe alignment, plus Chromium `FontFace` OTS & CJK canvas tofu checks; `--allow-missing-fonts` marks affected wrapping, shaping, caret, and parity rows `unavailable`) |
-| Automated assertions | `16/16` native Blood unit tests + `464/464` Chromium browser assertions + `8/8` positive/negative OpenType/TTC font validator regressions (`0` failures) |
+| Automated assertions | `16/16` native Blood unit tests (measured at PR #3 / `a114625`, covering `pkg/core` and `pkg/web_text_probe`) + `464/464` Chromium browser assertions + `8/8` positive/negative OpenType/TTC font validator regressions (`0` failures) |
 
 Reproduce end-to-end from the repository root:
 

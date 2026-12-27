@@ -20,9 +20,12 @@ fail() {
   failed=1
 }
 
-# 1. Check shell script syntax for scripts/*.sh.
+# 1. Check shell script syntax for all tracked *.sh scripts.
+script_list="${tmp_dir}/tracked-scripts.bin"
+git ls-files -z -- '*.sh' > "$script_list"
 script_count=0
-for script in scripts/*.sh; do
+while IFS= read -r -d '' script; do
+  [ -n "$script" ] || continue
   [ -e "$script" ] || continue
   script_count=$((script_count + 1))
   if ! bash -n "$script" >/dev/null 2>&1; then
@@ -36,11 +39,11 @@ for script in scripts/*.sh; do
       fi
       ;;
   esac
-done
+done < "$script_list"
 if [ "$script_count" -eq 0 ]; then
-  fail "no shell scripts found under scripts/*.sh"
+  fail "no tracked shell scripts found (*.sh)"
 else
-  printf 'ok: validated syntax for %s script(s) under scripts/*.sh\n' "$script_count"
+  printf 'ok: validated syntax for %s tracked shell script(s)\n' "$script_count"
 fi
 
 # 2. Confirm workspace.blood and CI workflow pin the expected Blood toolchain version.

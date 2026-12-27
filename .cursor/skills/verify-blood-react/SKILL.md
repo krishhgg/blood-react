@@ -1,6 +1,6 @@
 ---
 name: verify-blood-react
-description: "End-to-end verification skill for Blood React native host executables (`breact.host.main`, `breact.js.spike.main`) and workspace checks. Use when verifying multi-plane Metal or wgpu rendering, accessibility and IME host wiring, visible window lifecycles, cross-thread wakeup latency, or dedicated-thread QuickJS-ng React 18.3/19.3 execution and headless first-frame presentation."
+description: "End-to-end verification skill for Blood React native host executables (`breact.host.main`, `breact.js.spike.main`), the zero-import Wasm text probe (`spikes/wasm-text-probe/run.sh`), and workspace checks. Use when verifying multi-plane Metal or wgpu rendering, accessibility and IME host wiring, visible window lifecycles, cross-thread wakeup latency, dedicated-thread QuickJS-ng React 18.3/19.3 execution, or Wasm batched text measurement and OpenType/TTC font validation."
 ---
 
 # Verify Blood React
@@ -12,6 +12,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
 - **Primary runnable surfaces:**
   - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
   - `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), a short-lived native executable that boots QuickJS-ng `v0.19.0` on a dedicated 2 MiB stack OS thread, executes React 18.3.1 or 19.3.1 from source or `BRBC` precompiled bytecode, presents the first frame through Blood `ui`, and prints timing and QuickJS heap metrics.
+  - `spikes/wasm-text-probe/run.sh` (`pkg/web_text_probe`), a standalone Wasm build and headless Chromium test runner that compiles zero-import `wasm32-unknown-unknown` builds, runs multi-script batched text measurement and rendering parity checks (with full reference fonts, standalone JP OTF, or `--allow-missing-fonts` partial smoke mode), and executes `font_validator_test.mjs`.
 - **Isolation:** Each run uses a unique `RUN_ID` with two separate directories outside the repository checkout:
   - Disposable build and scratch state: `VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"`
   - Surviving proof artifacts: `EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"`
@@ -94,6 +95,20 @@ Drive mapped features using the compiled `"$VERIFY_DIR/breact-host"` executable 
     "$VERIFY_DIR/react19.brbc"
   "$VERIFY_DIR/breact-js-spike" --bytecode "$VERIFY_DIR/react19.brbc" \
     > "$EVIDENCE_DIR/quickjs-react-runtime/r19-bytecode.stdout.txt"
+  ```
+- **Wasm text probe (full, `--allow-missing-fonts`, and `font_validator_test.mjs`):**
+  ```bash
+  mkdir -p "$EVIDENCE_DIR/wasm-text-probe"
+  SPIKE_JSON_OUT="$EVIDENCE_DIR/wasm-text-probe/results.json" ./spikes/wasm-text-probe/run.sh \
+    > "$EVIDENCE_DIR/wasm-text-probe/run-full.stdout.txt" \
+    2> "$EVIDENCE_DIR/wasm-text-probe/run-full.stderr.txt"
+  # Partial smoke mode when full reference fonts are absent:
+  ./spikes/wasm-text-probe/run.sh --no-system-fonts --allow-missing-fonts \
+    > "$EVIDENCE_DIR/wasm-text-probe/run-smoke.stdout.txt"
+  # Direct OpenType/TTC font validator suite (supports TTC or standalone JP OTF):
+  node spikes/wasm-text-probe/src/font_validator_test.mjs \
+    --wasm spikes/wasm-text-probe/build/web_text_probe.wasm \
+    > "$EVIDENCE_DIR/wasm-text-probe/font-validator.stdout.txt"
   ```
 - **Automated pixel-diff, sanitizer, and resource-lifetime tests:**
   ```bash

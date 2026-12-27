@@ -109,6 +109,18 @@ jobs:
       - name: Blood test
         run: blood test
 
+      - name: No-webview audit self-test
+        shell: bash
+        run: bash scripts/audit-no-webview.sh --self-test
+
+      - name: Size audit harness self-test
+        shell: bash
+        run: bash benchmarks/harness/run-size-audit.sh --self-test
+
+      - name: Startup harness self-test
+        shell: bash
+        run: node benchmarks/harness/run-startup.mjs --self-test
+
   wasm-check:
     name: Wasm toolchain check
     runs-on: ubuntu-latest

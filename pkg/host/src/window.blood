@@ -48,18 +48,17 @@ pub fn post_wake_event(host_handle: u64, kind: u32, mods: u32, a: i32, b: i32) -
 
 pub struct Window {
     priv inner: ui.Window
-    priv caps: ui.Capabilities
     priv retirer: ResourceRetirer
     priv present_count: u64
     priv a11y_count: u64
 }
 
-priv fn from_inner(move inner: ui.Window, caps: ui.Capabilities) -> Window {
+priv fn from_inner(move inner: ui.Window) -> Window {
     let handle = inner.host_handle()
+    let caps = inner.caps
     let probe = detect_fence_support(handle, caps, std.os.target_os())
     Window {
         inner: move inner
-        caps
         retirer: ResourceRetirer.new(probe)
         present_count: 0u64
         a11y_count: 0u64
@@ -74,9 +73,7 @@ pub fn Window.open(
     theme: ui.tokens.Theme,
     mode: ui.SurfaceMode,
 ) -> Window needs { ui.WindowHost } {
-    let inner = ui.Window.open(w, h, title, theme, mode)
-    let caps = ui.host_capabilities()
-    from_inner(move inner, caps)
+    from_inner(ui.Window.open(w, h, title, theme, mode))
 }
 
 /// Convenience constructor for a GPU-backed offscreen surface (`ui.SurfaceMode.Headless`).
@@ -92,7 +89,7 @@ pub fn Window.open_headless(
 
 /// Constructs a hostless `Window` (`host_handle() == 0`) for unit tests without a GPU backend.
 pub fn Window.headless(theme: ui.tokens.Theme = ui.tokens.Theme.Dark) -> Window {
-    from_inner(ui.Window.headless(theme), ui.Capabilities.none())
+    from_inner(ui.Window.headless(theme))
 }
 
 priv fn Window.complete_close(mut w: Window, native_closed: bool) -> bool {
@@ -128,12 +125,12 @@ pub fn Window.host_handle(w: Window) -> u64 {
 
 @budget(max_heap_allocs: 0)
 pub fn Window.capabilities(w: Window) -> ui.Capabilities {
-    w.caps
+    w.inner.caps
 }
 
 @budget(max_heap_allocs: 0)
 pub fn Window.has_cap(w: Window, bit: u64) -> bool {
-    w.inner.has_cap(bit)
+    w.inner.caps.has(bit)
 }
 
 @budget(max_heap_allocs: 0)
@@ -313,7 +310,7 @@ pub fn Window.present(mut w: Window, frame: Frame, options: PresentOptions = Pre
 /// without mutating `ui.Window.a11y_*`.
 pub fn Window.submit_a11y(mut w: Window, batch: A11yBatch) -> bool needs { ui.WindowHost } {
     let handle = w.inner.host_handle()
-    if handle == 0u64 || !w.inner.has_cap(ui.CAP_A11Y) { return false }
+    if handle == 0u64 || !w.has_cap(ui.CAP_A11Y) { return false }
     let focus_flag: u64 = if batch.focus_changed { 1u64 } else { 0u64 }
     let ok = ui.WindowHost.a11y_update(
         handle,
@@ -351,5 +348,58 @@ test "Window.complete_close preserves live texture ownership when native close i
         assert !win.is_open()
         assert win.retire_stats().active_count == 0u64
         assert win.retire_stats().pending_count == 0u64
+    }
+}
+
+priv fn toggle_cap(caps: ui.Capabilities, cap: ui.HostCap) -> ui.Capabilities {
+    if caps.has_cap(cap) { caps.without_cap(cap) } else { caps.with_cap(cap) }
+}
+
+test "Window capability snapshot stays consistent when per-window caps diverge from global host_capabilities" {
+    provide { ui.WindowHost } {
+        let global_caps = ui.host_capabilities()
+
+        // 1. Simulate Linux CAP_PANEL_ORIGIN divergence between global WindowHost.capabilities()
+        //    and the per-window ui.Window capability snapshot.
+        let panel_diverged = toggle_cap(global_caps, ui.HostCap.PanelOrigin)
+        let panel_win = from_inner(
+            ui.Window.headless_with(ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, panel_diverged)
+        )
+        assert panel_win.capabilities() == panel_diverged
+        assert panel_win.capabilities() != global_caps
+        assert panel_win.has_cap(ui.CAP_PANEL_ORIGIN) == panel_diverged.has(ui.CAP_PANEL_ORIGIN)
+        assert panel_win.has_cap(ui.CAP_PANEL_ORIGIN) != global_caps.has(ui.CAP_PANEL_ORIGIN)
+        for cap in ui.ALL_HOST_CAPS {
+            assert panel_win.has_cap(cap.mask()) == panel_win.capabilities().has(cap.mask())
+            assert panel_win.has_cap(cap.mask()) == panel_diverged.has(cap.mask())
+        }
+        assert panel_win.fence_probe().has_external_tex_cap == panel_win.capabilities().has(ui.CAP_EXTERNAL_TEX)
+
+        // 2. Simulate CAP_EXTERNAL_TEX and CAP_A11Y divergence to verify detect_fence_support
+        //    and has_cap derive from the same per-window snapshot rather than global_caps.
+        let fence_diverged = toggle_cap(toggle_cap(global_caps, ui.HostCap.ExternalTex), ui.HostCap.A11y)
+        let fence_win = from_inner(
+            ui.Window.headless_with(ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, fence_diverged)
+        )
+        assert fence_win.capabilities() == fence_diverged
+        assert fence_win.has_cap(ui.CAP_EXTERNAL_TEX) == fence_diverged.has(ui.CAP_EXTERNAL_TEX)
+        assert fence_win.has_cap(ui.CAP_EXTERNAL_TEX) != global_caps.has(ui.CAP_EXTERNAL_TEX)
+        assert fence_win.has_cap(ui.CAP_A11Y) == fence_diverged.has(ui.CAP_A11Y)
+        assert fence_win.fence_probe().has_external_tex_cap == fence_win.has_cap(ui.CAP_EXTERNAL_TEX)
+        let simulated_live = detect_fence_support(1u64, fence_win.capabilities(), 1u8)
+        let expected_support = if fence_diverged.has(ui.CAP_EXTERNAL_TEX) {
+            FenceSupport.Supported
+        } else {
+            FenceSupport.UnsupportedConservative
+        }
+        assert simulated_live.support == expected_support
+
+        // 3. Verify live opened headless window also keeps capabilities(), has_cap(), and fence_probe() aligned.
+        let live_win = Window.open_headless(64.0, 64.0, "breact-cap-sync", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
+        defer live_win.close()
+        for cap in ui.ALL_HOST_CAPS {
+            assert live_win.has_cap(cap.mask()) == live_win.capabilities().has(cap.mask())
+        }
+        assert live_win.fence_probe().has_external_tex_cap == live_win.has_cap(ui.CAP_EXTERNAL_TEX)
     }
 }

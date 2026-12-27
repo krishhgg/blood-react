@@ -99,5 +99,5 @@ A standalone GitHub-hosted `windows-latest` workflow (`.github/workflows/windows
 1. Wires up Visual Studio x64 Native Tools (`LIB`/`INCLUDE`/Windows SDK via `vswhere.exe` + `vcvars64.bat`) and LLVM (`clang.exe`, `lld-link.exe`, `llvm-objdump.exe`).
 2. Audits and logs exact Windows toolchain & WARP readiness (`clang.exe`, `lld-link.exe`, `d3d12.lib`/`dxgi.lib`/`dwrite.lib`/`dcomp.lib`, `System32\d3d10warp.dll`, `d3d12.dll`, `dwrite.dll`) to the GitHub Job Summary.
 3. Downloads `blood-0.0.23-windows-x86_64.zip` and `SHA256SUMS.txt`, verifies **both** the manifest entry and archive SHA-256 digest fail-closed before extracting, and verifies `bin/blood.exe --version`.
-4. Exports `BLOOD_UI_FORCE_WARP=1` and `BLOOD_WIN_DIRECT_LLD=1`, then runs `blood check`, `blood lint`, `blood test` (native MSVC), and `blood test --engine vm`.
+4. Exports `BLOOD_UI_FORCE_WARP=1` and `BLOOD_WIN_DIRECT_LLD=1`, then runs `blood check`, `blood lint`, `blood test` (native MSVC), and `blood test --engine vm pkg/core/`.
 5. In Phase 1 (once a runnable Windows Blood React host target exists), this lane extends directly to compile and run headless D3D12 WARP first-frame PNG golden checks plus PE import verification via `scripts/audit-no-webview.sh`.
