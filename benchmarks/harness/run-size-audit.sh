@@ -62,11 +62,31 @@ bytes_to_decimal_mb() {
     awk -v b="$1" 'BEGIN { printf "%.3f", b / 1000000.0 }'
 }
 
+# Returns:
+#   0 = verified native binary (ELF, Mach-O, or PE magic bytes)
+#   1 = verified non-native file (empty or readable regular file with non-binary magic)
+#   2 = inspection error (unreadable file, missing od/tr, or od/tr non-zero exit)
 is_native_binary() {
     local p="$1"
-    [ -f "$p" ] && [ -s "$p" ] || return 1
-    local magic
-    magic="$(od -An -tx1 -N4 "$p" 2>/dev/null | tr -d ' \t\r\n' | tr 'A-F' 'a-f')"
+    if [ ! -f "$p" ] || [ ! -r "$p" ]; then
+        echo "ERROR: cannot read file for native binary check: $(basename "$p")" >&2
+        return 2
+    fi
+    if [ ! -s "$p" ]; then
+        return 1
+    fi
+    if ! command -v od >/dev/null 2>&1 || ! command -v tr >/dev/null 2>&1; then
+        echo "ERROR: required tools 'od' or 'tr' missing for magic-byte inspection" >&2
+        return 2
+    fi
+    local raw_magic=""
+    raw_magic="$(od -An -tx1 -N4 "$p")" || return 2
+    local magic=""
+    magic="$(printf '%s' "$raw_magic" | tr -d ' \t\r\n' | tr 'A-F' 'a-f')" || return 2
+    if [ -z "$magic" ]; then
+        echo "ERROR: od returned empty magic bytes for non-empty file: $(basename "$p")" >&2
+        return 2
+    fi
     case "$magic" in
         7f454c46|feedface|cefaedfe|feedfacf|cffaedfe|cafebabe|bebafeca|cafebabf|bfbafeca|4d5a*)
             return 0
@@ -215,6 +235,41 @@ run_self_test() {
         return 1
     fi
     echo "  [ok] Symlink cycle failed closed"
+
+    # 8. Regression test: magic-byte inspection error (od exiting 2 on one binary in a mixed
+    #    package containing another clean ELF) MUST fail closed instead of skipping the binary!
+    mkdir -p "$tmp/mixed-od-fail" "$tmp/wrap-bin"
+    cp "$clean_bin" "$tmp/mixed-od-fail/demo"
+    if [ "$(uname -s)" = "Linux" ] && command -v gcc >/dev/null 2>&1; then
+        printf 'int dummy_wk(void) { return 1; }\n' > "$tmp/wk.c"
+        printf 'extern int dummy_wk(void); int main(void) { return dummy_wk(); }\n' > "$tmp/bad.c"
+        gcc -shared -fPIC -Wl,-soname,libwebkit2gtk-4.1.so.0 "$tmp/wk.c" -o "$tmp/libwebkit2gtk-4.1.so.0"
+        gcc "$tmp/bad.c" -L"$tmp" -Wl,--no-as-needed -l:libwebkit2gtk-4.1.so.0 -Wl,-rpath,"$tmp" -o "$tmp/mixed-od-fail/bad_webkit"
+        # Baseline: real od catches bad_webkit and rejects the mixed package.
+        if "$0" --kind desktop --name mixed-real-od "$tmp/mixed-od-fail" >/dev/null 2>&1; then
+            echo "SELF-TEST FAILED: mixed package with WebKit ELF passed under real od" >&2
+            return 1
+        fi
+    else
+        cp "$clean_bin" "$tmp/mixed-od-fail/bad_webkit"
+    fi
+    local real_od
+    real_od="$(command -v od)"
+    cat > "$tmp/wrap-bin/od" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+    case "\$arg" in
+        *bad_webkit) exit 2 ;;
+    esac
+done
+exec "$real_od" "\$@"
+EOF
+    chmod +x "$tmp/wrap-bin/od"
+    if PATH="$tmp/wrap-bin:$PATH" bash "$0" --kind desktop --name mixed-od-fail "$tmp/mixed-od-fail" >/dev/null 2>&1; then
+        echo "SELF-TEST FAILED: od failure (exit 2) on bad_webkit inside mixed package was skipped instead of failing closed!" >&2
+        return 1
+    fi
+    echo "  [ok] Mixed-package od failure (exit 2) failed closed instead of skipping forbidden ELF"
 
     echo "SELF-TEST PASSED: all run-size-audit.sh regression checks succeeded."
 }
@@ -416,8 +471,15 @@ for f in "${FILES[@]}"; do
         packaged_bytes=$((packaged_bytes + sz))
         packaged_files+=("$f")
         packaged_rel_files+=("$rel_name")
-        if [ "$KIND" = "desktop" ] && is_native_binary "$f"; then
-            native_bins+=("$f")
+        if [ "$KIND" = "desktop" ]; then
+            native_rc=0
+            is_native_binary "$f" || native_rc=$?
+            if [ "$native_rc" -eq 0 ]; then
+                native_bins+=("$f")
+            elif [ "$native_rc" -ne 1 ]; then
+                echo "ERROR: magic-byte inspection failed for $(basename "$f") (exit $native_rc); failing closed" >&2
+                exit 2
+            fi
         fi
     fi
     file_entries_json+=("{\"path\":\"$(json_escape "$rel_name")\",\"bytes\":${sz},\"mb\":$(bytes_to_decimal_mb "$sz"),\"debug_sidecar\":$([ "$is_debug_sidecar" -eq 1 ] && printf 'true' || printf 'false')}")
