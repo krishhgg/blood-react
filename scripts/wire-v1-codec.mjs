@@ -2106,6 +2106,7 @@ export class RootSim {
     this.alive = true;
     this.requires_resync = false;
     this.latest_applied_commit = 0n;
+    this.last_bound_commit = 0n; // Highest sequence reserved for a submitted attempt in this epoch.
     this.acked_delete_seq = 0n;
     this.latest_presented_structural_epoch = 0n;
     this.latest_presented_resize_epoch = 0n;
@@ -2310,9 +2311,48 @@ export class RootSim {
     return fnv1a64Hex(this.canonicalTreeBytes());
   }
 
-  rejectCommit(commitSeq, code, failedOpIndex = C.NO_OP_INDEX) {
+  // Why this binding has no authority over the root, or 0 when it is current and unsettled.
+  bindingError(binding) {
+    if (!this.alive) return C.ERR_ROOT_CLOSED;
+    if (binding.root_id !== this.root_id) return C.ERR_ROOT_MISMATCH;
+    if (coerceU64(binding.root_incarnation) !== this.root_incarnation) return C.ERR_STALE_INCARNATION;
+    if (coerceU64(binding.structural_epoch) !== this.structural_epoch) return C.ERR_STALE_STRUCTURAL_EPOCH;
+    if (this.requires_resync) return C.ERR_RESYNC_REQUIRED; // The first rejection ended this epoch.
+    const seq = coerceU64(binding.commit_seq);
+    if (seq <= this.latest_applied_commit) return C.ERR_DUPLICATE_COMMIT_SEQ;
+    return seq > this.last_bound_commit ? C.ERR_COMMIT_SEQ_GAP : 0;
+  }
+
+  // Reserve the next sequence before its attempt is sent. Each sequence is bound once.
+  bindCommit(binding) {
+    let code = this.bindingError(binding);
+    const seq = coerceU64(binding.commit_seq);
+    if (code === 0) code = C.ERR_DUPLICATE_COMMIT_SEQ;
+    else if (code === C.ERR_COMMIT_SEQ_GAP && seq === this.last_bound_commit + 1n) code = 0;
+    if (code !== 0) return { status: 'rejected', error_code: code, error_name: C.ERROR_NAMES[code] };
+    this.last_bound_commit = seq;
+    return { status: 'bound' };
+  }
+
+  // The lane is ordered, so an unlabelled delivery belongs to the first unsettled sequence.
+  nextAttempt() {
+    const binding = {
+      root_id: this.root_id,
+      root_incarnation: this.root_incarnation,
+      structural_epoch: this.structural_epoch,
+      commit_seq: this.latest_applied_commit + 1n,
+    };
+    if (binding.commit_seq > this.last_bound_commit) this.bindCommit(binding);
+    return binding;
+  }
+
+  // `boundSeq` comes from a current, unsettled binding, never from the frame bytes.
+  rejectCommit(boundSeq, code, failedOpIndex = C.NO_OP_INDEX) {
     this.staged_chunks = null;
     this.requires_resync = true;
+    // Every request listed here completes once with MEASURE_STATUS_CLOSED and a zero rectangle.
+    const cancelledRequests = Array.from(this.active_measures.keys(), (id) => id.toString());
+    this.active_measures.clear();
     return {
       status: 'rejected',
       ctrl_kind: C.CTRL_COMMIT_REJECTED,
@@ -2320,42 +2360,52 @@ export class RootSim {
       error_name: C.ERROR_NAMES[code],
       failed_op_index: failedOpIndex,
       requires_resync: 1,
-      commit_seq: commitSeq.toString(),
+      commit_seq: boundSeq.toString(),
+      cancelled_requests: cancelledRequests,
     };
   }
 
   /**
-   * Decodes and processes a raw Wire V1 Commit Batch binary frame.
+   * Decodes and processes a raw Wire V1 Commit Batch binary frame. The binding was
+   * made at submission and decides who owns a failure, whatever the bytes say.
    */
-  applyCommitFrameBytes(frameBytes) {
+  applyCommitFrameBytes(frameBytes, binding = this.nextAttempt()) {
+    const localError = this.bindingError(binding);
+    if (localError !== 0) {
+      return { status: 'rejected', error_code: localError, error_name: C.ERROR_NAMES[localError] };
+    }
+    const boundSeq = coerceU64(binding.commit_seq);
     let decoded;
     try {
       decoded = decodeFrame(frameBytes, C.FRAME_KIND_COMMIT);
     } catch (err) {
       if (err instanceof WireDecodeError) {
-        return this.rejectCommit(0n, err.code, err.failedOpIndex);
+        return this.rejectCommit(boundSeq, err.code, err.failedOpIndex);
       }
       throw err;
     }
     return this.applyCommitChunk(
+      boundSeq,
       decoded.header,
       decoded.header.chunk_count > 1 ? decoded.chunk_payload : decoded.ops
     );
   }
 
-  applyCommitChunk(header, opsOrPayload) {
+  // The bridge cannot finish delivering this attempt.
+  abortCommit(binding) {
+    if (this.bindingError(binding) !== 0) return { status: 'ignored' };
+    return this.rejectCommit(coerceU64(binding.commit_seq), C.ERR_TRUNCATED);
+  }
+
+  applyCommitChunk(boundSeq, header, opsOrPayload) {
     const inc = coerceU64(header.root_incarnation);
     const se = coerceU64(header.structural_epoch);
     const cseq = coerceU64(header.commit_seq);
     const chunkCount = header.chunk_count ?? 1;
     const chunkIndex = header.chunk_index ?? 0;
 
-    if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
     if (header.root_id !== this.root_id) {
-      return this.rejectCommit(cseq, C.ERR_ROOT_MISMATCH);
-    }
-    if (this.requires_resync) {
-      return this.rejectCommit(cseq, C.ERR_RESYNC_REQUIRED);
+      return this.rejectCommit(boundSeq, C.ERR_ROOT_MISMATCH);
     }
 
     // Active multi-chunk staging lock (§4.3): compare against staged metadata BEFORE
@@ -2363,6 +2413,7 @@ export class RootSim {
     if (this.staged_chunks) {
       const st = this.staged_chunks;
       if (
+        st.bound_seq !== boundSeq ||
         st.root_id !== header.root_id ||
         st.root_incarnation !== inc ||
         st.structural_epoch !== se ||
@@ -2370,18 +2421,18 @@ export class RootSim {
         st.chunk_count !== chunkCount ||
         st.op_count !== header.op_count
       ) {
-        return this.rejectCommit(cseq, C.ERR_CHUNK_HEADER_MISMATCH);
+        return this.rejectCommit(boundSeq, C.ERR_CHUNK_HEADER_MISMATCH);
       }
       if (chunkIndex < st.next_index) {
-        return this.rejectCommit(cseq, C.ERR_DUPLICATE_CHUNK);
+        return this.rejectCommit(boundSeq, C.ERR_DUPLICATE_CHUNK);
       }
       if (chunkIndex > st.next_index) {
-        return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
+        return this.rejectCommit(boundSeq, C.ERR_CHUNK_OUT_OF_ORDER);
       }
       // Copy chunk bytes into owned storage so caller buffer reuse never aliases staged data!
       const ownedPayload = Uint8Array.from(opsOrPayload);
       if (st.total_bytes + ownedPayload.length > C.MAX_COMMIT_PAYLOAD_BYTES) {
-        return this.rejectCommit(cseq, C.ERR_LIMIT_EXCEEDED);
+        return this.rejectCommit(boundSeq, C.ERR_LIMIT_EXCEEDED);
       }
       st.parts.push(ownedPayload);
       st.total_bytes += ownedPayload.length;
@@ -2401,27 +2452,28 @@ export class RootSim {
         decodedOps = decodeCommitOps(joined, st.op_count);
       } catch (err) {
         if (err instanceof WireDecodeError) {
-          return this.rejectCommit(cseq, err.code, err.failedOpIndex);
+          return this.rejectCommit(boundSeq, err.code, err.failedOpIndex);
         }
         throw err;
       }
-      return this.applyDecodedOps(cseq, decodedOps);
+      return this.applyDecodedOps(boundSeq, cseq, decodedOps);
     }
 
     if (inc !== this.root_incarnation) {
-      return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, error_name: 'ERR_STALE_INCARNATION' };
+      return this.rejectCommit(boundSeq, C.ERR_STALE_INCARNATION);
     }
     if (se !== this.structural_epoch) {
-      return this.rejectCommit(cseq, C.ERR_STALE_STRUCTURAL_EPOCH);
+      return this.rejectCommit(boundSeq, C.ERR_STALE_STRUCTURAL_EPOCH);
     }
 
     if (chunkCount > 1) {
       if (chunkIndex !== 0) {
-        return this.rejectCommit(cseq, C.ERR_CHUNK_OUT_OF_ORDER);
+        return this.rejectCommit(boundSeq, C.ERR_CHUNK_OUT_OF_ORDER);
       }
       // Copy chunk 0 bytes into owned storage so caller buffer reuse never aliases staged data!
       const ownedPayload = Uint8Array.from(opsOrPayload);
       this.staged_chunks = {
+        bound_seq: boundSeq,
         root_id: header.root_id,
         root_incarnation: inc,
         commit_seq: cseq,
@@ -2435,15 +2487,15 @@ export class RootSim {
       return { status: 'staged', chunk_index: 0, chunk_count: chunkCount };
     }
 
-    return this.applyDecodedOps(cseq, opsOrPayload);
+    return this.applyDecodedOps(boundSeq, cseq, opsOrPayload);
   }
 
-  applyDecodedOps(cseq, ops) {
+  applyDecodedOps(boundSeq, cseq, ops) {
     if (cseq <= this.latest_applied_commit) {
-      return this.rejectCommit(cseq, C.ERR_DUPLICATE_COMMIT_SEQ);
+      return this.rejectCommit(boundSeq, C.ERR_DUPLICATE_COMMIT_SEQ);
     }
-    if (cseq !== this.latest_applied_commit + 1n) {
-      return this.rejectCommit(cseq, C.ERR_COMMIT_SEQ_GAP);
+    if (cseq !== this.latest_applied_commit + 1n || cseq !== boundSeq) {
+      return this.rejectCommit(boundSeq, C.ERR_COMMIT_SEQ_GAP);
     }
 
     const stagedNodes = new Map();
@@ -2790,7 +2842,7 @@ export class RootSim {
       }
     } catch (err) {
       if (err instanceof WireDecodeError) {
-        return this.rejectCommit(cseq, err.code, err.failedOpIndex);
+        return this.rejectCommit(boundSeq, err.code, err.failedOpIndex);
       }
       throw err;
     }
@@ -2880,6 +2932,10 @@ export class RootSim {
     if (this.active_measures.has(reqId)) {
       return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
     }
+    // Rejection closed the earlier waiters, and nothing before resync can satisfy a new one.
+    if (this.requires_resync) return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+    // No attempt exists for this sequence, so nothing would ever complete the wait.
+    if (cseq > this.last_bound_commit) return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
     if (cseq > this.latest_applied_commit) {
       // Queue waiting for future commit_seq per §9.2!
       this.active_measures.set(reqId, {
@@ -2901,8 +2957,22 @@ export class RootSim {
       });
       return { status: 'pending', request_id: reqId.toString() };
     }
-    const slot = this.slots.get(req.node_id.index);
-    if (!slot || slot.state !== C.SLOT_STATE_LIVE || slot.gen !== req.node_id.gen) {
+    return this.measureNode(req.node_id);
+  }
+
+  // Layout finished for an admitted request. One that already completed is left alone.
+  dequeueMeasure(request_id) {
+    const reqId = coerceU64(request_id);
+    const info = this.active_measures.get(reqId);
+    if (!info) return { status: 'ignored' };
+    if (info.waiting_for_commit) return { status: 'pending', waiting_for_commit: true };
+    this.active_measures.delete(reqId);
+    return this.measureNode(info.node_id);
+  }
+
+  measureNode(node_id) {
+    const slot = this.slots.get(node_id.index);
+    if (!slot || slot.state !== C.SLOT_STATE_LIVE || slot.gen !== node_id.gen) {
       return { status: 'replied', measure_status: C.MEASURE_STATUS_INVALID_NODE };
     }
     if (this.measure_recovery.stage === 'AwaitingLiveMeasure') {
@@ -3015,7 +3085,7 @@ export class RootSim {
   /**
    * Complete atomic structural resync barrier (§9.2 / §9.3):
    * - Increments structural_epoch (rejects if maxed at U64_MAX_SENTINEL).
-   * - Cancels and wakes ALL pending old-structural_epoch measurements as Closed.
+   * - Closes any measurement still pending. After a rejection there are none.
    * - Resets commit_seq watermarks, clears measure_recovery and staged_chunks.
    * - Clears tree state and non-retired slots while STRICTLY PRESERVING
    *   permanently retired (0xFFFF_FFFF) slots for the remainder of root_incarnation!
@@ -3028,6 +3098,7 @@ export class RootSim {
     this.structural_epoch += 1n;
     this.requires_resync = false;
     this.latest_applied_commit = 0n;
+    this.last_bound_commit = 0n;
     this.acked_delete_seq = 0n;
     this.staged_chunks = null;
     this.measure_recovery = { stage: 'None', floor_commit: 0n };

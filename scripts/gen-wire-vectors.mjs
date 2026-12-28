@@ -1457,6 +1457,21 @@ export function buildAllArtifacts() {
     action: 'measure_req', request_id, commit_seq, resize_epoch: '1', node_id: { index: 1, gen: 1 },
   });
   const duplicateMeasure = { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD, no_control_reply: true };
+  // A commit step without `binding` belongs to the lane's first unsettled sequence, bound on arrival.
+  // `bind_commit` reserves one earlier, so that a measure can wait for it.
+  const attempt = (commit_seq, structural_epoch = '1', root_incarnation = '1') =>
+    ({ root_id: 1, root_incarnation, structural_epoch, commit_seq });
+  const bind = (...args) => ({ action: 'bind_commit', binding: attempt(...args), expect: { status: 'bound' } });
+  const create = (index) => [{ opcode: C.OP_CREATE_NODE, node_id: { index, gen: 1 }, node_kind: C.NODE_KIND_VIEW }];
+  const waiting = { status: 'pending', waiting_for_commit: true };
+  const closed = { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+  const rejectedAs = (seq, name, cancelled_requests = []) => ({ status: 'rejected', error_code: C[name],
+    error_name: name, requires_resync: 1, rejected_commit_seq: seq, cancelled_requests });
+  const failedLocally = { status: 'rejected', rejected_commit_seq: null };
+  const resync = { action: 'resync', expect: { status: 'resynced', cancelled_requests: [] } };
+  const baseTrace = { root_id: 1, root_incarnation: '1', structural_epoch: '1', resize_epoch: '1' };
+  const chunk = (chunk_index, extra) => ({ action: 'stage_chunk', chunk_index, chunk_count: 2, op_count: 1,
+    payload_hex: chunk_index === 0 ? '010200000001000000' : '01000000', ...extra });
   const traces = {
     schema_version: 1,
     wire_version: C.WIRE_VERSION,
@@ -1736,6 +1751,7 @@ export function buildAllArtifacts() {
           {
             action: 'apply_commit',
             root_incarnation: '1',
+            binding: attempt('1'),
             commit_seq: '1',
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
             expect: { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, no_control_reply: true, live_node_indices: [] },
@@ -1767,7 +1783,7 @@ export function buildAllArtifacts() {
       {
         id: 'resync_fences_present_and_cancels_pending_measures',
         description:
-          'After presenting commit 1 and queueing a pending Measure on structural_epoch=1, rejection + resync advances structural_epoch -> 2, cancels old pending measures, rejects pre-resync PresentAuth/Measure, preserves ordinary resize presentation, and cleanly authorizes restarted commit_seq=1 under structural_epoch=2.',
+          'After presenting commit 1 and queueing a pending Measure on structural_epoch=1, rejection closes the pending Measure, resync advances structural_epoch -> 2 with nothing left to cancel, rejects pre-resync PresentAuth/Measure, preserves ordinary resize presentation, and cleanly authorizes restarted commit_seq=1 under structural_epoch=2.',
         root_id: 1,
         root_incarnation: '1',
         structural_epoch: '1',
@@ -1802,11 +1818,11 @@ export function buildAllArtifacts() {
             structural_epoch: '1',
             commit_seq: '1',
             ops: [],
-            expect: { status: 'rejected', error_code: C.ERR_DUPLICATE_COMMIT_SEQ, error_name: 'ERR_DUPLICATE_COMMIT_SEQ', requires_resync: 1 },
+            expect: { status: 'rejected', error_code: C.ERR_DUPLICATE_COMMIT_SEQ, error_name: 'ERR_DUPLICATE_COMMIT_SEQ', requires_resync: 1, cancelled_requests: ['10'] },
           },
           {
             action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '2', cancelled_requests: ['10'] },
+            expect: { status: 'resynced', structural_epoch: '2', cancelled_requests: [] },
           },
           {
             action: 'measure_req',
@@ -1895,7 +1911,7 @@ export function buildAllArtifacts() {
               status: 'rejected',
               error_code: C.ERR_RESYNC_REQUIRED,
               error_name: 'ERR_RESYNC_REQUIRED',
-              requires_resync: 1,
+              rejected_commit_seq: null,
               tree_hash_equals: 'baseline',
               allocator_snapshot_equals: 'baseline',
             },
@@ -2000,6 +2016,7 @@ export function buildAllArtifacts() {
           {
             action: 'stage_chunk',
             root_id: 2,
+            binding: attempt('1', '3'),
             structural_epoch: '3',
             commit_seq: '1',
             chunk_index: 1,
@@ -2011,6 +2028,7 @@ export function buildAllArtifacts() {
               error_code: C.ERR_ROOT_MISMATCH,
               error_name: 'ERR_ROOT_MISMATCH',
               requires_resync: 1,
+              rejected_commit_seq: '1',
               staged_chunks_cleared: true,
               tree_hash_equals: 'se3_pre',
               allocator_snapshot_equals: 'se3_pre',
@@ -2128,6 +2146,8 @@ export function buildAllArtifacts() {
         structural_epoch: '1',
         resize_epoch: '1',
         steps: [
+          bind('1'),
+          bind('2'),
           { ...measure('7', '1'), expect: { status: 'pending', waiting_for_commit: true } },
           { ...measure('7', '2'), expect: duplicateMeasure },
           { ...measure('8', '2'), expect: { status: 'pending', waiting_for_commit: true } },
@@ -2140,6 +2160,7 @@ export function buildAllArtifacts() {
           { ...measure('7', '1'), expect: { status: 'replied', measure_status: C.MEASURE_STATUS_OK } },
           { action: 'apply_commit', commit_seq: '2', ops: [],
             expect: { status: 'accepted', resolved_measures: [{ request_id: '8', measure_status: C.MEASURE_STATUS_OK }] } },
+          bind('3'),
           { ...measure('7', '3'), expect: { status: 'pending', waiting_for_commit: true } },
           { action: 'resize', old_resize_epoch: '1', new_resize_epoch: '2',
             expect: { status: 'resized', cancelled_requests: ['7'], measure_recovery_stage: 'AwaitingLiveMeasure' } },
@@ -2161,6 +2182,7 @@ export function buildAllArtifacts() {
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
             expect: { status: 'accepted' },
           },
+          bind('2'),
           {
             action: 'measure_req',
             request_id: '50',
@@ -2185,6 +2207,122 @@ export function buildAllArtifacts() {
               resolved_measures: [{ request_id: '50', measure_status: C.MEASURE_STATUS_OK }],
             },
           },
+        ],
+      },
+      {
+        id: 'measure_after_failed_commit_closes',
+        description: 'Commit 2 fails before its waiter arrives. Measures for it, or for the commit still on screen, close instead of waiting.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { action: 'apply_commit', commit_seq: '2', ops: create(1), expect: rejectedAs('2', 'ERR_NODE_ALREADY_EXISTS') },
+          { ...measure('20', '2'), expect: { ...closed, pending_measures: [] } },
+          { ...measure('21', '1'), expect: { ...closed, pending_measures: [] } },
+        ],
+      },
+      {
+        id: 'transport_abort_closes_waiters_once',
+        description: 'An abort rejects its bound sequence and closes both a waiter for that commit and a layout already in progress. Late layout results, repeated aborts and resync do nothing more.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted', snapshot_label: 'applied' } },
+          bind('2'),
+          { ...measure('30', '2'), expect: waiting },
+          { ...measure('31', '1'), defer_until_resize: true, expect: { status: 'pending', pending_measures: ['30', '31'] } },
+          { ...chunk(0, { commit_seq: '2' }), expect: { status: 'staged' } },
+          { action: 'transport_abort', binding: attempt('2'),
+            expect: { ...rejectedAs('2', 'ERR_TRUNCATED', ['30', '31']), staged_chunks_cleared: true, pending_measures: [],
+              tree_hash_equals: 'applied', allocator_snapshot_equals: 'applied' } },
+          { action: 'dequeue_measure', request_id: '31', expect: { status: 'ignored' } },
+          { action: 'transport_abort', binding: attempt('2'), expect: { status: 'ignored' } },
+          resync,
+        ],
+      },
+      {
+        id: 'late_abort_after_apply_is_ignored',
+        description: 'An abort for an already applied commit changes neither tree, allocator nor pending measures. The next commit applies.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted', snapshot_label: 'applied' } },
+          { ...measure('40', '1'), defer_until_resize: true, expect: { status: 'pending' } },
+          { action: 'transport_abort', binding: attempt('1'),
+            expect: { status: 'ignored', pending_measures: ['40'], tree_hash_equals: 'applied', allocator_snapshot_equals: 'applied' } },
+          { action: 'dequeue_measure', request_id: '40', expect: { status: 'replied', measure_status: C.MEASURE_STATUS_OK } },
+          { action: 'apply_commit', commit_seq: '2', ops: create(2), expect: { status: 'accepted', live_node_indices: [1, 2] } },
+        ],
+      },
+      {
+        id: 'stale_attempts_preserve_staging',
+        description: 'Settled, old-epoch, old-mount and never-bound attempts fail locally while another commit is staged. Its last chunk still applies.',
+        ...baseTrace,
+        steps: [
+          bind('1'),
+          { action: 'transport_abort', binding: attempt('1'), expect: rejectedAs('1', 'ERR_TRUNCATED') },
+          resync,
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { ...chunk(0, { commit_seq: '2' }), expect: { status: 'staged', snapshot_label: 'staged' } },
+          ...[
+            [attempt('1', '2'), 'ERR_DUPLICATE_COMMIT_SEQ'],
+            [attempt('2', '1'), 'ERR_STALE_STRUCTURAL_EPOCH'],
+            [attempt('2', '2', '9'), 'ERR_STALE_INCARNATION'],
+            [attempt('3', '2'), 'ERR_COMMIT_SEQ_GAP'],
+          ].flatMap(([binding, name]) => [
+            // Bytes that would otherwise match the staged commit give a stale attempt no authority.
+            { ...chunk(1, { commit_seq: '2', binding }), expect: { ...failedLocally, error_code: C[name], error_name: name } },
+            { action: 'transport_abort', binding, expect: { status: 'ignored', tree_hash_equals: 'staged', allocator_snapshot_equals: 'staged' } },
+          ]),
+          { ...chunk(1, { commit_seq: '2', binding: attempt('2', '2') }), expect: { status: 'accepted', live_node_indices: [1, 2] } },
+        ],
+      },
+      {
+        id: 'measure_beyond_last_bound_commit_closes',
+        description: 'A measure waits only for a commit that was submitted. Once commit 2 is bound a measure for it can wait, but one for commit 3 closes.',
+        ...baseTrace,
+        steps: [
+          { ...measure('60', '1'), expect: { ...closed, pending_measures: [] } },
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { ...measure('61', '2'), expect: { ...closed, pending_measures: [] } },
+          bind('2'),
+          { ...measure('62', '2'), expect: waiting },
+          { ...measure('62', '3'), expect: duplicateMeasure },
+          { ...measure('63', '3'), expect: { ...closed, pending_measures: ['62'] } },
+          { action: 'apply_commit', commit_seq: '2', ops: [],
+            expect: { status: 'accepted', resolved_measures: [{ request_id: '62', measure_status: C.MEASURE_STATUS_OK }] } },
+        ],
+      },
+      {
+        id: 'first_rejection_ends_the_epoch',
+        description: 'The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and repeated resyncs close nothing again.',
+        ...baseTrace,
+        steps: [
+          bind('1'),
+          bind('2'),
+          { ...measure('70', '1'), expect: waiting },
+          { ...measure('71', '2'), expect: waiting },
+          { action: 'transport_abort', binding: attempt('1'), expect: rejectedAs('1', 'ERR_TRUNCATED', ['70', '71']) },
+          { action: 'apply_commit', binding: attempt('2'), commit_seq: '2', ops: [],
+            expect: { ...failedLocally, error_code: C.ERR_RESYNC_REQUIRED } },
+          { action: 'transport_abort', binding: attempt('2'), expect: { status: 'ignored' } },
+          { action: 'bind_commit', binding: attempt('3'), expect: { ...failedLocally, error_code: C.ERR_RESYNC_REQUIRED } },
+          { ...measure('72', '2'), expect: { ...closed, pending_measures: [] } },
+          resync,
+          resync,
+        ],
+      },
+      {
+        id: 'binding_owns_failure_whatever_the_bytes_say',
+        description: 'A current attempt rejects its own bound sequence when its frame has no readable header, repeats an older sequence, or names another root or mount.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { action: 'deliver_bytes', frame_hex: '425257', expect: rejectedAs('2', 'ERR_TRUNCATED') },
+          resync,
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { action: 'apply_commit', commit_seq: '1', ops: [], expect: rejectedAs('2', 'ERR_DUPLICATE_COMMIT_SEQ') },
+          resync,
+          { action: 'apply_commit', root_id: 2, commit_seq: '7', ops: [], expect: rejectedAs('1', 'ERR_ROOT_MISMATCH') },
+          resync,
+          { action: 'apply_commit', root_incarnation: '9', commit_seq: '7', ops: [], expect: rejectedAs('1', 'ERR_STALE_INCARNATION') },
         ],
       },
     ],

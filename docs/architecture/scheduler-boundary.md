@@ -1,13 +1,13 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, not implemented.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [step 1](#build-order) in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
 ## What exists today
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
-- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. A rejected commit leaves pending measurements waiting, and new ones are still accepted. One measurement plus any later commit ends resize recovery.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. It follows [When a commit fails](#when-a-commit-fails). Rebuilding, resizing and capacity do not follow this page yet: a resync can run when none is needed, and one measurement plus any later commit ends resize recovery.
 - The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
@@ -118,7 +118,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 
 ## Build order
 
-1. Failure ownership, rejection, waiting measurements and aborts.
+1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
 2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3.
 3. The two resize flags, with the bridge's measuring rules on both versions, and a decision on fonts.
 4. Capacity with several roots.
