@@ -17,6 +17,10 @@ const ack = (node_id, event_seq, event_bit, prevented) =>
   ({ kind: 'EventAck', node_id, event_seq, event_bit, prevented });
 const setText = (node_id, text, text_flags = 0, ack_edit_rev = 0n) =>
   ({ kind: 'SetText', node_id, text_flags, ack_edit_rev, text });
+const setProps = (entries, mode_flags = C.PROPS_MODE_PATCH, node_id = id(1)) =>
+  ({ kind: 'SetProps', node_id, mode_flags, entries });
+const decodedProps = (entries, mode_flags = C.PROPS_MODE_PATCH, node_id = id(1)) =>
+  ({ opcode: C.OP_SET_PROPS, node_id, mode_flags, entries });
 const decodedText = ({ node_id, text_flags, ack_edit_rev, text }) =>
   ({ opcode: C.OP_SET_TEXT, node_id, text_flags, ack_edit_rev: String(ack_edit_rev), text });
 const textPrefix = 25; // §5.8 includes the u32 UTF-8 byte length.
@@ -39,6 +43,20 @@ const cases = [
     create(id(1), C.NODE_KIND_VIEW), create(id(2), C.NODE_KIND_TEXT),
     create(id(3), C.NODE_KIND_TEXT_SPAN), insert(null, id(1)),
     insert(id(1), id(2)), insert(id(1), id(3), id(2)), move, remove,
+  ]],
+  ['commit_props_all_modes', { ...base, commit_seq: 3n }, [
+    setProps([
+      { key: 'title', kind: 'String', value: 'Blood React 🚀' },
+      { key: 'rowCount', kind: 'Int64', value: -9007199254740999n },
+      { key: 'ratio', kind: 'Float64', value: 1.5 },
+      { key: 'enabled', kind: 'Bool', value: true },
+      { key: 'placeholder', kind: 'Null' },
+    ], C.PROPS_MODE_REPLACE_ALL),
+    setProps([{ key: 'placeholder', kind: 'Remove' }, { key: 'enabled', kind: 'Bool', value: false }]),
+  ]],
+  ['commit_utf8_leading_bom_ufeff', { ...base, commit_seq: 3n }, [
+    setText(id(2), '\ufeffA'),
+    setProps([{ key: '\ufeff', kind: 'String', value: '\ufeffhello' }]),
   ]],
   ['commit_text_and_edit_state', { ...base, commit_seq: 5n }, [
     setText(id(2), 'Cafe\u0301 日本語 مرحبا'),
@@ -502,17 +520,18 @@ test('SetText rejects missing fields, malformed targets, coercion and invalid ac
   reject({ ...op, text_flags: 0, ack_edit_rev: 1n });
 });
 
+function once(target) {
+  const seen = new Set();
+  return new Proxy(target, {
+    get(obj, key) {
+      assert.ok(!seen.has(key), 'repeated read of ' + String(key));
+      seen.add(key);
+      return obj[key];
+    },
+  });
+}
+
 test('SetText reads caller-owned fields and array entries once', () => {
-  function once(target) {
-    const seen = new Set();
-    return new Proxy(target, {
-      get(obj, key) {
-        assert.ok(!seen.has(key), 'repeated read of ' + String(key));
-        seen.add(key);
-        return obj[key];
-      },
-    });
-  }
   const op = setText(id(1), 'a😺', C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, 12n);
   const wrapped = once({ ...op, node_id: once(op.node_id) });
   const [frame] = encodeCommitFrames(once({ ...base, ops: once([wrapped]) }));
@@ -561,4 +580,171 @@ test('SetText counts fixed records and strings through the exact commit limit an
   for (const suffix of [[setText(id(2), last.text + 'b'.repeat(10))], [setText(id(2), last.text + 'b'), del]]) {
     assert.throws(() => encodeCommitFrames({ ...base, ops: [full, full, full, ...suffix] }), RangeError);
   }
+});
+
+test('SetProps preserves duplicate keys, empty strings, null, removal and empty batches in mixed commits', () => {
+  const key = '\ufeffe\u0301\0😺';
+  const text = setText(id(1), 'before');
+  const target = id(0xffffffff, 0xffffffff);
+  const props = setProps([
+    { key, kind: 'String', value: '' }, { key, kind: 'Null' }, { key, kind: 'Remove' },
+    { key, kind: 'String', value: key },
+  ], C.PROPS_MODE_PATCH, target);
+  const ops = [
+    setProps([]), text, props, edit, setProps([], C.PROPS_MODE_REPLACE_ALL), ack(null, 1n, 0, false), del,
+  ];
+  const [frame] = encodeCommitFrames({ ...base, ops });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    decodedProps([]), decodedText(text),
+    decodedProps([
+      { key, val_kind: C.PROP_VAL_SET_STRING, value: '' }, { key, val_kind: C.PROP_VAL_SET_NULL },
+      { key, val_kind: C.PROP_VAL_REMOVE }, { key, val_kind: C.PROP_VAL_SET_STRING, value: key },
+    ], C.PROPS_MODE_PATCH, target),
+    decodedEdit(edit), decodedProps([], C.PROPS_MODE_REPLACE_ALL),
+    { opcode: C.OP_EVENT_ACK, node_id: id(0, 0), event_seq: '1', event_bit: 0, prevented: false },
+    { opcode: C.OP_DELETE_SUBTREE, node_id: id(5) },
+  ]);
+});
+
+test('SetProps preserves signed i64 endpoints and IEEE-754 values including negative zero', () => {
+  const ints = [-(2n ** 63n), -1n, 0n, 2n ** 53n + 1n, 2n ** 63n - 1n];
+  const floats = [-0, 0, -1.25, Number.MIN_VALUE, Number.MAX_VALUE, Infinity, -Infinity, NaN];
+  const op = setProps([
+    ...ints.map(value => ({ key: 'i', kind: 'Int64', value })),
+    ...floats.map(value => ({ key: 'f', kind: 'Float64', value })),
+  ]);
+  const [frame] = encodeCommitFrames({ ...base, ops: [op] });
+  assert.deepEqual(decodeFrame(frame).ops, [decodedProps([
+    ...ints.map(value => ({ key: 'i', val_kind: C.PROP_VAL_SET_INT64, value: String(value) })),
+    ...floats.map(value => ({ key: 'f', val_kind: C.PROP_VAL_SET_FLOAT64, value })),
+  ])]);
+});
+
+test('SetProps rejects malformed targets, modes, entries, keys and mismatched values', () => {
+  function reject(op) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [op] }), RangeError);
+  }
+  for (const node_id of [null, undefined, {}, id(0, 0), ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }])]) {
+    reject({ ...setProps([]), node_id });
+  }
+  for (const mode_flags of [2, 255, 256, 257, -1, 0.5, NaN, Infinity, true, '1', 1n, null, undefined]) {
+    reject({ ...setProps([]), mode_flags });
+  }
+  for (const entries of [null, undefined, {}, { length: 0 }, 'x', Array(1), [null], [{}]]) {
+    reject(setProps(entries));
+  }
+  for (const key of ['', null, undefined, true, 1, new String('x'), '\ud800', 'x\udfff', '\ud800x']) {
+    reject(setProps([{ key, kind: 'Null' }]));
+  }
+  for (const [kind, invalid] of [
+    ['String', [null, undefined, 0, true, new String('x'), '\udfff', '\ud800x', '😺\ud800']],
+    ['Int64', [-(2n ** 63n) - 1n, 2n ** 63n, 2n ** 64n, 1, '1', false, null, undefined]],
+    ['Float64', [1n, '1', true, new Number(1), null, undefined]],
+    ['Bool', [0, 1, 'true', new Boolean(false), null, undefined]],
+    ['Null', [null, 0]], ['Remove', [null, false]], ['Unknown', [undefined]], [1, ['x']],
+  ]) {
+    for (const value of invalid) reject(setProps([{ key: 'k', kind, value }]));
+  }
+});
+
+test('SetProps reads arrays, targets and entry fields once including deferred strings', () => {
+  const key = '😺'.repeat(16); // 64 UTF-8 bytes inline.
+  const value = key + 'x'; // 65 bytes deferred.
+  const entries = once([
+    once({ key, kind: 'String', value }), once({ key: value, kind: 'String', value: key }),
+    once({ key, kind: 'Int64', value: -7n }),
+  ]);
+  const op = once(setProps(entries, C.PROPS_MODE_PATCH, once(id(1))));
+  const [frame] = encodeCommitFrames(once({ ...base, ops: once([op]) }));
+  assert.deepEqual(decodeFrame(frame).ops, [decodedProps([
+    { key, val_kind: C.PROP_VAL_SET_STRING, value }, { key: value, val_kind: C.PROP_VAL_SET_STRING, value: key },
+    { key, val_kind: C.PROP_VAL_SET_INT64, value: '-7' },
+  ])]);
+});
+
+test('SetProps accepts 1024 entries and rejects invalid counts before touching any entry', () => {
+  const entries = Array.from({ length: C.MAX_PROPS_PER_OP }, (_, i) => ({ key: String(i), kind: 'Remove' }));
+  const [frame] = encodeCommitFrames({ ...base, ops: [setProps(entries), edit] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    decodedProps(entries.map(({ key }) => ({ key, val_kind: C.PROP_VAL_REMOVE }))), decodedEdit(edit),
+  ]);
+  for (const length of [C.MAX_PROPS_PER_OP + 1, -1, 1.5, NaN, Infinity, '1', 2 ** 32 + 1]) {
+    const invalid = new Proxy([], {
+      get(target, key) {
+        assert.equal(key, 'length');
+        return length;
+      },
+    });
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [setProps(invalid)] }), RangeError);
+  }
+});
+
+test('SetProps splits a key, string value and signed integer across successive frames', () => {
+  const limit = C.MAX_CHUNK_PAYLOAD_BYTES;
+  // The key starts at 13 + 4, the value at limit + 2 + 1 + 4. Split both emoji in half.
+  const key = 'k'.repeat(limit - 17 - 2) + '😺';
+  const value = 'v'.repeat(limit - 7 - 2) + '😺';
+  const second = 'i'.repeat(limit - 2 - 4 - 1 - 4);
+  const integer = -0x0123456789abcdefn;
+  const op = setProps([{ key, kind: 'String', value }, { key: second, kind: 'Int64', value: integer }]);
+  const frames = encodeCommitFrames({ ...base, ops: [op, edit] });
+  for (const i of [0, 1]) {
+    assert.deepEqual(frames[i].slice(-2), Uint8Array.of(0xf0, 0x9f));
+    assert.deepEqual(frames[i + 1].slice(C.COMMIT_HEADER_BYTES, C.COMMIT_HEADER_BYTES + 2),
+      Uint8Array.of(0x98, 0xba));
+  }
+  assert.deepEqual(frames[2].slice(-4), Uint8Array.of(0x11, 0x32, 0x54, 0x76));
+  assert.deepEqual(frames[3].slice(C.COMMIT_HEADER_BYTES, C.COMMIT_HEADER_BYTES + 4),
+    Uint8Array.of(0x98, 0xba, 0xdc, 0xfe));
+  assert.deepEqual(reassemble(frames, 2, 3 * limit + 4 + 37), [
+    decodedProps([
+      { key, val_kind: C.PROP_VAL_SET_STRING, value },
+      { key: second, val_kind: C.PROP_VAL_SET_INT64, value: String(integer) },
+    ]), decodedEdit(edit),
+  ]);
+});
+
+test('SetProps enforces UTF-8 key, value and total byte limits including fixed fields', () => {
+  const full = 'x'.repeat(C.MAX_STRING_BYTES - 4) + '😺';
+  const first = { key: full, kind: 'String', value: full };
+  // Each string entry adds two lengths and one tag. A final one-byte key and Null cost six bytes.
+  const rest = C.MAX_COMMIT_PAYLOAD_BYTES - 13 - 2 * 9 - 3 * C.MAX_STRING_BYTES - 6;
+  const last = { key: full, kind: 'String', value: 'z'.repeat(rest) };
+  const tail = { key: 'x', kind: 'Null' };
+  const encode = entries => encodeCommitFrames({ ...base, ops: [setProps(entries)] });
+  const frames = encode([first, last, tail]);
+  assert.equal(frames.length, C.MAX_CHUNKS_PER_COMMIT);
+  assert.deepEqual(reassemble(frames, 1, C.MAX_COMMIT_PAYLOAD_BYTES), [decodedProps([
+    { key: full, val_kind: C.PROP_VAL_SET_STRING, value: full },
+    { key: full, val_kind: C.PROP_VAL_SET_STRING, value: last.value },
+    { key: 'x', val_kind: C.PROP_VAL_SET_NULL },
+  ])]);
+  assert.throws(() => encode([{ key: full + 'x', kind: 'Null' }]), RangeError);
+  assert.throws(() => encode([{ key: 'x', kind: 'String', value: full + 'x' }]), RangeError);
+  assert.throws(() => encode([first, { ...last, value: last.value + '1234567' }]), RangeError);
+  assert.throws(() => encode([first, last, { ...tail, kind: 'Bool', value: true }]), RangeError);
+  const overflow = [first, { ...last, value: last.value + 'x' }, tail];
+  Object.defineProperty(overflow, 2, { get() { assert.fail('read entry beyond payload capacity'); } });
+  assert.throws(() => encode(overflow), RangeError);
+  const ops = [setProps([first, last, tail]), del];
+  Object.defineProperty(ops, 1, { get() { assert.fail('read operation beyond payload capacity'); } });
+  assert.throws(() => encodeCommitFrames({ ...base, ops }), RangeError);
+});
+
+test('late SetProps failure preserves prior frames and permits a corrected retry', () => {
+  const first = { key: 'a', kind: 'String', value: 'x'.repeat(C.MAX_CHUNK_PAYLOAD_BYTES) };
+  const last = { key: 'b', kind: 'Bool', value: true };
+  const entries = [first, last];
+  const commit = { ...base, ops: [edit, setProps(entries)] };
+  const frames = encodeCommitFrames(commit);
+  const saved = frames.map(frame => frame.slice());
+  for (const bad of [{ ...last, value: 1 }, { ...last, key: '\ud800' }, { ...first, value: 'x\udfff' }]) {
+    entries[1] = bad;
+    assert.throws(() => encodeCommitFrames(commit), RangeError);
+    assert.deepEqual(frames, saved);
+  }
+  entries[1] = last;
+  const retry = encodeCommitFrames(commit);
+  for (const frame of frames) frame.fill(0);
+  assert.deepEqual(retry, saved);
 });

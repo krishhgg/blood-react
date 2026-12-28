@@ -39,7 +39,24 @@ export interface SetEditStateOp {
   edit_flags: number;
 }
 
-export type CommitOp = StructuralOp | EventOp | SetTextOp | SetEditStateOp;
+export type PropEntry = Readonly<{ key: string } & (
+  | { kind: 'String'; value: string }
+  | { kind: 'Int64'; value: bigint }
+  | { kind: 'Float64'; value: number }
+  | { kind: 'Bool'; value: boolean }
+  | { kind: 'Null'; value?: never }
+  | { kind: 'Remove'; value?: never }
+)>;
+
+export interface SetPropsOp {
+  readonly kind: 'SetProps';
+  readonly node_id: NodeId;
+  /** Wire V1 §5.6 PROPS_MODE_PATCH or PROPS_MODE_REPLACE_ALL. */
+  readonly mode_flags: number;
+  readonly entries: readonly PropEntry[];
+}
+
+export type CommitOp = StructuralOp | EventOp | SetPropsOp | SetTextOp | SetEditStateOp;
 
 export interface Commit extends CommitIdentity {
   tx_group_id?: 0n;
@@ -51,8 +68,10 @@ export interface StructuralCommit extends Commit {
   ops: readonly StructuralOp[];
 }
 
-// Wire V1 §5.12 SetEditState has the widest fixed portion (37 bytes).
+// DeleteSubtree is the shortest record. SetEditState has the widest fixed portion.
+const minFixedBytes = 1 + wire.NODE_ID_BYTES;
 const maxFixedBytes = 1 + wire.NODE_ID_BYTES + 8 + 4 * 4 + 1 + 1 + 2;
+const i64Limit = 1n << 63n;
 
 function utf8Length(text: string, remaining: number): number {
   if (typeof text !== 'string') throw new RangeError('Invalid text');
@@ -99,14 +118,93 @@ interface Payload {
   length: number;
 }
 
-// Read each caller field once. Keep immutable strings at their insertion offsets
-// in the fixed records so we can write UTF-8 directly into exact-sized frames.
+// Read each caller field once. Stage fixed records and small property fields
+// together. Defer large strings so they go directly into exact-sized frames.
 function preparePayload(ops: readonly CommitOp[], count: number): Payload {
-  const bytes = new Uint8Array(count * maxFixedBytes);
-  const view = new DataView(bytes.buffer);
+  let bytes = new Uint8Array(count * maxFixedBytes);
+  let view = new DataView(bytes.buffer);
   const texts: Payload['texts'] = [];
   let textBytes = 0;
   let offset = 0;
+
+  function remaining(): number {
+    return wire.MAX_COMMIT_PAYLOAD_BYTES - textBytes - offset;
+  }
+
+  function reserve(size: number): void {
+    if (size > remaining()) throw new RangeError('Commit payload too large');
+    const end = offset + size;
+    if (end <= bytes.length) return;
+    const capacity = Math.min(wire.MAX_COMMIT_PAYLOAD_BYTES - textBytes, Math.max(end, bytes.length * 2));
+    const grown = new Uint8Array(capacity);
+    grown.set(bytes);
+    bytes = grown;
+    view = new DataView(bytes.buffer);
+  }
+
+  function byte(value: number): void {
+    bytes[offset++] = value;
+  }
+
+  function stringField(text: string, property = false): void {
+    const length = utf8Length(text, remaining() - 4);
+    // Avoid a deferred object per tiny key/value in densely packed property batches.
+    const inline = property && length <= 64;
+    reserve(4 + (inline ? length : 0));
+    view.setUint32(offset, length, true);
+    offset += 4;
+    if (inline) {
+      writeUtf8(text, byte);
+    } else if (length) {
+      texts.push({ offset, text });
+      textBytes += length;
+    }
+  }
+
+  function prop(entry: PropEntry | undefined): void {
+    if (entry == null) throw new RangeError('Missing property entry');
+    const key = entry.key;
+    if (key === '') throw new RangeError('Empty property key');
+    stringField(key, true);
+    const { kind, value } = entry;
+    switch (kind) {
+      case 'String':
+        reserve(1);
+        byte(wire.PROP_VAL_SET_STRING);
+        stringField(value, true);
+        break;
+      case 'Int64':
+        if (typeof value !== 'bigint' || value < -i64Limit || value >= i64Limit) {
+          throw new RangeError('Invalid Int64 property');
+        }
+        reserve(9);
+        byte(wire.PROP_VAL_SET_INT64);
+        view.setBigInt64(offset, value, true);
+        offset += 8;
+        break;
+      case 'Float64':
+        if (typeof value !== 'number') throw new RangeError('Invalid Float64 property');
+        reserve(9);
+        byte(wire.PROP_VAL_SET_FLOAT64);
+        view.setFloat64(offset, value, true);
+        offset += 8;
+        break;
+      case 'Bool':
+        if (typeof value !== 'boolean') throw new RangeError('Invalid Bool property');
+        reserve(2);
+        byte(wire.PROP_VAL_SET_BOOL);
+        byte(value ? 1 : 0);
+        break;
+      case 'Null':
+      case 'Remove':
+        if (value !== undefined) throw new RangeError('Unexpected property value');
+        reserve(1);
+        byte(kind === 'Null' ? wire.PROP_VAL_SET_NULL : wire.PROP_VAL_REMOVE);
+        break;
+      default:
+        throw new RangeError('Invalid property kind');
+    }
+  }
 
   function node(id: NodeId | null, optional = false): void {
     if (id === null && optional) {
@@ -150,6 +248,9 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
   }
 
   for (let i = 0; i < count; i++) {
+    if ((count - i) * minFixedBytes > remaining()) throw new RangeError('Commit payload too large');
+    // Property entries may have consumed the space initially allotted to later ops.
+    reserve(Math.min(maxFixedBytes, remaining()));
     const op = ops[i];
     if (op == null) throw new RangeError(`Missing operation at index ${i}`);
     const kind = op.kind;
@@ -204,6 +305,29 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
         eventMask('passive_mask', op.passive_mask);
         eventMask('prevent_default_mask', op.prevent_default_mask);
         break;
+      case 'SetProps': {
+        const { mode_flags, entries } = op;
+        if (mode_flags !== wire.PROPS_MODE_PATCH && mode_flags !== wire.PROPS_MODE_REPLACE_ALL) {
+          throw new RangeError('Invalid mode_flags');
+        }
+        if (!Array.isArray(entries)) throw new RangeError('Expected an array of property entries');
+        const length = entries.length;
+        if (!Number.isInteger(length) || length < 0 || length > wire.MAX_PROPS_PER_OP) {
+          throw new RangeError('Invalid property count');
+        }
+        byte(wire.OP_SET_PROPS);
+        node(op.node_id);
+        byte(mode_flags);
+        offset++; // Reserved byte.
+        view.setUint16(offset, length, true);
+        offset += 2;
+        for (let j = 0; j < length; j++) {
+          // Even a one-byte key needs a u32 length and a value tag.
+          if ((length - j) * 6 > remaining()) throw new RangeError('Commit payload too large');
+          prop(entries[j]);
+        }
+        break;
+      }
       case 'SetText': {
         bytes[offset++] = wire.OP_SET_TEXT;
         node(op.node_id);
@@ -218,11 +342,7 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
         bytes[offset++] = text_flags;
         offset += 3; // Reserved bytes.
         revision(ack_edit_rev);
-        const length = utf8Length(text, wire.MAX_COMMIT_PAYLOAD_BYTES - offset - 4 - textBytes);
-        view.setUint32(offset, length, true);
-        offset += 4;
-        if (length) texts.push({ offset, text });
-        textBytes += length;
+        stringField(text);
         break;
       }
       case 'SetEditState': {
