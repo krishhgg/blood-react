@@ -153,6 +153,8 @@ test('commit identities require nonzero u32 and exact nonzero u64 bigints', () =
   for (const tx_group_id of [1n, -1n, 2n ** 64n, 0, '0', null]) {
     assert.throws(() => encodeCommitFrames({ ...empty, tx_group_id }), RangeError);
   }
+  const [omitted] = encodeCommitFrames(empty);
+  assert.deepEqual(encodeCommitFrames({ ...empty, flags: 0 }), [omitted]);
   for (const flags of [1, 16, 65536, -1, 0.5, '0', null]) {
     assert.throws(() => encodeCommitFrames({ ...empty, flags }), RangeError);
   }

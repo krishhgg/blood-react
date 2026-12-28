@@ -22,16 +22,23 @@ Blood React compiles static Tailwind utilities at build time (`packages/tailwind
 
 ## 2. React 18.3 vs React 19.3 Compatibility
 
-Blood React plans to support both **React 18.3** (`react-reconciler@0.29.2`) and **React 19.3** (`react-reconciler@0.34.0`) through an internal reconciler adapter layer sharing the same binary command protocol.
+Blood React plans to support both **React 18.3** (`react-reconciler@0.29.2`) and **React 19.3** (`react-reconciler@0.34.0`) through an internal reconciler adapter layer sharing the same binary command protocol. No adapter exists yet, so you cannot render an application with either version today.
+
+What the repository checks now:
+
+- **Dependency versions.** [Both React versions load in one Node process](../../packages/reconciler/adapters/isolation.test.mjs), each with its own pinned reconciler and scheduler. This test does not render anything.
+- **Phase 0 spike.** [A separate prototype](../architecture/phase0-quickjs-spike.md) ran both versions in QuickJS-ng with `useState`, `useRef` and a measuring `useLayoutEffect`. It is not the planned adapter and does not cover the other features below.
+
+"Planned" in this table means designed for but not implemented or tested.
 
 | Feature / Hook | React 18.3 (`0.29.2`) | React 19.3 (`0.34.0`) | Blood React Notes |
 | --- | --- | --- | --- |
-| Core hooks (`useState`, `useReducer`, `useEffect`, `useLayoutEffect`, `useMemo`, `useCallback`, `useRef`, `useContext`, `useId`, `useSyncExternalStore`) | Supported | Supported | `useLayoutEffect` runs synchronously before frame present on the JS side, flushed in the same commit batch |
-| Concurrent scheduling (`useTransition`, `useDeferredValue`, `startTransition`, `<Suspense>`) | Supported | Supported | Mapped onto reconciler update priorities (`resolveUpdatePriority` on 19.3, legacy priority lane on 18.3) |
-| `ref` as prop & ref cleanup functions | Legacy `forwardRef` required; no ref cleanup return | Native `ref` prop + cleanup function | Adapter preserves ref callback semantics on both versions |
-| Core React 19 action hooks (`useActionState`, `useOptimistic`, `use()`) | Not in React 18.3 | Supported | Provided by core `react` in 19.3; `@blood-react/forms` exposes compatible primitives for 18.3 |
+| Core hooks (`useState`, `useReducer`, `useEffect`, `useLayoutEffect`, `useMemo`, `useCallback`, `useRef`, `useContext`, `useId`, `useSyncExternalStore`) | Planned | Planned | React finishes a commit's host changes (`resetAfterCommit`) before it runs layout effects. If a layout effect updates state, the resulting host changes can arrive in a later batch. Blood React plans to hold the frame until that correction is applied |
+| Concurrent scheduling (`useTransition`, `useDeferredValue`, `startTransition`, `<Suspense>`) | Planned | Planned | To be mapped onto reconciler update priorities (`resolveUpdatePriority` on 19.3, `getCurrentEventPriority` on 18.3) |
+| `ref` as prop & ref cleanup functions | Not in React 18.3 (use `forwardRef`; no ref cleanup return) | Planned | The adapter is planned to keep each version's own ref behavior |
+| Core React 19 action hooks (`useActionState`, `useOptimistic`, `use()`) | Not in React 18.3 | Planned | Part of core `react` in 19.3. `@blood-react/forms` is planned to offer compatible primitives for 18.3 |
 | Form status hook (`useFormStatus`) | Not in React 18.3 | Exported by `react-dom` (not core `react`) | Because `useFormStatus` lives in `react-dom` rather than core `react`, Blood React will provide explicit custom-renderer support through `@blood-react/forms` / `@blood-react/core` on both 18.3 and 19.3 |
-| `ReactDOM.createPortal` / DOM APIs (`document.querySelector`, `getBoundingClientRect`) | Not applicable | Not applicable | Replaced by Blood React `<Portal>` (backed by overlay bands) and ref `measure()` / layout callbacks |
+| `ReactDOM.createPortal` / DOM APIs (`document.querySelector`, `getBoundingClientRect`) | Not applicable | Not applicable | Planned replacements are Blood React `<Portal>` (backed by overlay bands) and ref `measure()` / layout callbacks |
 | React Server Components (RSC) & HTML SSR streaming | Out of scope (Phase 0–2) | Out of scope (Phase 0–2) | Blood React is a client-side native/Wasm UI renderer; server data fetching uses standard HTTP/RPC clients |
 
 ---
