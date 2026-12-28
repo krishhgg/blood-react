@@ -2170,7 +2170,7 @@ export function buildAllArtifacts() {
       {
         id: 'future_commit_measure_waits_for_apply',
         description:
-          'For future commit 2, CTRL_PRESENT_AUTH returns ERR_COMMIT_NOT_APPLIED while CTRL_MEASURE_REQ stays pending and resolves with MEASURE_STATUS_OK when commit 2 applies.',
+          'For future commit 2, CTRL_PRESENT_AUTH returns ERR_COMMIT_NOT_APPLIED while CTRL_MEASURE_REQ stays pending and resolves when commit 2 applies: MEASURE_STATUS_OK for a node it created, MEASURE_STATUS_INVALID_NODE for one it did not.',
         root_id: 1,
         root_incarnation: '1',
         structural_epoch: '1',
@@ -2192,6 +2192,7 @@ export function buildAllArtifacts() {
             node_id: { index: 2, gen: 1 },
             expect: { status: 'pending', waiting_for_commit: true },
           },
+          { ...measure('51', '2'), node_id: { index: 3, gen: 1 }, expect: { status: 'pending', waiting_for_commit: true } },
           {
             action: 'present_auth',
             resize_epoch: '1',
@@ -2204,7 +2205,10 @@ export function buildAllArtifacts() {
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
             expect: {
               status: 'accepted',
-              resolved_measures: [{ request_id: '50', measure_status: C.MEASURE_STATUS_OK }],
+              resolved_measures: [
+                { request_id: '50', measure_status: C.MEASURE_STATUS_OK },
+                { request_id: '51', measure_status: C.MEASURE_STATUS_INVALID_NODE },
+              ],
             },
           },
         ],
@@ -2253,7 +2257,7 @@ export function buildAllArtifacts() {
       },
       {
         id: 'stale_attempts_preserve_staging',
-        description: 'Settled, old-epoch, old-mount and never-bound attempts fail locally while another commit is staged. Its last chunk still applies.',
+        description: 'Settled, old-epoch, old-mount, other-root and never-bound attempts fail locally while another commit is staged. Its last chunk still applies.',
         ...baseTrace,
         steps: [
           bind('1'),
@@ -2265,6 +2269,7 @@ export function buildAllArtifacts() {
             [attempt('1', '2'), 'ERR_DUPLICATE_COMMIT_SEQ'],
             [attempt('2', '1'), 'ERR_STALE_STRUCTURAL_EPOCH'],
             [attempt('2', '2', '9'), 'ERR_STALE_INCARNATION'],
+            [{ ...attempt('2', '2'), root_id: 2 }, 'ERR_ROOT_MISMATCH'],
             [attempt('3', '2'), 'ERR_COMMIT_SEQ_GAP'],
           ].flatMap(([binding, name]) => [
             // Bytes that would otherwise match the staged commit give a stale attempt no authority.
@@ -2311,7 +2316,7 @@ export function buildAllArtifacts() {
       },
       {
         id: 'binding_owns_failure_whatever_the_bytes_say',
-        description: 'A current attempt rejects its own bound sequence when its frame has no readable header, repeats an older sequence, or names another root or mount.',
+        description: 'A current attempt rejects its own bound sequence when its frame has no readable header, repeats an older sequence, or names another root, mount or epoch.',
         ...baseTrace,
         steps: [
           { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
@@ -2323,6 +2328,62 @@ export function buildAllArtifacts() {
           { action: 'apply_commit', root_id: 2, commit_seq: '7', ops: [], expect: rejectedAs('1', 'ERR_ROOT_MISMATCH') },
           resync,
           { action: 'apply_commit', root_incarnation: '9', commit_seq: '7', ops: [], expect: rejectedAs('1', 'ERR_STALE_INCARNATION') },
+          resync,
+          bind('1', '5'),
+          { ...measure('80', '1'), structural_epoch: '5', expect: waiting },
+          { action: 'apply_commit', structural_epoch: '4', commit_seq: '7', ops: [],
+            expect: rejectedAs('1', 'ERR_STALE_STRUCTURAL_EPOCH', ['80']) },
+        ],
+      },
+      {
+        id: 'sequences_are_bound_once_in_order',
+        description: 'A sequence cannot be bound twice or before the one ahead of it. A resync starts again at 1, and a measure for a sequence of the old epoch no longer waits.',
+        ...baseTrace,
+        steps: [
+          { ...bind('2'), expect: { ...failedLocally, error_code: C.ERR_COMMIT_SEQ_GAP } },
+          bind('1'),
+          { ...bind('1'), expect: { ...failedLocally, error_code: C.ERR_DUPLICATE_COMMIT_SEQ } },
+          { ...bind('3'), expect: { ...failedLocally, error_code: C.ERR_COMMIT_SEQ_GAP } },
+          bind('2'),
+          { action: 'transport_abort', binding: attempt('1'), expect: rejectedAs('1', 'ERR_TRUNCATED') },
+          resync,
+          { ...measure('90', '1'), structural_epoch: '2', expect: { ...closed, pending_measures: [] } },
+          { ...bind('2', '2'), expect: { ...failedLocally, error_code: C.ERR_COMMIT_SEQ_GAP } },
+          bind('1', '2'),
+          { ...measure('90', '1'), structural_epoch: '2', expect: waiting },
+          { action: 'dequeue_measure', request_id: '90', expect: { ...waiting, pending_measures: ['90'] } },
+          { action: 'apply_commit', commit_seq: '1', ops: create(1),
+            expect: { status: 'accepted', resolved_measures: [{ request_id: '90', measure_status: C.MEASURE_STATUS_OK }] } },
+        ],
+      },
+      {
+        id: 'bytes_of_one_attempt_cannot_settle_another',
+        description: 'With commits 1 and 2 bound, attempt 2 is rejected if its bytes belong to commit 1, whether they finish its staged chunks or hold the whole commit.',
+        ...baseTrace,
+        steps: [
+          bind('1'),
+          bind('2'),
+          { ...chunk(0, { commit_seq: '1', binding: attempt('1') }), expect: { status: 'staged' } },
+          { ...chunk(1, { commit_seq: '1', binding: attempt('2') }),
+            expect: { ...rejectedAs('2', 'ERR_CHUNK_HEADER_MISMATCH'), staged_chunks_cleared: true, live_node_indices: [] } },
+          resync,
+          bind('1', '2'),
+          bind('2', '2'),
+          { action: 'apply_commit', binding: attempt('2', '2'), commit_seq: '1', ops: create(1),
+            expect: { ...rejectedAs('2', 'ERR_COMMIT_SEQ_GAP'), live_node_indices: [] } },
+        ],
+      },
+      {
+        id: 'closed_root_takes_no_attempts',
+        description: 'After the root closes, binding, delivering and aborting all fail locally, even for a sequence bound before.',
+        ...baseTrace,
+        steps: [
+          bind('1'),
+          { action: 'close', expect: { status: 'closed', cancelled_requests: [] } },
+          { ...bind('2'), expect: { ...failedLocally, error_code: C.ERR_ROOT_CLOSED } },
+          { action: 'apply_commit', binding: attempt('1'), commit_seq: '1', ops: create(1),
+            expect: { ...failedLocally, error_code: C.ERR_ROOT_CLOSED, live_node_indices: [] } },
+          { action: 'transport_abort', binding: attempt('1'), expect: { status: 'ignored' } },
         ],
       },
     ],

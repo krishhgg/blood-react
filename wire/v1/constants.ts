@@ -899,7 +899,7 @@ export const ERR_CHUNK_OUT_OF_ORDER: number = 41;
 export const ERR_DUPLICATE_CHUNK: number = 42;
 /** commit_seq <= latest_applied_commit for this root. */
 export const ERR_DUPLICATE_COMMIT_SEQ: number = 43;
-/** commit_seq > latest_applied_commit + 1. */
+/** commit_seq is not the next one: past latest_applied_commit + 1, past the last bound sequence, or not the one bound to this attempt. */
 export const ERR_COMMIT_SEQ_GAP: number = 44;
 /** Root is latched in requires_resync after prior CommitRejected. A later commit in that epoch fails locally and is not reported again. */
 export const ERR_RESYNC_REQUIRED: number = 45;

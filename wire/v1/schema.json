@@ -476,7 +476,7 @@
       { "name": "ERR_CHUNK_OUT_OF_ORDER", "type": "u16", "value": 41, "doc": "Chunk index did not match expected next sequential chunk." },
       { "name": "ERR_DUPLICATE_CHUNK", "type": "u16", "value": 42, "doc": "Chunk index was already staged for this commit." },
       { "name": "ERR_DUPLICATE_COMMIT_SEQ", "type": "u16", "value": 43, "doc": "commit_seq <= latest_applied_commit for this root." },
-      { "name": "ERR_COMMIT_SEQ_GAP", "type": "u16", "value": 44, "doc": "commit_seq > latest_applied_commit + 1." },
+      { "name": "ERR_COMMIT_SEQ_GAP", "type": "u16", "value": 44, "doc": "commit_seq is not the next one: past latest_applied_commit + 1, past the last bound sequence, or not the one bound to this attempt." },
       { "name": "ERR_RESYNC_REQUIRED", "type": "u16", "value": 45, "doc": "Root is latched in requires_resync after prior CommitRejected. A later commit in that epoch fails locally and is not reported again." },
       { "name": "ERR_STALE_INCARNATION", "type": "u16", "value": 46, "doc": "root_incarnation did not match active mounted incarnation." },
       { "name": "ERR_STALE_STRUCTURAL_EPOCH", "type": "u16", "value": 47, "doc": "structural_epoch did not match active root structural_epoch." },

@@ -1240,26 +1240,42 @@ function verifyMeasureCompletion() {
     else assert.equal(res.status, 'replied');
     return res;
   };
+  // Only the sequence after the last bound one can be bound, and only once.
+  const bind = (ahead) => (sim, log) => {
+    const commit_seq = log.bound + ahead;
+    if (commit_seq === 0n) return null;
+    const res = sim.bindCommit(at(sim, commit_seq));
+    const allowed = ahead === 1n && log.rejected === null;
+    assert.equal(res.status, allowed ? 'bound' : 'rejected', `binding ${commit_seq} after ${log.bound}`);
+    if (allowed) log.bound = commit_seq;
+    return res;
+  };
+  // Finishes a request, whether or not it is still open or its commit has applied.
+  const finish = (pick) => (sim, log) => {
+    const id = pick(log);
+    if (!id) return null;
+    const res = sim.dequeueMeasure(id);
+    const expected = !log.open.has(id) ? 'ignored' : log.open.get(id) > log.accepted ? 'pending' : 'replied';
+    assert.equal(res.status, expected, 'only a request whose commit has applied can finish');
+    if (expected === 'replied') log.open.delete(id);
+    return res;
+  };
   const others = {
-    bind: (sim) => sim.bindCommit(at(sim, sim.last_bound_commit + 1n)),
+    bind: bind(1n),
+    bind_again: bind(0n),
+    bind_past_next: bind(2n),
     measure_applied: measure(0n),
     measure_in_layout: measure(0n, true),
     measure_next: measure(1n),
     measure_after_next: measure(2n),
-    finish_layout: (sim, log) => {
-      if (log.issued === 0) return null;
-      // Finish the newest request, whether or not it is still open.
-      const id = String(log.issued);
-      const res = sim.dequeueMeasure(id);
-      assert.equal(res.status === 'ignored', !log.open.has(id), 'only an open request can finish');
-      if (res.status === 'replied') log.open.delete(id);
-      return res;
-    },
+    finish_newest: finish((log) => log.issued > 0 && String(log.issued)),
+    finish_oldest: finish((log) => [...log.open.keys()][0]),
     resize: (sim) => sim.resize({ root_id: 1, root_incarnation: 1n,
       old_resize_epoch: sim.resize_epoch, new_resize_epoch: sim.resize_epoch + 1n }),
     resync: (sim, log) => {
       const res = sim.resync();
       log.accepted = 0n;
+      log.bound = 0n;
       log.rejected = null;
       return res;
     },
@@ -1281,7 +1297,7 @@ function verifyMeasureCompletion() {
       const [binding, send] = sent;
       const current = binding.structural_epoch === sim.structural_epoch;
       const live = current && log.rejected === null && binding.commit_seq > log.accepted &&
-        binding.commit_seq <= sim.last_bound_commit;
+        binding.commit_seq <= log.bound;
       const before = live ? null : describe(sim);
       res = send(binding);
       if (!live) {
@@ -1302,16 +1318,20 @@ function verifyMeasureCompletion() {
     }
     // The log is kept from outputs alone, so a request lost inside the model also shows up here.
     assert.deepEqual(Array.from(sim.active_measures.keys(), String).sort(), [...log.open.keys()].sort());
-    if (log.rejected !== null) assert.equal(log.open.size, 0, 'a measure stayed open after a rejection');
+    assert.equal(sim.last_bound_commit, log.bound, 'the last bound sequence');
+    if (log.rejected !== null) {
+      assert.equal(log.open.size, 0, 'a measure stayed open after a rejection');
+      assert.equal(sim.staged_chunks, null, 'chunks stayed staged after a rejection');
+    }
     for (const [id, seq] of log.open) {
-      assert.ok(seq <= sim.last_bound_commit, `request ${id} waits for a commit nobody submitted`);
+      assert.ok(seq <= log.bound, `request ${id} waits for a commit nobody submitted`);
       const inLayout = !sim.active_measures.get(BigInt(id)).waiting_for_commit;
       assert.ok(inLayout || seq > log.accepted, `request ${id} still waits after its commit settled`);
     }
     return true;
   }
 
-  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), accepted: 0n, rejected: null }];
+  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null }];
   const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
   let frontier = [{ saved: save(start), path: [] }];
   const seen = new Set([describe(start)]);

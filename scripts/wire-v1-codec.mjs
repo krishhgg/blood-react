@@ -2884,19 +2884,8 @@ export class RootSim {
         info.commit_seq <= this.latest_applied_commit
       ) {
         this.active_measures.delete(reqId);
-        const slot = this.slots.get(info.node_id.index);
-        if (!slot || slot.state !== C.SLOT_STATE_LIVE || slot.gen !== info.node_id.gen) {
-          resolvedMeasures.push({ request_id: reqId.toString(), measure_status: C.MEASURE_STATUS_INVALID_NODE });
-        } else {
-          if (this.measure_recovery.stage === 'AwaitingLiveMeasure') {
-            this.measure_recovery = { stage: 'AwaitingCorrectiveCommit', floor_commit: this.latest_applied_commit };
-          }
-          resolvedMeasures.push({
-            request_id: reqId.toString(),
-            measure_status: C.MEASURE_STATUS_OK,
-            rect: { x_milli: 0, y_milli: 0, width_milli: 120000, height_milli: 40000 },
-          });
-        }
+        const { status, ...answer } = this.measureNode(info.node_id);
+        resolvedMeasures.push({ request_id: reqId.toString(), ...answer });
       }
     }
 
