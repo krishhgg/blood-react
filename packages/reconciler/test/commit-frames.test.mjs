@@ -25,6 +25,24 @@ const setStyle = (overrides, style_flags = 0, style_table_version = 0, style_tab
   ({ kind: 'SetStyle', node_id: id(1), style_flags, style_table_version, style_table_id, overrides });
 const decodedStyle = ({ kind, overrides, ...fields }, expected = []) =>
   ({ opcode: C.OP_SET_STYLE, ...fields, overrides: expected });
+const a11y = {
+  kind: 'SetA11y', node_id: id(1), a11y_flags: 0, role: 0, present_mask: 0, clear_mask: 0, state_flags: 0,
+};
+const decodedA11y = ({ kind, ...fields }) => ({ opcode: C.OP_SET_A11Y, ...fields });
+const a11yStrings = [
+  ['label', C.A11Y_FIELD_LABEL, ''], ['value', C.A11Y_FIELD_VALUE, '\ufeffx'],
+  ['description', C.A11Y_FIELD_DESCRIPTION, 'a\0😺'],
+];
+const a11yRelations = [
+  ['labelled_by', C.A11Y_FIELD_LABELLED_BY, id(2, 3)],
+  ['described_by', C.A11Y_FIELD_DESCRIBED_BY, id(2, 4)],
+  ['controls', C.A11Y_FIELD_CONTROLS, id(0xffffffff, 1)],
+  ['active_descendant', C.A11Y_FIELD_ACTIVE_DESCENDANT, id(3, 0xffffffff)],
+];
+const a11yFields = [...a11yStrings, ...a11yRelations];
+const allA11y = {
+  ...a11y, present_mask: 0x1ff, ...Object.fromEntries(a11yFields.map(([key, , value]) => [key, value])),
+};
 const decodedText = ({ node_id, text_flags, ack_edit_rev, text }) =>
   ({ opcode: C.OP_SET_TEXT, node_id, text_flags, ack_edit_rev: String(ack_edit_rev), text });
 const textPrefix = 25; // §5.8 includes the u32 UTF-8 byte length.
@@ -83,6 +101,18 @@ const cases = [
     mask(id(4), C.EVENT_MASK_POINTER_DOWN, C.EVENT_MASK_KEY_DOWN | C.EVENT_MASK_TEXT_INPUT,
       C.EVENT_MASK_SCROLL | C.EVENT_MASK_WHEEL, C.EVENT_MASK_KEY_DOWN | C.EVENT_MASK_CONTEXT_MENU),
     ack(id(4), 9007199254741234n, C.EVENT_MASK_KEY_DOWN, true),
+  ]],
+  ['commit_a11y_relations_and_clear', { ...base, commit_seq: 8n }, [
+    {
+      ...a11y, node_id: id(4, 2), role: C.A11Y_ROLE_COMBOBOX,
+      present_mask: C.A11Y_FIELD_ROLE | C.A11Y_FIELD_STATE_FLAGS | C.A11Y_FIELD_LABEL | C.A11Y_FIELD_VALUE |
+        C.A11Y_FIELD_DESCRIPTION | C.A11Y_FIELD_LABELLED_BY | C.A11Y_FIELD_DESCRIBED_BY |
+        C.A11Y_FIELD_CONTROLS | C.A11Y_FIELD_ACTIVE_DESCENDANT,
+      state_flags: C.A11Y_STATE_EXPANDED | C.A11Y_STATE_REQUIRED | C.A11Y_STATE_FOCUSED,
+      label: 'Command Palette', value: 'Open File', description: 'Type to filter workspace commands',
+      labelled_by: id(2), described_by: id(3), controls: id(5), active_descendant: id(6, 3),
+    },
+    { ...a11y, node_id: id(7), a11y_flags: C.A11Y_OP_CLEAR_ALL },
   ]],
   ['commit_delete_subtree', { ...base, commit_seq: 9n }, [del]],
 ];
@@ -954,6 +984,164 @@ test('late SetStyle failure leaves prior frames intact and corrected inputs can 
     assert.deepEqual(frames, saved);
   }
   overrides[1] = last;
+  const retry = encodeCommitFrames(commit);
+  for (const frame of frames) frame.fill(0);
+  assert.deepEqual(retry, saved);
+});
+
+test('SetA11y preserves every field mask and fixed role and state even when their bits are absent', () => {
+  const ops = Array.from({ length: 512 }, (_, present_mask) => {
+    const op = {
+      ...a11y, present_mask, clear_mask: 0x1ff ^ present_mask,
+      role: present_mask % (C.A11Y_ROLE_MAX_V1 + 1), state_flags: present_mask < 16 ? 1 << present_mask : 0xffff,
+    };
+    for (const [field, bit, value] of a11yFields) {
+      if (present_mask & bit) op[field] = value;
+    }
+    return op;
+  });
+  const [frame] = encodeCommitFrames({ ...base, ops });
+  assert.deepEqual(decodeFrame(frame).ops, ops.map(decodedA11y));
+});
+
+test('SetA11y keeps sparse patches, canonical null relations and clears in mixed operation order', () => {
+  const patch = {
+    ...a11y, role: C.A11Y_ROLE_TEXT, state_flags: C.A11Y_STATE_MIXED,
+    present_mask: C.A11Y_FIELD_VALUE | C.A11Y_FIELD_DESCRIBED_BY | C.A11Y_FIELD_ACTIVE_DESCENDANT,
+    clear_mask: C.A11Y_FIELD_LABEL | C.A11Y_FIELD_CONTROLS,
+    value: '', described_by: null, active_descendant: id(0, 0),
+  };
+  const clear = { ...a11y, a11y_flags: C.A11Y_OP_CLEAR_ALL };
+  const text = setText(id(1), 'before');
+  const [frame] = encodeCommitFrames({ ...base, ops: [text, patch, edit, a11y, clear, del] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    decodedText(text), decodedA11y({ ...patch, described_by: id(0, 0) }), decodedEdit(edit),
+    decodedA11y(a11y), decodedA11y(clear), { opcode: C.OP_DELETE_SUBTREE, node_id: del.node_id },
+  ]);
+  for (const [field, present_mask] of a11yRelations) {
+    const encode = value => encodeCommitFrames({ ...base, ops: [{ ...a11y, present_mask, [field]: value }] });
+    assert.deepEqual(encode(null), encode(id(0, 0)));
+  }
+});
+
+test('SetA11y rejects invalid header fields, overlapping masks and conflicts with CLEAR_ALL', () => {
+  const reject = fields =>
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...a11y, ...fields }] }), RangeError);
+  const invalid = {
+    a11y_flags: [2, 0x80, 0x100], role: [C.A11Y_ROLE_MAX_V1 + 1, 0x100],
+    present_mask: [0x200, 0x8000, 0x10000], clear_mask: [0x200, 0x8000, 0x10000],
+    state_flags: [0x10000, 0x80000000, 0xffffffff],
+  };
+  for (const [field, bad] of Object.entries(invalid)) {
+    for (const value of [...bad, -1, 0.5, NaN, Infinity, 2 ** 32, true, '0', 0n, null, undefined, {}]) {
+      reject({ [field]: value });
+    }
+  }
+  for (const bit of [C.A11Y_FIELD_ROLE, C.A11Y_FIELD_STATE_FLAGS, ...a11yFields.map(([, bit]) => bit)]) {
+    reject({ ...allA11y, clear_mask: bit });
+  }
+  for (const field of ['role', 'present_mask', 'clear_mask', 'state_flags']) {
+    reject({ a11y_flags: C.A11Y_OP_CLEAR_ALL, [field]: 1 });
+  }
+});
+
+test('SetA11y requires exactly the selected payloads and strict strings', () => {
+  const reject = op => assert.throws(() => encodeCommitFrames({ ...base, ops: [op] }), RangeError);
+  for (const [field, bit, value] of a11yFields) {
+    reject({ ...a11y, present_mask: bit });
+    reject({ ...allA11y, [field]: undefined });
+    reject({ ...a11y, [field]: value });
+    reject({ ...a11y, clear_mask: bit, [field]: value });
+    reject({ ...a11y, a11y_flags: C.A11Y_OP_CLEAR_ALL, [field]: value });
+  }
+  for (const [field] of a11yRelations) reject({ ...a11y, [field]: null });
+  for (const [field, present_mask] of a11yStrings) {
+    for (const value of [null, false, 1, {}, new Uint8Array(), '\ud800', '\udfff', 'ok\ud800x']) {
+      reject({ ...a11y, present_mask, [field]: value });
+    }
+  }
+});
+
+test('SetA11y rejects null targets and partial or malformed IDs in every position', () => {
+  const invalid = [
+    undefined, false, {}, { index: 1 }, { gen: 1 }, ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }]),
+  ];
+  for (const field of ['node_id', ...a11yRelations.map(([name]) => name)]) {
+    const bad = field === 'node_id' ? [...invalid, null, id(0, 0)] : invalid;
+    for (const value of bad) {
+      assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...allA11y, [field]: value }] }), RangeError);
+    }
+  }
+});
+
+test('SetA11y reads fields and generations once and grows staging for relations after strings', () => {
+  const op = { ...allA11y, label: 'λ'.repeat(100) };
+  const wrapped = { ...op, node_id: once(op.node_id) };
+  for (const [field] of a11yRelations) wrapped[field] = once(op[field]);
+  const [frame] = encodeCommitFrames(once({ ...base, ops: once([once(wrapped)]) }));
+  assert.deepEqual(decodeFrame(frame).ops, [decodedA11y(op)]);
+  const nulls = { ...op, labelled_by: null, described_by: null, controls: null, active_descendant: null };
+  const [empty] = encodeCommitFrames({ ...base, ops: [nulls] });
+  assert.equal(empty.length, frame.length);
+  assert.deepEqual(empty.slice(-32), new Uint8Array(32));
+});
+
+test('SetA11y reassembles split headers, string lengths, UTF-8 scalars and relation generations', () => {
+  // The 21-byte header precedes three length-prefixed strings (0, 4, 6 bytes) and four IDs.
+  const size = 21 + 3 * 4 + 4 + 6 + 4 * 8;
+  for (const split of [3, 7, 12, 14, 16, 19, 23, 27, 30, 35, 41, 45, 49, 57, 65, 73]) {
+    const prefix = C.MAX_CHUNK_PAYLOAD_BYTES - split;
+    const text = setText(id(1), 'p'.repeat(prefix - textPrefix));
+    const frames = encodeCommitFrames({ ...base, ops: [text, allA11y, del] });
+    assert.deepEqual(reassemble(frames, 3, prefix + size + 9), [
+      decodedText(text), decodedA11y(allA11y), { opcode: C.OP_DELETE_SUBTREE, node_id: del.node_id },
+    ]);
+  }
+});
+
+test('SetA11y counts UTF-8 bytes, headers and all four relations through the exact payload limit', () => {
+  const full = 'x'.repeat(C.MAX_STRING_BYTES - 4) + '😺';
+  const first = {
+    ...a11y, present_mask: C.A11Y_FIELD_LABEL | C.A11Y_FIELD_VALUE | C.A11Y_FIELD_DESCRIPTION,
+    label: full, value: full, description: full,
+  };
+  const relations = C.A11Y_FIELD_LABELLED_BY | C.A11Y_FIELD_DESCRIBED_BY |
+    C.A11Y_FIELD_CONTROLS | C.A11Y_FIELD_ACTIVE_DESCENDANT;
+  const rest = C.MAX_COMMIT_PAYLOAD_BYTES - 2 * 21 - 4 * 4 - 3 * C.MAX_STRING_BYTES - 4 * 8;
+  const last = {
+    ...a11y, present_mask: C.A11Y_FIELD_LABEL | relations, label: 'z'.repeat(rest),
+    labelled_by: id(1, 2), described_by: id(2, 3), controls: id(3, 4), active_descendant: id(4, 5),
+  };
+  const encode = (...tail) => encodeCommitFrames({ ...base, ops: [first, ...tail] });
+  const frames = encode(last);
+  assert.equal(frames.length, C.MAX_CHUNKS_PER_COMMIT);
+  assert.deepEqual(reassemble(frames, 2, C.MAX_COMMIT_PAYLOAD_BYTES), [decodedA11y(first), decodedA11y(last)]);
+  for (const [field, present_mask] of a11yStrings) {
+    const op = { ...a11y, present_mask, [field]: full + 'x' };
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [op] }), RangeError);
+  }
+  const over = { ...last, label: last.label + 'x' };
+  assert.throws(() => encode(over), RangeError);
+  assert.throws(() => encode({ ...over, active_descendant: null }), RangeError);
+  Object.defineProperty(over, 'active_descendant', { get() { assert.fail('read ID past payload capacity'); } });
+  assert.throws(() => encode(over), RangeError);
+  // Leave only 20 bytes for a final fixed header.
+  const prefix = { ...a11y, present_mask: C.A11Y_FIELD_LABEL, label: last.label + 'x'.repeat(12) };
+  assert.throws(() => encode(prefix, a11y), RangeError);
+});
+
+test('late SetA11y failure preserves prior buffers and permits a corrected retry', () => {
+  const last = { ...allA11y, label: 'x'.repeat(C.MAX_CHUNK_PAYLOAD_BYTES) };
+  const ops = [setProps([]), last];
+  const commit = { ...base, ops };
+  const frames = encodeCommitFrames(commit);
+  const saved = frames.map(frame => frame.slice());
+  for (const fields of [{ description: 'ok\ud800' }, { active_descendant: id(1, 0) }, { controls: undefined }]) {
+    ops[1] = { ...last, ...fields };
+    assert.throws(() => encodeCommitFrames(commit), RangeError);
+    assert.deepEqual(frames, saved);
+  }
+  ops[1] = last;
   const retry = encodeCommitFrames(commit);
   for (const frame of frames) frame.fill(0);
   assert.deepEqual(retry, saved);

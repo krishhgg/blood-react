@@ -1,10 +1,13 @@
 import {
+  A11Y_FIELD_ACTIVE_DESCENDANT, A11Y_FIELD_CONTROLS, A11Y_FIELD_DESCRIPTION, A11Y_FIELD_DESCRIBED_BY,
+  A11Y_FIELD_LABEL, A11Y_FIELD_LABELLED_BY, A11Y_FIELD_VALUE, A11Y_OP_CLEAR_ALL, A11Y_ROLE_COMBOBOX,
+  A11Y_STATE_EXPANDED,
   EDIT_FLAG_HAS_SELECTION, EVENT_MASK_KEY_DOWN, IME_BEHAVIOR_PRESERVE, NODE_KIND_INPUT,
   PRESENT_FLAG_NO_CORRECTION_NEEDED, PROPS_MODE_PATCH, PROPS_MODE_REPLACE_ALL, SET_TEXT_FLAG_HAS_ACK_EDIT_REV,
   STYLE_FLAG_APPLY_TABLE, STYLE_FLAG_CLEAR_OVERRIDES, STYLE_PROP_BACKGROUND_COLOR,
 } from '../../../wire/v1/constants.js';
 import {
-  encodeCommitFrames, type Commit, type CommitOp, type EventOp, type SetEditStateOp,
+  encodeCommitFrames, type Commit, type CommitOp, type EventOp, type SetA11yOp, type SetEditStateOp,
   type PropEntry, type SetPropsOp, type SetStyleOp, type SetTextOp, type StructuralCommit, type StructuralOp,
   type StyleOverride,
 } from '../src/commit-frames.js';
@@ -76,6 +79,18 @@ const style: SetStyleOp = {
   style_table_version: 1, style_table_id: 0, overrides,
 };
 encodeCommitFrames({ ...identity, ops: [props, style, ...ops, { ...style, style_flags: 0, style_table_version: 0 }] });
+
+const a11y: SetA11yOp = {
+  kind: 'SetA11y', node_id: node, a11y_flags: 0, role: A11Y_ROLE_COMBOBOX,
+  present_mask: A11Y_FIELD_LABEL | A11Y_FIELD_VALUE | A11Y_FIELD_DESCRIPTION |
+    A11Y_FIELD_LABELLED_BY | A11Y_FIELD_DESCRIBED_BY | A11Y_FIELD_CONTROLS | A11Y_FIELD_ACTIVE_DESCENDANT,
+  clear_mask: 0, state_flags: A11Y_STATE_EXPANDED, label: '', value: '\ufeff', description: 'Choose',
+  labelled_by: { index: 2, gen: 3 }, described_by: null, controls: { index: 0, gen: 0 }, active_descendant: node,
+};
+const clearA11y: SetA11yOp = {
+  kind: 'SetA11y', node_id: node, a11y_flags: A11Y_OP_CLEAR_ALL, role: 0, present_mask: 0, clear_mask: 0, state_flags: 0,
+};
+encodeCommitFrames({ ...identity, ops: [props, style, a11y, ...ops, clearA11y] });
 
 const control = { ...identity, resize_epoch: 1n };
 const request: MeasureRequest = { ...control, request_id: 1n, node_id: node };
@@ -163,6 +178,27 @@ if (overrides[0]?.kind === 'ColorRGBA8') {
   // @ts-expect-error The channel tuple is readonly.
   overrides[0].value[0] = 1;
 }
+// @ts-expect-error Structural commits exclude accessibility updates.
+const a11yStructural: StructuralCommit = { ...identity, ops: [a11y] };
+// @ts-expect-error Only relation fields accept null IDs.
+const nullA11yTarget: CommitOp = { ...a11y, node_id: null };
+const { role, state_flags, ...a11yHeader } = clearA11y;
+// @ts-expect-error Role is required even when its bit is absent.
+const missingRole: SetA11yOp = { ...a11yHeader, state_flags };
+// @ts-expect-error State is required even when its bit is absent.
+const missingState: SetA11yOp = { ...a11yHeader, role };
+// @ts-expect-error Masks must be numbers.
+const bigintMask: CommitOp = { ...a11y, present_mask: 1n };
+// @ts-expect-error Flags must be numbers.
+const booleanFlags: CommitOp = { ...a11y, a11y_flags: false };
+// @ts-expect-error Labels must be strings.
+const numericLabel: CommitOp = { ...a11y, label: 1 };
+// @ts-expect-error Relations require a generation.
+const partialRelation: CommitOp = { ...a11y, controls: { index: 2 } };
+// @ts-expect-error Header fields are readonly.
+a11y.state_flags = 0;
+// @ts-expect-error Optional fields are readonly.
+a11y.active_descendant = null;
 // @ts-expect-error Root IDs are numbers.
 encodeCommitFrames({ ...mixed, root_id: 1n });
 // @ts-expect-error Measurement requests require a request ID.

@@ -77,7 +77,25 @@ export interface SetStyleOp {
   readonly overrides: readonly StyleOverride[];
 }
 
-export type CommitOp = StructuralOp | EventOp | SetPropsOp | SetStyleOp | SetTextOp | SetEditStateOp;
+/** Wire V1 §5.11. Only the strings and relations depend on present_mask. */
+export interface SetA11yOp {
+  readonly kind: 'SetA11y';
+  readonly node_id: NodeId;
+  readonly a11y_flags: number;
+  readonly role: number;
+  readonly present_mask: number;
+  readonly clear_mask: number;
+  readonly state_flags: number;
+  readonly label?: string;
+  readonly value?: string;
+  readonly description?: string;
+  readonly labelled_by?: NodeId | null;
+  readonly described_by?: NodeId | null;
+  readonly controls?: NodeId | null;
+  readonly active_descendant?: NodeId | null;
+}
+
+export type CommitOp = StructuralOp | EventOp | SetPropsOp | SetStyleOp | SetTextOp | SetEditStateOp | SetA11yOp;
 
 export interface Commit extends CommitIdentity {
   tx_group_id?: 0n;
@@ -93,6 +111,25 @@ export interface StructuralCommit extends Commit {
 const minFixedBytes = 1 + wire.NODE_ID_BYTES;
 const maxFixedBytes = 1 + wire.NODE_ID_BYTES + 8 + 4 * 4 + 1 + 1 + 2;
 const i64Limit = 1n << 63n;
+
+// Variable fields follow the header in ascending bit order.
+const a11yStrings = [
+  ['label', wire.A11Y_FIELD_LABEL],
+  ['value', wire.A11Y_FIELD_VALUE],
+  ['description', wire.A11Y_FIELD_DESCRIPTION],
+] as const;
+const a11yRelations = [
+  ['labelled_by', wire.A11Y_FIELD_LABELLED_BY],
+  ['described_by', wire.A11Y_FIELD_DESCRIBED_BY],
+  ['controls', wire.A11Y_FIELD_CONTROLS],
+  ['active_descendant', wire.A11Y_FIELD_ACTIVE_DESCENDANT],
+] as const;
+
+function checkA11yBits(field: string, value: number, max: number, reserved: number): void {
+  if (!Number.isInteger(value) || value < 0 || value > max || (value & reserved) !== 0) {
+    throw new RangeError(`Invalid ${field}`);
+  }
+}
 
 function utf8Length(text: string, remaining: number): number {
   if (typeof text !== 'string') throw new RangeError('Invalid text');
@@ -456,6 +493,44 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
         offset += 3; // Reserved bytes.
         revision(ack_edit_rev);
         stringField(text);
+        break;
+      }
+      case 'SetA11y': {
+        reserve(1 + wire.NODE_ID_BYTES + 1 + 1 + 2 + 2 + 2 + 4);
+        const { a11y_flags, role, present_mask, clear_mask, state_flags } = op;
+        checkA11yBits('a11y_flags', a11y_flags, 0xff, wire.A11Y_OP_RESERVED_MASK);
+        if (!Number.isInteger(role) || role < wire.A11Y_ROLE_NONE || role > wire.A11Y_ROLE_MAX_V1) {
+          throw new RangeError('Invalid role');
+        }
+        checkA11yBits('present_mask', present_mask, 0xffff, wire.A11Y_FIELD_RESERVED_MASK);
+        checkA11yBits('clear_mask', clear_mask, 0xffff, wire.A11Y_FIELD_RESERVED_MASK);
+        checkA11yBits('state_flags', state_flags, 0xffffffff, wire.A11Y_STATE_RESERVED_BITS);
+        if (present_mask & clear_mask) throw new RangeError('Overlapping accessibility masks');
+        if ((a11y_flags & wire.A11Y_OP_CLEAR_ALL) && (role || present_mask || clear_mask || state_flags)) {
+          throw new RangeError('A11Y_OP_CLEAR_ALL requires zero role, masks and state');
+        }
+        byte(wire.OP_SET_A11Y);
+        node(op.node_id);
+        byte(a11y_flags);
+        byte(role);
+        view.setUint16(offset, present_mask, true);
+        view.setUint16(offset + 2, clear_mask, true);
+        offset += 6; // Includes reserved u16.
+        view.setUint32(offset, state_flags, true);
+        offset += 4;
+        for (const [field, bit] of a11yStrings) {
+          const text = op[field];
+          const selected = (present_mask & bit) !== 0;
+          if (selected !== (text !== undefined)) throw new RangeError(`Unexpected or missing ${field}`);
+          if (text !== undefined) stringField(text);
+        }
+        for (const [field, bit] of a11yRelations) {
+          const selected = (present_mask & bit) !== 0;
+          if (selected) reserve(wire.NODE_ID_BYTES);
+          const relation = op[field];
+          if (selected !== (relation !== undefined)) throw new RangeError(`Unexpected or missing ${field}`);
+          if (relation !== undefined) node(relation, true);
+        }
         break;
       }
       case 'SetEditState': {
