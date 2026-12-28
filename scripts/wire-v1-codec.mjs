@@ -855,6 +855,11 @@ export function encodeEventFrame(ev) {
     default:
       throw new Error(`Unknown event_kind ${ev.event_kind}`);
   }
+  if (ev.event_kind <= C.EV_FOCUS) {
+    const epoch = coerceU64(ev.structural_epoch);
+    if (epoch === 0n) throw new RangeError('Tree events require a nonzero structural_epoch');
+    w.u64(epoch);
+  }
   return encodeEnvelope(C.FRAME_KIND_EVENT, ev.event_kind, ev.event_flags ?? 0, w.finish());
 }
 
@@ -1585,6 +1590,11 @@ export function decodeFrame(bytes, expectedFrameKind = null) {
         break;
       }
     }
+    if (kind <= C.EV_FOCUS) {
+      const epoch = br.u64();
+      if (epoch === 0n) throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+      ev.structural_epoch = epoch.toString();
+    }
     if (br.remaining() !== 0) throw new WireDecodeError(C.ERR_TRAILING_BYTES);
     return ev;
   }
@@ -2028,6 +2038,24 @@ function compareNodeIds(a, b) {
   return a.gen - b.gen;
 }
 
+// Map one delivered event to its prevent-default bit. Optimistic edits use
+// ack_edit_rev instead of blocking on an OP_EVENT_ACK.
+function eventBit(ev) {
+  switch (ev.event_kind) {
+    case C.EV_POINTER:
+      return [0, C.EVENT_MASK_POINTER_DOWN, C.EVENT_MASK_POINTER_UP, C.EVENT_MASK_POINTER_MOVE,
+        C.EVENT_MASK_POINTER_CANCEL, C.EVENT_MASK_POINTER_ENTER_LEAVE, C.EVENT_MASK_POINTER_ENTER_LEAVE][ev.phase];
+    case C.EV_KEY: return ev.phase === C.KEY_PHASE_DOWN ? C.EVENT_MASK_KEY_DOWN : C.EVENT_MASK_KEY_UP;
+    case C.EV_INPUT: return ev.input_kind === C.INPUT_KIND_PREVENTABLE ? C.EVENT_MASK_TEXT_INPUT : 0;
+    case C.EV_IME: return C.EVENT_MASK_IME;
+    case C.EV_SCROLL: return C.EVENT_MASK_SCROLL;
+    case C.EV_FOCUS:
+      return ev.focus_kind === C.FOCUS_GAINED || ev.focus_kind === C.FOCUS_WINDOW_GAINED
+        ? C.EVENT_MASK_FOCUS : C.EVENT_MASK_BLUR;
+    default: throw new RangeError('Expected a tree event');
+  }
+}
+
 export class RootSim {
   constructor(root_id, root_incarnation, structural_epoch = 1n, resize_epoch = 1n) {
     this.root_id = root_id;
@@ -2050,7 +2078,36 @@ export class RootSim {
     this.slots = new Map(); // index -> { index, gen, state, delete_commit_seq }
     this.high_water_index = 0;
     this.presented_frames = [];
-    this.event_acks = [];
+    this.last_tree_event_seq = 0n;
+    this.pending_event_acks = new Map();
+    this.event_ack_count = 0;
+  }
+
+  // Final admission, including events decoded before a concurrent resync.
+  dispatchTreeEvent(ev) {
+    const reject = (error_code) => ({ status: 'rejected', error_code });
+    if (!this.alive) return reject(C.ERR_ROOT_CLOSED);
+    if (ev.root_id !== this.root_id) return reject(C.ERR_ROOT_MISMATCH);
+    if (coerceU64(ev.root_incarnation) !== this.root_incarnation) return reject(C.ERR_STALE_INCARNATION);
+    if (this.requires_resync) return reject(C.ERR_RESYNC_REQUIRED);
+    if (coerceU64(ev.structural_epoch) !== this.structural_epoch) return reject(C.ERR_STALE_STRUCTURAL_EPOCH);
+    const seq = coerceU64(ev.event_seq);
+    if (seq <= this.last_tree_event_seq) return reject(C.ERR_STALE_EVENT);
+    for (const id of [ev.target_node, ev.related_node]) {
+      if (!id || isNullId(id)) continue;
+      const node = this.nodes.get(id.index);
+      if (!node) return reject(C.ERR_NODE_NOT_FOUND);
+      if (!sameId(node.id, id)) return reject(C.ERR_GENERATION_MISMATCH);
+    }
+    const bit = eventBit(ev);
+    const target = this.nodes.get(ev.target_node.index);
+    const pending = (target?.prevent_default_mask & bit) !== 0;
+    if (pending) {
+      if (this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) return reject(C.ERR_LIMIT_EXCEEDED);
+      this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
+    }
+    this.last_tree_event_seq = seq;
+    return { status: 'delivered', ack_required: pending };
   }
 
   preAdvanceSlot(index, gen, state = C.SLOT_STATE_REUSABLE, delete_commit_seq = 0n) {
@@ -2345,7 +2402,8 @@ export class RootSim {
     const stagedRootChildren = this.root_children.map((c) => ({ ...c }));
     const stagedSlots = new Map();
     for (const [k, v] of this.slots.entries()) stagedSlots.set(k, { ...v });
-    const stagedEventAcks = this.event_acks.map((a) => ({ ...a }));
+    const pendingAcks = new Map(this.pending_event_acks);
+    const stagedEventAcks = [];
     let stagedHighWater = this.high_water_index;
     const deletedInCommit = [];
     let releasedImageCount = 0;
@@ -2663,9 +2721,15 @@ export class RootSim {
             if (!isNullId(op.node_id)) {
               getLive(op.node_id, i);
             }
+            const seq = coerceU64(op.event_seq);
+            const pending = pendingAcks.get(seq);
+            if (!pending || !sameId(pending.node_id, op.node_id) || pending.event_bit !== op.event_bit) {
+              throw new WireDecodeError(C.ERR_UNMATCHED_EVENT_ACK, i);
+            }
+            pendingAcks.delete(seq);
             stagedEventAcks.push({
               node_id: { ...op.node_id },
-              event_seq: coerceU64(op.event_seq).toString(),
+              event_seq: seq.toString(),
               event_bit: op.event_bit,
               prevented: Boolean(op.prevented),
             });
@@ -2694,7 +2758,14 @@ export class RootSim {
     this.root_children = stagedRootChildren;
     this.slots = stagedSlots;
     this.high_water_index = stagedHighWater;
-    this.event_acks = stagedEventAcks;
+    // Deletion cancels even an ACK earlier in the same transaction.
+    const stillLive = ({ node_id }) => stagedNodes.get(node_id.index)?.id.gen === node_id.gen;
+    for (const [seq, ack] of pendingAcks) {
+      if (!stillLive(ack)) pendingAcks.delete(seq);
+    }
+    this.pending_event_acks = pendingAcks;
+    const event_acks = stagedEventAcks.filter(stillLive);
+    this.event_ack_count += event_acks.length;
     this.latest_applied_commit = cseq;
     this.acked_delete_seq = cseq;
 
@@ -2733,6 +2804,7 @@ export class RootSim {
       ctrl_kind: C.CTRL_COMMIT_ACCEPTED,
       commit_seq: cseq.toString(),
       acked_delete_seq: cseq.toString(),
+      event_acks,
       released_node_count: deletedInCommit.length,
       released_image_count: releasedImageCount,
       resolved_measures: resolvedMeasures,
@@ -2912,7 +2984,8 @@ export class RootSim {
 
     this.root_children = [];
     this.nodes.clear();
-    this.event_acks = [];
+    this.pending_event_acks.clear();
+    this.event_ack_count = 0;
 
     // Preserve ALL permanently retired 0xFFFF_FFFF slot indices across structural resync!
     const preservedRetired = new Map();
@@ -2947,7 +3020,8 @@ export class RootSim {
     this.root_children = [];
     this.nodes.clear();
     this.slots.clear();
-    this.event_acks = [];
+    this.pending_event_acks.clear();
+    this.event_ack_count = 0;
     this.high_water_index = 0;
     return { status: 'closed', cancelled_requests: cancelled };
   }

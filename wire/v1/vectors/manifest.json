@@ -3,7 +3,7 @@
   "wire_version": 1,
   "magic": "BRW1",
   "valid_count": 31,
-  "malformed_count": 30,
+  "malformed_count": 34,
   "multichunk_groups": [
     {
       "group": "commit_multichunk_seq10",
@@ -738,9 +738,9 @@
       "name": "event_pointer_right_click",
       "relPath": "valid/event_pointer_right_click.bin",
       "description": "EV_POINTER right mouse button down with milli-px coordinates, Shift modifier, and >2^53 event_seq.",
-      "byte_len": 72,
-      "sha256": "d14741e0a3ad3845954b6468b2145f5a93b55ef649a5a7d4b5e0e663a020c341",
-      "fnv1a64": "0xa173d812b2ba106d",
+      "byte_len": 80,
+      "sha256": "19389df583bcbb2211687ec256d314ce43b77e8f54528c5a51e5a04428386767",
+      "fnv1a64": "0xd167ec400e3e8642",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -760,16 +760,17 @@
         "pointer_id": 1,
         "mods": 33,
         "x_milli": 245500,
-        "y_milli": 118250
+        "y_milli": 118250,
+        "structural_epoch": "9007199254740999"
       }
     },
     {
       "name": "event_pointer_middle_click",
       "relPath": "valid/event_pointer_middle_click.bin",
       "description": "EV_POINTER middle mouse button up with milli-px coordinates.",
-      "byte_len": 72,
-      "sha256": "c84074d4a566b1f08347e4bd4b8155761679ee90c4238adef0f5d21546b37c29",
-      "fnv1a64": "0x27d44275ec651f49",
+      "byte_len": 80,
+      "sha256": "8bb431b02142d3d0dfbb0c57f74b6fb71a4bd3c667669b79997f02c2dc92dfe6",
+      "fnv1a64": "0xaa147ece61df38c0",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -789,16 +790,17 @@
         "pointer_id": 1,
         "mods": 2,
         "x_milli": 300000,
-        "y_milli": 150000
+        "y_milli": 150000,
+        "structural_epoch": "1"
       }
     },
     {
       "name": "event_key",
       "relPath": "valid/event_key.bin",
       "description": "EV_KEY key down for Enter with Meta modifier.",
-      "byte_len": 82,
-      "sha256": "28166823ebf2a588754dc5d095467a9561747d94fda05cd67a10e41353972a56",
-      "fnv1a64": "0x4f32a9cd57857faf",
+      "byte_len": 90,
+      "sha256": "84b832cca911d1c819b0734a64832eff76a2a71fbe8cbd288b0b3d33c4f81e70",
+      "fnv1a64": "0x6d96f6a87448bed6",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -817,16 +819,17 @@
         "mods": 8,
         "key_code": 13,
         "key": "Enter",
-        "code": "Enter"
+        "code": "Enter",
+        "structural_epoch": "1"
       }
     },
     {
       "name": "event_input_optimistic",
       "relPath": "valid/event_input_optimistic.bin",
       "description": "EV_INPUT optimistic local edit with >2^53 edit_rev, multi-script UTF-8 text, and dual UTF-8/UTF-16 selection offsets.",
-      "byte_len": 115,
-      "sha256": "1d25d7e37c198cd1be34a4dcf8ac25604f6757e66bda74eb80fd8446920cf4e9",
-      "fnv1a64": "0x6d6a1700ea483e33",
+      "byte_len": 123,
+      "sha256": "d741716d4906bd6072815b603068a5b31d6e46add1094642fcc75d57b9a6fcef",
+      "fnv1a64": "0x167875c8d301125a",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -846,16 +849,17 @@
         "sel_start_utf16": 16,
         "sel_end_utf16": 16,
         "input_kind": 1,
-        "text": "Café 👨‍👩‍👧‍👦"
+        "text": "Café 👨‍👩‍👧‍👦",
+        "structural_epoch": "1"
       }
     },
     {
       "name": "event_ime_preedit",
       "relPath": "valid/event_ime_preedit.bin",
       "description": "EV_IME preedit composition with Japanese UTF-8 text and dual cursor offsets.",
-      "byte_len": 85,
-      "sha256": "735fb78172f248a765f79522a9e8b130ef9104ae721aa2405ae3ae7f2fff8fec",
-      "fnv1a64": "0x272e4cc54c029a2c",
+      "byte_len": 93,
+      "sha256": "cae5f21da9ea38e458791a7f0e99893d3299198a79c0e6b4b0830d10df1d6dd9",
+      "fnv1a64": "0x7c0ce2028e4ae065",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -874,16 +878,17 @@
         "cursor_end_utf8": 9,
         "cursor_start_utf16": 0,
         "cursor_end_utf16": 3,
-        "text": "日本語"
+        "text": "日本語",
+        "structural_epoch": "1"
       }
     },
     {
       "name": "event_scroll_2d_i64",
       "relPath": "valid/event_scroll_2d_i64.bin",
       "description": "EV_SCROLL 2D scroll with >32-bit signed i64 milli-px offsets for million-row virtualized coordinates.",
-      "byte_len": 88,
-      "sha256": "c8bc9a5f31d782295904e507ff1e23b4148fc5177b052fe26cb23546cc271f2d",
-      "fnv1a64": "0x4447189b87e992bd",
+      "byte_len": 96,
+      "sha256": "041e22180c1e55fc56907fdfecb220272440e7d49f473702cd849b9e1596c938",
+      "fnv1a64": "0x7a596bc0d6450294",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -903,16 +908,17 @@
         "delta_y_milli": 120000,
         "scroll_phase": 4,
         "viewport_w_milli": 1280000,
-        "viewport_h_milli": 800000
+        "viewport_h_milli": 800000,
+        "structural_epoch": "1"
       }
     },
     {
       "name": "event_focus",
       "relPath": "valid/event_focus.bin",
       "description": "EV_FOCUS node focus transition with target_node and related_node.",
-      "byte_len": 64,
-      "sha256": "3241eb42299194f3f5d82fb6e7f0f91f23788598ab08fe7c926d52e168f98a16",
-      "fnv1a64": "0x05e4b1ba039bb4a7",
+      "byte_len": 72,
+      "sha256": "e44c600631783239cecad6141637e1badc57c2e4c0051a8d49216fbedabe6688",
+      "fnv1a64": "0x25d5d60415a0e8ce",
       "frame_kind": 1,
       "expected": {
         "frame_kind": 1,
@@ -930,7 +936,8 @@
           "index": 1,
           "gen": 1
         },
-        "focus_kind": 1
+        "focus_kind": 1,
+        "structural_epoch": "1"
       }
     },
     {
@@ -1511,9 +1518,9 @@
       "name": "event_ime_cancel_ufeff_nonempty",
       "relPath": "malformed/event_ime_cancel_ufeff_nonempty.bin",
       "description": "U+FEFF BOM preservation regression: EV_IME Cancel carrying 3-byte U+FEFF string MUST fail ERR_INVALID_HEADER_FIELD identically in Blood and JS.",
-      "byte_len": 79,
-      "sha256": "3b4409e18b4e01bb9720d8077c423d1815515cdc98fafbd7e18b6da818ccc182",
-      "fnv1a64": "0xba47a9ba43f8be29",
+      "byte_len": 87,
+      "sha256": "ce76d3be1915d81a29ba58fdfd82e208a17e8f9e64f9c307b5cce4273851f418",
+      "fnv1a64": "0x73f605c888b2fea0",
       "expected_error_code": 9,
       "expected_error_name": "ERR_INVALID_HEADER_FIELD",
       "expected_failed_op_index": 4294967295
@@ -1560,6 +1567,50 @@
       "fnv1a64": "0xa3de0491b2b22f1b",
       "expected_error_code": 4,
       "expected_error_name": "ERR_RESERVED_BITS_NON_ZERO",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_legacy",
+      "relPath": "malformed/event_epoch_legacy.bin",
+      "description": "EV_INPUT with legacy structural epoch trailer.",
+      "byte_len": 115,
+      "sha256": "1d25d7e37c198cd1be34a4dcf8ac25604f6757e66bda74eb80fd8446920cf4e9",
+      "fnv1a64": "0x6d6a1700ea483e33",
+      "expected_error_code": 1,
+      "expected_error_name": "ERR_TRUNCATED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_partial",
+      "relPath": "malformed/event_epoch_partial.bin",
+      "description": "EV_INPUT with partial structural epoch trailer.",
+      "byte_len": 122,
+      "sha256": "a54f3740d990779ee13ae59918ec7191d716ea0dd665b97444a6ab8be4e58b2e",
+      "fnv1a64": "0x742ae5bcf080bdef",
+      "expected_error_code": 1,
+      "expected_error_name": "ERR_TRUNCATED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_zero",
+      "relPath": "malformed/event_epoch_zero.bin",
+      "description": "EV_INPUT with zero structural epoch trailer.",
+      "byte_len": 123,
+      "sha256": "51fbe794f00209c8b57428064e995d22a44f6f48e6465e8952b6d001c7e895c9",
+      "fnv1a64": "0x35733cd1ddf05c7b",
+      "expected_error_code": 9,
+      "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_trailing",
+      "relPath": "malformed/event_epoch_trailing.bin",
+      "description": "EV_INPUT with trailing structural epoch trailer.",
+      "byte_len": 124,
+      "sha256": "c791926f619a84ea0eb653c458340e821fd47d69dd161fda5abd9929eea313fc",
+      "fnv1a64": "0x48fd6b19ce62aa65",
+      "expected_error_code": 6,
+      "expected_error_name": "ERR_TRAILING_BYTES",
       "expected_failed_op_index": 4294967295
     }
   ]

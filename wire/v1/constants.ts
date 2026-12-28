@@ -114,6 +114,10 @@ export const MAX_STRING_BYTES: number = 4194304;
 export const MAX_PROPS_PER_OP: number = 1024;
 /** Maximum dynamic style overrides in a single OP_SET_STYLE operation. */
 export const MAX_STYLE_OVERRIDES_PER_OP: number = 512;
+/** Maximum outstanding preventable events per root before dispatch backpressure. */
+export const MAX_PENDING_EVENT_ACKS: number = 256;
+/** Required nonzero capture-time structural_epoch u64 after EV_POINTER through EV_FOCUS bodies. */
+export const TREE_EVENT_TRAILER_BYTES: number = 8;
 /** Maximum measurement items in one TEXT_MEASURE_BATCH_REQ or RESP frame. */
 export const MAX_TEXT_MEASURE_ITEMS: number = 4096;
 /** Hard deterministic upper bound on pre-layout JS text measurement rounds per pass. */
@@ -909,6 +913,10 @@ export const ERR_UNKNOWN_ROOT: number = 48;
 export const ERR_ROOT_CLOSED: number = 49;
 /** Incoming frame or chunk root_id did not match the target or staged root. */
 export const ERR_ROOT_MISMATCH: number = 50;
+/** Tree event sequence was already admitted or superseded. */
+export const ERR_STALE_EVENT: number = 51;
+/** No outstanding delivery matches the event sequence, node and bit. */
+export const ERR_UNMATCHED_EVENT_ACK: number = 52;
 /** OP_CREATE_NODE targeted a currently live slot. */
 export const ERR_NODE_ALREADY_EXISTS: number = 60;
 /** Operation referenced a non-existent or deleted node. */
@@ -985,6 +993,8 @@ export const ERROR_CODE_NAMES: Readonly<Record<number, string>> = Object.freeze(
   [ERR_UNKNOWN_ROOT]: "ERR_UNKNOWN_ROOT",
   [ERR_ROOT_CLOSED]: "ERR_ROOT_CLOSED",
   [ERR_ROOT_MISMATCH]: "ERR_ROOT_MISMATCH",
+  [ERR_STALE_EVENT]: "ERR_STALE_EVENT",
+  [ERR_UNMATCHED_EVENT_ACK]: "ERR_UNMATCHED_EVENT_ACK",
   [ERR_NODE_ALREADY_EXISTS]: "ERR_NODE_ALREADY_EXISTS",
   [ERR_NODE_NOT_FOUND]: "ERR_NODE_NOT_FOUND",
   [ERR_GENERATION_MISMATCH]: "ERR_GENERATION_MISMATCH",

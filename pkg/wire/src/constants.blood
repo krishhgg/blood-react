@@ -115,6 +115,10 @@ pub const MAX_STRING_BYTES: u32 = 4194304u32
 pub const MAX_PROPS_PER_OP: u32 = 1024u32
 /// Maximum dynamic style overrides in a single OP_SET_STYLE operation.
 pub const MAX_STYLE_OVERRIDES_PER_OP: u32 = 512u32
+/// Maximum outstanding preventable events per root before dispatch backpressure.
+pub const MAX_PENDING_EVENT_ACKS: u32 = 256u32
+/// Required nonzero capture-time structural_epoch u64 after EV_POINTER through EV_FOCUS bodies.
+pub const TREE_EVENT_TRAILER_BYTES: u32 = 8u32
 /// Maximum measurement items in one TEXT_MEASURE_BATCH_REQ or RESP frame.
 pub const MAX_TEXT_MEASURE_ITEMS: u32 = 4096u32
 /// Hard deterministic upper bound on pre-layout JS text measurement rounds per pass.
@@ -910,6 +914,10 @@ pub const ERR_UNKNOWN_ROOT: u16 = 48u16
 pub const ERR_ROOT_CLOSED: u16 = 49u16
 /// Incoming frame or chunk root_id did not match the target or staged root.
 pub const ERR_ROOT_MISMATCH: u16 = 50u16
+/// Tree event sequence was already admitted or superseded.
+pub const ERR_STALE_EVENT: u16 = 51u16
+/// No outstanding delivery matches the event sequence, node and bit.
+pub const ERR_UNMATCHED_EVENT_ACK: u16 = 52u16
 /// OP_CREATE_NODE targeted a currently live slot.
 pub const ERR_NODE_ALREADY_EXISTS: u16 = 60u16
 /// Operation referenced a non-existent or deleted node.

@@ -1,8 +1,11 @@
 # Blood React Wire Protocol V1 (`BRW1`) — Canonical Specification
 
-**Status:** Frozen Phase 1 Gate-0 Contract (`T1.1a`)
+**Status:** Phase 1 pre-release contract (`T1.1a`)
+
 **Machine-Readable Source of Truth:** [`wire/v1/schema.json`](../../wire/v1/schema.json)
+
 **Generated Constants:** [`pkg/wire/src/constants.blood`](../../pkg/wire/src/constants.blood) and [`wire/v1/constants.ts`](../../wire/v1/constants.ts) (`node scripts/gen-wire-constants.mjs --check`)
+
 **Golden Vectors & Traces:** [`wire/v1/vectors/manifest.json`](../../wire/v1/vectors/manifest.json) and [`wire/v1/traces/scheduler_traces.json`](../../wire/v1/traces/scheduler_traces.json)
 
 ---
@@ -155,7 +158,7 @@ When a slot at **`gen == MAX_NODE_GEN (0xFFFF_FFFF)`** is deleted and committed:
 | Counter | Type | Scope & Lifetime | Advances When | Fences |
 | --- | --- | --- | --- | --- |
 | `root_incarnation` | `u64` (`>= 1`) | Globally unique per mounted root instance | On every root mount; never reused after `EV_CLOSE` | All frames (`Apply`, `Event`, `Control`); prevents closed/recreated root aliasing. |
-| `structural_epoch` | `u64` (`>= 1`) | Structural tree snapshot epoch within one `root_incarnation` | Starts at `1`; increments ONLY on explicit full-tree resync after `CTRL_COMMIT_REJECTED (requires_resync = 1)` | `Apply` commit batches, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, and `CTRL_PRESENT_AUTH`; **survives viewport resizes untouched** while cleanly fencing restarted `commit_seq = 1` across resyncs. |
+| `structural_epoch` | `u64` (`>= 1`) | Structural tree snapshot epoch within one `root_incarnation` | Starts at `1`; increments ONLY on explicit full-tree resync after `CTRL_COMMIT_REJECTED (requires_resync = 1)` | Tree events (§6), `Apply` commit batches, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, and `CTRL_PRESENT_AUTH`; **survives viewport resizes untouched** while cleanly fencing restarted `commit_seq = 1` across resyncs. |
 | `resize_epoch` | `u64` (`>= 1`) | Monotonic viewport geometry epoch within one `root_incarnation` | Starts at `1`; increments by `+1` on every `EV_RESIZE` | `EV_RESIZE`, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, `CTRL_PRESENT_AUTH`; **never drops structural `Apply` commits**. |
 
 ---
@@ -406,24 +409,38 @@ All Event frames use the 16-byte envelope (`magic="BRW1"`, `version=1`, `flags=0
 | `12` | 8 | `u64` | `event_seq` | `> 0`, strictly monotonic |
 | `20` | 8 | `u64` | `timestamp_us` | Monotonic host timestamp in microseconds |
 
-Event bodies immediately follow payload offset `28`:
+### 6.1 Event bodies and capture epoch
 
-1. **`EV_POINTER (1)` (56 B total payload):**
+**Pre-release V1 amendment.** Event kinds 1–6 end in a mandatory little-endian `structural_epoch: u64` captured with the target, including when the target is null. It follows the last body field, including any variable-length strings. The body starts at offset 28. The lengths below include the eight-byte trailer. Resize and close keep their original layout.
+
+Decode the body in field order first. An absent or partial trailer within a correctly framed payload fails with `ERR_TRUNCATED`, zero with `ERR_INVALID_HEADER_FIELD`, and extra bytes with `ERR_TRAILING_BYTES`. Reject older tree-event frames without the trailer. Never infer an epoch at delivery.
+
+1. **`EV_POINTER (1)` (64 B total payload):**
    `target_node: OptNodeId` (28..36), `phase: u8` (`1..=6`, 36), `button: u8` (`0=None, 1=Left, 2=Right, 3=Middle, 4=Aux1, 5=Aux2`, 37), `pointer_type: u8` (`1..=3`, 38), `reserved: u8 = 0` (39), `pointer_id: u32` (40..44), `mods: u32` (44..48; bits `[31:7]` MUST be `0`), `x_milli: i32` (48..52), `y_milli: i32` (52..56).
-2. **`EV_KEY (2)` (48 B fixed + `key: Utf8Str` + `code: Utf8Str`):**
+2. **`EV_KEY (2)` (56 B fixed + `key: Utf8Str` + `code: Utf8Str`):**
    `target_node: OptNodeId` (28..36), `phase: u8` (`1=Down, 2=Up`, 36), `key_flags: u8` (`Repeat=1, IsComposing=2`, 37), `reserved: u16 = 0` (38..40), `mods: u32` (40..44), `key_code: u32` (44..48), `key: Utf8Str`, `code: Utf8Str`.
-3. **`EV_INPUT (3)` (64 B fixed + `text: Utf8Str`):**
+3. **`EV_INPUT (3)` (72 B fixed + `text: Utf8Str`):**
    `target_node: NodeId` (non-null, 28..36), `edit_rev: u64` (36..44), `sel_start_utf8: u32` (44..48), `sel_end_utf8: u32` (48..52), `sel_start_utf16: u32` (52..56), `sel_end_utf16: u32` (56..60), `input_kind: u8` (`1=Optimistic, 2=Preventable`, 60), `reserved: [u8; 3] = 0` (61..64), `text: Utf8Str`.
-4. **`EV_IME (4)` (56 B fixed + `text: Utf8Str`):**
+4. **`EV_IME (4)` (64 B fixed + `text: Utf8Str`):**
    `target_node: NodeId` (non-null, 28..36), `ime_phase: u8` (`1=Preedit, 2=Commit, 3=Cancel`, 36), `reserved: [u8; 3] = 0` (37..40), `cursor_start_utf8: u32` (40..44), `cursor_end_utf8: u32` (44..48), `cursor_start_utf16: u32` (48..52), `cursor_end_utf16: u32` (52..56), `text: Utf8Str` (MUST be empty on `IME_PHASE_CANCEL`).
-5. **`EV_SCROLL (5)` (72 B total payload):**
+5. **`EV_SCROLL (5)` (80 B total payload):**
    `target_node: OptNodeId` (28..36), `scroll_x_milli: i64` (36..44), `scroll_y_milli: i64` (44..52), `delta_x_milli: i32` (52..56), `delta_y_milli: i32` (56..60), `scroll_phase: u8` (`0..=4`, 60), `reserved: [u8; 3] = 0` (61..64), `viewport_w_milli: i32` (64..68), `viewport_h_milli: i32` (68..72).
-6. **`EV_FOCUS (6)` (48 B total payload):**
+6. **`EV_FOCUS (6)` (56 B total payload):**
    `target_node: OptNodeId` (28..36), `related_node: OptNodeId` (36..44), `focus_kind: u8` (`1..=4`, 44), `reserved: [u8; 3] = 0` (45..48).
 7. **`EV_RESIZE (7)` (56 B total payload):**
    `old_resize_epoch: u64` (`>= 1`, 28..36), `new_resize_epoch: u64` (MUST equal `old_resize_epoch + 1`, 36..44), `width_milli: i32` (`>= 0`, 44..48), `height_milli: i32` (`>= 0`, 48..52), `dpi_scale_milli: u32` (`> 0`, 52..56).
 8. **`EV_CLOSE (8)` (32 B total payload):**
    `close_reason: u8` (`1=User, 2=Programmatic, 3=SystemShutdown`, 28), `reserved: [u8; 3] = 0` (29..32).
+
+### 6.2 Dispatch and acknowledgment
+
+Assign `event_seq` in increasing order per incarnation, without wrapping or resetting on resync. On exhaustion close and remount before issuing another event. Capture the epoch and references together. At final dispatch, including after dequeue, serialize admission with resync. Check the live root, root ID, incarnation, resync barrier, structural epoch, increasing tree event sequence, then the liveness and generation of each non-null target and related node. Reject a mismatch locally with the corresponding root error, `ERR_RESYNC_REQUIRED`, `ERR_STALE_STRUCTURAL_EPOCH`, `ERR_STALE_EVENT`, `ERR_NODE_NOT_FOUND` or `ERR_GENERATION_MISMATCH`. A rejected event cannot invoke handlers, mutate edits, advance the sequence watermark or issue an acknowledgment.
+
+Admitted callbacks retain the original handler and epoch. Never rebase deferred edits or acknowledgments onto a later tree. Publish the resync barrier and cancel outstanding acknowledgments before waking waiters or exposing replacement nodes. Do not hold the scheduler lock while calling JS. Resize and close remain independent of the tree epoch and use §9.2 even during resync.
+
+For a delivered event whose bit is set in the target's `prevent_default_mask`, reserve one outstanding entry before invoking its handler. Use pointer phase (enter and leave share a bit), key direction, preventable text input, IME, scroll, or focus/blur respectively. Optimistic text uses `ack_edit_rev`. Null targets, resize and close issue no pending entry. The per-root limit is `MAX_PENDING_EVENT_ACKS` (256). At capacity, return `ERR_LIMIT_EXCEEDED` and backpressure the ordered tree queue before admission. Retry the same sequence when capacity returns. Lifecycle events must remain serviceable.
+
+The commit header fences `OP_EVENT_ACK` by root, incarnation and structural epoch. Validate a non-null node first, then require an exact outstanding match on sequence, target including generation, and bit, even for a null target. A missing, duplicate or mismatched entry fails the operation with `ERR_UNMATCHED_EVENT_ACK`. Stage consumption and publish each disposition once on commit success. Rollback preserves outstanding entries and emits no dispositions. Committed deletion cancels the target's entries and suppresses dispositions even for an earlier ACK in that commit. Resync and close cancel all entries without applying defaults. Resize preserves them.
 
 ---
 
@@ -559,6 +576,8 @@ RootSchedulerState {
         // None
         // AwaitingLiveMeasure
         // AwaitingCorrectiveCommit { floor_commit: u64 }
+    last_tree_event_seq: u64
+    pending_event_acks: Map<u64, (NodeId, u32)>
     active_measures: Map<u64, PendingMeasure> // request_id -> { structural_epoch, resize_epoch, commit_seq, node_id }
     staged_chunks: Option<ChunkStaging>
 }

@@ -231,9 +231,9 @@ test "oversized >64 KiB atomic multi-chunk commit pair validates, matches disk F
     assert validate_commit_ops(joined.view_of(), info0.op_count) == .Ok { op_count: 2u32 }
 }
 
-test "all 30 adversarial malformed Wire V1 vectors fail with exact ErrorCode and failed_op_index" {
+test "all 34 adversarial malformed Wire V1 vectors fail with exact ErrorCode and failed_op_index" {
     let fixtures = malformed_vector_fixtures()
-    assert fixtures.len() == 30u64
+    assert fixtures.len() == 34u64
     let saw_ce1 = false
     let saw_tx_group = false
     let saw_ime_bom = false

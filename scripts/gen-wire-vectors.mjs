@@ -463,6 +463,7 @@ export function buildAllArtifacts() {
     'EV_POINTER right mouse button down with milli-px coordinates, Shift modifier, and >2^53 event_seq.',
     encodeEventFrame({
       event_kind: C.EV_POINTER,
+      structural_epoch: BIG_U64_EPOCH,
       root_id: 1,
       root_incarnation: BIG_U64_INC,
       event_seq: BIG_U64_SEQ,
@@ -483,6 +484,7 @@ export function buildAllArtifacts() {
     'EV_POINTER middle mouse button up with milli-px coordinates.',
     encodeEventFrame({
       event_kind: C.EV_POINTER,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 12n,
@@ -503,6 +505,7 @@ export function buildAllArtifacts() {
     'EV_KEY key down for Enter with Meta modifier.',
     encodeEventFrame({
       event_kind: C.EV_KEY,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 13n,
@@ -522,6 +525,7 @@ export function buildAllArtifacts() {
     'EV_INPUT optimistic local edit with >2^53 edit_rev, multi-script UTF-8 text, and dual UTF-8/UTF-16 selection offsets.',
     encodeEventFrame({
       event_kind: C.EV_INPUT,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 14n,
@@ -542,6 +546,7 @@ export function buildAllArtifacts() {
     'EV_IME preedit composition with Japanese UTF-8 text and dual cursor offsets.',
     encodeEventFrame({
       event_kind: C.EV_IME,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 15n,
@@ -561,6 +566,7 @@ export function buildAllArtifacts() {
     'EV_SCROLL 2D scroll with >32-bit signed i64 milli-px offsets for million-row virtualized coordinates.',
     encodeEventFrame({
       event_kind: C.EV_SCROLL,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 16n,
@@ -581,6 +587,7 @@ export function buildAllArtifacts() {
     'EV_FOCUS node focus transition with target_node and related_node.',
     encodeEventFrame({
       event_kind: C.EV_FOCUS,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 17n,
@@ -1206,6 +1213,7 @@ export function buildAllArtifacts() {
   {
     const frame = encodeEventFrame({
       event_kind: C.EV_IME,
+      structural_epoch: 1n,
       root_id: 1,
       root_incarnation: 1n,
       event_seq: 20n,
@@ -1305,6 +1313,20 @@ export function buildAllArtifacts() {
   }
 
   // =========================================================================
+  // A complete old variable-length event must never be accepted as a new event.
+  const input = validSpecs.find((v) => v.name === 'event_input_optimistic').bytes;
+  const body = input.slice(0, -C.TREE_EVENT_TRAILER_BYTES);
+  for (const [name, trailer, error] of [
+    ['legacy', [], C.ERR_TRUNCATED],
+    ['partial', [1, 0, 0, 0, 0, 0, 0], C.ERR_TRUNCATED],
+    ['zero', new Array(8).fill(0), C.ERR_INVALID_HEADER_FIELD],
+    ['trailing', [1, 0, 0, 0, 0, 0, 0, 0, 0], C.ERR_TRAILING_BYTES],
+  ]) {
+    const frame = Uint8Array.from([...body, ...trailer]);
+    new DataView(frame.buffer).setUint32(C.ENV_OFF_PAYLOAD_LEN, frame.length - C.ENVELOPE_HEADER_BYTES, true);
+    addMalformed(`event_epoch_${name}`, `EV_INPUT with ${name} structural epoch trailer.`, frame, error);
+  }
+
   // 6. MANIFEST
   // =========================================================================
   const manifest = {
@@ -1344,10 +1366,18 @@ export function buildAllArtifacts() {
 
   // Same-parent OP_MOVE_BEFORE moving child 2 to end after child 3 -> children MUST be [3, 2]!
   const mutStep2Ops = [
+    { opcode: C.OP_SET_EVENT_MASK, node_id: { index: 2, gen: 1 }, prevent_default_mask: C.EVENT_MASK_KEY_DOWN },
     { opcode: C.OP_MOVE_BEFORE, parent: { index: 1, gen: 1 }, child: { index: 2, gen: 1 }, before_sibling: NULL_ID },
   ];
   mutSim.applyCommitFrameBytes(encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n }, mutStep2Ops));
   const hashAfterSameParentMove = mutSim.canonicalTreeHashHex();
+
+  const keyDown = {
+    root_id: 1, root_incarnation: '1', structural_epoch: '1', event_seq: '101', timestamp_us: '101000',
+    event_kind: C.EV_KEY, target_node: { index: 2, gen: 1 }, phase: C.KEY_PHASE_DOWN,
+    key_code: 13, key: 'Enter', code: 'Enter',
+  };
+  mutSim.dispatchTreeEvent(decodeFrame(encodeEventFrame(keyDown)));
 
   // OP_SET_PROPS (with U+FEFF), OP_SET_HIDDEN, OP_SET_EVENT_MASK, OP_SET_A11Y, OP_SET_EDIT_STATE, OP_EVENT_ACK
   const mutStep3Ops = [
@@ -1404,7 +1434,23 @@ export function buildAllArtifacts() {
   const hashAfterAllOps = mutSim.canonicalTreeHashHex();
 
   // =========================================================================
-  // 8. GOLDEN STATEFUL SCHEDULER TRACES (10 TRACES, ALL BINARY-WIRE REPLAYED)
+  const inputId = { index: 1, gen: 1 };
+  const mountInput = (node_kind) => [
+    { opcode: C.OP_CREATE_NODE, node_id: inputId, node_kind },
+    { opcode: C.OP_INSERT_BEFORE, parent: NULL_ID, child: inputId, before_sibling: NULL_ID },
+    { opcode: C.OP_SET_EVENT_MASK, node_id: inputId, prevent_default_mask: C.EVENT_MASK_TEXT_INPUT },
+  ];
+  const inputEvent = {
+    event_kind: C.EV_INPUT, root_id: 1, root_incarnation: '1', structural_epoch: '1',
+    event_seq: '9007199254740993', timestamp_us: '1000', target_node: inputId, edit_rev: '1',
+    sel_start_utf8: 1, sel_end_utf8: 1, sel_start_utf16: 1, sel_end_utf16: 1,
+    input_kind: C.INPUT_KIND_PREVENTABLE, text: 'a',
+  };
+  const oldAck = { opcode: C.OP_EVENT_ACK, node_id: inputId, event_seq: inputEvent.event_seq,
+    event_bit: C.EVENT_MASK_TEXT_INPUT, prevented: true };
+  const freshInput = { ...inputEvent, structural_epoch: '2', event_seq: '9007199254740995' };
+
+  // 8. GOLDEN STATEFUL SCHEDULER TRACES (11 TRACES, ALL BINARY-WIRE REPLAYED)
   // =========================================================================
   const traces = {
     schema_version: 1,
@@ -2014,6 +2060,7 @@ export function buildAllArtifacts() {
               node_children: { node_index: 1, child_indices: [3, 2] },
             },
           },
+          { action: 'dispatch', event: keyDown, expect: { status: 'delivered', ack_required: true } },
           {
             action: 'apply_commit',
             commit_seq: '3',
@@ -2043,6 +2090,29 @@ export function buildAllArtifacts() {
               event_ack_count: 1,
             },
           },
+        ],
+      },
+      {
+        id: 'event_epoch_reuse_and_ack_fence',
+        description: 'A queued input, a decoded input and a buffered acknowledgment must not target the replacement TextArea after resync.',
+        root_id: 1, root_incarnation: '1', structural_epoch: '1', resize_epoch: '1',
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: mountInput(C.NODE_KIND_INPUT), expect: { status: 'accepted' } },
+          { action: 'dispatch', event: inputEvent, expect: { status: 'delivered', ack_required: true, pending_acks: 1 } },
+          { action: 'capture', event: { ...inputEvent, event_seq: '9007199254740994' }, expect: { status: 'captured' } },
+          { action: 'apply_commit', commit_seq: '1', ops: [],
+            expect: { status: 'rejected', error_code: C.ERR_DUPLICATE_COMMIT_SEQ, pending_acks: 1 } },
+          { action: 'resync', expect: { status: 'resynced', structural_epoch: '2', pending_acks: 0 } },
+          { action: 'apply_commit', commit_seq: '1', ops: mountInput(C.NODE_KIND_TEXT_AREA),
+            expect: { status: 'accepted', snapshot_label: 'reused' } },
+          { action: 'dispatch_queued', expect: { status: 'rejected', error_code: C.ERR_STALE_STRUCTURAL_EPOCH,
+            pending_acks: 0, tree_hash_equals: 'reused' } },
+          { action: 'dispatch_dequeued', expect: { status: 'rejected', error_code: C.ERR_STALE_STRUCTURAL_EPOCH,
+            pending_acks: 0, tree_hash_equals: 'reused' } },
+          { action: 'dispatch', event: freshInput, expect: { status: 'delivered', ack_required: true, pending_acks: 1 } },
+          { action: 'apply_commit', commit_seq: '2', ops: [{ ...oldAck, event_seq: freshInput.event_seq }, oldAck],
+            expect: { status: 'rejected', error_code: C.ERR_UNMATCHED_EVENT_ACK, failed_op_index: 1,
+              event_ack_count: 0, pending_acks: 1, tree_hash_equals: 'reused', allocator_snapshot_equals: 'reused' } },
         ],
       },
       {

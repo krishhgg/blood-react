@@ -1188,6 +1188,14 @@
           "commit_seq": "2",
           "ops": [
             {
+              "opcode": 10,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "prevent_default_mask": 64
+            },
+            {
               "opcode": 3,
               "parent": {
                 "index": 1,
@@ -1205,7 +1213,7 @@
           ],
           "expect": {
             "status": "accepted",
-            "expected_tree_hash": "0x1207432460ffff6a",
+            "expected_tree_hash": "0xb418b0066c56b7aa",
             "node_children": {
               "node_index": 1,
               "child_indices": [
@@ -1213,6 +1221,29 @@
                 2
               ]
             }
+          }
+        },
+        {
+          "action": "dispatch",
+          "event": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "event_seq": "101",
+            "timestamp_us": "101000",
+            "event_kind": 2,
+            "target_node": {
+              "index": 2,
+              "gen": 1
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          },
+          "expect": {
+            "status": "delivered",
+            "ack_required": true
           }
         },
         {
@@ -1343,6 +1374,247 @@
             "tree_hash_equals": "after_all_ops",
             "allocator_snapshot_equals": "after_all_ops",
             "event_ack_count": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "event_epoch_reuse_and_ack_fence",
+      "description": "A queued input, a decoded input and a buffered acknowledgment must not target the replacement TextArea after resync.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 7
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            },
+            {
+              "opcode": 10,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "prevent_default_mask": 256
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "dispatch",
+          "event": {
+            "event_kind": 3,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "event_seq": "9007199254740993",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 1,
+              "gen": 1
+            },
+            "edit_rev": "1",
+            "sel_start_utf8": 1,
+            "sel_end_utf8": 1,
+            "sel_start_utf16": 1,
+            "sel_end_utf16": 1,
+            "input_kind": 2,
+            "text": "a"
+          },
+          "expect": {
+            "status": "delivered",
+            "ack_required": true,
+            "pending_acks": 1
+          }
+        },
+        {
+          "action": "capture",
+          "event": {
+            "event_kind": 3,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "event_seq": "9007199254740994",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 1,
+              "gen": 1
+            },
+            "edit_rev": "1",
+            "sel_start_utf8": 1,
+            "sel_end_utf8": 1,
+            "sel_start_utf16": 1,
+            "sel_end_utf16": 1,
+            "input_kind": 2,
+            "text": "a"
+          },
+          "expect": {
+            "status": "captured"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "rejected",
+            "error_code": 43,
+            "pending_acks": 1
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "structural_epoch": "2",
+            "pending_acks": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 8
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            },
+            {
+              "opcode": 10,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "prevent_default_mask": 256
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "snapshot_label": "reused"
+          }
+        },
+        {
+          "action": "dispatch_queued",
+          "expect": {
+            "status": "rejected",
+            "error_code": 47,
+            "pending_acks": 0,
+            "tree_hash_equals": "reused"
+          }
+        },
+        {
+          "action": "dispatch_dequeued",
+          "expect": {
+            "status": "rejected",
+            "error_code": 47,
+            "pending_acks": 0,
+            "tree_hash_equals": "reused"
+          }
+        },
+        {
+          "action": "dispatch",
+          "event": {
+            "event_kind": 3,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "9007199254740995",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 1,
+              "gen": 1
+            },
+            "edit_rev": "1",
+            "sel_start_utf8": 1,
+            "sel_end_utf8": 1,
+            "sel_start_utf16": 1,
+            "sel_end_utf16": 1,
+            "input_kind": 2,
+            "text": "a"
+          },
+          "expect": {
+            "status": "delivered",
+            "ack_required": true,
+            "pending_acks": 1
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 13,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "event_seq": "9007199254740995",
+              "event_bit": 256,
+              "prevented": true
+            },
+            {
+              "opcode": 13,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "event_seq": "9007199254740993",
+              "event_bit": 256,
+              "prevented": true
+            }
+          ],
+          "expect": {
+            "status": "rejected",
+            "error_code": 52,
+            "failed_op_index": 1,
+            "event_ack_count": 0,
+            "pending_acks": 1,
+            "tree_hash_equals": "reused",
+            "allocator_snapshot_equals": "reused"
           }
         }
       ]

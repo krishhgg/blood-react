@@ -817,6 +817,12 @@ priv fn validate_event_body(kind: u8, body: [u8]) -> Option<Error> {
         pos = q2
     }
 
+    if kind <= EV_FOCUS {
+        let (epoch, next_pos, err) = take_u64(body, pos, end, NO_OP_INDEX)
+        if err is .Some(e) { return .Some(e) }
+        if epoch == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        pos = next_pos
+    }
     if pos != end {
         return err_at(ERR_TRAILING_BYTES, NO_OP_INDEX)
     }

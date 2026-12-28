@@ -9,7 +9,7 @@
  * 3. Rejecting unsafe JS `Number` inputs for 64-bit fields and oversized single-chunk calls.
  * 4. Stateful `TextMeasureSession` replay fencing (duplicate request_id, mismatched
  *    per-item font_epoch, replayed consumed request_id, counter exhaustion).
- * 5. All 10 golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
+ * 5. All 11 golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
  *    replayed through actual binary wire frames.
  * 6. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
  */
@@ -208,6 +208,8 @@ function verifySchemaAndGeneratedConstants() {
   assert.equal(C.ENV_OFF_RESERVED, 10);
   assert.equal(C.ENV_OFF_PAYLOAD_LEN, 12);
   assert.equal(C.ENVELOPE_HEADER_BYTES, 16);
+  assert.equal(C.TREE_EVENT_TRAILER_BYTES, 8);
+  assert.equal(C.MAX_PENDING_EVENT_ACKS, 256);
   assert.equal(C.MAX_COMMIT_PAYLOAD_BYTES, C.MAX_CHUNKS_PER_COMMIT * C.MAX_CHUNK_PAYLOAD_BYTES);
 
   return checked;
@@ -575,6 +577,14 @@ function verifyBinaryVectors() {
     const decoded = decodeFrame(bytes);
     assert.equal(decoded.frame_kind, entry.frame_kind, `frame_kind mismatch for ${entry.name}`);
     verifyEncoderFlags(decoded, entry.name);
+    if (decoded.frame_kind === C.FRAME_KIND_EVENT && decoded.event_kind <= C.EV_FOCUS) {
+      const epoch = Buffer.from(bytes).readBigUInt64LE(bytes.length - C.TREE_EVENT_TRAILER_BYTES);
+      assert.equal(epoch.toString(), decoded.structural_epoch);
+      assert.throws(() => encodeEventFrame({ ...decoded, structural_epoch: 0n }), RangeError);
+      const legacy = bytes.slice(0, -C.TREE_EVENT_TRAILER_BYTES);
+      new DataView(legacy.buffer).setUint32(C.ENV_OFF_PAYLOAD_LEN, legacy.length - C.ENVELOPE_HEADER_BYTES, true);
+      assert.throws(() => decodeFrame(legacy), (e) => e.code === C.ERR_TRUNCATED);
+    }
     if (decoded.frame_kind === C.FRAME_KIND_CONTROL) {
       const expectedPayloadBytes = controlPayloadByKind.get(decoded.ctrl_kind);
       assert.equal(
@@ -711,11 +721,99 @@ function verifyBinaryVectors() {
   return { validCount: manifest.valid.length, malformedCount: manifest.malformed.length };
 }
 
+function verifyEventAdmission() {
+  const node = { index: 1, gen: 1 };
+  const bit = C.EVENT_MASK_KEY_DOWN;
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
+  const apply = (sim, commit_seq, ops) =>
+    sim.applyCommitFrameBytes(encodeCommitBatch({ ...header, commit_seq }, ops));
+  const key = (seq, overrides = {}) => decodeFrame(encodeEventFrame({
+    ...header, event_kind: C.EV_KEY, target_node: node, event_seq: seq, timestamp_us: 1n,
+    phase: C.KEY_PHASE_DOWN, key_code: 13, key: 'Enter', code: 'Enter', ...overrides,
+  }));
+  const ack = { opcode: C.OP_EVENT_ACK, node_id: node, event_seq: 1n, event_bit: bit, prevented: true };
+  const remove = { opcode: C.OP_DELETE_SUBTREE, node_id: node };
+  function setup() {
+    const sim = new RootSim(1, 1n);
+    assert.equal(apply(sim, 1, [
+      { opcode: C.OP_CREATE_NODE, node_id: node, node_kind: C.NODE_KIND_INPUT },
+      { opcode: C.OP_SET_EVENT_MASK, node_id: node, prevent_default_mask: bit },
+    ]).status, 'accepted');
+    assert.equal(sim.dispatchTreeEvent(key(1)).ack_required, true);
+    return sim;
+  }
+
+  for (const ops of [[ack, ack], [{ ...ack, event_bit: C.EVENT_MASK_KEY_UP }],
+    [{ ...ack, node_id: { index: 0, gen: 0 } }], [{ ...ack, event_seq: 2n }]]) {
+    const sim = setup();
+    const result = apply(sim, 2, ops);
+    assert.equal(result.error_code, C.ERR_UNMATCHED_EVENT_ACK);
+    assert.equal(result.event_acks, undefined);
+    assert.ok(sim.pending_event_acks.has(1n));
+    assert.equal(sim.event_ack_count, 0);
+  }
+  const sim = setup();
+  assert.equal(sim.dispatchTreeEvent(key(1)).error_code, C.ERR_STALE_EVENT);
+  assert.equal(sim.dispatchTreeEvent(key(2, { root_id: 2 })).error_code, C.ERR_ROOT_MISMATCH);
+  assert.equal(sim.dispatchTreeEvent(key(2, { root_incarnation: 2n })).error_code, C.ERR_STALE_INCARNATION);
+  const nil = { index: 0, gen: 0 };
+  assert.equal(sim.dispatchTreeEvent(key(2, { target_node: nil, structural_epoch: 2n })).error_code, C.ERR_STALE_STRUCTURAL_EPOCH);
+  assert.equal(sim.dispatchTreeEvent(key(2, { event_kind: C.EV_FOCUS, focus_kind: C.FOCUS_GAINED,
+    related_node: { index: 1, gen: 2 } })).error_code, C.ERR_GENERATION_MISMATCH);
+  assert.equal(sim.last_tree_event_seq, 1n);
+  assert.equal(sim.dispatchTreeEvent(key(2, { target_node: nil })).ack_required, false);
+  assert.equal(apply(sim, 2, [ack]).event_acks[0].prevented, true);
+  assert.equal(sim.pending_event_acks.size, 0);
+  assert.equal(apply(sim, 3, [ack]).error_code, C.ERR_UNMATCHED_EVENT_ACK);
+  assert.equal(sim.event_ack_count, 1);
+
+  for (const ops of [[remove], [ack, remove]]) {
+    const root = setup();
+    assert.deepEqual(apply(root, 2, ops).event_acks, []);
+    assert.equal(root.pending_event_acks.size, 0);
+  }
+  const full = setup();
+  for (let seq = 2; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) {
+    assert.equal(full.dispatchTreeEvent(key(seq)).ack_required, true);
+  }
+  const blocked = key(C.MAX_PENDING_EVENT_ACKS + 1);
+  assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(full.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
+  assert.equal(apply(full, 2, [ack]).status, 'accepted');
+  assert.equal(full.dispatchTreeEvent(blocked).ack_required, true);
+  assert.equal(full.close(header).status, 'closed');
+  assert.equal(full.pending_event_acks.size, 0);
+  assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_ROOT_CLOSED);
+
+  const resizing = setup();
+  const resize = decodeFrame(encodeEventFrame({
+    root_id: 1, root_incarnation: 1n, event_seq: 2n, timestamp_us: 3n,
+    event_kind: C.EV_RESIZE, old_resize_epoch: 1n, new_resize_epoch: 2n,
+    width_milli: 1000, height_milli: 1000, dpi_scale_milli: 1000,
+  }));
+  assert.equal(resizing.resize(resize).status, 'resized');
+  assert.equal(resizing.pending_event_acks.size, 1);
+  assert.equal(apply(resizing, 2, [ack]).event_acks.length, 1);
+  const recovering = setup();
+  assert.equal(apply(recovering, 1, []).error_code, C.ERR_DUPLICATE_COMMIT_SEQ);
+  assert.equal(recovering.dispatchTreeEvent(key(3)).error_code, C.ERR_RESYNC_REQUIRED);
+  assert.equal(recovering.resize(resize).status, 'resized');
+  assert.equal(recovering.close(header).status, 'closed');
+  assert.equal(recovering.pending_event_acks.size, 0);
+
+  const last = setup();
+  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).status, 'delivered');
+  assert.equal(last.dispatchTreeEvent(key(2)).error_code, C.ERR_STALE_EVENT);
+  assert.equal(last.resync().status, 'resynced');
+  assert.equal(last.last_tree_event_seq, C.U64_MAX_SENTINEL);
+  assert.equal(last.dispatchTreeEvent(key(2, { structural_epoch: 2n, target_node: nil })).error_code, C.ERR_STALE_EVENT);
+}
+
 function verifySchedulerTraces() {
   const doc = JSON.parse(fs.readFileSync(TRACES_PATH, 'utf8'));
   assert.equal(doc.schema_version, 1);
   assert.equal(doc.wire_version, C.WIRE_VERSION);
-  assert.ok(doc.traces.length >= 10, `Expected >= 10 golden stateful scheduler traces, got ${doc.traces.length}`);
+  assert.ok(doc.traces.length >= 11, `Expected >= 11 golden stateful scheduler traces, got ${doc.traces.length}`);
 
   let eventSeqCounter = 1n;
 
@@ -733,6 +831,7 @@ function verifySchedulerTraces() {
     }
 
     const snapshots = new Map();
+    let queued, dequeued;
 
     for (let idx = 0; idx < trace.steps.length; idx++) {
       const step = trace.steps[idx];
@@ -764,6 +863,16 @@ function verifySchedulerTraces() {
           payload,
         });
         res = sim.applyCommitFrameBytes(frameBytes);
+      } else if (step.action === 'capture') {
+        queued = encodeEventFrame(step.event);
+        dequeued = decodeFrame(queued, C.FRAME_KIND_EVENT);
+        res = { status: 'captured' };
+      } else if (step.action === 'dispatch_queued') {
+        res = sim.dispatchTreeEvent(decodeFrame(queued, C.FRAME_KIND_EVENT));
+      } else if (step.action === 'dispatch_dequeued') {
+        res = sim.dispatchTreeEvent(dequeued);
+      } else if (step.action === 'dispatch') {
+        res = sim.dispatchTreeEvent(decodeFrame(encodeEventFrame(step.event), C.FRAME_KIND_EVENT));
       } else if (step.action === 'measure_req') {
         const frameBytes = encodeControlFrame({
           ctrl_kind: C.CTRL_MEASURE_REQ,
@@ -858,8 +967,10 @@ function verifySchedulerTraces() {
           `${ctx}: child order mismatch`
         );
       }
+      if (exp.ack_required !== undefined) assert.equal(res.ack_required, exp.ack_required, ctx);
+      if (exp.pending_acks !== undefined) assert.equal(sim.pending_event_acks.size, exp.pending_acks, ctx);
       if (exp.event_ack_count !== undefined) {
-        assert.equal(sim.event_acks.length, exp.event_ack_count, `${ctx}: event_ack_count`);
+        assert.equal(sim.event_ack_count, exp.event_ack_count, `${ctx}: event_ack_count`);
       }
       if (exp.expected_tree_hash !== undefined) {
         assert.equal(sim.canonicalTreeHashHex(), exp.expected_tree_hash, `${ctx}: canonical tree hash mismatch`);
@@ -915,6 +1026,7 @@ function verifyGeneratedFixtureDrift() {
 function main() {
   const constCount = verifySchemaAndGeneratedConstants();
   verifyCodecSafetyGuards();
+  verifyEventAdmission();
   verifyStagingAndDeepTreeRegressions();
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
