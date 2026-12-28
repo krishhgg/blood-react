@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { C, decodeCommitOps, decodeFrame } from '../../../scripts/wire-v1-codec.mjs';
+import { encodeCommitFrames } from '../dist/packages/reconciler/src/commit-frames.js';
+
+const base = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
+const id = (index, gen = 1) => ({ index, gen });
+const create = (node_id, node_kind, initial_flags = 0) =>
+  ({ kind: 'CreateNode', node_id, node_kind, initial_flags });
+const insert = (parent, child, before_sibling = null) =>
+  ({ kind: 'InsertBefore', parent, child, before_sibling });
+const hidden = (node_id, hidden) => ({ kind: 'SetHidden', node_id, hidden });
+const move = { kind: 'MoveBefore', parent: id(1), child: id(2), before_sibling: id(3) };
+const remove = { kind: 'RemoveChild', parent: id(1), child: id(3) };
+const del = { kind: 'DeleteSubtree', node_id: id(5) };
+const cases = [
+  ['commit_empty', base, []],
+  ['commit_create_insert', { ...base, root_incarnation: 9007199254740995n }, [
+    create(id(1), C.NODE_KIND_VIEW, C.NODE_FLAG_FOCUSABLE), insert(null, id(1)),
+  ]],
+  ['commit_insert_move_order', { ...base, commit_seq: 2n }, [
+    create(id(1), C.NODE_KIND_VIEW), create(id(2), C.NODE_KIND_TEXT),
+    create(id(3), C.NODE_KIND_TEXT_SPAN), insert(null, id(1)),
+    insert(id(1), id(2)), insert(id(1), id(3), id(2)), move, remove,
+  ]],
+  ['commit_suspense_hidden', { ...base, commit_seq: 6n }, [hidden(id(1), true), hidden(id(2), false)]],
+  ['commit_delete_subtree', { ...base, commit_seq: 9n }, [del]],
+];
+
+const vectors = new URL('../../../wire/v1/vectors/', import.meta.url);
+const { valid } = JSON.parse(readFileSync(new URL('manifest.json', vectors), 'utf8'));
+for (const [name, identity, ops] of cases) {
+  test(`${name} matches committed bytes and reference decoding`, () => {
+    const { relPath, expected } = valid.find(v => v.name === name);
+    const golden = new Uint8Array(readFileSync(new URL(relPath, vectors)));
+    const frames = encodeCommitFrames({ ...identity, ops });
+    assert.deepEqual(frames, [golden]);
+    assert.deepEqual(decodeFrame(frames[0]), expected);
+    const [second] = encodeCommitFrames({ ...identity, ops });
+    assert.notEqual(frames[0].buffer, second.buffer);
+    frames[0].fill(0);
+    assert.deepEqual(second, golden);
+    assert.deepEqual(encodeCommitFrames({ ...identity, ops }), [golden]);
+  });
+}
+
+const invalidU32 = [0, -1, 2 ** 32, 1.5, NaN, Infinity, '1', 1n, undefined];
+
+test('commit identities require nonzero u32 and exact nonzero u64 bigints', () => {
+  const empty = { ...base, ops: [] };
+  for (const root_id of invalidU32) {
+    assert.throws(() => encodeCommitFrames({ ...empty, root_id }), RangeError);
+  }
+  for (const field of ['root_incarnation', 'structural_epoch', 'commit_seq']) {
+    for (const value of [1n, 2n ** 53n + 1n, 2n ** 64n - 1n]) {
+      const [frame] = encodeCommitFrames({ ...empty, [field]: value });
+      assert.equal(decodeFrame(frame).header[field], String(value));
+    }
+    for (const value of [0n, -1n, 2n ** 64n, 1, 2 ** 53, '1', undefined]) {
+      assert.throws(() => encodeCommitFrames({ ...empty, [field]: value }), RangeError);
+    }
+  }
+  for (const tx_group_id of [1n, -1n, 2n ** 64n, 0, '0', null]) {
+    assert.throws(() => encodeCommitFrames({ ...empty, tx_group_id }), RangeError);
+  }
+  for (const flags of [1, 16, 65536, -1, 0.5, '0', null]) {
+    assert.throws(() => encodeCommitFrames({ ...empty, flags }), RangeError);
+  }
+});
+
+test('only parent and before_sibling accept canonical null IDs', () => {
+  const nil = id(0, 0);
+  const max = id(0xffffffff, 0xffffffff);
+  const [frame] = encodeCommitFrames({ ...base, ops: [
+    insert(nil, max, null), { ...move, parent: null, before_sibling: nil }, { ...remove, parent: null },
+  ] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    { opcode: C.OP_INSERT_BEFORE, parent: nil, child: max, before_sibling: nil },
+    { opcode: C.OP_MOVE_BEFORE, parent: nil, child: id(2), before_sibling: nil },
+    { opcode: C.OP_REMOVE_CHILD, parent: nil, child: id(3) },
+  ]);
+
+  for (const op of [create(id(1), C.NODE_KIND_VIEW), insert(null, id(1)), move, remove, del, hidden(id(1), true)]) {
+    for (const key of ['node_id', 'child', 'parent', 'before_sibling']) {
+      if (!(key in op)) continue;
+      const invalid = [undefined, ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }])];
+      if (key === 'node_id' || key === 'child') invalid.push(null, nil);
+      for (const bad of invalid) {
+        assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...op, [key]: bad }] }), RangeError);
+      }
+    }
+  }
+});
+
+test('checks node kinds, flags and booleans before conversion', () => {
+  const both = C.NODE_FLAG_HIDDEN | C.NODE_FLAG_FOCUSABLE;
+  const op = create(id(1), C.NODE_KIND_FRAGMENT_ROOT, both);
+  const [frame] = encodeCommitFrames({ ...base, ops: [op] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    { opcode: C.OP_CREATE_NODE, node_id: id(1), node_kind: C.NODE_KIND_FRAGMENT_ROOT, initial_flags: both },
+  ]);
+  const invalid = [-1, 1.5, 256, 257, 2 ** 32 + 1, NaN, Infinity, '1', 1n, true, null, undefined];
+  for (const node_kind of [0, C.NODE_KIND_FRAGMENT_ROOT + 1, ...invalid]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...op, node_kind }] }), RangeError);
+  }
+  for (const initial_flags of [4, 128, 255, ...invalid]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...op, initial_flags }] }), RangeError);
+  }
+  for (const value of [0, 1, 2, 256, 'false', null, undefined]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [hidden(id(1), value)] }), RangeError);
+  }
+});
+
+test('exactly one full chunk stays single and a late failure returns no prefix', () => {
+  // 2618 × 25 + 2 × 13 = 65476 payload bytes.
+  const ops = [...Array(2618).fill(move), hidden(id(1), true), hidden(id(1), false)];
+  const frames = encodeCommitFrames({ ...base, ops });
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].length, C.MAX_CHUNK_FRAME_BYTES);
+  assert.equal(decodeFrame(frames[0]).ops.length, ops.length);
+  const saved = frames[0].slice();
+  for (const bad of [{ kind: 'SetText' }, { opcode: C.OP_SET_STYLE }, hidden(id(1), 2), undefined]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [...ops, bad] }), RangeError);
+    assert.deepEqual(frames[0], saved);
+  }
+});
+
+test('one byte past capacity preserves the final reserved byte in its own chunk', () => {
+  const ops = [...Array(2617).fill(move), ...Array(4).fill(hidden(id(1), true))];
+  const frames = encodeCommitFrames({ ...base, ops });
+  assert.equal(frames.length, 2);
+  const [first, last] = frames.map(frame => decodeFrame(frame).chunk_payload);
+  assert.equal(first.length, C.MAX_CHUNK_PAYLOAD_BYTES);
+  assert.deepEqual(last, Uint8Array.of(0));
+  const decoded = decodeCommitOps(new Uint8Array([...first, ...last]), ops.length);
+  assert.deepEqual(decoded.at(-1), { opcode: C.OP_SET_HIDDEN, node_id: id(1), hidden: true });
+});
+
+test('at the op cap all chunks repeat metadata and reassemble across a split NodeId', () => {
+  const ops = Array.from({ length: C.MAX_OPS_PER_COMMIT }, (_, i) =>
+    hidden(id(i + 1, 0x89abcdef), i % 2 === 0));
+  const commit = {
+    root_id: 0xffffffff, root_incarnation: 2n ** 53n + 1n, structural_epoch: 2n ** 63n + 3n,
+    commit_seq: 2n ** 64n - 1n, tx_group_id: 0n, ops,
+  };
+  const frames = encodeCommitFrames(commit);
+  const total = ops.length * 13;
+  const limit = C.MAX_CHUNK_PAYLOAD_BYTES;
+  assert.equal(limit % 13, 8); // Opcode and seven bytes of the next NodeId.
+  assert.equal(frames.length, Math.ceil(total / limit));
+  assert.equal(new Set(frames.map(f => f.buffer)).size, frames.length);
+  const payload = new Uint8Array(total);
+  for (const [i, frame] of frames.entries()) {
+    const { header, chunk_payload } = decodeFrame(frame);
+    const length = Math.min(limit, total - i * limit);
+    assert.equal(frame.buffer.byteLength, C.COMMIT_HEADER_BYTES + length);
+    assert.deepEqual(header, {
+      frame_kind: C.FRAME_KIND_COMMIT, root_id: commit.root_id,
+      root_incarnation: String(commit.root_incarnation), structural_epoch: String(commit.structural_epoch),
+      commit_seq: String(commit.commit_seq), tx_group_id: '0', chunk_index: i, chunk_count: frames.length,
+      op_count: ops.length, payload_len: length,
+    });
+    payload.set(chunk_payload, i * limit);
+  }
+  assert.deepEqual(decodeCommitOps(payload, ops.length), ops.map(({ node_id, hidden }) =>
+    ({ opcode: C.OP_SET_HIDDEN, node_id, hidden })));
+});
+
+test('rejects non-arrays, holes and excess counts before reading operations', () => {
+  assert.throws(() => encodeCommitFrames({ ...base, ops: { length: 0 } }), TypeError);
+  assert.throws(() => encodeCommitFrames({ ...base, ops: Array(1) }), RangeError);
+  const ops = Array(C.MAX_OPS_PER_COMMIT + 1);
+  Object.defineProperty(ops, 0, { get() { assert.fail('read oversized input'); } });
+  assert.throws(() => encodeCommitFrames({ ...base, ops }), RangeError);
+});

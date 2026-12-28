@@ -32,7 +32,7 @@ jobs:
         run: bash scripts/hygiene-check.sh
 
   reconciler-controls:
-    name: TypeScript control frames
+    name: TypeScript commits and control frames
     runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
@@ -47,7 +47,7 @@ jobs:
           node-version: '22'
       - name: Install locked compiler
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Compile and compare outbound controls with Wire V1
+      - name: Compile and compare structural commits and outbound controls with Wire V1
         run: corepack pnpm test
 
   reconciler-isolation:

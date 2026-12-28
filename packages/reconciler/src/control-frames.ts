@@ -1,50 +1,33 @@
 import * as wire from '../../../wire/v1/constants.js';
+import { checkU32, checkU64, checkedIdentity, type CommitIdentity, type NodeId } from './wire-fields.js';
 
 // Wire V1 §7. Both controls start with a root ID and four u64 counters.
 const identityBytes = 4 + 4 * 8;
 const payloadOffset = wire.ENVELOPE_HEADER_BYTES;
 
-interface ControlIdentity {
-  root_id: number;
-  root_incarnation: bigint;
-  structural_epoch: bigint;
+interface ControlIdentity extends CommitIdentity {
   resize_epoch: bigint;
-  commit_seq: bigint;
 }
 
 export interface MeasureRequest extends ControlIdentity {
   ctrl_flags?: 0;
   request_id: bigint;
-  node_id: { index: number; gen: number };
+  node_id: NodeId;
 }
 
 export interface PresentAuthorization extends ControlIdentity {
   ctrl_flags?: number;
 }
 
-function checkU32(field: string, value: number): void {
-  if (!Number.isInteger(value) || value <= 0 || value >= 2 ** 32) {
-    throw new RangeError(`${field} must be a nonzero u32`);
-  }
-}
-
-function checkU64(field: string, value: bigint): void {
-  if (typeof value !== 'bigint' || value <= 0n || value > wire.U64_MAX_SENTINEL) {
-    throw new RangeError(`${field} must be a nonzero u64 bigint`);
-  }
-}
-
 function startControl(
-  { root_id, root_incarnation, structural_epoch, resize_epoch, commit_seq }: ControlIdentity,
+  identity: ControlIdentity,
   kind: number,
   flags: number,
   payloadBytes: number,
 ): DataView<ArrayBuffer> {
-  checkU32('root_id', root_id);
-  checkU64('root_incarnation', root_incarnation);
-  checkU64('structural_epoch', structural_epoch);
+  const { root_id, root_incarnation, structural_epoch, commit_seq } = checkedIdentity(identity);
+  const { resize_epoch } = identity;
   checkU64('resize_epoch', resize_epoch);
-  checkU64('commit_seq', commit_seq);
 
   // A fresh, zero-filled buffer keeps reserved bytes zero and belongs to the caller.
   const view = new DataView(new ArrayBuffer(payloadOffset + payloadBytes));
