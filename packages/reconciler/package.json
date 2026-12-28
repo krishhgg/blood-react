@@ -5,7 +5,7 @@
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && node --test test/control-frames.test.mjs test/commit-frames.test.mjs"
+    "test": "tsc -p tsconfig.json && tsc -p test/tsconfig.json && node --test test/control-frames.test.mjs test/commit-frames.test.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"
