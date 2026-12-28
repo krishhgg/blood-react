@@ -1468,7 +1468,20 @@ export function buildAllArtifacts() {
   const rejectedAs = (seq, name, cancelled_requests = []) => ({ status: 'rejected', error_code: C[name],
     error_name: name, requires_resync: 1, rejected_commit_seq: seq, cancelled_requests });
   const failedLocally = { status: 'rejected', rejected_commit_seq: null };
-  const resync = { action: 'resync', expect: { status: 'resynced', cancelled_requests: [] } };
+  // A resync names the epoch that ended. It is a host call, so it has no frame.
+  const resync = (structural_epoch, expect) => ({ action: 'resync',
+    target: { root_id: 1, root_incarnation: '1', structural_epoch }, expect: { status: 'resynced', ...expect } });
+  const LAST_U64 = C.U64_MAX_SENTINEL.toString();
+  const ignored = { status: 'ignored' };
+  const present = (commit_seq, expect, extra) => ({ action: 'present_auth', resize_epoch: '1', commit_seq,
+    expect: { status: 'authorized', ...expect }, ...extra });
+  // The smallest complete rebuild: one commit and the first frame of the new epoch.
+  const rebuild = (ops = []) => [{ action: 'apply_commit', commit_seq: '1', ops, expect: { status: 'accepted' } }, present('1')];
+  const exhausted = { status: 'closed', error_code: C.ERR_COUNTER_EXHAUSTED, error_name: 'ERR_COUNTER_EXHAUSTED' };
+  const keyEvent = (event_seq, structural_epoch, expect) => ({ action: 'dispatch', expect, event: {
+    event_kind: C.EV_KEY, root_id: 1, root_incarnation: '1', structural_epoch, event_seq, timestamp_us: '1000',
+    target_node: NULL_ID, phase: C.KEY_PHASE_DOWN, key_code: 13, key: 'Enter', code: 'Enter' } });
+  const refused = { status: 'rejected', error_code: C.ERR_RESYNC_REQUIRED };
   const baseTrace = { root_id: 1, root_incarnation: '1', structural_epoch: '1', resize_epoch: '1' };
   const chunk = (chunk_index, extra) => ({ action: 'stage_chunk', chunk_index, chunk_count: 2, op_count: 1,
     payload_hex: chunk_index === 0 ? '010200000001000000' : '01000000', ...extra });
@@ -1703,7 +1716,7 @@ export function buildAllArtifacts() {
       {
         id: 'generation_exhaustion_survives_resync_until_close',
         description:
-          'Slot 1 freed at gen=0xFFFFFFFF retires permanently; even AFTER structural resync within the same root_incarnation, OP_CREATE_NODE {1,1} STILL fails ERR_SLOT_RETIRED. Only EV_CLOSE + remount under root_incarnation=2 allows fresh {1,1}.',
+          'Slot 1 freed at gen=0xFFFFFFFF retires permanently; even AFTER structural resync within the same root_incarnation, OP_CREATE_NODE {1,1} STILL fails ERR_SLOT_RETIRED. That failed rebuild closes the root. Only a remount under root_incarnation=2 allows fresh {1,1}.',
         root_id: 1,
         root_incarnation: '1',
         structural_epoch: '1',
@@ -1728,20 +1741,17 @@ export function buildAllArtifacts() {
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
             expect: { status: 'rejected', error_code: C.ERR_SLOT_RETIRED, error_name: 'ERR_SLOT_RETIRED', requires_resync: 1 },
           },
-          {
-            action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '2', preserved_retired_slots: [1] },
-          },
+          resync('1', { structural_epoch: '2', preserved_retired_slots: [1] }),
           {
             action: 'apply_commit',
             structural_epoch: '2',
             commit_seq: '1',
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
-            expect: { status: 'rejected', error_code: C.ERR_SLOT_RETIRED, error_name: 'ERR_SLOT_RETIRED', requires_resync: 1, slot_1_state: C.SLOT_STATE_RETIRED },
+            expect: { status: 'rejected', error_code: C.ERR_SLOT_RETIRED, error_name: 'ERR_SLOT_RETIRED', requires_resync: 1, root_closed: true },
           },
           {
             action: 'close',
-            expect: { status: 'closed' },
+            expect: { status: 'rejected', error_code: C.ERR_ROOT_CLOSED },
           },
           {
             action: 'remount',
@@ -1820,10 +1830,7 @@ export function buildAllArtifacts() {
             ops: [],
             expect: { status: 'rejected', error_code: C.ERR_DUPLICATE_COMMIT_SEQ, error_name: 'ERR_DUPLICATE_COMMIT_SEQ', requires_resync: 1, cancelled_requests: ['10'] },
           },
-          {
-            action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '2', cancelled_requests: [] },
-          },
+          resync('1', { structural_epoch: '2' }),
           {
             action: 'measure_req',
             request_id: '11',
@@ -1916,10 +1923,7 @@ export function buildAllArtifacts() {
               allocator_snapshot_equals: 'baseline',
             },
           },
-          {
-            action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '2' },
-          },
+          resync('1', { structural_epoch: '2' }),
           {
             action: 'apply_commit',
             structural_epoch: '2',
@@ -1970,14 +1974,12 @@ export function buildAllArtifacts() {
               allocator_snapshot_equals: 'pre_chunk',
             },
           },
-          {
-            action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '2' },
-          },
+          resync('1', { structural_epoch: '2' }),
+          ...rebuild(),
           {
             action: 'stage_chunk',
             structural_epoch: '2',
-            commit_seq: '1',
+            commit_seq: '2',
             chunk_index: 0,
             chunk_count: 2,
             op_count: 1,
@@ -1987,7 +1989,7 @@ export function buildAllArtifacts() {
           {
             action: 'apply_commit',
             structural_epoch: '2',
-            commit_seq: '1',
+            commit_seq: '2',
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
             expect: {
               status: 'rejected',
@@ -1999,14 +2001,12 @@ export function buildAllArtifacts() {
               allocator_snapshot_equals: 'se2_pre',
             },
           },
-          {
-            action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '3' },
-          },
+          resync('2', { structural_epoch: '3' }),
+          ...rebuild(),
           {
             action: 'stage_chunk',
             structural_epoch: '3',
-            commit_seq: '1',
+            commit_seq: '2',
             chunk_index: 0,
             chunk_count: 2,
             op_count: 1,
@@ -2016,9 +2016,9 @@ export function buildAllArtifacts() {
           {
             action: 'stage_chunk',
             root_id: 2,
-            binding: attempt('1', '3'),
+            binding: attempt('2', '3'),
             structural_epoch: '3',
-            commit_seq: '1',
+            commit_seq: '2',
             chunk_index: 1,
             chunk_count: 2,
             op_count: 1,
@@ -2028,16 +2028,13 @@ export function buildAllArtifacts() {
               error_code: C.ERR_ROOT_MISMATCH,
               error_name: 'ERR_ROOT_MISMATCH',
               requires_resync: 1,
-              rejected_commit_seq: '1',
+              rejected_commit_seq: '2',
               staged_chunks_cleared: true,
               tree_hash_equals: 'se3_pre',
               allocator_snapshot_equals: 'se3_pre',
             },
           },
-          {
-            action: 'resync',
-            expect: { status: 'resynced', structural_epoch: '4' },
-          },
+          resync('3', { structural_epoch: '4' }),
           {
             action: 'stage_chunk',
             structural_epoch: '4',
@@ -2125,9 +2122,12 @@ export function buildAllArtifacts() {
           { action: 'capture', event: { ...inputEvent, event_seq: '9007199254740994' }, expect: { status: 'captured' } },
           { action: 'apply_commit', commit_seq: '1', ops: [],
             expect: { status: 'rejected', error_code: C.ERR_DUPLICATE_COMMIT_SEQ, pending_acks: 1 } },
-          { action: 'resync', expect: { status: 'resynced', structural_epoch: '2', pending_acks: 0 } },
+          resync('1', { structural_epoch: '2', pending_acks: 0 }),
           { action: 'apply_commit', commit_seq: '1', ops: mountInput(C.NODE_KIND_TEXT_AREA),
             expect: { status: 'accepted', snapshot_label: 'reused' } },
+          { action: 'dispatch_queued', expect: { ...refused, tree_hash_equals: 'reused' } },
+          { action: 'dispatch', event: freshInput, expect: { ...refused, pending_acks: 0, tree_hash_equals: 'reused' } },
+          present('1'),
           { action: 'dispatch_queued', expect: { status: 'rejected', error_code: C.ERR_STALE_STRUCTURAL_EPOCH,
             pending_acks: 0, tree_hash_equals: 'reused' } },
           { action: 'dispatch_dequeued', expect: { status: 'rejected', error_code: C.ERR_STALE_STRUCTURAL_EPOCH,
@@ -2235,7 +2235,7 @@ export function buildAllArtifacts() {
               tree_hash_equals: 'applied', allocator_snapshot_equals: 'applied' } },
           { action: 'dequeue_measure', request_id: '31', expect: { status: 'ignored' } },
           { action: 'transport_abort', binding: attempt('2'), expect: { status: 'ignored' } },
-          resync,
+          resync('1'),
         ],
       },
       {
@@ -2258,7 +2258,7 @@ export function buildAllArtifacts() {
         steps: [
           bind('1'),
           { action: 'transport_abort', binding: attempt('1'), expect: rejectedAs('1', 'ERR_TRUNCATED') },
-          resync,
+          resync('1'),
           { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
           { ...chunk(0, { commit_seq: '2' }), expect: { status: 'staged', snapshot_label: 'staged' } },
           ...[
@@ -2292,7 +2292,7 @@ export function buildAllArtifacts() {
       },
       {
         id: 'first_rejection_ends_the_epoch',
-        description: 'The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and repeated resyncs close nothing again.',
+        description: 'The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and a repeated resync does nothing.',
         ...baseTrace,
         steps: [
           bind('1'),
@@ -2305,8 +2305,8 @@ export function buildAllArtifacts() {
           { action: 'transport_abort', binding: attempt('2'), expect: { status: 'ignored' } },
           { action: 'bind_commit', binding: attempt('3'), expect: { ...failedLocally, error_code: C.ERR_RESYNC_REQUIRED } },
           { ...measure('72', '2'), expect: { ...closed, pending_measures: [] } },
-          resync,
-          resync,
+          resync('1'),
+          { ...resync('1'), expect: ignored },
         ],
       },
       {
@@ -2316,13 +2316,111 @@ export function buildAllArtifacts() {
         steps: [
           { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
           { action: 'deliver_bytes', frame_hex: '425257', expect: rejectedAs('2', 'ERR_TRUNCATED') },
-          resync,
-          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          resync('1'),
+          ...rebuild(create(1)),
           { action: 'apply_commit', commit_seq: '1', ops: [], expect: rejectedAs('2', 'ERR_DUPLICATE_COMMIT_SEQ') },
-          resync,
-          { action: 'apply_commit', root_id: 2, commit_seq: '7', ops: [], expect: rejectedAs('1', 'ERR_ROOT_MISMATCH') },
-          resync,
-          { action: 'apply_commit', root_incarnation: '9', commit_seq: '7', ops: [], expect: rejectedAs('1', 'ERR_STALE_INCARNATION') },
+          resync('2'),
+          ...rebuild(),
+          { action: 'apply_commit', root_id: 2, commit_seq: '7', ops: [], expect: rejectedAs('2', 'ERR_ROOT_MISMATCH') },
+          resync('3'),
+          ...rebuild(),
+          { action: 'apply_commit', root_incarnation: '9', commit_seq: '7', ops: [], expect: rejectedAs('2', 'ERR_STALE_INCARNATION') },
+        ],
+      },
+      {
+        id: 'resync_works_once_and_only_when_needed',
+        description: 'A resync does nothing on a healthy root, for another root, mount or epoch, or when repeated. A late one leaves the rebuilt tree alone.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted', snapshot_label: 'healthy' } },
+          { ...resync('1'), expect: { ...ignored, tree_hash_equals: 'healthy', allocator_snapshot_equals: 'healthy' } },
+          { action: 'deliver_bytes', frame_hex: '425257', expect: { ...rejectedAs('2', 'ERR_TRUNCATED'), root_closed: false } },
+          ...[{ root_id: 2 }, { root_incarnation: '2' }, { structural_epoch: '2' }].map((other) => ({
+            ...resync('1'), target: { ...resync('1').target, ...other },
+            expect: { ...ignored, tree_hash_equals: 'healthy', allocator_snapshot_equals: 'healthy' } })),
+          resync('1', { structural_epoch: '2', live_node_indices: [] }),
+          { ...resync('1'), expect: ignored },
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted', snapshot_label: 'rebuilt' } },
+          ...['1', '2'].map((epoch) => ({ ...resync(epoch),
+            expect: { ...ignored, tree_hash_equals: 'rebuilt', allocator_snapshot_equals: 'rebuilt' } })),
+          present('1'),
+          { ...resync('1'), expect: { ...ignored, tree_hash_equals: 'rebuilt', allocator_snapshot_equals: 'rebuilt' } },
+          { action: 'apply_commit', commit_seq: '2', ops: create(2), expect: { status: 'accepted', live_node_indices: [1, 2] } },
+        ],
+      },
+      {
+        id: 'tree_events_wait_for_the_first_new_frame',
+        description: 'A fresh mount takes events before its first frame. After a rejection they are refused until the rebuilt tree is presented, while resizes still work. Refused events do not advance the sequence, which continues across the resync.',
+        ...baseTrace,
+        steps: [
+          keyEvent('5', '1', { status: 'delivered' }),
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          present('1'),
+          { action: 'deliver_bytes', frame_hex: '425257', expect: rejectedAs('2', 'ERR_TRUNCATED') },
+          keyEvent('6', '1', refused),
+          { action: 'resize', old_resize_epoch: '1', new_resize_epoch: '2', expect: { status: 'resized' } },
+          resync('1'),
+          keyEvent('6', '2', refused),
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          keyEvent('6', '2', refused),
+          { action: 'resize', old_resize_epoch: '2', new_resize_epoch: '3', expect: { status: 'resized' } },
+          present('1', { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH }, { resize_epoch: '2' }),
+          keyEvent('6', '2', refused),
+          present('1', {}, { resize_epoch: '3' }),
+          keyEvent('5', '2', { status: 'rejected', error_code: C.ERR_STALE_EVENT }),
+          keyEvent('6', '2', { status: 'delivered' }),
+        ],
+      },
+      {
+        id: 'failed_rebuild_closes_the_root',
+        description: 'The first rejection of a fresh mount starts a recovery. After the first new frame, so does another. A rejection before that frame reports its own error, closes the waiting measure and closes the root.',
+        ...baseTrace,
+        steps: [
+          { action: 'deliver_bytes', frame_hex: '425257', expect: { ...rejectedAs('1', 'ERR_TRUNCATED'), root_closed: false } },
+          resync('1'),
+          ...rebuild(create(1)),
+          { action: 'apply_commit', commit_seq: '2', ops: create(1),
+            expect: { ...rejectedAs('2', 'ERR_NODE_ALREADY_EXISTS'), root_closed: false } },
+          resync('2'),
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { action: 'bind_commit', binding: attempt('2', '3'), expect: { status: 'bound' } },
+          { ...measure('80', '2'), expect: waiting },
+          { action: 'apply_commit', commit_seq: '2', ops: create(1),
+            expect: { ...rejectedAs('2', 'ERR_NODE_ALREADY_EXISTS', ['80']), root_closed: true, live_node_indices: [] } },
+          { ...resync('3'), expect: ignored },
+          { action: 'bind_commit', binding: attempt('3', '3'), expect: { ...failedLocally, error_code: C.ERR_ROOT_CLOSED } },
+          { action: 'close', expect: { status: 'rejected', error_code: C.ERR_ROOT_CLOSED } },
+        ],
+      },
+      {
+        id: 'empty_tree_rebuild_presents',
+        description: 'A rebuild cannot present before its first commit. One empty commit is enough, even if a resize was waiting for a measure that no node can now answer.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          { ...measure('90', '1'), defer_until_resize: true, expect: { status: 'pending' } },
+          { action: 'resize', old_resize_epoch: '1', new_resize_epoch: '2',
+            expect: { status: 'resized', cancelled_requests: ['90'], measure_recovery_stage: 'AwaitingLiveMeasure' } },
+          { action: 'deliver_bytes', frame_hex: '425257', expect: rejectedAs('2', 'ERR_TRUNCATED') },
+          resync('1'),
+          present('1', { status: 'rejected', error_code: C.ERR_COMMIT_NOT_APPLIED, presented_frames: [] }, { resize_epoch: '2' }),
+          { action: 'apply_commit', commit_seq: '1', ops: [], expect: { status: 'accepted' } },
+          present('1', {}, { resize_epoch: '2' }),
+          keyEvent('1', '2', { status: 'delivered', live_node_indices: [],
+            presented_frames: [{ structural_epoch: '2', resize_epoch: '2', commit_seq: '1' }] }),
+        ],
+      },
+      {
+        id: 'exhausted_structural_epoch_closes_the_root',
+        description: 'The last structural epoch works until it fails. A resync that names the wrong root still does nothing. The right one closes the root.',
+        ...baseTrace,
+        structural_epoch: LAST_U64,
+        steps: [
+          ...rebuild(create(1)),
+          { action: 'deliver_bytes', frame_hex: '425257', expect: { ...rejectedAs('2', 'ERR_TRUNCATED'), root_closed: false } },
+          { ...resync(LAST_U64), target: { ...resync(LAST_U64).target, root_id: 2 }, expect: ignored },
+          { ...resync(LAST_U64), expect: { ...exhausted, live_node_indices: [] } },
+          { ...resync(LAST_U64), expect: ignored },
         ],
       },
     ],

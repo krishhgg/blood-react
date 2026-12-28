@@ -1,13 +1,13 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, with [step 1](#build-order) in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [step 1 and the host half of step 2](#build-order) in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
 ## What exists today
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
-- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. It follows [When a commit fails](#when-a-commit-fails). Rebuilding, resizing and capacity do not follow this page yet: a resync can run when none is needed, and one measurement plus any later commit ends resize recovery.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. It follows [When a commit fails](#when-a-commit-fails) and the host's side of [Rebuilding the tree](#rebuilding-the-tree): when a resync takes effect, when tree events are refused, and when a failed rebuild closes the root. The bridge's side is not modeled. Resizing and capacity do not follow this page yet: one measurement plus any later commit ends resize recovery.
 - The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
@@ -43,7 +43,7 @@ The bridge only measures synchronously, so each JavaScript thread has at most on
 
 ## Rebuilding the tree
 
-Resync names the root, mount and epoch it is for. It works only while that root needs it, so a repeated or late resync does nothing. Resize epochs and event sequences continue across it. If a counter cannot increase, the root closes.
+Resync names the root, mount and epoch it is for. It works only while that root needs it, so a repeated or late resync does nothing. Resize epochs and event sequences continue across it. If a counter cannot increase, the root closes. Spec §3.4 lists when that happens for each one.
 
 - **Start.** Receiving the rejection schedules the rebuild, and it runs once no React commit is open. It cannot wait for React's next `resetAfterCommit`, because React 19 skips that callback when a commit has only passive effects.
 - **Source.** The bridge rebuilds from its own record of the host tree. React's current tree is private and is out of date while a commit is open. Each React callback updates the record completely or not at all.
@@ -119,7 +119,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 ## Build order
 
 1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
-2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3.
+2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. The host half is done in the spec, traces and reference model. The bridge is not.
 3. The two resize flags, with the bridge's measuring rules on both versions, and a decision on fonts.
 4. Capacity with several roots.
 5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.
