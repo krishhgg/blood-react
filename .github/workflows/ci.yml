@@ -72,6 +72,10 @@ jobs:
         run: |
           NODE_ENV=development node --test isolation.test.mjs
           NODE_ENV=production node --test isolation.test.mjs
+      - name: Check the order of React's host callbacks in each mode
+        run: |
+          NODE_ENV=development node --test callback-order.test.mjs
+          NODE_ENV=production node --test callback-order.test.mjs
 
   blood-ci:
     name: Blood CI (${{ matrix.os }})
