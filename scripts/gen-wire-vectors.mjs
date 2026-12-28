@@ -1469,6 +1469,10 @@ export function buildAllArtifacts() {
     error_name: name, requires_resync: 1, rejected_commit_seq: seq, cancelled_requests });
   const failedLocally = { status: 'rejected', rejected_commit_seq: null };
   const resync = { action: 'resync', expect: { status: 'resynced', cancelled_requests: [] } };
+  // A valid CREATE of node 2, then an opcode that does not exist.
+  const BAD_SECOND_OP = '01020000000100000001000000ff';
+  const badSecondOpFrame = encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 7n }, [...create(2), ...create(3)]);
+  badSecondOpFrame[badSecondOpFrame.length - BAD_SECOND_OP.length / 2 + 1] = 0xff;
   const baseTrace = { root_id: 1, root_incarnation: '1', structural_epoch: '1', resize_epoch: '1' };
   const chunk = (chunk_index, extra) => ({ action: 'stage_chunk', chunk_index, chunk_count: 2, op_count: 1,
     payload_hex: chunk_index === 0 ? '010200000001000000' : '01000000', ...extra });
@@ -2274,6 +2278,7 @@ export function buildAllArtifacts() {
           ].flatMap(([binding, name]) => [
             // Bytes that would otherwise match the staged commit give a stale attempt no authority.
             { ...chunk(1, { commit_seq: '2', binding }), expect: { ...failedLocally, error_code: C[name], error_name: name } },
+            { action: 'deliver_bytes', frame_hex: '425257', binding, expect: { ...failedLocally, error_code: C[name] } },
             { action: 'transport_abort', binding, expect: { status: 'ignored', tree_hash_equals: 'staged', allocator_snapshot_equals: 'staged' } },
           ]),
           { ...chunk(1, { commit_seq: '2', binding: attempt('2', '2') }), expect: { status: 'accepted', live_node_indices: [1, 2] } },
@@ -2371,6 +2376,66 @@ export function buildAllArtifacts() {
           bind('2', '2'),
           { action: 'apply_commit', binding: attempt('2', '2'), commit_seq: '1', ops: create(1),
             expect: { ...rejectedAs('2', 'ERR_COMMIT_SEQ_GAP'), live_node_indices: [] } },
+          resync,
+          bind('1', '3'),
+          bind('2', '3'),
+          { action: 'apply_commit', binding: attempt('2', '3'), commit_seq: '2', ops: create(1),
+            expect: { ...rejectedAs('2', 'ERR_COMMIT_SEQ_GAP'), live_node_indices: [] } },
+        ],
+      },
+      {
+        id: 'a_bad_chunk_rejects_the_bound_sequence',
+        description: 'Whatever is wrong with a chunk, its attempt is rejected, a waiting measure closes and nothing stays staged. The chunks name commit 7, but the rejection names the bound commit 1. A bad operation is named by its index.',
+        ...baseTrace,
+        steps: [
+          [[{ action: 'deliver_bytes', frame_hex: bytesToHex(badSecondOpFrame) }], 'ERR_UNKNOWN_OPCODE', 1],
+          [[{ ...chunk(0), op_count: 2 }, { ...chunk(1), op_count: 2, payload_hex: BAD_SECOND_OP.slice(18) }], 'ERR_UNKNOWN_OPCODE', 1],
+          [[{ ...chunk(1) }], 'ERR_CHUNK_OUT_OF_ORDER'],
+          [[{ ...chunk(0) }, { ...chunk(0) }], 'ERR_DUPLICATE_CHUNK'],
+          [[{ ...chunk(0), chunk_count: 3 }, { ...chunk(2), chunk_count: 3 }], 'ERR_CHUNK_OUT_OF_ORDER'],
+          [[{ ...chunk(0), chunk_count: 3 }, { ...chunk(1), chunk_count: 3 }, { ...chunk(1), chunk_count: 3 }], 'ERR_DUPLICATE_CHUNK'],
+          [[{ ...chunk(0) }, { ...chunk(1), chunk_count: 3 }], 'ERR_CHUNK_HEADER_MISMATCH'],
+          [[{ ...chunk(0) }, { ...chunk(1), op_count: 2 }], 'ERR_CHUNK_HEADER_MISMATCH'],
+          [[{ ...chunk(0) }, { ...chunk(1), commit_seq: '1' }], 'ERR_CHUNK_HEADER_MISMATCH'],
+        ].flatMap(([chunks, name, failed_op_index = C.NO_OP_INDEX], i) => {
+          const binding = attempt('1', String(i + 1));
+          return [
+            bind('1', String(i + 1)),
+            { ...measure('100', '1'), expect: waiting },
+            ...chunks.map((sent, n) => ({ action: 'stage_chunk', chunk_index: 0, commit_seq: '7', binding, ...sent,
+              expect: n < chunks.length - 1 ? { status: 'staged', chunk: [n, sent.chunk_count], pending_measures: ['100'] }
+                : { ...rejectedAs('1', name, ['100']), failed_op_index, staged_chunks_cleared: true, live_node_indices: [] } })),
+            resync,
+          ];
+        }),
+      },
+      {
+        id: 'only_the_live_root_can_bind_or_measure',
+        description: 'A binding for another root, mount or epoch fails locally and reserves nothing, so a measure for that commit closes. Measures from another root, mount or epoch close too, as do all of them after the root closes.',
+        ...baseTrace,
+        steps: [
+          { action: 'apply_commit', commit_seq: '1', ops: create(1), expect: { status: 'accepted' } },
+          ...[
+            [{ ...attempt('2'), root_id: 2 }, 'ERR_ROOT_MISMATCH'],
+            [attempt('2', '1', '9'), 'ERR_STALE_INCARNATION'],
+            [attempt('2', '2'), 'ERR_STALE_STRUCTURAL_EPOCH'],
+          ].flatMap(([{ commit_seq, ...from }, name]) => [
+            { action: 'bind_commit', binding: { ...from, commit_seq }, expect: { ...failedLocally, error_code: C[name], error_name: name } },
+            { ...measure('110', '2'), expect: { ...closed, pending_measures: [] } },
+            { ...measure('110', '1'), ...from, expect: closed },
+          ]),
+          { ...measure('110', '1'), expect: { status: 'replied', measure_status: C.MEASURE_STATUS_OK } },
+          { ...measure('110', '1'), node_id: { index: 1, gen: 2 }, expect: { status: 'replied', measure_status: C.MEASURE_STATUS_INVALID_NODE } },
+          bind('2'),
+          { ...measure('111', '2'), expect: waiting },
+          { ...measure('112', '1'), defer_until_resize: true, expect: { status: 'pending' } },
+          { ...measure('113', '1'), defer_until_resize: true, expect: { status: 'pending' } },
+          { action: 'apply_commit', commit_seq: '2', ops: [{ opcode: C.OP_DELETE_SUBTREE, node_id: { index: 1, gen: 1 } }],
+            expect: { status: 'accepted', resolved_measures: [{ request_id: '111', measure_status: C.MEASURE_STATUS_INVALID_NODE }],
+              pending_measures: ['112', '113'] } },
+          { action: 'dequeue_measure', request_id: '112', expect: { status: 'replied', measure_status: C.MEASURE_STATUS_INVALID_NODE } },
+          { action: 'close', expect: { status: 'closed', cancelled_requests: ['113'], pending_measures: [] } },
+          { ...measure('110', '1'), expect: closed },
         ],
       },
       {

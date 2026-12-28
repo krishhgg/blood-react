@@ -2359,6 +2359,21 @@
           }
         },
         {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 43
+          }
+        },
+        {
           "action": "transport_abort",
           "binding": {
             "root_id": 1,
@@ -2390,6 +2405,21 @@
             "rejected_commit_seq": null,
             "error_code": 47,
             "error_name": "ERR_STALE_STRUCTURAL_EPOCH"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 47
           }
         },
         {
@@ -2427,6 +2457,21 @@
           }
         },
         {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "9",
+            "structural_epoch": "2",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 46
+          }
+        },
+        {
           "action": "transport_abort",
           "binding": {
             "root_id": 1,
@@ -2461,6 +2506,21 @@
           }
         },
         {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "binding": {
+            "root_id": 2,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 50
+          }
+        },
+        {
           "action": "transport_abort",
           "binding": {
             "root_id": 2,
@@ -2492,6 +2552,21 @@
             "rejected_commit_seq": null,
             "error_code": 44,
             "error_name": "ERR_COMMIT_SEQ_GAP"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "3"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 44
           }
         },
         {
@@ -3303,6 +3378,1114 @@
             "rejected_commit_seq": "2",
             "cancelled_requests": [],
             "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "2"
+          },
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "rejected",
+            "error_code": 44,
+            "error_name": "ERR_COMMIT_SEQ_GAP",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "live_node_indices": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "a_bad_chunk_rejects_the_bound_sequence",
+      "description": "Whatever is wrong with a chunk, its attempt is rejected, a waiting measure closes and nothing stays staged. The chunks name commit 7, but the rejection names the bound commit 1. A bad operation is named by its index.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "1"
+          },
+          "frame_hex": "42525731010000000100000001000000000000000100000000000000070000000000000000000000000000000000000001000000020000001a00000001020000000100000001000000ff030000000100000001000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 20,
+            "error_name": "ERR_UNKNOWN_OPCODE",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 1,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 2,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              2
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 2,
+          "payload_hex": "01000000ff",
+          "expect": {
+            "status": "rejected",
+            "error_code": 20,
+            "error_name": "ERR_UNKNOWN_OPCODE",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 1,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 41,
+            "error_name": "ERR_CHUNK_OUT_OF_ORDER",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "4",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "4",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              2
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "4",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 42,
+            "error_name": "ERR_DUPLICATE_CHUNK",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "5",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "5",
+            "commit_seq": "1"
+          },
+          "chunk_count": 3,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              3
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 2,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "5",
+            "commit_seq": "1"
+          },
+          "chunk_count": 3,
+          "op_count": 1,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 41,
+            "error_name": "ERR_CHUNK_OUT_OF_ORDER",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "6",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "6",
+            "commit_seq": "1"
+          },
+          "chunk_count": 3,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              3
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "6",
+            "commit_seq": "1"
+          },
+          "chunk_count": 3,
+          "op_count": 1,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              1,
+              3
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "6",
+            "commit_seq": "1"
+          },
+          "chunk_count": 3,
+          "op_count": 1,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 42,
+            "error_name": "ERR_DUPLICATE_CHUNK",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "7",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "7",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              2
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "7",
+            "commit_seq": "1"
+          },
+          "chunk_count": 3,
+          "op_count": 1,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 40,
+            "error_name": "ERR_CHUNK_HEADER_MISMATCH",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "8",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "8",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              2
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "8",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 2,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 40,
+            "error_name": "ERR_CHUNK_HEADER_MISMATCH",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "9",
+            "commit_seq": "1"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 0,
+          "commit_seq": "7",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "9",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "010200000001000000",
+          "expect": {
+            "status": "staged",
+            "chunk": [
+              0,
+              2
+            ],
+            "pending_measures": [
+              "100"
+            ]
+          }
+        },
+        {
+          "action": "stage_chunk",
+          "chunk_index": 1,
+          "commit_seq": "1",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "9",
+            "commit_seq": "1"
+          },
+          "chunk_count": 2,
+          "op_count": 1,
+          "payload_hex": "01000000",
+          "expect": {
+            "status": "rejected",
+            "error_code": 40,
+            "error_name": "ERR_CHUNK_HEADER_MISMATCH",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [
+              "100"
+            ],
+            "failed_op_index": 4294967295,
+            "staged_chunks_cleared": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "expect": {
+            "status": "resynced",
+            "cancelled_requests": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "only_the_live_root_can_bind_or_measure",
+      "description": "A binding for another root, mount or epoch fails locally and reserves nothing, so a measure for that commit closes. Measures from another root, mount or epoch close too, as do all of them after the root closes.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 2,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 50,
+            "error_name": "ERR_ROOT_MISMATCH"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "pending_measures": []
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "root_id": 2,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "expect": {
+            "status": "replied",
+            "measure_status": 1
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "9",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 46,
+            "error_name": "ERR_STALE_INCARNATION"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "pending_measures": []
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "root_id": 1,
+          "root_incarnation": "9",
+          "structural_epoch": "1",
+          "expect": {
+            "status": "replied",
+            "measure_status": 1
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 47,
+            "error_name": "ERR_STALE_STRUCTURAL_EPOCH"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "pending_measures": []
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "2",
+          "expect": {
+            "status": "replied",
+            "measure_status": 1
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 2
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 3
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "111",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "112",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "defer_until_resize": true,
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "113",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "defer_until_resize": true,
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 5,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              }
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "resolved_measures": [
+              {
+                "request_id": "111",
+                "measure_status": 3
+              }
+            ],
+            "pending_measures": [
+              "112",
+              "113"
+            ]
+          }
+        },
+        {
+          "action": "dequeue_measure",
+          "request_id": "112",
+          "expect": {
+            "status": "replied",
+            "measure_status": 3
+          }
+        },
+        {
+          "action": "close",
+          "expect": {
+            "status": "closed",
+            "cancelled_requests": [
+              "113"
+            ],
+            "pending_measures": []
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1
           }
         }
       ]

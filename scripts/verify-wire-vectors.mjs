@@ -1124,6 +1124,7 @@ function verifySchedulerTraces() {
         const rejectedSeq = res.ctrl_kind === C.CTRL_COMMIT_REJECTED ? res.commit_seq : null;
         assert.equal(rejectedSeq, exp.rejected_commit_seq, `${ctx}: sequence named by CTRL_COMMIT_REJECTED`);
       }
+      if (exp.chunk !== undefined) assert.deepEqual([res.chunk_index, res.chunk_count], exp.chunk, `${ctx}: chunk index and count`);
       if (exp.pending_measures !== undefined) {
         assert.deepEqual(Array.from(sim.active_measures.keys(), String), exp.pending_measures, `${ctx}: pending_measures`);
       }
@@ -1229,6 +1230,7 @@ function verifyMeasureCompletion() {
     old_epoch_frame: old(lastEpoch, (sim, b) => sim.applyCommitFrameBytes(frame('whole', b), b)),
     old_epoch_abort: old(lastEpoch, (sim, b) => sim.abortCommit(b)),
   };
+  const measured = (log) => (log.created ? C.MEASURE_STATUS_OK : C.MEASURE_STATUS_INVALID_NODE);
   const measure = (ahead, defer_until_resize = false) => (sim, log) => {
     if (log.issued === MAX_REQUESTS) return null;
     const commit_seq = sim.latest_applied_commit + ahead;
@@ -1236,8 +1238,12 @@ function verifyMeasureCompletion() {
     const request_id = BigInt(++log.issued);
     const res = sim.requestMeasure({ root_id: 1, root_incarnation: 1n, structural_epoch: sim.structural_epoch,
       resize_epoch: sim.resize_epoch, commit_seq, request_id, node_id: { index: 2, gen: 1 }, defer_until_resize });
-    if (res.status === 'pending') log.open.set(request_id.toString(), commit_seq);
-    else assert.equal(res.status, 'replied');
+    const waiting = commit_seq > log.accepted;
+    if (log.rejected !== null || commit_seq > log.bound) assert.equal(res.measure_status, C.MEASURE_STATUS_CLOSED);
+    else if (waiting || defer_until_resize) {
+      assert.deepEqual([res.status, res.request_id], ['pending', request_id.toString()]);
+      log.open.set(request_id.toString(), { commit_seq, waiting });
+    } else assert.equal(res.measure_status, measured(log));
     return res;
   };
   // Only the sequence after the last bound one can be bound, and only once.
@@ -1255,9 +1261,12 @@ function verifyMeasureCompletion() {
     const id = pick(log);
     if (!id) return null;
     const res = sim.dequeueMeasure(id);
-    const expected = !log.open.has(id) ? 'ignored' : log.open.get(id) > log.accepted ? 'pending' : 'replied';
+    const expected = !log.open.has(id) ? 'ignored' : log.open.get(id).waiting ? 'pending' : 'replied';
     assert.equal(res.status, expected, 'only a request whose commit has applied can finish');
-    if (expected === 'replied') log.open.delete(id);
+    if (expected === 'replied') {
+      assert.equal(res.measure_status, measured(log));
+      log.open.delete(id);
+    }
     return res;
   };
   const others = {
@@ -1274,9 +1283,7 @@ function verifyMeasureCompletion() {
       old_resize_epoch: sim.resize_epoch, new_resize_epoch: sim.resize_epoch + 1n }),
     resync: (sim, log) => {
       const res = sim.resync();
-      log.accepted = 0n;
-      log.bound = 0n;
-      log.rejected = null;
+      Object.assign(log, { accepted: 0n, bound: 0n, rejected: null, staged: false, created: false });
       return res;
     },
   };
@@ -1288,6 +1295,13 @@ function verifyMeasureCompletion() {
     if (v instanceof Set) return ['Set', ...v];
     return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
   });
+
+  // What the next attempt must come to. The only operation creates the node that measures ask for.
+  const outcome = (name, { staged, created }) => {
+    if (name === 'whole') return staged ? 'rejected' : 'accepted';
+    if (name === 'first_chunk') return staged ? 'rejected' : 'staged';
+    return name === 'last_chunk' && staged && !created ? 'accepted' : 'rejected';
+  };
 
   function step(name, sim, log) {
     let res;
@@ -1303,35 +1317,42 @@ function verifyMeasureCompletion() {
       if (!live) {
         assert.equal(res.ctrl_kind, undefined, 'an attempt without authority sent a control');
         assert.equal(describe(sim), before, 'an attempt without authority changed state');
-      } else if (res.status === 'accepted') log.accepted = binding.commit_seq;
-      else if (res.status !== 'staged') {
-        assert.equal(res.ctrl_kind, C.CTRL_COMMIT_REJECTED);
-        assert.equal(res.commit_seq, String(binding.commit_seq), 'the rejection must name the bound sequence');
-        log.rejected = binding.commit_seq;
+      } else {
+        assert.equal(res.status, outcome(name, log), 'the outcome of the attempt');
+        log.staged = res.status === 'staged';
+        if (!log.staged) {
+          const accepted = res.status === 'accepted';
+          assert.equal(res.ctrl_kind, accepted ? C.CTRL_COMMIT_ACCEPTED : C.CTRL_COMMIT_REJECTED);
+          assert.equal(res.commit_seq, String(binding.commit_seq), 'the control must name the bound sequence');
+          if (accepted) assert.equal(res.acked_delete_seq, res.commit_seq);
+          if (name === 'last_chunk' && accepted) log.created = true;
+          log[res.status] = binding.commit_seq;
+        }
       }
     } else {
       res = others[name](sim, log);
       if (!res) return false;
     }
-    for (const id of [...(res.cancelled_requests ?? []), ...(res.resolved_measures ?? []).map(m => m.request_id)]) {
-      assert.ok(log.open.delete(id), `request ${id} was answered twice`);
+    for (const { request_id, measure_status } of res.resolved_measures ?? []) {
+      const { commit_seq, waiting } = log.open.get(request_id) ?? {};
+      assert.ok(waiting && commit_seq === log.accepted, `commit ${log.accepted} answered request ${request_id}`);
+      assert.equal(measure_status, measured(log));
+      log.open.delete(request_id);
     }
+    for (const id of res.cancelled_requests ?? []) assert.ok(log.open.delete(id), `request ${id} was answered twice`);
     // The log is kept from outputs alone, so a request lost inside the model also shows up here.
     assert.deepEqual(Array.from(sim.active_measures.keys(), String).sort(), [...log.open.keys()].sort());
     assert.equal(sim.last_bound_commit, log.bound, 'the last bound sequence');
-    if (log.rejected !== null) {
-      assert.equal(log.open.size, 0, 'a measure stayed open after a rejection');
-      assert.equal(sim.staged_chunks, null, 'chunks stayed staged after a rejection');
-    }
-    for (const [id, seq] of log.open) {
-      assert.ok(seq <= log.bound, `request ${id} waits for a commit nobody submitted`);
-      const inLayout = !sim.active_measures.get(BigInt(id)).waiting_for_commit;
-      assert.ok(inLayout || seq > log.accepted, `request ${id} still waits after its commit settled`);
+    assert.equal(sim.staged_chunks !== null, log.staged, 'chunks are staged only until their attempt settles');
+    if (log.rejected !== null) assert.equal(log.open.size, 0, 'a measure stayed open after a rejection');
+    for (const [id, { commit_seq, waiting }] of log.open) {
+      assert.ok(commit_seq <= log.bound, `request ${id} waits for a commit nobody submitted`);
+      assert.ok(!waiting || commit_seq > log.accepted, `request ${id} still waits after its commit settled`);
     }
     return true;
   }
 
-  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null }];
+  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null, staged: false, created: false }];
   const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
   let frontier = [{ saved: save(start), path: [] }];
   const seen = new Set([describe(start)]);

@@ -891,13 +891,13 @@ export const ERR_INVALID_ENUM_VALUE: number = 23;
 export const ERR_CONFLICTING_FLAGS: number = 24;
 /** Empty prop key in OP_SET_PROPS. */
 export const ERR_INVALID_PROP_KEY: number = 25;
-/** Subsequent chunk header disagreed with chunk 0 metadata. */
+/** A later chunk's header disagreed with chunk 0, or the chunk came from another attempt. */
 export const ERR_CHUNK_HEADER_MISMATCH: number = 40;
 /** Chunk index did not match expected next sequential chunk. */
 export const ERR_CHUNK_OUT_OF_ORDER: number = 41;
 /** Chunk index was already staged for this commit. */
 export const ERR_DUPLICATE_CHUNK: number = 42;
-/** commit_seq <= latest_applied_commit for this root. */
+/** commit_seq <= latest_applied_commit for this root, or the sequence is already bound. */
 export const ERR_DUPLICATE_COMMIT_SEQ: number = 43;
 /** commit_seq is not the next one: past latest_applied_commit + 1, past the last bound sequence, or not the one bound to this attempt. */
 export const ERR_COMMIT_SEQ_GAP: number = 44;

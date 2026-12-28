@@ -2414,7 +2414,6 @@ export class RootSim {
       const st = this.staged_chunks;
       if (
         st.bound_seq !== boundSeq ||
-        st.root_id !== header.root_id ||
         st.root_incarnation !== inc ||
         st.structural_epoch !== se ||
         st.commit_seq !== cseq ||
@@ -2474,7 +2473,6 @@ export class RootSim {
       const ownedPayload = Uint8Array.from(opsOrPayload);
       this.staged_chunks = {
         bound_seq: boundSeq,
-        root_id: header.root_id,
         root_incarnation: inc,
         commit_seq: cseq,
         structural_epoch: se,
