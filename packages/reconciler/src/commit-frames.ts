@@ -1,5 +1,5 @@
 import * as wire from '../../../wire/v1/constants.js';
-import { checkU32, checkedIdentity, type CommitIdentity, type NodeId } from './wire-fields.js';
+import { checkU32, checkU64, checkedIdentity, type CommitIdentity, type NodeId } from './wire-fields.js';
 
 export type StructuralOp =
   | { kind: 'CreateNode'; node_id: NodeId; node_kind: number; initial_flags: number }
@@ -8,14 +8,31 @@ export type StructuralOp =
   | { kind: 'DeleteSubtree'; node_id: NodeId }
   | { kind: 'SetHidden'; node_id: NodeId; hidden: boolean };
 
-export interface StructuralCommit extends CommitIdentity {
+export type EventOp =
+  | {
+      kind: 'SetEventMask';
+      node_id: NodeId;
+      capture_mask: number;
+      bubble_mask: number;
+      passive_mask: number;
+      prevent_default_mask: number;
+    }
+  | { kind: 'EventAck'; node_id: NodeId | null; event_seq: bigint; event_bit: number; prevented: boolean };
+
+export type CommitOp = StructuralOp | EventOp;
+
+export interface Commit extends CommitIdentity {
   tx_group_id?: 0n;
   flags?: 0;
+  ops: readonly CommitOp[];
+}
+
+export interface StructuralCommit extends Commit {
   ops: readonly StructuralOp[];
 }
 
-// Wire V1 §5.1–5.5 and §5.9. InsertBefore and MoveBefore are the widest ops.
-function encodePayload(ops: readonly StructuralOp[], count: number): Uint8Array {
+// Wire V1 §5.1–5.5, §5.9–5.10 and §5.13. Both event ops are as wide as InsertBefore.
+function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
   const bytes = new Uint8Array(count * (1 + 3 * wire.NODE_ID_BYTES));
   const view = new DataView(bytes.buffer);
   let offset = 0;
@@ -36,9 +53,19 @@ function encodePayload(ops: readonly StructuralOp[], count: number): Uint8Array 
     offset += wire.NODE_ID_BYTES;
   }
 
+  function eventMask(field: string, value: number): void {
+    if (!Number.isInteger(value) || value < 0 || value >= 2 ** 32 ||
+        (value & wire.EVENT_MASK_RESERVED_BITS) !== 0) {
+      throw new RangeError(`Invalid ${field}`);
+    }
+    view.setUint32(offset, value, true);
+    offset += 4;
+  }
+
   for (let i = 0; i < count; i++) {
     const op = ops[i];
-    const kind = op?.kind;
+    if (op == null) throw new RangeError(`Missing operation at index ${i}`);
+    const kind = op.kind;
     switch (kind) {
       case 'CreateNode': {
         const { node_kind, initial_flags } = op;
@@ -82,15 +109,37 @@ function encodePayload(ops: readonly StructuralOp[], count: number): Uint8Array 
         offset += 3; // Reserved bytes.
         break;
       }
+      case 'SetEventMask':
+        bytes[offset++] = wire.OP_SET_EVENT_MASK;
+        node(op.node_id);
+        eventMask('capture_mask', op.capture_mask);
+        eventMask('bubble_mask', op.bubble_mask);
+        eventMask('passive_mask', op.passive_mask);
+        eventMask('prevent_default_mask', op.prevent_default_mask);
+        break;
+      case 'EventAck': {
+        bytes[offset++] = wire.OP_EVENT_ACK;
+        node(op.node_id, true);
+        const { event_seq, prevented } = op;
+        checkU64('event_seq', event_seq);
+        view.setBigUint64(offset, event_seq, true);
+        offset += 8;
+        // Matching a pending event is stateful. The wire field accepts any valid mask.
+        eventMask('event_bit', op.event_bit);
+        if (typeof prevented !== 'boolean') throw new RangeError('Invalid prevented');
+        bytes[offset++] = prevented ? 1 : 0;
+        offset += 3; // Reserved bytes.
+        break;
+      }
       default:
-        throw new RangeError(`Unsupported structural operation at index ${i}`);
+        throw new RangeError(`Unsupported operation at index ${i}`);
     }
   }
   return bytes.subarray(0, offset);
 }
 
 /** Wire V1 §4. Return all chunks in order, each in its own caller-owned buffer. */
-export function encodeCommitFrames(commit: StructuralCommit): Uint8Array<ArrayBuffer>[] {
+export function encodeCommitFrames(commit: Commit): Uint8Array<ArrayBuffer>[] {
   const { root_id, root_incarnation, structural_epoch, commit_seq } = checkedIdentity(commit);
   const { tx_group_id = 0n, flags = 0, ops } = commit;
   if (tx_group_id !== 0n) throw new RangeError('Unsupported tx_group_id');
