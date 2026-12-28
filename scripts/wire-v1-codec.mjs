@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -559,16 +560,27 @@ export function encodeOp(w, op) {
       w.u32(checkedFlags(op.passive_mask ?? 0, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
       w.u32(checkedFlags(op.prevent_default_mask ?? 0, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
       break;
-    case C.OP_SET_A11Y:
+    case C.OP_SET_A11Y: {
+      const flags = checkedFlags(op.a11y_flags ?? 0, C.A11Y_OP_RESERVED_MASK);
+      const role = op.role ?? 0;
+      const pm = checkedFlags(op.present_mask ?? 0, C.A11Y_FIELD_RESERVED_MASK, 0xffff);
+      const cm = checkedFlags(op.clear_mask ?? 0, C.A11Y_FIELD_RESERVED_MASK, 0xffff);
+      const state = checkedFlags(op.state_flags ?? 0, C.A11Y_STATE_RESERVED_BITS, 0xffffffff);
+      if (!Number.isInteger(role) || role < 0 || role > C.A11Y_ROLE_MAX_V1) {
+        throw new RangeError('Invalid accessibility role');
+      }
+      if ((flags & C.A11Y_OP_CLEAR_ALL) && (role || pm || cm || state)) {
+        throw new RangeError('A11Y_OP_CLEAR_ALL requires zero role, masks and state');
+      }
+      if (pm & cm) throw new RangeError('Cannot set and clear the same accessibility field');
       w.nodeId(op.node_id);
-      w.u8(checkedFlags(op.a11y_flags ?? 0, C.A11Y_OP_RESERVED_MASK));
-      w.u8(op.role ?? 0);
-      w.u16(checkedFlags(op.present_mask ?? 0, C.A11Y_FIELD_RESERVED_MASK, 0xffff));
-      w.u16(checkedFlags(op.clear_mask ?? 0, C.A11Y_FIELD_RESERVED_MASK, 0xffff));
+      w.u8(flags);
+      w.u8(role);
+      w.u16(pm);
+      w.u16(cm);
       w.u16(0);
-      w.u32(checkedFlags(op.state_flags ?? 0, C.A11Y_STATE_RESERVED_BITS, 0xffffffff));
-      if ((op.a11y_flags ?? 0) === 0) {
-        const pm = op.present_mask ?? 0;
+      w.u32(state);
+      if (pm) {
         if (pm & C.A11Y_FIELD_LABEL) w.utf8Str(op.label);
         if (pm & C.A11Y_FIELD_VALUE) w.utf8Str(op.value);
         if (pm & C.A11Y_FIELD_DESCRIPTION) w.utf8Str(op.description);
@@ -578,6 +590,7 @@ export function encodeOp(w, op) {
         if (pm & C.A11Y_FIELD_ACTIVE_DESCENDANT) w.nodeId(op.active_descendant);
       }
       break;
+    }
     case C.OP_SET_EDIT_STATE:
       w.nodeId(op.node_id);
       w.u64(op.ack_edit_rev ?? 0n);
@@ -2079,6 +2092,7 @@ export class RootSim {
     this.high_water_index = 0;
     this.presented_frames = [];
     this.last_tree_event_seq = 0n;
+    this.blocked_tree_event = null;
     this.pending_event_acks = new Map();
     this.event_ack_count = 0;
   }
@@ -2093,17 +2107,29 @@ export class RootSim {
     if (coerceU64(ev.structural_epoch) !== this.structural_epoch) return reject(C.ERR_STALE_STRUCTURAL_EPOCH);
     const seq = coerceU64(ev.event_seq);
     if (seq <= this.last_tree_event_seq) return reject(C.ERR_STALE_EVENT);
+    const bit = eventBit(ev);
+    // Only the original queue head may retry, even after an ACK frees space.
+    const head = this.blocked_tree_event;
+    if (head) {
+      if (!isDeepStrictEqual(ev, head)) {
+        return reject(C.ERR_LIMIT_EXCEEDED);
+      }
+      // Revalidate the head. A deleted target ends this retry without delivery.
+      this.blocked_tree_event = null;
+    }
     for (const id of [ev.target_node, ev.related_node]) {
       if (!id || isNullId(id)) continue;
       const node = this.nodes.get(id.index);
       if (!node) return reject(C.ERR_NODE_NOT_FOUND);
       if (!sameId(node.id, id)) return reject(C.ERR_GENERATION_MISMATCH);
     }
-    const bit = eventBit(ev);
     const target = this.nodes.get(ev.target_node.index);
     const pending = (target?.prevent_default_mask & bit) !== 0;
     if (pending) {
-      if (this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) return reject(C.ERR_LIMIT_EXCEEDED);
+      if (this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) {
+        this.blocked_tree_event = head ?? structuredClone(ev);
+        return reject(C.ERR_LIMIT_EXCEEDED);
+      }
       this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
     }
     this.last_tree_event_seq = seq;
@@ -2984,6 +3010,7 @@ export class RootSim {
 
     this.root_children = [];
     this.nodes.clear();
+    this.blocked_tree_event = null;
     this.pending_event_acks.clear();
     this.event_ack_count = 0;
 
@@ -3020,6 +3047,7 @@ export class RootSim {
     this.root_children = [];
     this.nodes.clear();
     this.slots.clear();
+    this.blocked_tree_event = null;
     this.pending_event_acks.clear();
     this.event_ack_count = 0;
     this.high_water_index = 0;

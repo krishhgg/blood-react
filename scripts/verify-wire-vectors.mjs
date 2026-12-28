@@ -239,6 +239,17 @@ function verifyCodecSafetyGuards() {
     }
   }
 
+  const clearAll = { opcode: C.OP_SET_A11Y, node_id, a11y_flags: C.A11Y_OP_CLEAR_ALL };
+  for (const encode of [encodeCommitBatch, encodeCommitBatches]) {
+    for (const field of ['role', 'present_mask', 'clear_mask', 'state_flags']) {
+      assert.throws(() => encode(header, [{ ...clearAll, [field]: 1 }]), RangeError, field);
+    }
+    const patch = { opcode: C.OP_SET_A11Y, node_id, present_mask: C.A11Y_FIELD_ROLE };
+    assert.throws(() => encode(header, [{ ...patch, clear_mask: C.A11Y_FIELD_ROLE }]), RangeError);
+    const valid = encode(header, [clearAll, { ...patch, clear_mask: C.A11Y_FIELD_VALUE }]);
+    assert.equal(decodeFrame(Array.isArray(valid) ? valid[0] : valid).ops.length, 2);
+  }
+
   // P2 #5: Public encodeCommitBatch and encodeCommitBatches MUST reject non-zero tx_group_id (§4.2).
   assert.throws(
     () => encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n }, []),
@@ -772,15 +783,26 @@ function verifyEventAdmission() {
     assert.deepEqual(apply(root, 2, ops).event_acks, []);
     assert.equal(root.pending_event_acks.size, 0);
   }
-  const full = setup();
-  for (let seq = 2; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) {
-    assert.equal(full.dispatchTreeEvent(key(seq)).ack_required, true);
-  }
   const blocked = key(C.MAX_PENDING_EVENT_ACKS + 1);
-  assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_LIMIT_EXCEEDED);
-  assert.equal(full.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
+  const later = key(C.MAX_PENDING_EVENT_ACKS + 2, { phase: C.KEY_PHASE_UP });
+  function saturated() {
+    const root = setup();
+    for (let seq = 2; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) {
+      assert.equal(root.dispatchTreeEvent(key(seq)).ack_required, true);
+    }
+    assert.equal(root.dispatchTreeEvent(blocked).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(root.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
+    return root;
+  }
+  const full = saturated();
+  assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(full.last_tree_event_seq, BigInt(C.MAX_PENDING_EVENT_ACKS));
   assert.equal(apply(full, 2, [ack]).status, 'accepted');
-  assert.equal(full.dispatchTreeEvent(blocked).ack_required, true);
+  assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  const altered = key(C.MAX_PENDING_EVENT_ACKS + 1, { key: 'Escape', code: 'Escape' });
+  assert.equal(full.dispatchTreeEvent(altered).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(full.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 1)).ack_required, true);
+  assert.equal(full.dispatchTreeEvent(later).ack_required, false);
   assert.equal(full.close(header).status, 'closed');
   assert.equal(full.pending_event_acks.size, 0);
   assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_ROOT_CLOSED);
@@ -791,6 +813,19 @@ function verifyEventAdmission() {
     event_kind: C.EV_RESIZE, old_resize_epoch: 1n, new_resize_epoch: 2n,
     width_milli: 1000, height_milli: 1000, dpi_scale_milli: 1000,
   }));
+  const busy = saturated();
+  assert.equal(busy.resize(resize).status, 'resized');
+  assert.equal(busy.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(busy.close(header).status, 'closed');
+  const reset = saturated();
+  assert.equal(apply(reset, 1, []).error_code, C.ERR_DUPLICATE_COMMIT_SEQ);
+  assert.equal(reset.resync().status, 'resynced');
+  assert.equal(reset.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 2,
+    { structural_epoch: 2n, target_node: nil })).status, 'delivered');
+  const deleted = saturated();
+  assert.equal(apply(deleted, 2, [remove]).status, 'accepted');
+  assert.equal(deleted.dispatchTreeEvent(blocked).error_code, C.ERR_NODE_NOT_FOUND);
+  assert.equal(deleted.dispatchTreeEvent({ ...later, target_node: nil }).status, 'delivered');
   assert.equal(resizing.resize(resize).status, 'resized');
   assert.equal(resizing.pending_event_acks.size, 1);
   assert.equal(apply(resizing, 2, [ack]).event_acks.length, 1);

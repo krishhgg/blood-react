@@ -438,7 +438,7 @@ Assign `event_seq` in increasing order per incarnation, without wrapping or rese
 
 Admitted callbacks retain the original handler and epoch. Never rebase deferred edits or acknowledgments onto a later tree. Publish the resync barrier and cancel outstanding acknowledgments before waking waiters or exposing replacement nodes. Do not hold the scheduler lock while calling JS. Resize and close remain independent of the tree epoch and use §9.2 even during resync.
 
-For a delivered event whose bit is set in the target's `prevent_default_mask`, reserve one outstanding entry before invoking its handler. Use pointer phase (enter and leave share a bit), key direction, preventable text input, IME, scroll, or focus/blur respectively. Optimistic text uses `ack_edit_rev`. Null targets, resize and close issue no pending entry. The per-root limit is `MAX_PENDING_EVENT_ACKS` (256). At capacity, return `ERR_LIMIT_EXCEEDED` and backpressure the ordered tree queue before admission. Retry the same sequence when capacity returns. Lifecycle events must remain serviceable.
+For a delivered event whose bit is set in the target's `prevent_default_mask`, reserve one outstanding entry before invoking its handler. Use pointer phase (enter and leave share a bit), key direction, preventable text input, IME, scroll, or focus/blur respectively. Optimistic text uses `ack_edit_rev`. Null targets, resize and close issue no pending entry. The per-root limit is `MAX_PENDING_EVENT_ACKS` (256). When an event needs an entry and the table is full, return `ERR_LIMIT_EXCEEDED` and retain that immutable event at the head of the ordered tree queue. Until that head is retried, later tree events also receive `ERR_LIMIT_EXCEEDED`, even when they need no acknowledgment or capacity has returned. Only an identical event can retry. Revalidate its target and related node before dispatch. A deleted or superseded target ends the retry with the corresponding node error. Resync and close discard the blocked head. Resize and close remain serviceable throughout.
 
 The commit header fences `OP_EVENT_ACK` by root, incarnation and structural epoch. Validate a non-null node first, then require an exact outstanding match on sequence, target including generation, and bit, even for a null target. A missing, duplicate or mismatched entry fails the operation with `ERR_UNMATCHED_EVENT_ACK`. Stage consumption and publish each disposition once on commit success. Rollback preserves outstanding entries and emits no dispositions. Committed deletion cancels the target's entries and suppresses dispositions even for an earlier ACK in that commit. Resync and close cancel all entries without applying defaults. Resize preserves them.
 
@@ -577,6 +577,7 @@ RootSchedulerState {
         // AwaitingLiveMeasure
         // AwaitingCorrectiveCommit { floor_commit: u64 }
     last_tree_event_seq: u64
+    blocked_tree_event: Option<TreeEvent>
     pending_event_acks: Map<u64, (NodeId, u32)>
     active_measures: Map<u64, PendingMeasure> // request_id -> { structural_epoch, resize_epoch, commit_seq, node_id }
     staged_chunks: Option<ChunkStaging>
