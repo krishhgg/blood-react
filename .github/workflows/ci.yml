@@ -47,7 +47,7 @@ jobs:
           node-version: '22'
       - name: Install locked compiler
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Compile and compare structural commits and outbound controls with Wire V1
+      - name: Compile and compare commits and outbound controls with Wire V1
         run: corepack pnpm test
 
   reconciler-isolation:

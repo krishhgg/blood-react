@@ -11,6 +11,10 @@ const create = (node_id, node_kind, initial_flags = 0) =>
 const insert = (parent, child, before_sibling = null) =>
   ({ kind: 'InsertBefore', parent, child, before_sibling });
 const hidden = (node_id, hidden) => ({ kind: 'SetHidden', node_id, hidden });
+const mask = (node_id, capture_mask, bubble_mask, passive_mask, prevent_default_mask) =>
+  ({ kind: 'SetEventMask', node_id, capture_mask, bubble_mask, passive_mask, prevent_default_mask });
+const ack = (node_id, event_seq, event_bit, prevented) =>
+  ({ kind: 'EventAck', node_id, event_seq, event_bit, prevented });
 const move = { kind: 'MoveBefore', parent: id(1), child: id(2), before_sibling: id(3) };
 const remove = { kind: 'RemoveChild', parent: id(1), child: id(3) };
 const del = { kind: 'DeleteSubtree', node_id: id(5) };
@@ -25,6 +29,11 @@ const cases = [
     insert(id(1), id(2)), insert(id(1), id(3), id(2)), move, remove,
   ]],
   ['commit_suspense_hidden', { ...base, commit_seq: 6n }, [hidden(id(1), true), hidden(id(2), false)]],
+  ['commit_event_mask_and_ack', { ...base, commit_seq: 7n }, [
+    mask(id(4), C.EVENT_MASK_POINTER_DOWN, C.EVENT_MASK_KEY_DOWN | C.EVENT_MASK_TEXT_INPUT,
+      C.EVENT_MASK_SCROLL | C.EVENT_MASK_WHEEL, C.EVENT_MASK_KEY_DOWN | C.EVENT_MASK_CONTEXT_MENU),
+    ack(id(4), 9007199254741234n, C.EVENT_MASK_KEY_DOWN, true),
+  ]],
   ['commit_delete_subtree', { ...base, commit_seq: 9n }, [del]],
 ];
 
@@ -173,4 +182,109 @@ test('rejects non-arrays, holes and excess counts before reading operations', ()
   const ops = Array(C.MAX_OPS_PER_COMMIT + 1);
   Object.defineProperty(ops, 0, { get() { assert.fail('read oversized input'); } });
   assert.throws(() => encodeCommitFrames({ ...base, ops }), RangeError);
+});
+
+test('only EventAck accepts a root target among event operations', () => {
+  const nil = id(0, 0);
+  const max = id(0xffffffff, 0xffffffff);
+  const [frame] = encodeCommitFrames({ ...base, ops: [
+    mask(max, 0, 0, 0, 0), ack(null, 1n, 0, false), ack(nil, 2n, 0, true), ack(max, 3n, 0, false),
+  ] });
+  assert.deepEqual(decodeFrame(frame).ops.map(op => op.node_id), [max, nil, nil, max]);
+
+  for (const bad of [null, nil]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [mask(bad, 0, 0, 0, 0)] }), RangeError);
+  }
+  for (const bad of [undefined, ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }])]) {
+    for (const op of [mask(bad, 0, 0, 0, 0), ack(bad, 1n, 0, false)]) {
+      assert.throws(() => encodeCommitFrames({ ...base, ops: [op] }), RangeError);
+    }
+  }
+});
+
+test('all five mask fields allow empty and combined low bits without ACK matching', () => {
+  const node_id = id(1);
+  for (const bits of [0, 1, 3, C.EVENT_MASK_A11Y_ACTION, 0xffff]) {
+    const [frame] = encodeCommitFrames({ ...base, ops: [
+      mask(node_id, bits, bits, bits, bits), ack(node_id, 1n, bits, false),
+    ] });
+    assert.deepEqual(decodeFrame(frame).ops, [
+      { opcode: C.OP_SET_EVENT_MASK, node_id, capture_mask: bits, bubble_mask: bits,
+        passive_mask: bits, prevent_default_mask: bits },
+      { opcode: C.OP_EVENT_ACK, node_id, event_seq: '1', event_bit: bits, prevented: false },
+    ]);
+  }
+});
+
+test('each mask rejects reserved bits and values that would truncate or coerce', () => {
+  const fields = ['capture_mask', 'bubble_mask', 'passive_mask', 'prevent_default_mask', 'event_bit'];
+  for (const field of fields) {
+    const op = field === 'event_bit' ? ack(null, 1n, 0, true) : mask(id(1), 0, 0, 0, 0);
+    for (const value of [0x10000, 0x80000000, 0xffffffff, 2 ** 32, 2 ** 32 + 1, -(2 ** 32),
+      -1, 0.5, NaN, Infinity, '1', 1n, true, null, undefined]) {
+      assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...op, [field]: value }] }), RangeError);
+    }
+  }
+});
+
+test('EventAck requires an exact positive u64 bigint and a boolean with zero padding', () => {
+  for (const seq of [1n, 2n ** 53n + 1n, 2n ** 64n - 1n]) {
+    for (const prevented of [false, true]) {
+      const [frame] = encodeCommitFrames({ ...base, ops: [ack(null, seq, 1, prevented)] });
+      assert.deepEqual(decodeFrame(frame).ops, [
+        { opcode: C.OP_EVENT_ACK, node_id: id(0, 0), event_seq: String(seq), event_bit: 1, prevented },
+      ]);
+      assert.deepEqual(frame.slice(-4), Uint8Array.of(prevented ? 1 : 0, 0, 0, 0));
+    }
+  }
+  for (const seq of [0n, -1n, 2n ** 64n, 2n ** 64n + 1n, 1, 2 ** 53, '1', true, null, undefined]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [ack(null, seq, 1, true)] }), RangeError);
+  }
+  for (const value of [0, 1, 2, 256, 'false', 1n, null, undefined]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [ack(null, 1n, 1, value)] }), RangeError);
+  }
+});
+
+test('mixed commits retain event operations in order with all six structural operations', () => {
+  const node_id = id(2);
+  const [frame] = encodeCommitFrames({ ...base, ops: [
+    create(node_id, C.NODE_KIND_VIEW), mask(node_id, 1, 2, 4, 8), insert(id(1), node_id),
+    hidden(node_id, false), ack(node_id, 7n, 8, true), move, mask(node_id, 0, 0, 0, 0), remove, del,
+  ] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    { opcode: C.OP_CREATE_NODE, node_id, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+    { opcode: C.OP_SET_EVENT_MASK, node_id, capture_mask: 1, bubble_mask: 2, passive_mask: 4, prevent_default_mask: 8 },
+    { opcode: C.OP_INSERT_BEFORE, parent: id(1), child: node_id, before_sibling: id(0, 0) },
+    { opcode: C.OP_SET_HIDDEN, node_id, hidden: false },
+    { opcode: C.OP_EVENT_ACK, node_id, event_seq: '7', event_bit: 8, prevented: true },
+    { opcode: C.OP_MOVE_BEFORE, parent: id(1), child: node_id, before_sibling: id(3) },
+    { opcode: C.OP_SET_EVENT_MASK, node_id, capture_mask: 0, bubble_mask: 0, passive_mask: 0, prevent_default_mask: 0 },
+    { opcode: C.OP_REMOVE_CHILD, parent: id(1), child: id(3) },
+    { opcode: C.OP_DELETE_SUBTREE, node_id: id(5) },
+  ]);
+});
+
+test('a split event_seq reassembles exactly and late event errors leave prior buffers intact', () => {
+  // 2618 × 25 + 13 + 9 leaves four bytes of event_seq in the first chunk.
+  const seq = 0xfedcba9876543211n;
+  const ops = [...Array(2618).fill(mask(id(1), 0, 1, 2, 3)), hidden(id(1), false),
+    ack(id(1), seq, 3, true), del];
+  const frames = encodeCommitFrames({ ...base, ops });
+  assert.equal(frames.length, 2);
+  assert.notEqual(frames[0].buffer, frames[1].buffer);
+  const [first, last] = frames.map(frame => decodeFrame(frame).chunk_payload);
+  assert.equal(first.length, C.MAX_CHUNK_PAYLOAD_BYTES);
+  assert.deepEqual(first.slice(-4), Uint8Array.of(0x11, 0x32, 0x54, 0x76));
+  assert.deepEqual(last.slice(0, 4), Uint8Array.of(0x98, 0xba, 0xdc, 0xfe));
+  const decoded = decodeCommitOps(new Uint8Array([...first, ...last]), ops.length);
+  assert.deepEqual(decoded.slice(-2), [
+    { opcode: C.OP_EVENT_ACK, node_id: id(1), event_seq: String(seq), event_bit: 3, prevented: true },
+    { opcode: C.OP_DELETE_SUBTREE, node_id: id(5) },
+  ]);
+
+  const saved = frames.map(frame => frame.slice());
+  for (const bad of [mask(id(1), 0, 0, 0, 0x10000), ack(null, seq, 1, 1), null]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [...ops, bad] }), RangeError);
+    assert.deepEqual(frames, saved);
+  }
 });
