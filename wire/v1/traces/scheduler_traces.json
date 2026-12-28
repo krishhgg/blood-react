@@ -543,6 +543,28 @@
         },
         {
           "action": "apply_commit",
+          "root_incarnation": "1",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            }
+          ],
+          "expect": {
+            "status": "rejected",
+            "error_code": 46,
+            "no_control_reply": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "apply_commit",
           "structural_epoch": "1",
           "commit_seq": "1",
           "ops": [

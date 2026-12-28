@@ -506,6 +506,36 @@ function reEncodeDecoded(decoded) {
   throw new Error(`Unexpected frame_kind ${decoded.frame_kind}`);
 }
 
+// Probe one reserved bit per V1 field, independent of generated masks.
+const reservedBits = {
+  initial_flags: 4, mode_flags: 2, style_flags: 4, text_flags: 2, edit_flags: 4,
+  capture_mask: 0x10000, bubble_mask: 0x10000, passive_mask: 0x10000,
+  prevent_default_mask: 0x10000, event_bit: 0x10000, state_flags: 0x10000,
+  a11y_flags: 2, present_mask: 0x200, clear_mask: 0x200,
+  event_flags: 1, mods: 0x80, key_flags: 4, ctrl_flags: 1,
+  measure_flags: 1, req_batch_flags: 2, req_flags: 0x20,
+};
+
+function verifyEncoderFlags(decoded, name) {
+  const candidate = structuredClone(decoded);
+  for (const record of [candidate, ...(candidate.ops ?? []), ...(candidate.items ?? [])]) {
+    for (const field of Object.keys(record)) {
+      if (!Object.hasOwn(reservedBits, field)) continue;
+      const original = record[field];
+      const present = field === 'ctrl_flags' && record.ctrl_kind === C.CTRL_PRESENT_AUTH;
+      if (present) {
+        record[field] = C.PRESENT_FLAG_NO_CORRECTION_NEEDED;
+        assert.equal(decodeFrame(reEncodeDecoded(candidate)).ctrl_flags, record[field]);
+      }
+      for (const flags of [present ? 2 : reservedBits[field], 2 ** 32, -1, 0.5]) {
+        record[field] = flags;
+        assert.throws(() => reEncodeDecoded(candidate), RangeError, `${name} accepted ${field}=${flags}`);
+      }
+      record[field] = original;
+    }
+  }
+}
+
 function verifyBinaryVectors() {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   assert.equal(manifest.schema_version, 1);
@@ -532,6 +562,7 @@ function verifyBinaryVectors() {
 
     const decoded = decodeFrame(bytes);
     assert.equal(decoded.frame_kind, entry.frame_kind, `frame_kind mismatch for ${entry.name}`);
+    verifyEncoderFlags(decoded, entry.name);
     if (decoded.frame_kind === C.FRAME_KIND_CONTROL) {
       const expectedPayloadBytes = controlPayloadByKind.get(decoded.ctrl_kind);
       assert.equal(
@@ -787,6 +818,10 @@ function verifySchedulerTraces() {
       if (exp.error_name !== undefined) assert.equal(res.error_name, exp.error_name, `${ctx}: error_name`);
       if (exp.failed_op_index !== undefined) assert.equal(res.failed_op_index, exp.failed_op_index, `${ctx}: failed_op_index`);
       if (exp.requires_resync !== undefined) assert.equal(res.requires_resync, exp.requires_resync, `${ctx}: requires_resync`);
+      if (exp.no_control_reply) {
+        assert.equal(res.ctrl_kind, undefined, `${ctx}: unexpected control reply`);
+        assert.equal(sim.requires_resync, false, `${ctx}: live root needs resync`);
+      }
       if (exp.released_node_count !== undefined) assert.equal(res.released_node_count, exp.released_node_count, `${ctx}: released_node_count`);
       if (exp.measure_status !== undefined) assert.equal(res.measure_status, exp.measure_status, `${ctx}: measure_status`);
       if (exp.waiting_for_commit !== undefined) assert.equal(Boolean(res.waiting_for_commit), exp.waiting_for_commit, `${ctx}: waiting_for_commit`);

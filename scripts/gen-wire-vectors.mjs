@@ -1684,6 +1684,13 @@ export function buildAllArtifacts() {
           },
           {
             action: 'apply_commit',
+            root_incarnation: '1',
+            commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
+            expect: { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, no_control_reply: true, live_node_indices: [] },
+          },
+          {
+            action: 'apply_commit',
             structural_epoch: '1',
             commit_seq: '1',
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],

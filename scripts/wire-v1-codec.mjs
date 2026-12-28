@@ -453,13 +453,21 @@ class WireReader {
 
 // --- Encoders ---
 
+// Check before DataView narrows the value and silently drops out-of-range bits.
+function checkedFlags(value, reserved, max = 0xff) {
+  if (!Number.isInteger(value) || value < 0 || value > max || (value & reserved) !== 0) {
+    throw new RangeError(`Invalid Wire V1 flags: ${value}`);
+  }
+  return value;
+}
+
 export function encodeOp(w, op) {
   w.u8(op.opcode);
   switch (op.opcode) {
     case C.OP_CREATE_NODE:
       w.nodeId(op.node_id);
       w.u8(op.node_kind);
-      w.u8(op.initial_flags ?? 0);
+      w.u8(checkedFlags(op.initial_flags ?? 0, C.NODE_FLAG_RESERVED_MASK));
       w.u16(0);
       break;
     case C.OP_INSERT_BEFORE:
@@ -477,7 +485,7 @@ export function encodeOp(w, op) {
       break;
     case C.OP_SET_PROPS:
       w.nodeId(op.node_id);
-      w.u8(op.mode_flags ?? 0);
+      w.u8(checkedFlags(op.mode_flags ?? 0, C.PROPS_MODE_RESERVED_MASK));
       w.u8(0);
       w.u16(op.entries.length);
       for (const e of op.entries) {
@@ -496,7 +504,7 @@ export function encodeOp(w, op) {
       break;
     case C.OP_SET_STYLE:
       w.nodeId(op.node_id);
-      w.u8(op.style_flags ?? 0);
+      w.u8(checkedFlags(op.style_flags ?? 0, C.STYLE_FLAG_RESERVED_MASK));
       w.u8(0);
       w.u16(op.overrides.length);
       w.u32(op.style_table_version ?? 0);
@@ -527,7 +535,7 @@ export function encodeOp(w, op) {
       break;
     case C.OP_SET_TEXT:
       w.nodeId(op.node_id);
-      w.u8(op.text_flags ?? 0);
+      w.u8(checkedFlags(op.text_flags ?? 0, C.SET_TEXT_FLAG_RESERVED_MASK));
       w.zeros(3);
       w.u64(op.ack_edit_rev ?? 0n);
       w.utf8Str(op.text);
@@ -539,19 +547,19 @@ export function encodeOp(w, op) {
       break;
     case C.OP_SET_EVENT_MASK:
       w.nodeId(op.node_id);
-      w.u32(op.capture_mask ?? 0);
-      w.u32(op.bubble_mask ?? 0);
-      w.u32(op.passive_mask ?? 0);
-      w.u32(op.prevent_default_mask ?? 0);
+      w.u32(checkedFlags(op.capture_mask ?? 0, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
+      w.u32(checkedFlags(op.bubble_mask ?? 0, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
+      w.u32(checkedFlags(op.passive_mask ?? 0, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
+      w.u32(checkedFlags(op.prevent_default_mask ?? 0, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
       break;
     case C.OP_SET_A11Y:
       w.nodeId(op.node_id);
-      w.u8(op.a11y_flags ?? 0);
+      w.u8(checkedFlags(op.a11y_flags ?? 0, C.A11Y_OP_RESERVED_MASK));
       w.u8(op.role ?? 0);
-      w.u16(op.present_mask ?? 0);
-      w.u16(op.clear_mask ?? 0);
+      w.u16(checkedFlags(op.present_mask ?? 0, C.A11Y_FIELD_RESERVED_MASK, 0xffff));
+      w.u16(checkedFlags(op.clear_mask ?? 0, C.A11Y_FIELD_RESERVED_MASK, 0xffff));
       w.u16(0);
-      w.u32(op.state_flags ?? 0);
+      w.u32(checkedFlags(op.state_flags ?? 0, C.A11Y_STATE_RESERVED_BITS, 0xffffffff));
       if ((op.a11y_flags ?? 0) === 0) {
         const pm = op.present_mask ?? 0;
         if (pm & C.A11Y_FIELD_LABEL) w.utf8Str(op.label);
@@ -571,13 +579,13 @@ export function encodeOp(w, op) {
       w.u32(op.sel_start_utf16 ?? 0);
       w.u32(op.sel_end_utf16 ?? 0);
       w.u8(op.ime_behavior ?? 0);
-      w.u8(op.edit_flags ?? 0);
+      w.u8(checkedFlags(op.edit_flags ?? 0, C.EDIT_FLAG_RESERVED_MASK));
       w.u16(0);
       break;
     case C.OP_EVENT_ACK:
       w.nodeId(op.node_id);
       w.u64(op.event_seq);
-      w.u32(op.event_bit);
+      w.u32(checkedFlags(op.event_bit, C.EVENT_MASK_RESERVED_BITS, 0xffffffff));
       w.u8(op.prevented ? 1 : 0);
       w.zeros(3);
       break;
@@ -747,12 +755,13 @@ export function encodeCommitBatches(header, ops) {
 }
 
 function encodeEnvelope(frameKind, kindByte, subFlags, bodyBytes) {
+  const present = frameKind === C.FRAME_KIND_CONTROL && kindByte === C.CTRL_PRESENT_AUTH;
   const w = new WireWriter(C.ENVELOPE_HEADER_BYTES + bodyBytes.length);
   w.u32(C.WIRE_MAGIC_U32);
   w.u16(C.WIRE_VERSION);
   w.u16(frameKind);
   w.u8(kindByte);
-  w.u8(subFlags);
+  w.u8(checkedFlags(subFlags, present ? C.PRESENT_FLAG_RESERVED_MASK : 0xff));
   w.u16(0);
   w.u32(bodyBytes.length);
   w.bytes(bodyBytes);
@@ -773,16 +782,16 @@ export function encodeEventFrame(ev) {
       w.u8(ev.pointer_type);
       w.u8(0);
       w.u32(ev.pointer_id);
-      w.u32(ev.mods);
+      w.u32(checkedFlags(ev.mods ?? 0, C.MOD_RESERVED_BITS, 0xffffffff));
       w.i32(ev.x_milli);
       w.i32(ev.y_milli);
       break;
     case C.EV_KEY:
       w.nodeId(ev.target_node);
       w.u8(ev.phase);
-      w.u8(ev.key_flags ?? 0);
+      w.u8(checkedFlags(ev.key_flags ?? 0, C.KEY_FLAG_RESERVED_MASK));
       w.u16(0);
-      w.u32(ev.mods ?? 0);
+      w.u32(checkedFlags(ev.mods ?? 0, C.MOD_RESERVED_BITS, 0xffffffff));
       w.u32(ev.key_code);
       w.utf8Str(ev.key);
       w.utf8Str(ev.code);
@@ -914,13 +923,13 @@ export function encodeTextMeasureFrame(msg) {
     w.u32(msg.dpi_scale_milli);
     w.u32(msg.items.length);
     w.u32(msg.round_index);
-    w.u32(msg.req_batch_flags ?? 0);
+    w.u32(checkedFlags(msg.req_batch_flags ?? 0, C.TEXT_BATCH_FLAG_RESERVED_BITS, 0xffffffff));
     for (const item of msg.items) {
       w.u64(item.request_id);
       w.u32(item.font_id);
       w.u32(item.size_milli);
       w.u16(item.weight);
-      w.u16(item.req_flags ?? 0);
+      w.u16(checkedFlags(item.req_flags ?? 0, C.TEXT_REQ_FLAG_RESERVED_MASK, 0xffff));
       w.u32(item.features ?? 0);
       w.i32(item.letter_spacing_milli ?? 0);
       w.u32(0);
