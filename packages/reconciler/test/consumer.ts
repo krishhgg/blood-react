@@ -1,10 +1,10 @@
 import {
   EDIT_FLAG_HAS_SELECTION, EVENT_MASK_KEY_DOWN, IME_BEHAVIOR_PRESERVE, NODE_KIND_INPUT,
-  PRESENT_FLAG_NO_CORRECTION_NEEDED,
+  PRESENT_FLAG_NO_CORRECTION_NEEDED, SET_TEXT_FLAG_HAS_ACK_EDIT_REV,
 } from '../../../wire/v1/constants.js';
 import {
   encodeCommitFrames, type Commit, type CommitOp, type EventOp, type SetEditStateOp,
-  type StructuralCommit, type StructuralOp,
+  type SetTextOp, type StructuralCommit, type StructuralOp,
 } from '../src/commit-frames.js';
 import {
   encodeMeasureRequest, encodePresentAuthorization, type MeasureRequest, type PresentAuthorization,
@@ -27,13 +27,17 @@ const mask: EventOp = {
 const ack: EventOp = {
   kind: 'EventAck', node_id: null, event_seq: 2n, event_bit: EVENT_MASK_KEY_DOWN, prevented: false,
 };
+const text: SetTextOp = {
+  kind: 'SetText', node_id: node, text_flags: SET_TEXT_FLAG_HAS_ACK_EDIT_REV,
+  ack_edit_rev: 2n ** 53n + 1n, text: '\ufeffHello',
+};
 const edit: SetEditStateOp = {
   kind: 'SetEditState', node_id: node, ack_edit_rev: 0n,
   sel_start_utf8: 0, sel_end_utf8: 0, sel_start_utf16: 0, sel_end_utf16: 0,
   ime_behavior: IME_BEHAVIOR_PRESERVE, edit_flags: EDIT_FLAG_HAS_SELECTION,
 };
 const ops: readonly CommitOp[] = [
-  ...structural.ops, mask, edit, ack, { ...ack, node_id: node, event_seq: 3n },
+  ...structural.ops, mask, text, edit, ack, { ...ack, node_id: node, event_seq: 3n },
   { kind: 'MoveBefore', parent: null, child: node, before_sibling: null },
   { kind: 'SetHidden', node_id: node, hidden: true },
   { kind: 'RemoveChild', parent: null, child: node },
@@ -41,6 +45,7 @@ const ops: readonly CommitOp[] = [
 ];
 const mixed: Commit = { ...identity, ops };
 const mixedFrames: Uint8Array<ArrayBuffer>[] = encodeCommitFrames(mixed);
+encodeCommitFrames({ ...identity, ops: [{ ...text, text_flags: 0, ack_edit_rev: 0n, text: '' }] });
 
 const control = { ...identity, resize_epoch: 1n };
 const request: MeasureRequest = { ...control, request_id: 1n, node_id: node };
@@ -58,6 +63,18 @@ const missingTarget: EventOp = { ...mask, node_id: null };
 const numericSequence: EventOp = { ...ack, event_seq: 2 };
 // @ts-expect-error Acknowledgments require an explicit prevention decision.
 const incompleteAck: EventOp = { kind: 'EventAck', node_id: node, event_seq: 2n, event_bit: EVENT_MASK_KEY_DOWN };
+// @ts-expect-error Structural commits exclude text updates.
+const textStructural: StructuralCommit = { ...identity, ops: [text] };
+// @ts-expect-error SetText requires a non-null node.
+encodeCommitFrames({ ...identity, ops: [{ ...text, node_id: null }] });
+// @ts-expect-error SetText consumes a string.
+encodeCommitFrames({ ...identity, ops: [{ ...text, text: new Uint8Array() }] });
+// @ts-expect-error Text flags must be numbers.
+encodeCommitFrames({ ...identity, ops: [{ ...text, text_flags: true }] });
+// @ts-expect-error Text revisions must be bigints.
+encodeCommitFrames({ ...identity, ops: [{ ...text, ack_edit_rev: 1 }] });
+// @ts-expect-error Even an unacknowledged write requires an explicit revision.
+encodeCommitFrames({ ...identity, ops: [{ kind: 'SetText', node_id: node, text: '', text_flags: 0 }] });
 // @ts-expect-error Edit revisions must retain all 64 bits.
 const numericRevision: CommitOp = { ...edit, ack_edit_rev: 1 };
 // @ts-expect-error Selection offsets use numbers, unlike edit revisions.

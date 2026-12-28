@@ -19,6 +19,14 @@ export type EventOp =
     }
   | { kind: 'EventAck'; node_id: NodeId | null; event_seq: bigint; event_bit: number; prevented: boolean };
 
+export interface SetTextOp {
+  kind: 'SetText';
+  node_id: NodeId;
+  text_flags: number;
+  ack_edit_rev: bigint;
+  text: string;
+}
+
 export interface SetEditStateOp {
   kind: 'SetEditState';
   node_id: NodeId;
@@ -31,7 +39,7 @@ export interface SetEditStateOp {
   edit_flags: number;
 }
 
-export type CommitOp = StructuralOp | EventOp | SetEditStateOp;
+export type CommitOp = StructuralOp | EventOp | SetTextOp | SetEditStateOp;
 
 export interface Commit extends CommitIdentity {
   tx_group_id?: 0n;
@@ -43,12 +51,61 @@ export interface StructuralCommit extends Commit {
   ops: readonly StructuralOp[];
 }
 
-// Wire V1 §5.12 SetEditState is the widest supported operation (37 bytes).
-const maxOpBytes = 1 + wire.NODE_ID_BYTES + 8 + 4 * 4 + 1 + 1 + 2;
+// Wire V1 §5.12 SetEditState has the widest fixed portion (37 bytes).
+const maxFixedBytes = 1 + wire.NODE_ID_BYTES + 8 + 4 * 4 + 1 + 1 + 2;
 
-function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
-  const bytes = new Uint8Array(count * maxOpBytes);
+function utf8Length(text: string, remaining: number): number {
+  if (typeof text !== 'string') throw new RangeError('Invalid text');
+  const limit = Math.min(wire.MAX_STRING_BYTES, remaining);
+  if (text.length > limit) throw new RangeError('Text exceeds payload limit');
+  let length = 0;
+  for (let i = 0; i < text.length; i++) {
+    const scalar = text.codePointAt(i)!;
+    // codePointAt combines valid pairs and returns unpaired code units unchanged.
+    if (scalar >= 0xd800 && scalar <= 0xdfff) throw new RangeError('Unpaired surrogate in text');
+    if (scalar > 0xffff) i++;
+    length += scalar <= 0x7f ? 1 : scalar <= 0x7ff ? 2 : scalar <= 0xffff ? 3 : 4;
+    if (length > limit) throw new RangeError('Text exceeds payload limit');
+  }
+  return length;
+}
+
+// Only called with strings already checked by utf8Length.
+function writeUtf8(text: string, byte: (value: number) => void): void {
+  for (let i = 0; i < text.length; i++) {
+    const scalar = text.codePointAt(i)!;
+    if (scalar <= 0x7f) {
+      byte(scalar);
+    } else if (scalar <= 0x7ff) {
+      byte(0xc0 | (scalar >> 6));
+      byte(0x80 | (scalar & 0x3f));
+    } else if (scalar <= 0xffff) {
+      byte(0xe0 | (scalar >> 12));
+      byte(0x80 | ((scalar >> 6) & 0x3f));
+      byte(0x80 | (scalar & 0x3f));
+    } else {
+      i++;
+      byte(0xf0 | (scalar >> 18));
+      byte(0x80 | ((scalar >> 12) & 0x3f));
+      byte(0x80 | ((scalar >> 6) & 0x3f));
+      byte(0x80 | (scalar & 0x3f));
+    }
+  }
+}
+
+interface Payload {
+  fixed: Uint8Array;
+  texts: { offset: number; text: string }[];
+  length: number;
+}
+
+// Read each caller field once. Keep immutable strings at their insertion offsets
+// in the fixed records so we can write UTF-8 directly into exact-sized frames.
+function preparePayload(ops: readonly CommitOp[], count: number): Payload {
+  const bytes = new Uint8Array(count * maxFixedBytes);
   const view = new DataView(bytes.buffer);
+  const texts: Payload['texts'] = [];
+  let textBytes = 0;
   let offset = 0;
 
   function node(id: NodeId | null, optional = false): void {
@@ -74,6 +131,14 @@ function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
     }
     view.setUint32(offset, value, true);
     offset += 4;
+  }
+
+  function revision(value: bigint): void {
+    if (typeof value !== 'bigint' || value < 0n || value > wire.U64_MAX_SENTINEL) {
+      throw new RangeError('ack_edit_rev must be a u64 bigint');
+    }
+    view.setBigUint64(offset, value, true);
+    offset += 8;
   }
 
   function selectionOffset(field: string, value: number): void {
@@ -139,15 +204,32 @@ function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
         eventMask('passive_mask', op.passive_mask);
         eventMask('prevent_default_mask', op.prevent_default_mask);
         break;
+      case 'SetText': {
+        bytes[offset++] = wire.OP_SET_TEXT;
+        node(op.node_id);
+        const { text_flags, ack_edit_rev, text } = op;
+        if (!Number.isInteger(text_flags) || text_flags < 0 || text_flags > 0xff ||
+            (text_flags & wire.SET_TEXT_FLAG_RESERVED_MASK) !== 0) {
+          throw new RangeError('Invalid text_flags');
+        }
+        if (!(text_flags & wire.SET_TEXT_FLAG_HAS_ACK_EDIT_REV) && ack_edit_rev !== 0n) {
+          throw new RangeError('Nonzero ack_edit_rev requires SET_TEXT_FLAG_HAS_ACK_EDIT_REV');
+        }
+        bytes[offset++] = text_flags;
+        offset += 3; // Reserved bytes.
+        revision(ack_edit_rev);
+        const length = utf8Length(text, wire.MAX_COMMIT_PAYLOAD_BYTES - offset - 4 - textBytes);
+        view.setUint32(offset, length, true);
+        offset += 4;
+        if (length) texts.push({ offset, text });
+        textBytes += length;
+        break;
+      }
       case 'SetEditState': {
         bytes[offset++] = wire.OP_SET_EDIT_STATE;
         node(op.node_id);
         const { ack_edit_rev, ime_behavior, edit_flags } = op;
-        if (typeof ack_edit_rev !== 'bigint' || ack_edit_rev < 0n || ack_edit_rev > wire.U64_MAX_SENTINEL) {
-          throw new RangeError('ack_edit_rev must be a u64 bigint');
-        }
-        view.setBigUint64(offset, ack_edit_rev, true);
-        offset += 8;
+        revision(ack_edit_rev);
         selectionOffset('sel_start_utf8', op.sel_start_utf8);
         selectionOffset('sel_end_utf8', op.sel_end_utf8);
         selectionOffset('sel_start_utf16', op.sel_start_utf16);
@@ -183,8 +265,43 @@ function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
       default:
         throw new RangeError(`Unsupported operation at index ${i}`);
     }
+    if (offset + textBytes > wire.MAX_COMMIT_PAYLOAD_BYTES) throw new RangeError('Commit payload too large');
   }
-  return bytes.subarray(0, offset);
+  return { fixed: bytes.subarray(0, offset), texts, length: offset + textBytes };
+}
+
+function writePayload({ fixed, texts }: Payload, frames: Uint8Array[]): void {
+  let chunk = 0;
+  let frame = frames[chunk]!;
+  let offset = wire.COMMIT_HEADER_BYTES;
+  let start = 0;
+
+  function nextFrame(): void {
+    frame = frames[++chunk]!;
+    offset = wire.COMMIT_HEADER_BYTES;
+  }
+
+  function copyFixed(end: number): void {
+    while (start < end) {
+      if (offset === frame.length) nextFrame();
+      const size = Math.min(end - start, frame.length - offset);
+      frame.set(fixed.subarray(start, start + size), offset);
+      start += size;
+      offset += size;
+    }
+  }
+
+  // Chunk boundaries can fall between any two bytes, even inside a scalar.
+  function byte(value: number): void {
+    if (offset === frame.length) nextFrame();
+    frame[offset++] = value;
+  }
+
+  for (const entry of texts) {
+    copyFixed(entry.offset);
+    writeUtf8(entry.text, byte);
+  }
+  copyFixed(fixed.length);
 }
 
 /** Wire V1 §4. Return all chunks in order, each in its own caller-owned buffer. */
@@ -199,7 +316,7 @@ export function encodeCommitFrames(commit: Commit): Uint8Array<ArrayBuffer>[] {
     throw new RangeError('Invalid operation count');
   }
 
-  const payload = encodePayload(ops, count);
+  const payload = preparePayload(ops, count);
   const chunkCount = Math.max(1, Math.ceil(payload.length / wire.MAX_CHUNK_PAYLOAD_BYTES));
   if (chunkCount > wire.MAX_CHUNKS_PER_COMMIT || payload.length > wire.MAX_COMMIT_PAYLOAD_BYTES) {
     throw new RangeError('Commit payload too large');
@@ -208,8 +325,8 @@ export function encodeCommitFrames(commit: Commit): Uint8Array<ArrayBuffer>[] {
   const frames: Uint8Array<ArrayBuffer>[] = [];
   for (let i = 0; i < chunkCount; i++) {
     const start = i * wire.MAX_CHUNK_PAYLOAD_BYTES;
-    const chunk = payload.subarray(start, start + wire.MAX_CHUNK_PAYLOAD_BYTES);
-    const frame = new Uint8Array(wire.COMMIT_HEADER_BYTES + chunk.length);
+    const length = Math.min(payload.length - start, wire.MAX_CHUNK_PAYLOAD_BYTES);
+    const frame = new Uint8Array(wire.COMMIT_HEADER_BYTES + length);
     const view = new DataView(frame.buffer);
     view.setUint32(wire.COMMIT_OFF_MAGIC, wire.WIRE_MAGIC_U32, true);
     view.setUint16(wire.COMMIT_OFF_VERSION, wire.WIRE_VERSION, true);
@@ -222,9 +339,9 @@ export function encodeCommitFrames(commit: Commit): Uint8Array<ArrayBuffer>[] {
     view.setUint32(wire.COMMIT_OFF_CHUNK_INDEX, i, true);
     view.setUint32(wire.COMMIT_OFF_CHUNK_COUNT, chunkCount, true);
     view.setUint32(wire.COMMIT_OFF_OP_COUNT, count, true);
-    view.setUint32(wire.COMMIT_OFF_PAYLOAD_LEN, chunk.length, true);
-    frame.set(chunk, wire.COMMIT_HEADER_BYTES);
+    view.setUint32(wire.COMMIT_OFF_PAYLOAD_LEN, length, true);
     frames.push(frame);
   }
+  writePayload(payload, frames);
   return frames;
 }
