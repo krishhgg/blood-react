@@ -56,7 +56,9 @@ Resync names the root, mount and epoch it is for. It works only while that root 
 
 The bridge assigns node IDs when it seals a commit, not when React creates an instance, since React may discard instances without telling the renderer. Sealing takes two passes: assign IDs and emit creates, then resolve structure and accessibility relations. Nodes created and removed before the seal are left out. A node that is already attached is moved, not inserted again.
 
-An ID is stored with its epoch. Deleting a node clears the IDs of its whole subtree once that commit is sealed. Event acknowledgments go before deletes, and one for an already deleted node is dropped. A rebuild starts again at generation 1, and the epoch tells old IDs from new ones. Retired slots stay retired.
+A portal's content goes under a node that the bridge adds after the root's own children while there is content. A container works only in the root that made it: a portal into another root throws. Changes over the limits of one commit go out as several commits, one after the other.
+
+An ID is stored with its epoch. Deleting a node clears the IDs of its whole subtree once that commit is sealed. Event acknowledgments go before deletes, and one for an already deleted node is dropped. If a handler changes nothing, React commits nothing, so the bridge sends the acknowledgment in a commit of its own. A rebuild starts again at generation 1, and the epoch tells old IDs from new ones. Retired slots stay retired.
 
 ### Text and what a rebuild loses
 
