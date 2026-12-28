@@ -1,93 +1,112 @@
-# How the Blood scheduler publishes a commit
+# How the Blood scheduler publishes and recovers a commit
 
-**Design proposal.** A React commit should become visible only when the host can deliver every resulting notification, including cancellation if the commit fails. This document describes how to make that decision without waiting for JavaScript.
+**Status: design, not implemented.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
-[Wire V1](wire-v1-spec.md) §§2–7 and 9–10 remain authoritative. The proposal uses one pure Blood transition function for native, VM and zero-import Wasm. Keep all frame layouts, limits, error codes and precedence, including `tx_group_id = 0`. Bindings, reservations and evidence of correction below are internal values. None adds wire bytes or changes the reference traces.
+[Wire V1](wire-v1-spec.md) defines the bytes, limits, error codes and error precedence, and this design changes none of them. It does change some of the scheduler behavior in §§4.3, 6.2 and 9 of that spec, and the expectations of at least two [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates the spec, the traces and the reference model together. Until a step lands, the spec describes the current behavior.
 
-## What exists
+## What exists today
 
-The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and reassembled operations. Its successful frame summary alone cannot establish ownership. The [JS reference](../../scripts/wire-v1-codec.mjs) (`RootSim`) models an already selected root. It reports a decode failure with sequence zero and rejects commits for the wrong root or structural epoch. Rejection leaves pending measurements in place and allows new measurements through the barrier. One live measurement and a higher commit can clear resize recovery.
+- The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. A rejected commit leaves pending measurements waiting, and new ones are still accepted. One measurement plus any later commit ends resize recovery.
+- The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
-The [Phase 0 coordinator](../../pkg/js/src/protocol.blood) uses one epoch and accepts presentation up to the applied sequence. The [QuickJS host](../../pkg/js/c/breact_qjs.c) has three transfer slots and one synchronous waiter. It can signal that waiter directly, but `push_ui_event_locked` can fail allocation silently after detach. The [React fixture](../../pkg/js/fixtures/react_spike_harness.mjs) retries via a resize handler and requests presentation in a microtask. These are spike mechanisms. The following admission, wakeup and recovery rules are proposed for the renderer.
-
-## One decision per input
-
-Serialize each root's decisions with mount replacement and capacity accounting. Model a step as
-`(state, immutable input, reserved capacity) → (next state, outcome, ordered effects, capacity changes)`.
+## Who does what
 
 | Part | Responsibility |
 | --- | --- |
-| Blood state | §9.1 plus committed tree, allocator and delete watermark, owned staging bytes, event and measurement obligations, recovery evidence and outstanding effect identities. Use exact counters and deterministic order for ties. |
-| Input | Mount, bound frame or validation failure, final event admission, resize, close, explicit resync, registration or withdrawal, or a correlated layout result, failure or consumption receipt. Include captured identity and owned data. Time and delivery order enter only through inputs. |
-| Output | Local result, backpressure, staged, pending or terminal decision, with bounded records for controls, waiter signals, layout work, handler delivery, ACK dispositions, resource release or presentation authorization. |
-| Host | Own queues, buffers, threads, clocks, JS calls, platform layout services, accessibility and drawing. Publish the decision and reserved records together, then perform effects outside the lock. Feed results back as inputs. Never run callbacks, wait, or invoke FFI inside a step. |
+| Blood | Decides whether a commit applies, whether a measurement can be answered and whether a frame may be presented. It is a pure step from state and input to new state and effects. It never waits or calls JavaScript. |
+| Host | Owns queues, buffers, threads, layout services and drawing. It carries out the effects Blood returns. |
+| Bridge | The JavaScript side. It turns React's callbacks into commits, issues node IDs, tracks components that measure, and rebuilds the tree after a failure. |
 
-Only Blood admits mutations and authorizes presentation. Tag each effect with its originating mount, applicable epochs and a unique attempt. Recheck at use. Late or duplicate results release only their own resources. Authorization permits drawing the identified snapshot. Actual display is a host effect. A failed effect cannot undo a published commit. Report failure through its reserved path and recover or close if progress is lost.
+Each JavaScript thread has one ordered lane to the host. Commits, measurements, presentation requests and aborts all travel in it, so the host sees them in the order JavaScript sent them. A large commit on one root therefore delays the other roots on that thread.
 
-JS alone issues `NodeId(index, gen)`. Quarantine every deleted subtree slot until JS consumes the matching acceptance covering its deletion. Blood independently checks first generation 1, acknowledged reuse at exactly the next generation, and permanent retirement on committed deletion at maximum generation (§3). Never wrap or use a transport slot as a node identity.
+## When a commit fails
 
-## Admission and lifetime
+Before sending a commit, the bridge binds the attempt to its root, mount, structural epoch and sequence. This binding is separate from the bytes, so a damaged frame still has a known owner.
 
-Before enqueue, detach, handle handoff or waiter installation, reserve **all or none** of the applicable resources under one admission decision. Charge shared and per-root limits in records and bytes. Size local bounds explicitly at initialization, within V1 limits.
+- **Current attempt.** Any failure rejects the bound sequence when its turn comes in the lane. This includes an unreadable header, bytes that name another root, and a bad final chunk. The first error in Wire V1 order is reported.
+- **Any other attempt.** If the binding is unknown, stale, closed or already settled, the failure stays local. It changes no root and leaves other staged chunks alone.
+- **Undelivered attempt.** If a commit cannot be fully sent, the bridge sends an abort for its binding before submission returns. The abort rejects the commit like any other failure, with the first decode error or `ERR_TRUNCATED` if there is none.
 
-- Reserve the input, owned payload or bounded assembly space, transaction outcome including rejection, transport settlement and dependent wakeups. Guarantee capacity for success effects and rollback before starting speculative work.
-- Reserve one terminal cell per admitted measure, including immediate replies. Reserve recovery storage for the union of carried targets and every potentially interrupted request, including unpresented successes. Account for registrations and a retry path even with every ordinary slot occupied. Reuse the target's reservation for orphan retries with a fresh request identity.
-- At mount reserve independent capacity for close, resize, rejection and fenced recovery, including failure before enqueue. A full table must be cancellable using existing cells without allocation or draining JS first. Keep the first rejection available until consumed or teardown accounts for it.
+A sequence gets one attempt and is never retried. An abort that arrives after its commit has settled does nothing.
 
-On shortage release tentative reservations, leave ownership with the caller and return local backpressure before admission. Retry on capacity return. If a required submission is abandoned, use the local failure path below. Once admitted, never drop an item or require another ordinary slot to finish it.
+Rejection does all of this in one step:
 
-Service ready roots round-robin with bounded work per turn. Preserve commit/chunk order and tree-event FIFO within each root. Give control, completions and ordinary ready work service each round. Skip blocked lanes. At `MAX_PENDING_EVENT_ACKS` (256), §6.2 retains the identical blocked event for revalidation and returns `ERR_LIMIT_EXCEEDED` to later tree events. ACK-bearing commits, resize, close and other roots can still run.
+1. Discard the staged chunks and every change the commit made.
+2. Report `CTRL_COMMIT_REJECTED`.
+3. Require a resync before any other commit.
+4. Answer every unfinished measurement for the root once with `MEASURE_STATUS_CLOSED`.
 
-| Resource | Release point |
+Measurements that already succeeded keep their results. New measurements return `CLOSED` until the resync. A measurement also returns without waiting if it names a commit that was never submitted or a node that has no ID yet. The thread that answers measurements never waits for JavaScript.
+
+## Rebuilding the tree
+
+Resync names the root, mount and epoch it is for. It works only while that root needs it, so a repeated or late resync does nothing.
+
+- **Start.** Receiving the rejection schedules the rebuild, and it runs once no React commit is open. It cannot wait for React's next `resetAfterCommit`, because React 19 skips that callback when a commit has only passive effects.
+- **Source.** The bridge rebuilds from its own record of the host tree. React's current tree can be one commit behind at that point. Each React callback updates the record completely or not at all.
+- **Commits.** The bridge sends the rebuild as one or more small commits in a single synchronous turn. React cannot commit in between. An empty tree still sends one empty commit. The same turn measures again and requests presentation.
+- **What the user sees.** From rejection until the first frame of the new epoch, the host keeps the last presented frame on screen and in the accessibility tree. It refuses tree events.
+- **Failure.** If any commit is rejected before that first frame, the root closes and reports the error. It is not remounted automatically, because the same bad value would fail again.
+
+The bridge assigns node IDs when it seals a commit, not when React creates an instance, since React may discard instances without telling the renderer. Sealing takes two passes: assign IDs and emit creates, then resolve structure and accessibility relations. Nodes created and removed before the seal are left out. An ID is stored with its epoch and cleared after the commit that deletes it is sealed. Event acknowledgments go before deletes, and one for an already deleted node is dropped. A rebuild starts again at generation 1, and the epoch tells old IDs from new ones. Retired slots stay retired.
+
+### What a rebuild loses
+
+- Text the user typed that JavaScript had not received.
+- Input focus and any unfinished IME composition.
+- The default action of an event whose acknowledgment was not applied.
+- Events refused during recovery, including a pointer release.
+- Scroll position, unless the bridge restores it.
+
+Rebuilt inputs start at edit revision 0. The bridge records the epoch with each revision and ignores older epochs, so an old acknowledgment cannot overwrite new typing.
+
+## Resizing
+
+When a root changes size, components that measured the old size must measure again before a new frame appears. Blood keeps two flags per root:
+
+- **`measured`** is set by the first measurement and stays set until the root closes.
+- **`settle_required`** is set on a root with `measured` by a resize, a resync or showing a hidden node. A measurement that carries an old resize epoch also sets it, unless the current resize epoch has already been presented. That measurement returns `CLOSED`.
+
+While `settle_required` is set, Blood presents only the latest applied commit, for the current epochs, with `PRESENT_FLAG_NO_CORRECTION_NEEDED`. Presenting it clears the flag. The wire flag then means that every live, visible, registered component has run against the current size and all synchronous React work is finished.
+
+Blood cannot check that claim, so the bridge must:
+
+- Measure every live, visible, registered component again after a resize, before unrelated work can be presented.
+- Remember components in hidden subtrees and measure them before they are shown.
+- End every measuring pass with a presentation request, even if nothing changed.
+
+**Limits.** Only components that register and update synchronously are covered. An update made in `startTransition`, `useEffect` or a timer, or by a one-off `measure()` call, can appear a frame or more after the new size.
+
+Font and DPI changes also invalidate measurements, so the host treats them as resizes. They affect measurement and drawing only once admitted. While `settle_required` is set, the host holds one merged pending change with the latest size, DPI and font state. It admits that change after a presentation, a rejection or a close. There is no deadline: in simulated window drags, a fixed deadline kept restarting the work and presented no frames.
+
+## Capacity
+
+- **Chunks.** A commit's chunks are contiguous in the lane, so each JavaScript thread has at most one partly received commit. It uses one buffer that can grow and shrink. If the buffer cannot grow, the commit is aborted.
+- **Transfer slots.** Each chunk borrows a slot, and the host frees it without JavaScript. Submission may wait for a slot. Closing the root ends that wait.
+- **Reserved records.** Each root reserves space at mount for one rejection, abort, close, resync and resize. It also reserves one acceptance record that merges the latest sequence, delete acknowledgment and release counts, so accepting a commit never waits for JavaScript.
+- **Aborts.** After an abort, later submissions in that epoch fail locally. An abort in the next epoch waits for the host to free the record.
+- **Measurements.** Each JavaScript thread has one reserved result for a synchronous measurement.
+- **Events.** Events to JavaScript use a separate pool. If it is full, commits and measurements still move.
+
+## Build order
+
+1. Failure ownership, rejection, waiting measurements and aborts.
+2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3.
+3. The two resize flags, with the bridge's measuring and reveal rules on both versions.
+4. Capacity with several roots.
+5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.
+6. The QuickJS host, then the native bridge.
+
+Steps 1 to 4 change the reference model, its traces and the matching spec text. The renderer uses this scheduler only after all six steps pass.
+
+### Checks each step must add
+
+| Step | Must fail if |
 | --- | --- |
-| Queue entry | Dequeue transfers responsibility to the consumer. Return queue credit only after securing the next owner. Keep undelivered control records and terminal cells charged independently. |
-| Transfer slot | Check owner, generation and initialized length. Copy each staged slice before recycling its input exactly once, including discard paths. Never pin the pool waiting for the final chunk. Respect §10 handle ownership and refresh Wasm views after growth. |
-| Transaction | Keep the binding and staged bytes across chunk deliveries. Release assembly on final decision, attributable failure, resync or close. Recycling a buffer says nothing about acceptance. |
-| Measure | Match mount, both epochs, requested sequence, full node, request ID and local attempt. Completion removes the receiver's pending entry and fills one terminal cell. The sender holds its ID and cell through consumption of reply or cancellation, even after a wake. Teardown explicitly drains abandoned results. |
-
-Native synchronous measurement may wait only after all required work, including the last chunk, is submitted and can finish independently of the waiting JS thread. Never pump JS or wait for JS-dependent text metrics. Otherwise defer asynchronously. Wasm always returns control for pull, supply and retry.
-
-## Which transaction can fail
-
-At submission bind the producer and transaction attempt to `(root_id, root_incarnation, structural_epoch, commit_seq)` independently of payload bytes. Keep this immutable through queueing and staging. Revalidate it at delivery, even after prior decoding. Resize never invalidates structural Apply. Preserve the §2.4 first error and `failed_op_index` independently of who receives the result. Compare identity only from a complete fixed header with a valid V1 commit prefix and valid identity fields.
-
-1. **Local failure.** Unknown, closed, stale or unbound destinations, unreadable identity and unstaged conflicts with the binding cannot enter Apply. Never infer authority from partial bytes, a current root lookup or a payload naming another root. Emit no rejection, change no root and preserve unrelated staging.
-2. **Current bound staging.** For a trustworthy commit header delivered to the active transaction, apply §4.3 before choosing the single-frame path. Wrong root rejects the staged transaction with `ERR_ROOT_MISMATCH`. Changed incarnation, epoch, sequence, chunk count (including substitution by one frame) or op count gives `ERR_CHUNK_HEADER_MISMATCH`. Enforce order, uniqueness and cumulative bounds. A stale transport attempt never acquires this authority.
-3. **Attributable transaction.** A matching current identity with a bad body or invalid final assembly rejects that transaction. Decode the joined operation stream only when complete. Validate sequence and tree semantics against committed state. Agreement with the binding does not excuse a duplicate sequence or gap.
-
-For example, a frame naming B on A's current submission fails locally before staging. The same wrong root on a bound continuation rejects A's stage. Neither can touch B.
-
-**Local failure still ends the wait.** Release only the failed transfer's storage and directly settle the submitting transport and its dependent waiters once, including queued dependencies, without JS. Fence later deliveries of that attempt. If an abandoned or failed submission makes a required commit unreachable, the host initiates a separate reserved recovery or close action against the original binding. Recheck the missing submission, mount, epoch and attempt before acting. Superseded actions are inert. Use close/remount if structural resync is inapplicable. Bad bytes alone authorize no mutation.
-
-## Publication and restart
-
-On success publish the entire tree, slot table, watermarks, cleanup, ACK changes and recovery changes together with `CTRL_COMMIT_ACCEPTED`, release counts and delete watermark. Resolve eligible future measures against the published generation. Reserve masked event ACKs before handler dispatch and recheck captured epoch, sequence, target and related node at final admission (§6.2). Committed deletion cancels that generation's ACKs, including dispositions staged earlier in the commit.
-
-On first attributable rejection discard staging and all speculative changes, including cleanup, registration withdrawals, correction decisions and ACK consumption. Preserve committed ACKs and emit no dispositions. Atomically publish the persistent `CTRL_COMMIT_REJECTED` for the bound transaction, latch `requires_resync` and detach every outstanding waiter for that epoch, including queued requests. Then signal each directly once with `MEASURE_STATUS_CLOSED` and four zeros. Fence late layout results. Further incremental commits meet `ERR_RESYNC_REQUIRED` without replacing the first failure.
-
-For new measures check identity and both epochs first (Closed on mismatch), then pending ID duplication (§7, local error and no reply), then return Closed at the barrier. Otherwise wait for the requested commit before checking generation. Missing or stale nodes yield `MEASURE_STATUS_INVALID_NODE`. Every non-OK reply has a zero rectangle.
-
-Explicit resync names the rejected mount and structural epoch. Consume that authority once, ignoring repeated or late commands. Apply §9.3 atomically, cancel outstanding ACKs without defaults, discard blocked events and preserve retired slots, resize epoch and event sequence continuity. Never signal an already completed waiter again. JS rebuilds from the **current committed React snapshot** at sequence 1 in the new epoch before resuming incremental commits. The bridge schedules fresh measurements for interrupted consumers that survive the rebuild, even if React keeps their layout effects mounted. On exhaustion or failed rebuild close and remount with a greater incarnation.
-
-## Resize through presentation
-
-Carry a bounded union keyed by full `NodeId` within the structural epoch. On each resize merge interrupted targets with unpresented obligations, keeping the greatest requested commit per target as its horizon. Close old waiters, invalidate geometry and correction evidence, and repeat even if this resize cancels nobody. Retire a target on committed deletion of that exact generation. Otherwise wait until the applied sequence reaches its horizon and check for absence or a different generation. Earlier absence, rollback and effect cleanup prove nothing. An empty set restores ordinary §9.2 presentation.
-
-The bridge remeasures every survivor even if effects never rerun. Cleanup withdraws only the matching registration for that target and epoch. An orphan still needs a fresh matching OK at or beyond its horizon. Retain successful geometry through presentation unless invalidated. Track the greatest applied sequence used by relevant measurements as the correction floor.
-
-After **all** survivors are ready, require either a committed correction strictly above the floor or explicit `PRESENT_FLAG_NO_CORRECTION_NEEDED` after checking all remaining consumers. Record the measured set, revision, both epochs, mount and floor in host metadata. Carry that identity from the consumers' update to the specific correcting submission, or attach it to the no-correction decision for the latest applied sequence. Blood verifies this link, membership, freshness and §9.2 presentation checks at authorization. Keep this evidence until successful presentation. Invalidate and retry stale evidence. An unrelated higher sequence cannot clear recovery.
-
-For example, A awaits commits 2 and 4 and B awaits 3. Resize twice. At 3, B's OK and A's absence cannot unlock presentation. At 4, A's OK raises the floor to 4. Unrelated commit 5 proves nothing. A correction based on the still-valid set at 6 can authorize 6.
-
-## Acceptance evidence required before integration
-
-Run `node scripts/verify-wire-vectors.mjs` for the unchanged [reference traces](../../wire/v1/traces/scheduler_traces.json). The left column names baseline cases. First add the new expectations to the JS model. Then replay them on native Blood, Blood VM and Wasm with React 18.3 and 19.3 inputs. Compare ordered outcomes, effects, reservations and §9.4–9.5 snapshots after each step. Require actual bridge runs for wakeup and presentation claims.
-
-| Existing trace IDs | Additional falsifiable checks |
-| --- | --- |
-| `multichunk_staging_mixed_chunk_count_wrong_root_and_close_discard` | Recycle and overwrite each slice. Contrast stale delivery, unreadable header, unstaged wrong root and bound substitution. Only attributable errors discard the stage. A failed final submission wakes queued dependents with JS stopped. |
-| `ce2_duplicate_commit_seq`, `commit_rejection_rollback_and_resync_gate`, `full_canonical_mutation_coverage_and_rollback` | Fail after delete and ACK. Tree hash, allocator snapshot and committed ACKs stay equal. No cleanup or default escapes. |
-| `resync_fences_present_and_cancels_pending_measures`, `generation_exhaustion_survives_resync_until_close` | The reference lists request 10 at resync. Separately require one wake at rejection and zero further wakes at repeated resync. Rebuild skips retired slots and ignores late old work. |
-| `event_epoch_reuse_and_ack_fence` | Fill 256 entries. Free one and attempt overtaking. Only the identical valid head proceeds. Another root and close progress throughout. |
-| `outstanding_measure_ids_are_unique`, `future_commit_measure_waits_for_apply` | Exhaust each reservation in turn. No partial transfer or stranded waiter. Delay consumption, race late completion with cancellation and verify no premature ID reuse or second terminal. |
-| `measuring_root_burst_resize_1_2_3`, `non_measuring_root_resize_preserves_present`, `ce3_stale_present_auth` | Replay the two-target example at capacity. Withdraw one of two registrations, then both. Require orphan retry, reject premature no-correction and unrelated commits as proof, and allow ordinary presentation when all targets disappear. |
+| 1 | A measurement stays pending after its commit fails, a request is answered twice, or a stale attempt changes a root. |
+| 2 | A repeated resync changes the rebuilt tree, a React update made during recovery is lost, or an empty root never presents. |
+| 3 | An old-size frame is presented after a resize, an unrelated commit or a reveal, or a resize that changes nothing never presents. |
+| 4 | Admitted work cannot finish with every pool full, or one root's failure blocks another. |
+| 5 | Any outcome, effect order, tree hash or allocator snapshot differs from the reference model. |
+| 6 | A synchronous measurement outlives a rejection, or recovery needs a new allocation. |
