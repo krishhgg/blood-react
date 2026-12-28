@@ -1,0 +1,1617 @@
+{
+  "schema_version": 1,
+  "wire_version": 1,
+  "magic": "BRW1",
+  "valid_count": 31,
+  "malformed_count": 34,
+  "multichunk_groups": [
+    {
+      "group": "commit_multichunk_seq10",
+      "parts": [
+        "valid/commit_multichunk_part0.bin",
+        "valid/commit_multichunk_part1.bin"
+      ],
+      "total_reassembled_payload_bytes": 69538,
+      "reassembled_payload_fnv1a64": "0x31942aad51477db0",
+      "expected_op_count": 2,
+      "expected_text_len": 69500
+    }
+  ],
+  "valid": [
+    {
+      "name": "commit_empty",
+      "relPath": "valid/commit_empty.bin",
+      "description": "Empty single-chunk commit batch (0 ops, 0 payload bytes, exact 60-byte header).",
+      "byte_len": 60,
+      "sha256": "f0cfbc1f18f1e863f9c1fda1ec397377563cea0b89a2e8a62af58f99b65fef7c",
+      "fnv1a64": "0x07040e0d85471135",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 0,
+          "payload_len": 0
+        },
+        "ops": []
+      }
+    },
+    {
+      "name": "commit_create_insert",
+      "relPath": "valid/commit_create_insert.bin",
+      "description": "Create a focusable View node {1,1} and append it to the root container.",
+      "byte_len": 98,
+      "sha256": "2780c4e277e5f99c6db587ffb36849da40803b356296a2ec519e0e1290407aea",
+      "fnv1a64": "0x54788e0032d90b6d",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "9007199254740995",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 38
+        },
+        "ops": [
+          {
+            "opcode": 1,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "node_kind": 1,
+            "initial_flags": 2
+          },
+          {
+            "opcode": 2,
+            "parent": {
+              "index": 0,
+              "gen": 0
+            },
+            "child": {
+              "index": 1,
+              "gen": 1
+            },
+            "before_sibling": {
+              "index": 0,
+              "gen": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_insert_move_order",
+      "relPath": "valid/commit_insert_move_order.bin",
+      "description": "Create nodes, insert before explicit sibling, reorder via OP_MOVE_BEFORE, and unlink via OP_REMOVE_CHILD.",
+      "byte_len": 216,
+      "sha256": "06e1f5832e21abee93946fccf2f2edabb0bac5c71900584acbed0b664f364f16",
+      "fnv1a64": "0xc7ccf4f5242d3d7c",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "2",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 8,
+          "payload_len": 156
+        },
+        "ops": [
+          {
+            "opcode": 1,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "node_kind": 1,
+            "initial_flags": 0
+          },
+          {
+            "opcode": 1,
+            "node_id": {
+              "index": 2,
+              "gen": 1
+            },
+            "node_kind": 2,
+            "initial_flags": 0
+          },
+          {
+            "opcode": 1,
+            "node_id": {
+              "index": 3,
+              "gen": 1
+            },
+            "node_kind": 3,
+            "initial_flags": 0
+          },
+          {
+            "opcode": 2,
+            "parent": {
+              "index": 0,
+              "gen": 0
+            },
+            "child": {
+              "index": 1,
+              "gen": 1
+            },
+            "before_sibling": {
+              "index": 0,
+              "gen": 0
+            }
+          },
+          {
+            "opcode": 2,
+            "parent": {
+              "index": 1,
+              "gen": 1
+            },
+            "child": {
+              "index": 2,
+              "gen": 1
+            },
+            "before_sibling": {
+              "index": 0,
+              "gen": 0
+            }
+          },
+          {
+            "opcode": 2,
+            "parent": {
+              "index": 1,
+              "gen": 1
+            },
+            "child": {
+              "index": 3,
+              "gen": 1
+            },
+            "before_sibling": {
+              "index": 2,
+              "gen": 1
+            }
+          },
+          {
+            "opcode": 3,
+            "parent": {
+              "index": 1,
+              "gen": 1
+            },
+            "child": {
+              "index": 2,
+              "gen": 1
+            },
+            "before_sibling": {
+              "index": 3,
+              "gen": 1
+            }
+          },
+          {
+            "opcode": 4,
+            "parent": {
+              "index": 1,
+              "gen": 1
+            },
+            "child": {
+              "index": 3,
+              "gen": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_props_all_modes",
+      "relPath": "valid/commit_props_all_modes.bin",
+      "description": "OP_SET_PROPS exercising ReplaceAllProps and PatchProps across String, Int64, Float64, Bool, Null, and RemoveProp.",
+      "byte_len": 213,
+      "sha256": "df50b12ab08fdecd419a8df341e981e45302c8bd3cd07f028a955a0abf871280",
+      "fnv1a64": "0x0700f66e619c4b89",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "3",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 153
+        },
+        "ops": [
+          {
+            "opcode": 6,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "mode_flags": 1,
+            "entries": [
+              {
+                "key": "title",
+                "val_kind": 1,
+                "value": "Blood React 🚀"
+              },
+              {
+                "key": "rowCount",
+                "val_kind": 2,
+                "value": "-9007199254740999"
+              },
+              {
+                "key": "ratio",
+                "val_kind": 3,
+                "value": 1.5
+              },
+              {
+                "key": "enabled",
+                "val_kind": 4,
+                "value": true
+              },
+              {
+                "key": "placeholder",
+                "val_kind": 5
+              }
+            ]
+          },
+          {
+            "opcode": 6,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "mode_flags": 0,
+            "entries": [
+              {
+                "key": "placeholder",
+                "val_kind": 6
+              },
+              {
+                "key": "enabled",
+                "val_kind": 4,
+                "value": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_utf8_leading_bom_ufeff",
+      "relPath": "valid/commit_utf8_leading_bom_ufeff.bin",
+      "description": "Leading U+FEFF (EF BB BF) preserved verbatim in OP_SET_TEXT and OP_SET_PROPS keys/values (ignoreBOM regression vector).",
+      "byte_len": 122,
+      "sha256": "a2f99f6d06edb2a2b7d1e96b5a3a2d6cbb78aff34d6392a7d6f38c4c9fc0942c",
+      "fnv1a64": "0xe6b7d9379aa5db0b",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "3",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 62
+        },
+        "ops": [
+          {
+            "opcode": 8,
+            "node_id": {
+              "index": 2,
+              "gen": 1
+            },
+            "text_flags": 0,
+            "ack_edit_rev": "0",
+            "text": "﻿A"
+          },
+          {
+            "opcode": 6,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "mode_flags": 0,
+            "entries": [
+              {
+                "key": "﻿",
+                "val_kind": 1,
+                "value": "﻿hello"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_style_table_and_overrides",
+      "relPath": "valid/commit_style_table_and_overrides.bin",
+      "description": "OP_SET_STYLE with static Tailwind style_table_version/id plus all 8 dynamic override kinds.",
+      "byte_len": 154,
+      "sha256": "6a03efeb4b009cddecbcb038210b1053ea1c6dc98ae87f31882f9d60b5a5a88b",
+      "fnv1a64": "0xcefc97277b9d4e82",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "4",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 1,
+          "payload_len": 94
+        },
+        "ops": [
+          {
+            "opcode": 7,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "style_flags": 3,
+            "style_table_version": 3,
+            "style_table_id": 42,
+            "overrides": [
+              {
+                "prop_id": 13,
+                "val_kind": 1,
+                "value": 320500
+              },
+              {
+                "prop_id": 14,
+                "val_kind": 2,
+                "value": 100000
+              },
+              {
+                "prop_id": 1,
+                "val_kind": 3,
+                "value": 2
+              },
+              {
+                "prop_id": 33,
+                "val_kind": 4,
+                "value": [
+                  24,
+                  30,
+                  44,
+                  255
+                ]
+              },
+              {
+                "prop_id": 35,
+                "val_kind": 5,
+                "value": 0.75
+              },
+              {
+                "prop_id": 43,
+                "val_kind": 6,
+                "value": 10
+              },
+              {
+                "prop_id": 44,
+                "val_kind": 7,
+                "value": "Noto Sans"
+              },
+              {
+                "prop_id": 15,
+                "val_kind": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_text_and_edit_state",
+      "relPath": "valid/commit_text_and_edit_state.bin",
+      "description": "OP_SET_TEXT (multi-script UTF-8 with and without ack_edit_rev) and OP_SET_EDIT_STATE with dual UTF-8/UTF-16 offsets.",
+      "byte_len": 201,
+      "sha256": "9ab6f3aeb8170dfb556f8490daebf6612dcc8a4aab80c772ded3b50891566205",
+      "fnv1a64": "0xe4a5637aad3668d2",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "5",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 3,
+          "payload_len": 141
+        },
+        "ops": [
+          {
+            "opcode": 8,
+            "node_id": {
+              "index": 2,
+              "gen": 1
+            },
+            "text_flags": 0,
+            "ack_edit_rev": "0",
+            "text": "Café 日本語 مرحبا"
+          },
+          {
+            "opcode": 8,
+            "node_id": {
+              "index": 4,
+              "gen": 1
+            },
+            "text_flags": 1,
+            "ack_edit_rev": "9007199254745678",
+            "text": "A👨‍👩‍👧‍👦B"
+          },
+          {
+            "opcode": 12,
+            "node_id": {
+              "index": 4,
+              "gen": 1
+            },
+            "ack_edit_rev": "9007199254745678",
+            "sel_start_utf8": 1,
+            "sel_end_utf8": 26,
+            "sel_start_utf16": 1,
+            "sel_end_utf16": 12,
+            "ime_behavior": 1,
+            "edit_flags": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_suspense_hidden",
+      "relPath": "valid/commit_suspense_hidden.bin",
+      "description": "OP_SET_HIDDEN toggling Suspense hidden state on and off.",
+      "byte_len": 86,
+      "sha256": "304ab5591fa67fdfd92942697237b01c1b92cc6e4385719132fc7ef9807bbb2b",
+      "fnv1a64": "0x8cf72143e34c1740",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "6",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 26
+        },
+        "ops": [
+          {
+            "opcode": 9,
+            "node_id": {
+              "index": 1,
+              "gen": 1
+            },
+            "hidden": true
+          },
+          {
+            "opcode": 9,
+            "node_id": {
+              "index": 2,
+              "gen": 1
+            },
+            "hidden": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_event_mask_and_ack",
+      "relPath": "valid/commit_event_mask_and_ack.bin",
+      "description": "OP_SET_EVENT_MASK (capture/bubble/passive/preventDefault) and OP_EVENT_ACK with >2^53 event_seq.",
+      "byte_len": 110,
+      "sha256": "dec1c012f50123ab8168821323d69eb50193b30603cf9196ab4921ba912fab62",
+      "fnv1a64": "0x9be884f02d2dff71",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "7",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 50
+        },
+        "ops": [
+          {
+            "opcode": 10,
+            "node_id": {
+              "index": 4,
+              "gen": 1
+            },
+            "capture_mask": 1,
+            "bubble_mask": 320,
+            "passive_mask": 3072,
+            "prevent_default_mask": 96
+          },
+          {
+            "opcode": 13,
+            "node_id": {
+              "index": 4,
+              "gen": 1
+            },
+            "event_seq": "9007199254741234",
+            "event_bit": 64,
+            "prevented": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_a11y_relations_and_clear",
+      "relPath": "valid/commit_a11y_relations_and_clear.bin",
+      "description": "OP_SET_A11Y setting ARIA role, label, value, description, state flags, and all 4 generation-safe relation NodeIds, followed by A11Y_OP_CLEAR_ALL.",
+      "byte_len": 203,
+      "sha256": "0d76b607b86ef189e492e8adaf7653c36589dfbf20d371ef70e76f7f186036e7",
+      "fnv1a64": "0x1da56e08f34bb537",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "8",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 2,
+          "payload_len": 143
+        },
+        "ops": [
+          {
+            "opcode": 11,
+            "node_id": {
+              "index": 4,
+              "gen": 2
+            },
+            "a11y_flags": 0,
+            "role": 14,
+            "present_mask": 511,
+            "clear_mask": 0,
+            "state_flags": 16452,
+            "label": "Command Palette",
+            "value": "Open File",
+            "description": "Type to filter workspace commands",
+            "labelled_by": {
+              "index": 2,
+              "gen": 1
+            },
+            "described_by": {
+              "index": 3,
+              "gen": 1
+            },
+            "controls": {
+              "index": 5,
+              "gen": 1
+            },
+            "active_descendant": {
+              "index": 6,
+              "gen": 3
+            }
+          },
+          {
+            "opcode": 11,
+            "node_id": {
+              "index": 7,
+              "gen": 1
+            },
+            "a11y_flags": 1,
+            "role": 0,
+            "present_mask": 0,
+            "clear_mask": 0,
+            "state_flags": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_delete_subtree",
+      "relPath": "valid/commit_delete_subtree.bin",
+      "description": "OP_DELETE_SUBTREE targeting subtree root {5, 1}.",
+      "byte_len": 69,
+      "sha256": "eb9ff35dab90f7c55604d6c132e5e72ac22a20cc974e05c9d594a9a40377207a",
+      "fnv1a64": "0xcbca7c1081469174",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "9",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "op_count": 1,
+          "payload_len": 9
+        },
+        "ops": [
+          {
+            "opcode": 5,
+            "node_id": {
+              "index": 5,
+              "gen": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "commit_multichunk_part0",
+      "relPath": "valid/commit_multichunk_part0.bin",
+      "description": "Chunk 0/2 (exact 65,536-byte frame) of an oversized >64 KiB atomic multi-chunk commit with OP_SET_TEXT spanning the chunk boundary.",
+      "byte_len": 65536,
+      "sha256": "1351f8bd429c639e8fd3c19e1cb90a448e0af030304a37adb49d9caf52c8c3e8",
+      "fnv1a64": "0xeec78601394b0138",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "10",
+          "tx_group_id": "0",
+          "chunk_index": 0,
+          "chunk_count": 2,
+          "op_count": 2,
+          "payload_len": 65476
+        },
+        "chunk_payload_len": 65476
+      },
+      "multichunk_group": "commit_multichunk_seq10",
+      "is_oversized_fixture": true
+    },
+    {
+      "name": "commit_multichunk_part1",
+      "relPath": "valid/commit_multichunk_part1.bin",
+      "description": "Chunk 1/2 (final chunk) of an oversized >64 KiB atomic multi-chunk commit completing the boundary-spanning OP_SET_TEXT.",
+      "byte_len": 4122,
+      "sha256": "c2905bd6859cd468292327be1c7ffde9edb56e1855dadb85ee627b61292ecf37",
+      "fnv1a64": "0x9aacb61fbd2dfde6",
+      "frame_kind": 0,
+      "expected": {
+        "frame_kind": 0,
+        "header": {
+          "frame_kind": 0,
+          "root_id": 1,
+          "root_incarnation": "1",
+          "structural_epoch": "1",
+          "commit_seq": "10",
+          "tx_group_id": "0",
+          "chunk_index": 1,
+          "chunk_count": 2,
+          "op_count": 2,
+          "payload_len": 4062
+        },
+        "chunk_payload_len": 4062
+      },
+      "multichunk_group": "commit_multichunk_seq10",
+      "is_oversized_fixture": true
+    },
+    {
+      "name": "event_pointer_right_click",
+      "relPath": "valid/event_pointer_right_click.bin",
+      "description": "EV_POINTER right mouse button down with milli-px coordinates, Shift modifier, and >2^53 event_seq.",
+      "byte_len": 80,
+      "sha256": "19389df583bcbb2211687ec256d314ce43b77e8f54528c5a51e5a04428386767",
+      "fnv1a64": "0xd167ec400e3e8642",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 1,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "event_seq": "9007199254741234",
+        "timestamp_us": "1700000000123456",
+        "target_node": {
+          "index": 1,
+          "gen": 1
+        },
+        "phase": 1,
+        "button": 2,
+        "pointer_type": 1,
+        "pointer_id": 1,
+        "mods": 33,
+        "x_milli": 245500,
+        "y_milli": 118250,
+        "structural_epoch": "9007199254740999"
+      }
+    },
+    {
+      "name": "event_pointer_middle_click",
+      "relPath": "valid/event_pointer_middle_click.bin",
+      "description": "EV_POINTER middle mouse button up with milli-px coordinates.",
+      "byte_len": 80,
+      "sha256": "8bb431b02142d3d0dfbb0c57f74b6fb71a4bd3c667669b79997f02c2dc92dfe6",
+      "fnv1a64": "0xaa147ece61df38c0",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 1,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "event_seq": "12",
+        "timestamp_us": "1700000000124000",
+        "target_node": {
+          "index": 1,
+          "gen": 1
+        },
+        "phase": 2,
+        "button": 3,
+        "pointer_type": 1,
+        "pointer_id": 1,
+        "mods": 2,
+        "x_milli": 300000,
+        "y_milli": 150000,
+        "structural_epoch": "1"
+      }
+    },
+    {
+      "name": "event_key",
+      "relPath": "valid/event_key.bin",
+      "description": "EV_KEY key down for Enter with Meta modifier.",
+      "byte_len": 90,
+      "sha256": "84b832cca911d1c819b0734a64832eff76a2a71fbe8cbd288b0b3d33c4f81e70",
+      "fnv1a64": "0x6d96f6a87448bed6",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 2,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "event_seq": "13",
+        "timestamp_us": "1700000000125000",
+        "target_node": {
+          "index": 4,
+          "gen": 1
+        },
+        "phase": 1,
+        "key_flags": 0,
+        "mods": 8,
+        "key_code": 13,
+        "key": "Enter",
+        "code": "Enter",
+        "structural_epoch": "1"
+      }
+    },
+    {
+      "name": "event_input_optimistic",
+      "relPath": "valid/event_input_optimistic.bin",
+      "description": "EV_INPUT optimistic local edit with >2^53 edit_rev, multi-script UTF-8 text, and dual UTF-8/UTF-16 selection offsets.",
+      "byte_len": 123,
+      "sha256": "d741716d4906bd6072815b603068a5b31d6e46add1094642fcc75d57b9a6fcef",
+      "fnv1a64": "0x167875c8d301125a",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 3,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "event_seq": "14",
+        "timestamp_us": "1700000000126000",
+        "target_node": {
+          "index": 4,
+          "gen": 1
+        },
+        "edit_rev": "9007199254745678",
+        "sel_start_utf8": 31,
+        "sel_end_utf8": 31,
+        "sel_start_utf16": 16,
+        "sel_end_utf16": 16,
+        "input_kind": 1,
+        "text": "Café 👨‍👩‍👧‍👦",
+        "structural_epoch": "1"
+      }
+    },
+    {
+      "name": "event_ime_preedit",
+      "relPath": "valid/event_ime_preedit.bin",
+      "description": "EV_IME preedit composition with Japanese UTF-8 text and dual cursor offsets.",
+      "byte_len": 93,
+      "sha256": "cae5f21da9ea38e458791a7f0e99893d3299198a79c0e6b4b0830d10df1d6dd9",
+      "fnv1a64": "0x7c0ce2028e4ae065",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 4,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "event_seq": "15",
+        "timestamp_us": "1700000000127000",
+        "target_node": {
+          "index": 4,
+          "gen": 1
+        },
+        "ime_phase": 1,
+        "cursor_start_utf8": 0,
+        "cursor_end_utf8": 9,
+        "cursor_start_utf16": 0,
+        "cursor_end_utf16": 3,
+        "text": "日本語",
+        "structural_epoch": "1"
+      }
+    },
+    {
+      "name": "event_scroll_2d_i64",
+      "relPath": "valid/event_scroll_2d_i64.bin",
+      "description": "EV_SCROLL 2D scroll with >32-bit signed i64 milli-px offsets for million-row virtualized coordinates.",
+      "byte_len": 96,
+      "sha256": "041e22180c1e55fc56907fdfecb220272440e7d49f473702cd849b9e1596c938",
+      "fnv1a64": "0x7a596bc0d6450294",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 5,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "event_seq": "16",
+        "timestamp_us": "1700000000128000",
+        "target_node": {
+          "index": 9,
+          "gen": 1
+        },
+        "scroll_x_milli": "-12500",
+        "scroll_y_milli": "32000000000",
+        "delta_x_milli": 0,
+        "delta_y_milli": 120000,
+        "scroll_phase": 4,
+        "viewport_w_milli": 1280000,
+        "viewport_h_milli": 800000,
+        "structural_epoch": "1"
+      }
+    },
+    {
+      "name": "event_focus",
+      "relPath": "valid/event_focus.bin",
+      "description": "EV_FOCUS node focus transition with target_node and related_node.",
+      "byte_len": 72,
+      "sha256": "e44c600631783239cecad6141637e1badc57c2e4c0051a8d49216fbedabe6688",
+      "fnv1a64": "0x25d5d60415a0e8ce",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 6,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "event_seq": "17",
+        "timestamp_us": "1700000000129000",
+        "target_node": {
+          "index": 4,
+          "gen": 1
+        },
+        "related_node": {
+          "index": 1,
+          "gen": 1
+        },
+        "focus_kind": 1,
+        "structural_epoch": "1"
+      }
+    },
+    {
+      "name": "event_resize",
+      "relPath": "valid/event_resize.bin",
+      "description": "EV_RESIZE advancing resize_epoch 1 -> 2 within root_incarnation with Retina 2x DPI.",
+      "byte_len": 72,
+      "sha256": "6fb6ed7f68b7834f574b1fc58f9378ba62f9fcd96cc85dfd17da653239242f07",
+      "fnv1a64": "0xf842eef9b6c78401",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 7,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "event_seq": "18",
+        "timestamp_us": "1700000000130000",
+        "old_resize_epoch": "1",
+        "new_resize_epoch": "2",
+        "width_milli": 1280000,
+        "height_milli": 800000,
+        "dpi_scale_milli": 2000
+      }
+    },
+    {
+      "name": "event_close",
+      "relPath": "valid/event_close.bin",
+      "description": "EV_CLOSE terminating root_incarnation due to user window close.",
+      "byte_len": 48,
+      "sha256": "439cfd0df8c31fcabebd7121e951049c18cf130ccb54782c11444d5f0d76775b",
+      "fnv1a64": "0xeed154698ba9dd70",
+      "frame_kind": 1,
+      "expected": {
+        "frame_kind": 1,
+        "event_kind": 8,
+        "event_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "event_seq": "19",
+        "timestamp_us": "1700000000131000",
+        "close_reason": 1
+      }
+    },
+    {
+      "name": "ctrl_commit_accepted",
+      "relPath": "valid/ctrl_commit_accepted.bin",
+      "description": "CTRL_COMMIT_ACCEPTED acknowledging commit 9 and 3 deleted nodes for safe JS slot reuse.",
+      "byte_len": 60,
+      "sha256": "6d438ea70cdf60816ed17a9f60b9a1b70451ebb7e8fac9a54c5fe31ce7f50739",
+      "fnv1a64": "0x308ffae4b6f8effa",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 1,
+        "ctrl_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "structural_epoch": "1",
+        "commit_seq": "9",
+        "acked_delete_seq": "9",
+        "released_node_count": 3,
+        "released_image_count": 1
+      }
+    },
+    {
+      "name": "ctrl_commit_rejected",
+      "relPath": "valid/ctrl_commit_rejected.bin",
+      "description": "CTRL_COMMIT_REJECTED signaling ERR_TRUNCATED at failed_op_index=1 with requires_resync=1.",
+      "byte_len": 52,
+      "sha256": "779e02789cd101cee1e2f73493e6102134b3034b2fd557102ef3facffd1ec871",
+      "fnv1a64": "0xa6493aecf15c88fa",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 2,
+        "ctrl_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "1",
+        "structural_epoch": "1",
+        "commit_seq": "2",
+        "error_code": 1,
+        "requires_resync": 1,
+        "failed_op_index": 1
+      }
+    },
+    {
+      "name": "ctrl_measure_req",
+      "relPath": "valid/ctrl_measure_req.bin",
+      "description": "CTRL_MEASURE_REQ synchronous layout measurement request fenced by root_incarnation, structural_epoch, resize_epoch, commit_seq, and request_id.",
+      "byte_len": 68,
+      "sha256": "a569191fcca4c6f8f561633d21ff9bda3557dd87d09f0049505b90c96242cca1",
+      "fnv1a64": "0xd1643beb18b7f5d2",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 3,
+        "ctrl_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
+        "resize_epoch": "3",
+        "commit_seq": "1",
+        "request_id": "18014398509482001",
+        "node_id": {
+          "index": 1,
+          "gen": 1
+        }
+      }
+    },
+    {
+      "name": "ctrl_measure_reply_ok",
+      "relPath": "valid/ctrl_measure_reply_ok.bin",
+      "description": "CTRL_MEASURE_REPLY Ok fenced by structural_epoch with integer milli-px bounding box.",
+      "byte_len": 88,
+      "sha256": "39d02e71f242f73c92b1b94bfa4a64bcb777f7f364d5d83e39f13c5205e88bbe",
+      "fnv1a64": "0xd5e71df319ab7c71",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 4,
+        "ctrl_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
+        "resize_epoch": "3",
+        "commit_seq": "1",
+        "request_id": "18014398509482001",
+        "node_id": {
+          "index": 1,
+          "gen": 1
+        },
+        "status": 0,
+        "x_milli": 12000,
+        "y_milli": 20500,
+        "width_milli": 140250,
+        "height_milli": 32000
+      }
+    },
+    {
+      "name": "ctrl_measure_reply_closed",
+      "relPath": "valid/ctrl_measure_reply_closed.bin",
+      "description": "CTRL_MEASURE_REPLY Closed fenced by structural_epoch with zeroed rect after resize/resync/close cancellation.",
+      "byte_len": 88,
+      "sha256": "1a495065c243fa55073b8f138c0b125cb384d80dc4f208bfea1f13cf6ce5e334",
+      "fnv1a64": "0x44a699210e30b11a",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 4,
+        "ctrl_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
+        "resize_epoch": "1",
+        "commit_seq": "1",
+        "request_id": "18014398509482001",
+        "node_id": {
+          "index": 1,
+          "gen": 1
+        },
+        "status": 1,
+        "x_milli": 0,
+        "y_milli": 0,
+        "width_milli": 0,
+        "height_milli": 0
+      }
+    },
+    {
+      "name": "ctrl_present_auth",
+      "relPath": "valid/ctrl_present_auth.bin",
+      "description": "CTRL_PRESENT_AUTH authorizing frame presentation on (root_incarnation, structural_epoch=2, resize_epoch=3, commit_seq=2).",
+      "byte_len": 52,
+      "sha256": "6b2ebd95469c24cdb6b16db53fffb3a64f8023d46518dedc9e4e7bea2fa1fee0",
+      "fnv1a64": "0x14d334d65df281e6",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 5,
+        "ctrl_flags": 0,
+        "root_id": 1,
+        "root_incarnation": "9007199254740995",
+        "structural_epoch": "2",
+        "resize_epoch": "3",
+        "commit_seq": "2"
+      }
+    },
+    {
+      "name": "ctrl_font_epoch",
+      "relPath": "valid/ctrl_font_epoch.bin",
+      "description": "CTRL_FONT_EPOCH advancing 64-bit font_epoch and 2x DPI scale.",
+      "byte_len": 32,
+      "sha256": "c7db4a84186bf670f9d5e7b9c6b98132abab887821a714e7c1603bbea2a16046",
+      "fnv1a64": "0x31f9d71054bd28b6",
+      "frame_kind": 2,
+      "expected": {
+        "frame_kind": 2,
+        "ctrl_kind": 6,
+        "ctrl_flags": 0,
+        "font_epoch": "9007199254740999",
+        "dpi_scale_milli": 2000
+      }
+    },
+    {
+      "name": "text_measure_batch_req_multiscript",
+      "relPath": "valid/text_measure_batch_req_multiscript.bin",
+      "description": "TEXT_MEASURE_BATCH_REQ with >2^53 64-bit batch_id/request_id/font_epoch and multi-script UTF-8 (Latin NFD, Arabic ZWJ caret prefix, Devanagari conjunct, CJK brackets, Emoji ZWJ, CRLF).",
+      "byte_len": 243,
+      "sha256": "b3bce649e2426fd893f26603ef675e5be405b104f4da92741981680769d7b1d2",
+      "fnv1a64": "0xecbaae2f0226535f",
+      "frame_kind": 3,
+      "expected": {
+        "frame_kind": 3,
+        "measure_kind": 1,
+        "measure_flags": 0,
+        "batch_id": "18014398509481987",
+        "font_epoch": "9007199254740999",
+        "dpi_scale_milli": 2000,
+        "round_index": 2,
+        "req_batch_flags": 1,
+        "items": [
+          {
+            "request_id": "18014398509482001",
+            "font_id": 1,
+            "size_milli": 16000,
+            "weight": 400,
+            "req_flags": 0,
+            "features": 0,
+            "letter_spacing_milli": 0,
+            "text": "Café"
+          },
+          {
+            "request_id": "18014398509482002",
+            "font_id": 2,
+            "size_milli": 16000,
+            "weight": 400,
+            "req_flags": 9,
+            "features": 0,
+            "letter_spacing_milli": 0,
+            "text": "مرحب‍"
+          },
+          {
+            "request_id": "18014398509482003",
+            "font_id": 3,
+            "size_milli": 24000,
+            "weight": 400,
+            "req_flags": 2,
+            "features": 0,
+            "letter_spacing_milli": 0,
+            "text": "क्षत्रिय 「日本語」 👨‍👩‍👧‍👦 a\r\n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "text_measure_batch_resp_multiscript",
+      "relPath": "valid/text_measure_batch_resp_multiscript.bin",
+      "description": "TEXT_MEASURE_BATCH_RESP matching multi-script batch with integer milli-px metrics.",
+      "byte_len": 160,
+      "sha256": "93e4da6a8fd5994b72ef25fefaeda50d362eaa844ecb01550d404dff59aa9761",
+      "fnv1a64": "0xccbefc7111c9fcdc",
+      "frame_kind": 3,
+      "expected": {
+        "frame_kind": 3,
+        "measure_kind": 2,
+        "measure_flags": 0,
+        "batch_id": "18014398509481987",
+        "font_epoch": "9007199254740999",
+        "items": [
+          {
+            "request_id": "18014398509482001",
+            "font_epoch": "9007199254740999",
+            "advance_milli": 34210,
+            "ascent_milli": 14500,
+            "descent_milli": 3800,
+            "bbox_left_milli": 120,
+            "bbox_right_milli": 34350
+          },
+          {
+            "request_id": "18014398509482002",
+            "font_epoch": "9007199254740999",
+            "advance_milli": 36260,
+            "ascent_milli": 15200,
+            "descent_milli": 4100,
+            "bbox_left_milli": 0,
+            "bbox_right_milli": 36400
+          },
+          {
+            "request_id": "18014398509482003",
+            "font_epoch": "9007199254740999",
+            "advance_milli": 214708,
+            "ascent_milli": 22100,
+            "descent_milli": 6400,
+            "bbox_left_milli": -250,
+            "bbox_right_milli": 215100
+          }
+        ]
+      }
+    }
+  ],
+  "malformed": [
+    {
+      "name": "ce1_valid_then_truncated_create",
+      "relPath": "malformed/ce1_valid_then_truncated_create.bin",
+      "description": "Counterexample #1 (partial commit truncation): op 0 is valid OP_CREATE_NODE, op 1 is truncated OP_CREATE_NODE — MUST reject with ERR_TRUNCATED at failed_op_index=1 and zero partial commit.",
+      "byte_len": 82,
+      "sha256": "5bed1ff0b41fe5e4e46abcd3be284851c2b435af7242490d959b918e8182a832",
+      "fnv1a64": "0x8a02a6bc75cfbe53",
+      "expected_error_code": 1,
+      "expected_error_name": "ERR_TRUNCATED",
+      "expected_failed_op_index": 1
+    },
+    {
+      "name": "bad_magic",
+      "relPath": "malformed/bad_magic.bin",
+      "description": "Bad magic \"BRW0\" instead of \"BRW1\".",
+      "byte_len": 60,
+      "sha256": "10052ca4d762a1d7e55d78ed278660482b09f0dcbf00f8a2141fd43fadacabcf",
+      "fnv1a64": "0x2c1f4179898de3e2",
+      "expected_error_code": 2,
+      "expected_error_name": "ERR_BAD_MAGIC",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "unsupported_version",
+      "relPath": "malformed/unsupported_version.bin",
+      "description": "Unsupported wire version 2.",
+      "byte_len": 60,
+      "sha256": "fbb64e7fd150f4df56d696eb05e374eff3ca3bccaaf726bcd01d423f59d1e98f",
+      "fnv1a64": "0x8990d83d76ccab16",
+      "expected_error_code": 3,
+      "expected_error_name": "ERR_UNSUPPORTED_VERSION",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "reserved_bits_flags",
+      "relPath": "malformed/reserved_bits_flags.bin",
+      "description": "Non-zero reserved bit (0x0010) in envelope flags.",
+      "byte_len": 60,
+      "sha256": "8da3b184e673a9a8ed5f324fea334fa45f00739063c31957059639551b219e30",
+      "fnv1a64": "0x5cb638f3974481a5",
+      "expected_error_code": 4,
+      "expected_error_name": "ERR_RESERVED_BITS_NON_ZERO",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "reserved_bits_op_padding",
+      "relPath": "malformed/reserved_bits_op_padding.bin",
+      "description": "Non-zero reserved padding byte inside OP_CREATE_NODE.",
+      "byte_len": 73,
+      "sha256": "7661749ca087d4c77f2f835a83a7d755a632bed7536e8afb6f054cc7b4e365d0",
+      "fnv1a64": "0xb6b79087d65a9926",
+      "expected_error_code": 4,
+      "expected_error_name": "ERR_RESERVED_BITS_NON_ZERO",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "trailing_bytes_after_frame",
+      "relPath": "malformed/trailing_bytes_after_frame.bin",
+      "description": "Valid empty commit followed by 2 trailing garbage bytes.",
+      "byte_len": 62,
+      "sha256": "91cd2a8d24c87e9e59e49891b41dc7123a558ff93a1d3ad1119c770e442fc03a",
+      "fnv1a64": "0x5b1c94e6811c6234",
+      "expected_error_code": 6,
+      "expected_error_name": "ERR_TRAILING_BYTES",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "trailing_bytes_inside_payload",
+      "relPath": "malformed/trailing_bytes_inside_payload.bin",
+      "description": "Declared payload_len includes 3 unconsumed bytes after op_count ops.",
+      "byte_len": 72,
+      "sha256": "06157edebd4cf5e3610bd8ba8bdab6c0c13a2fb1ad32ffc75f7741bf1d5e336d",
+      "fnv1a64": "0x0578b2d274385148",
+      "expected_error_code": 6,
+      "expected_error_name": "ERR_TRAILING_BYTES",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "nonzero_tx_group_id",
+      "relPath": "malformed/nonzero_tx_group_id.bin",
+      "description": "Non-zero tx_group_id=1 must be rejected with ERR_UNSUPPORTED_TX_GROUP.",
+      "byte_len": 60,
+      "sha256": "63d98723c45b4f73a75d4cef9061d22ff195a21130c091167bb3f0ff93f7ad76",
+      "fnv1a64": "0x4324b0088d148a34",
+      "expected_error_code": 10,
+      "expected_error_name": "ERR_UNSUPPORTED_TX_GROUP",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "bad_node_id_gen_zero_nonzero_index",
+      "relPath": "malformed/bad_node_id_gen_zero_nonzero_index.bin",
+      "description": "NodeId { index: 7, gen: 0 } rejected with ERR_BAD_NODE_ID.",
+      "byte_len": 73,
+      "sha256": "48471e9d3464d236b9b04a11063d6a1853f1291df6041e36bb353a5f81cfc4dd",
+      "fnv1a64": "0x5552164255b3bffe",
+      "expected_error_code": 21,
+      "expected_error_name": "ERR_BAD_NODE_ID",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "bad_node_id_null_create",
+      "relPath": "malformed/bad_node_id_null_create.bin",
+      "description": "Null NodeId {0, 0} forbidden in OP_CREATE_NODE.",
+      "byte_len": 73,
+      "sha256": "d291bfb7c97150466c1acef932386ddb4251a3394e3a7405596987b027a02b10",
+      "fnv1a64": "0xe06ed4f0867bac49",
+      "expected_error_code": 21,
+      "expected_error_name": "ERR_BAD_NODE_ID",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "invalid_utf8_text",
+      "relPath": "malformed/invalid_utf8_text.bin",
+      "description": "OP_SET_TEXT with invalid UTF-8 surrogate sequence (ED A0 80).",
+      "byte_len": 88,
+      "sha256": "e98b3fecf3905c8f8b6687796f152c37f5c2d2f90637cbba1799ce6f1a8228bd",
+      "fnv1a64": "0xda363ea603b5778f",
+      "expected_error_code": 22,
+      "expected_error_name": "ERR_INVALID_UTF8",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "invalid_utf8_prop_value",
+      "relPath": "malformed/invalid_utf8_prop_value.bin",
+      "description": "OP_SET_PROPS with overlong UTF-8 sequence (C0 AF).",
+      "byte_len": 89,
+      "sha256": "f11028237d98e7f6479d644e8eee1832c053c49b9d5d29b36f56f87395a8963d",
+      "fnv1a64": "0x8db714dd583bd863",
+      "expected_error_code": 22,
+      "expected_error_name": "ERR_INVALID_UTF8",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "unknown_opcode",
+      "relPath": "malformed/unknown_opcode.bin",
+      "description": "Unknown opcode 0xFE at failed_op_index=1 after valid op 0.",
+      "byte_len": 70,
+      "sha256": "1c03622e5ce2daec9b1c5c5c958a33216c31899349507f956f291773df3291fd",
+      "fnv1a64": "0x55d15e7372b4b452",
+      "expected_error_code": 20,
+      "expected_error_name": "ERR_UNKNOWN_OPCODE",
+      "expected_failed_op_index": 1
+    },
+    {
+      "name": "payload_len_mismatch_short",
+      "relPath": "malformed/payload_len_mismatch_short.bin",
+      "description": "Header payload_len=20 exceeds actual remaining 10 bytes.",
+      "byte_len": 70,
+      "sha256": "0ccd8ca5ed6fa951d77e358f90c0beb006e0ca9cbb2fc03a0992f0cea9bcf309",
+      "fnv1a64": "0xb4cbd7d3101fd9c0",
+      "expected_error_code": 7,
+      "expected_error_name": "ERR_PAYLOAD_LENGTH_MISMATCH",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "chunk_index_oob",
+      "relPath": "malformed/chunk_index_oob.bin",
+      "description": "chunk_index=2 >= chunk_count=2 rejected with ERR_INVALID_CHUNK_HEADER.",
+      "byte_len": 61,
+      "sha256": "a287971d39743e2da364eb0b34e3230dcffa54436a825bae43e77d7198de8e67",
+      "fnv1a64": "0x2d7e70a5e983145c",
+      "expected_error_code": 11,
+      "expected_error_name": "ERR_INVALID_CHUNK_HEADER",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "chunk_count_zero",
+      "relPath": "malformed/chunk_count_zero.bin",
+      "description": "chunk_count=0 rejected with ERR_INVALID_CHUNK_HEADER.",
+      "byte_len": 60,
+      "sha256": "962c95128b0f15a6148f7059e0af19a5f713e48101aa71cc2f2e17c68dad7f63",
+      "fnv1a64": "0x11c08a6d2a78d884",
+      "expected_error_code": 11,
+      "expected_error_name": "ERR_INVALID_CHUNK_HEADER",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "limit_exceeded_op_count",
+      "relPath": "malformed/limit_exceeded_op_count.bin",
+      "description": "op_count = MAX_OPS_PER_COMMIT + 1 rejected with ERR_LIMIT_EXCEEDED.",
+      "byte_len": 60,
+      "sha256": "ef0b01b0cdd5514fbaa4029914836e072453f2de85f76651f21b3fe4db722523",
+      "fnv1a64": "0xc49fab3768498d4d",
+      "expected_error_code": 8,
+      "expected_error_name": "ERR_LIMIT_EXCEEDED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "limit_exceeded_chunk_payload",
+      "relPath": "malformed/limit_exceeded_chunk_payload.bin",
+      "description": "payload_len = MAX_CHUNK_PAYLOAD_BYTES + 1 rejected with ERR_LIMIT_EXCEEDED before reading body.",
+      "byte_len": 60,
+      "sha256": "dc2f72735092f5351567eae73a4c7a6808dca0706d37ce6468ca9bbe1c8f3427",
+      "fnv1a64": "0x5e03f8f5b0c287b5",
+      "expected_error_code": 8,
+      "expected_error_name": "ERR_LIMIT_EXCEEDED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_bad_magic_over_truncated",
+      "relPath": "malformed/precedence_bad_magic_over_truncated.bin",
+      "description": "Precedence check: 5-byte frame with bad magic \"XXXX\" MUST fail ERR_BAD_MAGIC (not ERR_TRUNCATED).",
+      "byte_len": 5,
+      "sha256": "ada72e41bb80369b19436dd7467f6ae131fc7da7e4dbdabe927004619c021313",
+      "fnv1a64": "0xb09bcc2820b0f21c",
+      "expected_error_code": 2,
+      "expected_error_name": "ERR_BAD_MAGIC",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_reserved_flags_over_tx_group",
+      "relPath": "malformed/precedence_reserved_flags_over_tx_group.bin",
+      "description": "Precedence check: reserved envelope flags bit (0x0100) + tx_group_id=9 MUST fail ERR_RESERVED_BITS_NON_ZERO.",
+      "byte_len": 60,
+      "sha256": "18269f802155b39d421a61f71c4345751a44add4d0f0d95a539cbfb65bdf558d",
+      "fnv1a64": "0x38072abe2599111f",
+      "expected_error_code": 4,
+      "expected_error_name": "ERR_RESERVED_BITS_NON_ZERO",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_tx_group_over_bad_chunk",
+      "relPath": "malformed/precedence_tx_group_over_bad_chunk.bin",
+      "description": "Precedence check: tx_group_id=42 + chunk_index=5 >= chunk_count=1 MUST fail ERR_UNSUPPORTED_TX_GROUP.",
+      "byte_len": 60,
+      "sha256": "a9ba7b3ed845030fb591496dac19aaded24896340625b8b8af7cf3dc516d4071",
+      "fnv1a64": "0x87048941a9cbcafa",
+      "expected_error_code": 10,
+      "expected_error_name": "ERR_UNSUPPORTED_TX_GROUP",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "unknown_frame_kind",
+      "relPath": "malformed/unknown_frame_kind.bin",
+      "description": "Envelope flags frame_kind=7 rejected with ERR_UNKNOWN_FRAME_KIND.",
+      "byte_len": 60,
+      "sha256": "149dabbb308462212ca36b845ee131c966dabcd2223fa5595910f9b2b32e3457",
+      "fnv1a64": "0xff5329d13f64717a",
+      "expected_error_code": 5,
+      "expected_error_name": "ERR_UNKNOWN_FRAME_KIND",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "conflicting_a11y_masks",
+      "relPath": "malformed/conflicting_a11y_masks.bin",
+      "description": "OP_SET_A11Y with overlapping present_mask & clear_mask bit rejected with ERR_CONFLICTING_FLAGS.",
+      "byte_len": 90,
+      "sha256": "d129670cd57485b3ea7da2bfdf4403f335ab53690509782dc46f76e6c2b10635",
+      "fnv1a64": "0x9b483273654f5806",
+      "expected_error_code": 24,
+      "expected_error_name": "ERR_CONFLICTING_FLAGS",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "precedence_commit_invalid_kind_then_truncated",
+      "relPath": "malformed/precedence_commit_invalid_kind_then_truncated.bin",
+      "description": "Sequential precedence (Commit): OP_CREATE_NODE with valid NodeId, invalid node_kind=0, and truncated tail MUST fail ERR_INVALID_ENUM_VALUE (not ERR_TRUNCATED).",
+      "byte_len": 70,
+      "sha256": "1bb157a1a918f8d92c1e33d78ffccf07dbbc54f69cde516ee48bb35ec718814a",
+      "fnv1a64": "0x72029efee0894cc7",
+      "expected_error_code": 23,
+      "expected_error_name": "ERR_INVALID_ENUM_VALUE",
+      "expected_failed_op_index": 0
+    },
+    {
+      "name": "precedence_event_invalid_phase_then_truncated",
+      "relPath": "malformed/precedence_event_invalid_phase_then_truncated.bin",
+      "description": "Sequential precedence (Event): EV_POINTER with valid routing header + NodeId, invalid phase=99, and truncated tail MUST fail ERR_INVALID_ENUM_VALUE.",
+      "byte_len": 53,
+      "sha256": "d3d079c4a909b7b4580699b1ea8e9a6812667501b97acd68c1a7c1b15fc85ab3",
+      "fnv1a64": "0xc37c4d1ea71fe92d",
+      "expected_error_code": 23,
+      "expected_error_name": "ERR_INVALID_ENUM_VALUE",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_ime_cancel_ufeff_nonempty",
+      "relPath": "malformed/event_ime_cancel_ufeff_nonempty.bin",
+      "description": "U+FEFF BOM preservation regression: EV_IME Cancel carrying 3-byte U+FEFF string MUST fail ERR_INVALID_HEADER_FIELD identically in Blood and JS.",
+      "byte_len": 87,
+      "sha256": "ce76d3be1915d81a29ba58fdfd82e208a17e8f9e64f9c307b5cce4273851f418",
+      "fnv1a64": "0x73f605c888b2fea0",
+      "expected_error_code": 9,
+      "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_control_invalid_status_then_truncated",
+      "relPath": "malformed/precedence_control_invalid_status_then_truncated.bin",
+      "description": "Sequential precedence (Control): CTRL_MEASURE_REPLY with invalid status=9 and truncated tail MUST fail ERR_INVALID_ENUM_VALUE.",
+      "byte_len": 69,
+      "sha256": "e0dc037ef47c80e4afefa10ca3ef13d8d374ecacd411c6da93f851f8a63be809",
+      "fnv1a64": "0x4577d793fee14b9a",
+      "expected_error_code": 23,
+      "expected_error_name": "ERR_INVALID_ENUM_VALUE",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_text_limit_before_bad_round",
+      "relPath": "malformed/precedence_text_limit_before_bad_round.bin",
+      "description": "Sequential precedence (TextMeasure): TEXT_MEASURE_BATCH_REQ with item_count=4097 followed by round_index=0 MUST fail ERR_LIMIT_EXCEEDED (not ERR_INVALID_HEADER_FIELD).",
+      "byte_len": 48,
+      "sha256": "cf0ba756455e9cb5192acd101a82295ef758d38d673230be03cd4de1d9819d2a",
+      "fnv1a64": "0x4a3ec7909db757ea",
+      "expected_error_code": 8,
+      "expected_error_name": "ERR_LIMIT_EXCEEDED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_text_zero_batch_then_truncated",
+      "relPath": "malformed/precedence_text_zero_batch_then_truncated.bin",
+      "description": "Sequential precedence (TextMeasure): TEXT_MEASURE_BATCH_REQ with batch_id=0 and truncated tail MUST fail ERR_INVALID_HEADER_FIELD (not ERR_TRUNCATED).",
+      "byte_len": 24,
+      "sha256": "f27a4aa34dbb4dc7f8403b6dbae93320ceb5c48f2ba9340a4789e68b795f79a1",
+      "fnv1a64": "0x191ede2a3cae1b06",
+      "expected_error_code": 9,
+      "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "precedence_control_sub_flags_over_payload_limit",
+      "relPath": "malformed/precedence_control_sub_flags_over_payload_limit.bin",
+      "description": "Header precedence (Control): CTRL_PRESENT_AUTH with reserved sub_flags=0x02 and oversized payload_len=0x01000001 MUST fail ERR_RESERVED_BITS_NON_ZERO (before ERR_LIMIT_EXCEEDED).",
+      "byte_len": 16,
+      "sha256": "baa1336accf9e3b87775d21047408de156304cac444bff880e2e84fefba394f6",
+      "fnv1a64": "0xa3de0491b2b22f1b",
+      "expected_error_code": 4,
+      "expected_error_name": "ERR_RESERVED_BITS_NON_ZERO",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_legacy",
+      "relPath": "malformed/event_epoch_legacy.bin",
+      "description": "EV_INPUT with legacy structural epoch trailer.",
+      "byte_len": 115,
+      "sha256": "1d25d7e37c198cd1be34a4dcf8ac25604f6757e66bda74eb80fd8446920cf4e9",
+      "fnv1a64": "0x6d6a1700ea483e33",
+      "expected_error_code": 1,
+      "expected_error_name": "ERR_TRUNCATED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_partial",
+      "relPath": "malformed/event_epoch_partial.bin",
+      "description": "EV_INPUT with partial structural epoch trailer.",
+      "byte_len": 122,
+      "sha256": "a54f3740d990779ee13ae59918ec7191d716ea0dd665b97444a6ab8be4e58b2e",
+      "fnv1a64": "0x742ae5bcf080bdef",
+      "expected_error_code": 1,
+      "expected_error_name": "ERR_TRUNCATED",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_zero",
+      "relPath": "malformed/event_epoch_zero.bin",
+      "description": "EV_INPUT with zero structural epoch trailer.",
+      "byte_len": 123,
+      "sha256": "51fbe794f00209c8b57428064e995d22a44f6f48e6465e8952b6d001c7e895c9",
+      "fnv1a64": "0x35733cd1ddf05c7b",
+      "expected_error_code": 9,
+      "expected_error_name": "ERR_INVALID_HEADER_FIELD",
+      "expected_failed_op_index": 4294967295
+    },
+    {
+      "name": "event_epoch_trailing",
+      "relPath": "malformed/event_epoch_trailing.bin",
+      "description": "EV_INPUT with trailing structural epoch trailer.",
+      "byte_len": 124,
+      "sha256": "c791926f619a84ea0eb653c458340e821fd47d69dd161fda5abd9929eea313fc",
+      "fnv1a64": "0x48fd6b19ce62aa65",
+      "expected_error_code": 6,
+      "expected_error_name": "ERR_TRAILING_BYTES",
+      "expected_failed_op_index": 4294967295
+    }
+  ]
+}

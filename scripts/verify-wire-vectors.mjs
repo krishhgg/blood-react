@@ -1,0 +1,1120 @@
+#!/usr/bin/env node
+/**
+ * Verifies:
+ * 1. `wire/v1/schema.json` constant parity across BOTH `wire/v1/constants.ts` AND
+ *    `pkg/wire/src/constants.blood` plus error_precedence table integrity.
+ * 2. Every committed `.bin` golden vector (valid + malformed) against `manifest.json`,
+ *    disk reproducibility, round-trip bijectivity, >64 KiB multi-chunk reassembly,
+ *    leading U+FEFF BOM preservation, and exact sequential error precedence.
+ * 3. Rejecting unsafe JS `Number` inputs for 64-bit fields and oversized single-chunk calls.
+ * 4. Stateful `TextMeasureSession` replay fencing (duplicate request_id, mismatched
+ *    per-item font_epoch, replayed consumed request_id, counter exhaustion).
+ * 5. All golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
+ *    replayed through actual binary wire frames.
+ * 6. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
+ */
+
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  C,
+  REPO_ROOT,
+  RootSim,
+  TextMeasureSession,
+  WireDecodeError,
+  coerceI64,
+  coerceU64,
+  decodeCommitOps,
+  decodeFrame,
+  encodeCommitBatch,
+  encodeCommitBatches,
+  encodeCommitChunk,
+  encodeControlFrame,
+  encodeEventFrame,
+  encodeOpsPayload,
+  encodeTextMeasureFrame,
+  fnv1a64Hex,
+  loadSchema,
+} from './wire-v1-codec.mjs';
+import { buildAllArtifacts } from './gen-wire-vectors.mjs';
+
+const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
+const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
+const TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'scheduler_traces.json');
+const TS_CONSTANTS_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'constants.ts');
+const BLOOD_CONSTANTS_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'constants.blood');
+const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
+
+function sha256Hex(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+function verifySchemaAndGeneratedConstants() {
+  const schema = loadSchema();
+  const tsSrc = fs.readFileSync(TS_CONSTANTS_PATH, 'utf8');
+  const bloodSrc = fs.readFileSync(BLOOD_CONSTANTS_PATH, 'utf8');
+  let checked = 0;
+
+  for (const entries of Object.values(schema.groups)) {
+    for (const entry of entries) {
+      const expected = BigInt(entry.value);
+
+      // Verify TypeScript export
+      const tsType = entry.type === 'u64' ? 'bigint' : 'number';
+      const tsRe = new RegExp(`export const ${entry.name}: ${tsType} = ([^;]+);`);
+      const tm = tsSrc.match(tsRe);
+      assert.ok(tm, `Missing TS export for ${entry.name} in wire/v1/constants.ts`);
+      const tsLit = tm[1].trim();
+      const tsVal = tsLit.endsWith('n') ? BigInt(tsLit.slice(0, -1)) : BigInt(tsLit);
+      assert.equal(tsVal, expected, `TS constant mismatch for ${entry.name}: ${tsVal} != ${expected}`);
+
+      // Verify Blood constant export
+      const bloodRe = new RegExp(`pub const ${entry.name}: ${entry.type} = ([^\\r\\n]+)`);
+      const bm = bloodSrc.match(bloodRe);
+      assert.ok(bm, `Missing Blood const for ${entry.name} in pkg/wire/src/constants.blood`);
+      const bloodLit = bm[1].trim();
+      assert.ok(bloodLit.endsWith(entry.type), `Blood const ${entry.name} missing suffix ${entry.type}`);
+      const bloodVal = BigInt(bloodLit.slice(0, -entry.type.length));
+      assert.equal(bloodVal, expected, `Blood constant mismatch for ${entry.name}: ${bloodVal} != ${expected}`);
+
+      checked += 1;
+    }
+  }
+
+  // Verify ASCII magic fields match little-endian u32 constants directly from schema.json
+  // (catches drift in magic_ascii or canonical_tree_magic_ascii without needing codegen).
+  function ascii4ToLeU32(s, fieldName) {
+    assert.equal(typeof s, 'string', `${fieldName} must be a string`);
+    assert.equal(s.length, 4, `${fieldName} must be exactly 4 ASCII bytes`);
+    for (let i = 0; i < 4; i++) {
+      assert.ok(s.charCodeAt(i) <= 0x7f, `${fieldName}[${i}] must be ASCII`);
+    }
+    return (
+      (s.charCodeAt(0) |
+        (s.charCodeAt(1) << 8) |
+        (s.charCodeAt(2) << 16) |
+        (s.charCodeAt(3) << 24)) >>>
+      0
+    );
+  }
+  assert.equal(schema.magic_ascii, 'BRW1', 'schema.magic_ascii must be "BRW1"');
+  assert.equal(
+    ascii4ToLeU32(schema.magic_ascii, 'schema.magic_ascii'),
+    C.WIRE_MAGIC_U32,
+    'schema.magic_ascii does not match WIRE_MAGIC_U32'
+  );
+  assert.equal(
+    String.fromCharCode(C.WIRE_MAGIC_B0, C.WIRE_MAGIC_B1, C.WIRE_MAGIC_B2, C.WIRE_MAGIC_B3),
+    schema.magic_ascii,
+    'WIRE_MAGIC_B0..B3 do not match schema.magic_ascii'
+  );
+  assert.equal(schema.canonical_tree_magic_ascii, 'BRCT', 'schema.canonical_tree_magic_ascii must be "BRCT"');
+  assert.equal(
+    ascii4ToLeU32(schema.canonical_tree_magic_ascii, 'schema.canonical_tree_magic_ascii'),
+    C.CANONICAL_TREE_MAGIC_U32,
+    'schema.canonical_tree_magic_ascii does not match CANONICAL_TREE_MAGIC_U32'
+  );
+
+  // Verify control_kinds schema metadata: exact payload_bytes AND structural_epoch fencing docs
+  // (catches removal of structural_epoch or payload size drift even if constants are regenerated).
+  const controlEntries = new Map(schema.groups.control_kinds.map((e) => [e.name, e]));
+  const expectedControlMeta = [
+    { name: 'CTRL_COMMIT_ACCEPTED', payload_bytes: 44, requireStructuralEpochDoc: false },
+    { name: 'CTRL_COMMIT_REJECTED', payload_bytes: 36, requireStructuralEpochDoc: false },
+    { name: 'CTRL_MEASURE_REQ', payload_bytes: 52, requireStructuralEpochDoc: true },
+    { name: 'CTRL_MEASURE_REPLY', payload_bytes: 72, requireStructuralEpochDoc: true },
+    { name: 'CTRL_PRESENT_AUTH', payload_bytes: 36, requireStructuralEpochDoc: true },
+    { name: 'CTRL_FONT_EPOCH', payload_bytes: 16, requireStructuralEpochDoc: false },
+  ];
+  assert.equal(controlEntries.size, expectedControlMeta.length, 'control_kinds count drifted');
+  for (const meta of expectedControlMeta) {
+    const entry = controlEntries.get(meta.name);
+    assert.ok(entry, `Missing ${meta.name} in schema.groups.control_kinds`);
+    assert.equal(
+      entry.payload_bytes,
+      meta.payload_bytes,
+      `${meta.name} payload_bytes drifted: expected ${meta.payload_bytes}, got ${entry.payload_bytes}`
+    );
+    if (meta.requireStructuralEpochDoc) {
+      assert.ok(
+        typeof entry.doc === 'string' && entry.doc.includes('structural_epoch'),
+        `${meta.name} schema doc must explicitly document structural_epoch`
+      );
+      assert.ok(
+        bloodSrc.includes(`/// ${entry.doc}\npub const ${meta.name}:`),
+        `pkg/wire/src/constants.blood doc for ${meta.name} drifted from schema.json`
+      );
+      assert.ok(
+        tsSrc.includes(`/** ${entry.doc} */\nexport const ${meta.name}:`),
+        `wire/v1/constants.ts doc for ${meta.name} drifted from schema.json`
+      );
+    }
+  }
+
+  // Verify EVERY field (order, check, error, failed_op_index) of all 22 error_precedence entries
+  // (1:1 parity with docs/architecture/wire-v1-spec.md §2.4).
+  const expectedPrecedence = [
+    { order: 1, check: 'frame_len < 4', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 2, check: 'magic != WIRE_MAGIC_U32 ("BRW1")', error: 'ERR_BAD_MAGIC', failed_op_index: 'NO_OP_INDEX' },
+    { order: 3, check: 'frame_len < 6', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 4, check: 'version != WIRE_VERSION (1)', error: 'ERR_UNSUPPORTED_VERSION', failed_op_index: 'NO_OP_INDEX' },
+    { order: 5, check: 'frame_len < 8', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 6, check: '(flags & FRAME_FLAGS_RESERVED_MASK) != 0', error: 'ERR_RESERVED_BITS_NON_ZERO', failed_op_index: 'NO_OP_INDEX' },
+    { order: 7, check: '(flags & FRAME_KIND_MASK) > 3 or unexpected frame kind for channel', error: 'ERR_UNKNOWN_FRAME_KIND', failed_op_index: 'NO_OP_INDEX' },
+    { order: 8, check: 'frame_len < header_bytes (60 for COMMIT, 16 for EVENT/CONTROL/TEXT_MEASURE)', error: 'ERR_TRUNCATED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 9, check: 'COMMIT: tx_group_id != 0', error: 'ERR_UNSUPPORTED_TX_GROUP', failed_op_index: 'NO_OP_INDEX' },
+    { order: 10, check: 'COMMIT: root_id==0 || root_incarnation==0 || structural_epoch==0 || commit_seq==0', error: 'ERR_INVALID_HEADER_FIELD', failed_op_index: 'NO_OP_INDEX' },
+    { order: 11, check: 'COMMIT: chunk_count==0 || chunk_count>MAX_CHUNKS_PER_COMMIT || chunk_index>=chunk_count', error: 'ERR_INVALID_CHUNK_HEADER', failed_op_index: 'NO_OP_INDEX' },
+    { order: 12, check: 'COMMIT: op_count>MAX_OPS_PER_COMMIT || payload_len>MAX_CHUNK_PAYLOAD_BYTES', error: 'ERR_LIMIT_EXCEEDED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 13, check: 'COMMIT: chunk_count > 1 && payload_len == 0', error: 'ERR_INVALID_CHUNK_HEADER', failed_op_index: 'NO_OP_INDEX' },
+    { order: 14, check: 'EVENT/CONTROL/TEXT_MEASURE: reserved (u16 at offset 10) != 0', error: 'ERR_RESERVED_BITS_NON_ZERO', failed_op_index: 'NO_OP_INDEX' },
+    { order: 15, check: 'EVENT/CONTROL/TEXT_MEASURE: kind (u8 at offset 8) unrecognized for this frame class', error: 'ERR_UNKNOWN_OPCODE', failed_op_index: 'NO_OP_INDEX' },
+    { order: 16, check: 'EVENT/CONTROL/TEXT_MEASURE: sub_flags (u8 at offset 9) has reserved bits set (non-zero, or (sub_flags & PRESENT_FLAG_RESERVED_MASK) != 0 for CTRL_PRESENT_AUTH)', error: 'ERR_RESERVED_BITS_NON_ZERO', failed_op_index: 'NO_OP_INDEX' },
+    { order: 17, check: 'EVENT/CONTROL/TEXT_MEASURE: payload_len > MAX_FRAME_PAYLOAD_BYTES', error: 'ERR_LIMIT_EXCEEDED', failed_op_index: 'NO_OP_INDEX' },
+    { order: 18, check: 'frame_len < header_bytes + payload_len', error: 'ERR_PAYLOAD_LENGTH_MISMATCH', failed_op_index: 'NO_OP_INDEX' },
+    { order: 19, check: 'frame_len > header_bytes + payload_len', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
+    { order: 20, check: 'Body decode sequentially in wire order (ops 0..op_count-1): Truncated / UnknownOpcode / BadNodeId / InvalidEnumValue / ReservedBitsNonZero / ConflictingFlags / InvalidPropKey / InvalidHeaderField / LimitExceeded / InvalidUtf8', error: 'FIRST_WIRE_ORDER_BODY_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
+    { order: 21, check: 'cursor < header_bytes + payload_len after full body decode', error: 'ERR_TRAILING_BYTES', failed_op_index: 'NO_OP_INDEX' },
+    { order: 22, check: 'Stateful chunk staging, commit_seq monotonicity, retained-tree & allocator semantics, scheduler transitions', error: 'SEMANTIC_OR_SCHEDULER_ERROR', failed_op_index: 'op_index_or_NO_OP_INDEX' },
+  ];
+  assert.deepEqual(schema.error_precedence, expectedPrecedence, 'schema.json error_precedence table drifted');
+  for (const step of schema.error_precedence) {
+    if (step.error.startsWith('ERR_')) {
+      assert.ok(C[step.error] !== undefined, `error_precedence references unknown error ${step.error}`);
+    }
+  }
+
+  // Verify header offset invariants match actual fixed layouts.
+  assert.equal(C.COMMIT_OFF_MAGIC, 0);
+  assert.equal(C.COMMIT_OFF_VERSION, 4);
+  assert.equal(C.COMMIT_OFF_FLAGS, 6);
+  assert.equal(C.COMMIT_OFF_ROOT_ID, 8);
+  assert.equal(C.COMMIT_OFF_ROOT_INCARNATION, 12);
+  assert.equal(C.COMMIT_OFF_STRUCTURAL_EPOCH, 20);
+  assert.equal(C.COMMIT_OFF_COMMIT_SEQ, 28);
+  assert.equal(C.COMMIT_OFF_TX_GROUP_ID, 36);
+  assert.equal(C.COMMIT_OFF_CHUNK_INDEX, 44);
+  assert.equal(C.COMMIT_OFF_CHUNK_COUNT, 48);
+  assert.equal(C.COMMIT_OFF_OP_COUNT, 52);
+  assert.equal(C.COMMIT_OFF_PAYLOAD_LEN, 56);
+  assert.equal(C.COMMIT_HEADER_BYTES, 60);
+  assert.equal(C.ENV_OFF_MAGIC, 0);
+  assert.equal(C.ENV_OFF_VERSION, 4);
+  assert.equal(C.ENV_OFF_FLAGS, 6);
+  assert.equal(C.ENV_OFF_KIND, 8);
+  assert.equal(C.ENV_OFF_SUB_FLAGS, 9);
+  assert.equal(C.ENV_OFF_RESERVED, 10);
+  assert.equal(C.ENV_OFF_PAYLOAD_LEN, 12);
+  assert.equal(C.ENVELOPE_HEADER_BYTES, 16);
+  assert.equal(C.TREE_EVENT_TRAILER_BYTES, 8);
+  assert.equal(C.MAX_PENDING_EVENT_ACKS, 256);
+  assert.equal(C.MAX_COMMIT_PAYLOAD_BYTES, C.MAX_CHUNKS_PER_COMMIT * C.MAX_CHUNK_PAYLOAD_BYTES);
+
+  return checked;
+}
+
+function verifyCodecSafetyGuards() {
+  // P2 #7: Reject unsafe JS Numbers (> MAX_SAFE_INTEGER, non-integer, negative for u64).
+  assert.throws(() => coerceU64(Number.MAX_SAFE_INTEGER + 1), RangeError);
+  assert.throws(() => coerceU64(-1), RangeError);
+  assert.throws(() => coerceU64(1.5), RangeError);
+  assert.throws(() => coerceU64(Number.NaN), RangeError);
+  assert.throws(() => coerceI64(Number.MAX_SAFE_INTEGER + 1), RangeError);
+  assert.throws(() => coerceI64(Number.MIN_SAFE_INTEGER - 1), RangeError);
+  assert.throws(() => coerceI64(1.25), RangeError);
+  assert.equal(coerceU64({ lo: 3, hi: 2 }), (2n << 32n) | 3n);
+  assert.equal(coerceU64(9007199254740995n), 9007199254740995n);
+
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
+  const node_id = { index: 1, gen: 1 };
+  for (const encode of [encodeCommitBatch, encodeCommitBatches]) {
+    for (const op of [
+      { opcode: C.OP_SET_STYLE, style_table_version: 1, overrides: [] },
+      { opcode: C.OP_SET_STYLE, style_table_id: 7, style_flags: C.STYLE_FLAG_CLEAR_OVERRIDES, overrides: [] },
+      { opcode: C.OP_SET_TEXT, ack_edit_rev: 42n, text: 'x' },
+    ]) {
+      assert.throws(() => encode(header, [{ ...op, node_id }]), RangeError);
+    }
+  }
+
+  const clearAll = { opcode: C.OP_SET_A11Y, node_id, a11y_flags: C.A11Y_OP_CLEAR_ALL };
+  for (const encode of [encodeCommitBatch, encodeCommitBatches]) {
+    for (const field of ['role', 'present_mask', 'clear_mask', 'state_flags']) {
+      assert.throws(() => encode(header, [{ ...clearAll, [field]: 1 }]), RangeError, field);
+    }
+    const patch = { opcode: C.OP_SET_A11Y, node_id, present_mask: C.A11Y_FIELD_ROLE };
+    assert.throws(() => encode(header, [{ ...patch, clear_mask: C.A11Y_FIELD_ROLE }]), RangeError);
+    const valid = encode(header, [clearAll, { ...patch, clear_mask: C.A11Y_FIELD_VALUE }]);
+    assert.equal(decodeFrame(Array.isArray(valid) ? valid[0] : valid).ops.length, 2);
+  }
+
+  // P2 #5: Public encodeCommitBatch and encodeCommitBatches MUST reject non-zero tx_group_id (§4.2).
+  assert.throws(
+    () => encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n }, []),
+    RangeError
+  );
+  assert.throws(
+    () => encodeCommitBatches({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n }, []),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      encodeCommitChunk({
+        root_id: 1,
+        root_incarnation: 1n,
+        structural_epoch: 1n,
+        commit_seq: 1n,
+        tx_group_id: 1n,
+        op_count: 0,
+        payload: new Uint8Array(0),
+      }),
+    RangeError
+  );
+
+  // P2 #8: Oversized single-chunk encodeCommitBatch MUST reject; encodeCommitBatches segments cleanly.
+  const hugeOp = [
+    {
+      opcode: C.OP_SET_TEXT,
+      node_id: { index: 1, gen: 1 },
+      text_flags: 0,
+      ack_edit_rev: 0n,
+      text: 'x'.repeat(C.MAX_CHUNK_PAYLOAD_BYTES + 100),
+    },
+  ];
+  assert.throws(
+    () => encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, hugeOp),
+    RangeError
+  );
+  const chunks = encodeCommitBatches({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n }, hugeOp);
+  assert.equal(chunks.length, 2);
+  for (const ch of chunks) {
+    assert.ok(ch.length <= C.MAX_CHUNK_FRAME_BYTES);
+    decodeFrame(ch, C.FRAME_KIND_COMMIT);
+  }
+}
+
+function verifyStagingAndDeepTreeRegressions() {
+  // 1. P1 #1: Changed root_incarnation OR structural_epoch on chunk 1 MUST fail
+  // ERR_CHUNK_HEADER_MISMATCH, discard staging, latch requires_resync=true, and reject original continuation!
+  for (const mismatchKind of ['root_incarnation', 'structural_epoch']) {
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const fullOps = [
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+    ];
+    const payload = encodeOpsPayload(fullOps);
+    const part0 = payload.subarray(0, 13);
+    const part1 = payload.subarray(13);
+
+    const f0 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 0,
+      chunk_count: 2,
+      op_count: 2,
+      payload: part0,
+    });
+    assert.equal(sim.applyCommitFrameBytes(f0).status, 'staged');
+    assert.ok(sim.staged_chunks !== null);
+
+    const badF1 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: mismatchKind === 'root_incarnation' ? 99n : 1n,
+      structural_epoch: mismatchKind === 'structural_epoch' ? 2n : 1n,
+      commit_seq: 1n,
+      chunk_index: 1,
+      chunk_count: 2,
+      op_count: 2,
+      payload: part1,
+    });
+    const rej = sim.applyCommitFrameBytes(badF1);
+    assert.equal(rej.status, 'rejected', `${mismatchKind} mismatch must reject`);
+    assert.equal(rej.error_code, C.ERR_CHUNK_HEADER_MISMATCH, `${mismatchKind} mismatch must return ERR_CHUNK_HEADER_MISMATCH`);
+    assert.equal(rej.requires_resync, 1);
+    assert.equal(sim.staged_chunks, null, `${mismatchKind} mismatch must discard staging`);
+    assert.equal(sim.requires_resync, true, `${mismatchKind} mismatch must latch requires_resync`);
+
+    // Subsequent original continuation chunk 1 MUST now be rejected with ERR_RESYNC_REQUIRED!
+    const origF1 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 1,
+      chunk_count: 2,
+      op_count: 2,
+      payload: part1,
+    });
+    const contRes = sim.applyCommitFrameBytes(origF1);
+    assert.equal(contRes.status, 'rejected');
+    assert.equal(contRes.error_code, C.ERR_RESYNC_REQUIRED);
+    assert.equal(sim.nodes.size, 0);
+  }
+
+  // 2. P1 #2: Reusing ONE 64 KiB caller buffer across two CREATE chunks + mutating chunk 0's buffer
+  // immediately after staging MUST NOT alias or corrupt staged bytes!
+  {
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const ops = [
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+      { opcode: C.OP_CREATE_NODE, node_id: { index: 2, gen: 1 }, node_kind: C.NODE_KIND_TEXT, initial_flags: 0 },
+    ];
+    const fullPayload = encodeOpsPayload(ops);
+    const f0 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 0,
+      chunk_count: 2,
+      op_count: 2,
+      payload: fullPayload.subarray(0, 13),
+    });
+    const f1 = encodeCommitChunk({
+      root_id: 1,
+      root_incarnation: 1n,
+      structural_epoch: 1n,
+      commit_seq: 1n,
+      chunk_index: 1,
+      chunk_count: 2,
+      op_count: 2,
+      payload: fullPayload.subarray(13),
+    });
+
+    const reusedPoolBuf = new Uint8Array(C.POOL_BUFFER_DEFAULT_BYTES);
+    reusedPoolBuf.set(f0, 0);
+    assert.equal(sim.applyCommitFrameBytes(reusedPoolBuf.subarray(0, f0.length)).status, 'staged');
+
+    // Mutate chunk 0's node_id byte in place (1 -> 9) and overwrite entire pool buffer with chunk 1!
+    reusedPoolBuf[C.COMMIT_HEADER_BYTES + 1] = 9;
+    reusedPoolBuf.fill(0x55);
+    reusedPoolBuf.set(f1, 0);
+
+    const acc = sim.applyCommitFrameBytes(reusedPoolBuf.subarray(0, f1.length));
+    assert.equal(acc.status, 'accepted');
+    assert.deepEqual(Array.from(sim.nodes.keys()).sort((a, b) => a - b), [1, 2]);
+    assert.equal(sim.nodes.get(1).kind, C.NODE_KIND_VIEW);
+    assert.equal(sim.nodes.get(2).kind, C.NODE_KIND_TEXT);
+  }
+
+  // 3. P2 #3: 12,000-node deep chain (23,999 ops across multiple 64 KiB chunks) commits,
+  // computes canonical hash iteratively, and deletes entire subtree without stack overflow!
+  {
+    const DEPTH = 12000;
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const ops = [];
+    for (let i = 1; i <= DEPTH; i++) {
+      ops.push({
+        opcode: C.OP_CREATE_NODE,
+        node_id: { index: i, gen: 1 },
+        node_kind: C.NODE_KIND_VIEW,
+        initial_flags: 0,
+      });
+    }
+    ops.push({
+      opcode: C.OP_INSERT_BEFORE,
+      parent: { index: 0, gen: 0 },
+      child: { index: 1, gen: 1 },
+      before_sibling: { index: 0, gen: 0 },
+    });
+    for (let i = 2; i <= DEPTH; i++) {
+      ops.push({
+        opcode: C.OP_INSERT_BEFORE,
+        parent: { index: i - 1, gen: 1 },
+        child: { index: i, gen: 1 },
+        before_sibling: { index: 0, gen: 0 },
+      });
+    }
+    const frames = encodeCommitBatches(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n },
+      ops
+    );
+    assert.ok(frames.length >= 6, `Expected >= 6 chunks for 12,000-node chain, got ${frames.length}`);
+    let lastRes = null;
+    for (const frame of frames) {
+      lastRes = sim.applyCommitFrameBytes(frame);
+    }
+    assert.equal(lastRes.status, 'accepted');
+    assert.equal(sim.nodes.size, DEPTH);
+
+    // Must hash cleanly with zero stack overflow
+    const hashBeforeDelete = sim.canonicalTreeHashHex();
+    assert.ok(/^0x[0-9a-f]{16}$/.test(hashBeforeDelete));
+
+    // Must delete entire 12,000-node chain iteratively with zero stack overflow
+    const delFrame = encodeCommitBatch(
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n },
+      [{ opcode: C.OP_DELETE_SUBTREE, node_id: { index: 1, gen: 1 } }]
+    );
+    const delRes = sim.applyCommitFrameBytes(delFrame);
+    assert.equal(delRes.status, 'accepted');
+    assert.equal(delRes.released_node_count, DEPTH);
+    assert.equal(sim.nodes.size, 0);
+    assert.equal(sim.root_children.length, 0);
+  }
+}
+
+function verifyTextMeasureReplayFencing() {
+  const session = new TextMeasureSession(1n, 0n, 0n);
+  const batch = session.emitBatch(['alpha', 'beta']);
+  assert.equal(batch.status, 'ok');
+  const [r1, r2] = batch.items.map((x) => BigInt(x.request_id));
+
+  // 1. Duplicate request_id within one response batch -> ERR_STALE_MEASURE_BATCH, 0 cache mutation!
+  const dupResp = encodeTextMeasureFrame({
+    measure_kind: C.TEXT_MEASURE_BATCH_RESP,
+    batch_id: BigInt(batch.batch_id),
+    font_epoch: 1n,
+    items: [
+      { request_id: r1, font_epoch: 1n, advance_milli: 10000, ascent_milli: 8000, descent_milli: 2000, bbox_left_milli: 0, bbox_right_milli: 10000 },
+      { request_id: r1, font_epoch: 1n, advance_milli: 12000, ascent_milli: 8000, descent_milli: 2000, bbox_left_milli: 0, bbox_right_milli: 12000 },
+    ],
+  });
+  assert.equal(session.supplyResponse(dupResp).error_code, C.ERR_STALE_MEASURE_BATCH);
+  assert.equal(session.cache.size, 0);
+
+  // 2. Mismatched per-item font_epoch -> ERR_STALE_MEASURE_BATCH, 0 cache mutation!
+  const badEpochResp = encodeTextMeasureFrame({
+    measure_kind: C.TEXT_MEASURE_BATCH_RESP,
+    batch_id: BigInt(batch.batch_id),
+    font_epoch: 1n,
+    items: [
+      { request_id: r1, font_epoch: 1n, advance_milli: 10000, ascent_milli: 8000, descent_milli: 2000, bbox_left_milli: 0, bbox_right_milli: 10000 },
+      { request_id: r2, font_epoch: 2n, advance_milli: 12000, ascent_milli: 8000, descent_milli: 2000, bbox_left_milli: 0, bbox_right_milli: 12000 },
+    ],
+  });
+  assert.equal(session.supplyResponse(badEpochResp).error_code, C.ERR_STALE_MEASURE_BATCH);
+  assert.equal(session.cache.size, 0);
+
+  // 3. Valid response accepted & consumes r1, r2
+  const okResp = encodeTextMeasureFrame({
+    measure_kind: C.TEXT_MEASURE_BATCH_RESP,
+    batch_id: BigInt(batch.batch_id),
+    font_epoch: 1n,
+    items: [
+      { request_id: r1, font_epoch: 1n, advance_milli: 10000, ascent_milli: 8000, descent_milli: 2000, bbox_left_milli: 0, bbox_right_milli: 10000 },
+      { request_id: r2, font_epoch: 1n, advance_milli: 12000, ascent_milli: 8000, descent_milli: 2000, bbox_left_milli: 0, bbox_right_milli: 12000 },
+    ],
+  });
+  assert.deepEqual(session.supplyResponse(okResp), { status: 'accepted', accepted_count: 2 });
+  assert.equal(session.cache.size, 2);
+
+  // 4. Replaying same response fails because request_ids were consumed!
+  assert.equal(session.supplyResponse(okResp).error_code, C.ERR_STALE_MEASURE_BATCH);
+
+  // 5. Counter exhaustion fails explicitly with ERR_COUNTER_EXHAUSTED (no wraparound)
+  const exhausted = new TextMeasureSession(C.U64_MAX_SENTINEL, C.U64_MAX_SENTINEL, 0n);
+  assert.equal(exhausted.bumpFontEpoch().error_code, C.ERR_COUNTER_EXHAUSTED);
+  assert.equal(exhausted.emitBatch(['x']).error_code, C.ERR_COUNTER_EXHAUSTED);
+}
+
+function reEncodeDecoded(decoded) {
+  if (decoded.frame_kind === C.FRAME_KIND_COMMIT) {
+    if (decoded.header.chunk_count === 1) {
+      return encodeCommitBatch(decoded.header, decoded.ops);
+    }
+    return null;
+  }
+  if (decoded.frame_kind === C.FRAME_KIND_EVENT) {
+    return encodeEventFrame(decoded);
+  }
+  if (decoded.frame_kind === C.FRAME_KIND_CONTROL) {
+    return encodeControlFrame(decoded);
+  }
+  if (decoded.frame_kind === C.FRAME_KIND_TEXT_MEASURE) {
+    return encodeTextMeasureFrame(decoded);
+  }
+  throw new Error(`Unexpected frame_kind ${decoded.frame_kind}`);
+}
+
+// Probe one reserved bit per V1 field, independent of generated masks.
+const reservedBits = {
+  initial_flags: 4, mode_flags: 2, style_flags: 4, text_flags: 2, edit_flags: 4,
+  capture_mask: 0x10000, bubble_mask: 0x10000, passive_mask: 0x10000,
+  prevent_default_mask: 0x10000, event_bit: 0x10000, state_flags: 0x10000,
+  a11y_flags: 2, present_mask: 0x200, clear_mask: 0x200,
+  event_flags: 1, mods: 0x80, key_flags: 4, ctrl_flags: 1,
+  measure_flags: 1, req_batch_flags: 2, req_flags: 0x20,
+};
+
+function verifyEncoderFlags(decoded, name) {
+  const candidate = structuredClone(decoded);
+  for (const record of [candidate, ...(candidate.ops ?? []), ...(candidate.items ?? [])]) {
+    for (const field of Object.keys(record)) {
+      if (!Object.hasOwn(reservedBits, field)) continue;
+      const original = record[field];
+      const present = field === 'ctrl_flags' && record.ctrl_kind === C.CTRL_PRESENT_AUTH;
+      if (present) {
+        record[field] = C.PRESENT_FLAG_NO_CORRECTION_NEEDED;
+        assert.equal(decodeFrame(reEncodeDecoded(candidate)).ctrl_flags, record[field]);
+      }
+      for (const flags of [present ? 2 : reservedBits[field], 2 ** 32, -1, 0.5]) {
+        record[field] = flags;
+        assert.throws(() => reEncodeDecoded(candidate), RangeError, `${name} accepted ${field}=${flags}`);
+      }
+      record[field] = original;
+    }
+  }
+}
+
+function verifyEncoderConstraints() {
+  const sample = (name) => decodeFrame(fs.readFileSync(path.join(VECTORS_DIR, 'valid', name + '.bin')));
+  const reject = (msg, patch) => assert.throws(() => reEncodeDecoded({ ...msg, ...patch }), RangeError);
+  const roundTrip = (msg) => assert.deepEqual(decodeFrame(reEncodeDecoded(msg)), msg);
+
+  const ime = { ...sample('event_ime_preedit'), ime_phase: C.IME_PHASE_CANCEL };
+  reject(ime, {});
+  reject(ime, { text: '\uFEFF' });
+  roundTrip({ ...ime, text: '' });
+
+  const rejected = sample('ctrl_commit_rejected');
+  for (const requires_resync of [0, 2, 257]) reject(rejected, { requires_resync });
+  reject(rejected, { error_code: 0 });
+  roundTrip(rejected);
+
+  const closed = sample('ctrl_measure_reply_closed');
+  for (const status of [C.MEASURE_STATUS_CLOSED, C.MEASURE_STATUS_CANCELLED, C.MEASURE_STATUS_INVALID_NODE]) {
+    const msg = { ...closed, status };
+    for (const field of ['x_milli', 'y_milli', 'width_milli', 'height_milli']) {
+      reject(msg, { [field]: 1 });
+    }
+    roundTrip(msg);
+  }
+  reject(closed, { width_milli: 2 ** 32 });
+  roundTrip({ ...closed, status: C.MEASURE_STATUS_OK, x_milli: -1, width_milli: 1 });
+
+  const resize = sample('event_resize');
+  reject(resize, { new_resize_epoch: resize.old_resize_epoch });
+  reject(sample('text_measure_batch_req_multiscript'), { round_index: 0 });
+  const { header } = sample('commit_empty');
+  assert.throws(() => encodeCommitBatch({ ...header, chunk_count: 2 }, [{ opcode: C.OP_SET_HIDDEN,
+    node_id: { index: 1, gen: 1 }, hidden: true }]), RangeError);
+  assert.throws(() => encodeCommitChunk({ ...header, op_count: 1, payload: new Uint8Array() }), RangeError);
+  reject(rejected, { error_code: 65537 });
+  reject(resize, { root_id: 2 ** 32 + 1 });
+  const badNode = { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: 0 };
+  for (const encode of [encodeCommitBatch, encodeCommitBatches]) {
+    assert.throws(() => encode({ ...header, root_id: 0 }, []), RangeError);
+    assert.throws(() => encode(header, [badNode]), RangeError);
+  }
+  const longText = { opcode: C.OP_SET_TEXT, node_id: badNode.node_id, text: 'x'.repeat(C.MAX_CHUNK_PAYLOAD_BYTES) };
+  assert.throws(() => encodeCommitBatches(header, [longText, badNode]), RangeError);
+}
+
+function verifyBinaryVectors() {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  assert.equal(manifest.schema_version, 1);
+  assert.equal(manifest.wire_version, C.WIRE_VERSION);
+  assert.equal(manifest.magic, 'BRW1');
+  assert.equal(manifest.valid.length, manifest.valid_count);
+  assert.equal(manifest.malformed.length, manifest.malformed_count);
+
+  const expectedDiskFiles = new Set();
+
+  const schema = loadSchema();
+  const controlPayloadByKind = new Map(
+    schema.groups.control_kinds.map((e) => [e.value, e.payload_bytes])
+  );
+
+  for (const entry of manifest.valid) {
+    expectedDiskFiles.add(entry.relPath);
+    const fullPath = path.join(VECTORS_DIR, entry.relPath);
+    assert.ok(fs.existsSync(fullPath), `Missing valid vector file: ${entry.relPath}`);
+    const bytes = new Uint8Array(fs.readFileSync(fullPath));
+    assert.equal(bytes.length, entry.byte_len, `Byte length mismatch for ${entry.name}`);
+    assert.equal(sha256Hex(bytes), entry.sha256, `SHA-256 mismatch for ${entry.name}`);
+    assert.equal(fnv1a64Hex(bytes), entry.fnv1a64, `FNV-1a-64 mismatch for ${entry.name}`);
+
+    const decoded = decodeFrame(bytes);
+    assert.equal(decoded.frame_kind, entry.frame_kind, `frame_kind mismatch for ${entry.name}`);
+    verifyEncoderFlags(decoded, entry.name);
+    if (decoded.frame_kind === C.FRAME_KIND_EVENT && decoded.event_kind <= C.EV_FOCUS) {
+      const epoch = Buffer.from(bytes).readBigUInt64LE(bytes.length - C.TREE_EVENT_TRAILER_BYTES);
+      assert.equal(epoch.toString(), decoded.structural_epoch);
+      assert.throws(() => encodeEventFrame({ ...decoded, structural_epoch: 0n }), RangeError);
+      const legacy = bytes.slice(0, -C.TREE_EVENT_TRAILER_BYTES);
+      new DataView(legacy.buffer).setUint32(C.ENV_OFF_PAYLOAD_LEN, legacy.length - C.ENVELOPE_HEADER_BYTES, true);
+      assert.throws(() => decodeFrame(legacy), (e) => e.code === C.ERR_TRUNCATED);
+    }
+    if (decoded.frame_kind === C.FRAME_KIND_CONTROL) {
+      const expectedPayloadBytes = controlPayloadByKind.get(decoded.ctrl_kind);
+      assert.equal(
+        bytes.length - C.ENVELOPE_HEADER_BYTES,
+        expectedPayloadBytes,
+        `Control vector ${entry.name} payload byte length != schema payload_bytes (${expectedPayloadBytes})`
+      );
+    }
+
+    if (decoded.frame_kind === C.FRAME_KIND_COMMIT && decoded.header.chunk_count > 1) {
+      assert.deepEqual(
+        { frame_kind: decoded.frame_kind, header: decoded.header, chunk_payload_len: decoded.chunk_payload.length },
+        entry.expected,
+        `Decoded multi-chunk header mismatch for ${entry.name}`
+      );
+    } else {
+      assert.deepEqual(decoded, entry.expected, `Decoded payload mismatch for ${entry.name}`);
+      const reencoded = reEncodeDecoded(decoded);
+      assert.ok(reencoded !== null);
+      assert.deepEqual(
+        Buffer.from(reencoded),
+        Buffer.from(bytes),
+        `Round-trip re-encode mismatch for ${entry.name}`
+      );
+    }
+  }
+
+  for (const grp of manifest.multichunk_groups) {
+    assert.ok(grp.parts.length >= 2, `Multichunk group ${grp.group} must have >= 2 parts`);
+    const parts = grp.parts.map((rel) => {
+      const raw = new Uint8Array(fs.readFileSync(path.join(VECTORS_DIR, rel)));
+      return decodeFrame(raw, C.FRAME_KIND_COMMIT);
+    });
+    const first = parts[0].header;
+    let totalLen = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const h = parts[i].header;
+      assert.equal(h.chunk_index, i);
+      assert.equal(h.chunk_count, parts.length);
+      assert.equal(h.root_id, first.root_id);
+      assert.equal(h.root_incarnation, first.root_incarnation);
+      assert.equal(h.structural_epoch, first.structural_epoch);
+      assert.equal(h.commit_seq, first.commit_seq);
+      assert.equal(h.op_count, first.op_count);
+      totalLen += parts[i].chunk_payload.length;
+    }
+    assert.ok(totalLen > C.MAX_CHUNK_PAYLOAD_BYTES, 'Multichunk reassembled payload must exceed single-chunk 64 KiB cap');
+    assert.equal(totalLen, grp.total_reassembled_payload_bytes);
+    const reassembled = new Uint8Array(totalLen);
+    let off = 0;
+    for (const p of parts) {
+      reassembled.set(p.chunk_payload, off);
+      off += p.chunk_payload.length;
+    }
+    assert.equal(fnv1a64Hex(reassembled), grp.reassembled_payload_fnv1a64);
+    const ops = decodeCommitOps(reassembled, first.op_count);
+    assert.equal(ops.length, grp.expected_op_count);
+    assert.equal(ops[1].opcode, C.OP_SET_TEXT);
+    assert.equal(ops[1].text.length, grp.expected_text_len);
+  }
+
+  for (const entry of manifest.malformed) {
+    expectedDiskFiles.add(entry.relPath);
+    const fullPath = path.join(VECTORS_DIR, entry.relPath);
+    assert.ok(fs.existsSync(fullPath), `Missing malformed vector file: ${entry.relPath}`);
+    const bytes = new Uint8Array(fs.readFileSync(fullPath));
+    assert.equal(bytes.length, entry.byte_len, `Byte length mismatch for ${entry.name}`);
+    assert.equal(sha256Hex(bytes), entry.sha256, `SHA-256 mismatch for ${entry.name}`);
+    assert.equal(fnv1a64Hex(bytes), entry.fnv1a64, `FNV-1a-64 mismatch for ${entry.name}`);
+
+    let caught = null;
+    try {
+      decodeFrame(bytes);
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof WireDecodeError, `Expected WireDecodeError for malformed vector ${entry.name}`);
+    assert.equal(
+      caught.code,
+      entry.expected_error_code,
+      `ErrorCode mismatch for ${entry.name}: got ${caught.errorName} (${caught.code}), expected ${entry.expected_error_name} (${entry.expected_error_code})`
+    );
+    assert.equal(caught.errorName, entry.expected_error_name);
+    assert.equal(
+      caught.failedOpIndex,
+      entry.expected_failed_op_index,
+      `failed_op_index mismatch for ${entry.name}: got ${caught.failedOpIndex}, expected ${entry.expected_failed_op_index}`
+    );
+  }
+
+  // Explicitly verify reserved sub_flags precedence (step 16) vs payload_len limit (step 17)
+  // on both the committed golden malformed vector AND its clean sub_flags=0x00 counterpart.
+  {
+    const reservedSubFlagsPath = path.join(
+      VECTORS_DIR,
+      'malformed',
+      'precedence_control_sub_flags_over_payload_limit.bin'
+    );
+    const reservedSubFlagsBytes = new Uint8Array(fs.readFileSync(reservedSubFlagsPath));
+    assert.equal(
+      Buffer.from(reservedSubFlagsBytes).toString('hex'),
+      '42525731010002000502000001000001',
+      'Golden vector precedence_control_sub_flags_over_payload_limit.bin bytes drifted'
+    );
+    assert.throws(
+      () => decodeFrame(reservedSubFlagsBytes),
+      (err) =>
+        err instanceof WireDecodeError &&
+        err.code === C.ERR_RESERVED_BITS_NON_ZERO &&
+        err.failedOpIndex === C.NO_OP_INDEX
+    );
+
+    const cleanSubFlagsBytes = new Uint8Array(
+      Buffer.from('42525731010002000500000001000001', 'hex')
+    );
+    assert.throws(
+      () => decodeFrame(cleanSubFlagsBytes),
+      (err) =>
+        err instanceof WireDecodeError &&
+        err.code === C.ERR_LIMIT_EXCEEDED &&
+        err.failedOpIndex === C.NO_OP_INDEX
+    );
+  }
+
+  for (const sub of ['valid', 'malformed']) {
+    const dir = path.join(VECTORS_DIR, sub);
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.bin')) continue;
+      const rel = `${sub}/${file}`;
+      assert.ok(expectedDiskFiles.has(rel), `Unlisted vector file on disk: ${rel}`);
+    }
+  }
+
+  return { validCount: manifest.valid.length, malformedCount: manifest.malformed.length };
+}
+
+function verifyEventAdmission() {
+  const node = { index: 1, gen: 1 };
+  const bit = C.EVENT_MASK_KEY_DOWN;
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
+  const apply = (sim, commit_seq, ops) =>
+    sim.applyCommitFrameBytes(encodeCommitBatch({ ...header, commit_seq }, ops));
+  const key = (seq, overrides = {}) => decodeFrame(encodeEventFrame({
+    ...header, event_kind: C.EV_KEY, target_node: node, event_seq: seq, timestamp_us: 1n,
+    phase: C.KEY_PHASE_DOWN, key_code: 13, key: 'Enter', code: 'Enter', ...overrides,
+  }));
+  const ack = { opcode: C.OP_EVENT_ACK, node_id: node, event_seq: 1n, event_bit: bit, prevented: true };
+  const remove = { opcode: C.OP_DELETE_SUBTREE, node_id: node };
+  function setup() {
+    const sim = new RootSim(1, 1n);
+    assert.equal(apply(sim, 1, [
+      { opcode: C.OP_CREATE_NODE, node_id: node, node_kind: C.NODE_KIND_INPUT },
+      { opcode: C.OP_SET_EVENT_MASK, node_id: node, prevent_default_mask: bit },
+    ]).status, 'accepted');
+    assert.equal(sim.dispatchTreeEvent(key(1)).ack_required, true);
+    return sim;
+  }
+
+  for (const ops of [[ack, ack], [{ ...ack, event_bit: C.EVENT_MASK_KEY_UP }],
+    [{ ...ack, node_id: { index: 0, gen: 0 } }], [{ ...ack, event_seq: 2n }]]) {
+    const sim = setup();
+    const result = apply(sim, 2, ops);
+    assert.equal(result.error_code, C.ERR_UNMATCHED_EVENT_ACK);
+    assert.equal(result.event_acks, undefined);
+    assert.ok(sim.pending_event_acks.has(1n));
+    assert.equal(sim.event_ack_count, 0);
+  }
+  const sim = setup();
+  assert.equal(sim.dispatchTreeEvent(key(1)).error_code, C.ERR_STALE_EVENT);
+  assert.equal(sim.dispatchTreeEvent(key(2, { root_id: 2 })).error_code, C.ERR_ROOT_MISMATCH);
+  assert.equal(sim.dispatchTreeEvent(key(2, { root_incarnation: 2n })).error_code, C.ERR_STALE_INCARNATION);
+  const nil = { index: 0, gen: 0 };
+  assert.equal(sim.dispatchTreeEvent(key(2, { target_node: nil, structural_epoch: 2n })).error_code, C.ERR_STALE_STRUCTURAL_EPOCH);
+  assert.equal(sim.dispatchTreeEvent(key(2, { event_kind: C.EV_FOCUS, focus_kind: C.FOCUS_GAINED,
+    related_node: { index: 1, gen: 2 } })).error_code, C.ERR_GENERATION_MISMATCH);
+  assert.equal(sim.last_tree_event_seq, 1n);
+  assert.equal(sim.dispatchTreeEvent(key(2, { target_node: nil })).ack_required, false);
+  assert.equal(apply(sim, 2, [ack]).event_acks[0].prevented, true);
+  assert.equal(sim.pending_event_acks.size, 0);
+  assert.equal(apply(sim, 3, [ack]).error_code, C.ERR_UNMATCHED_EVENT_ACK);
+  assert.equal(sim.event_ack_count, 1);
+
+  for (const ops of [[remove], [ack, remove]]) {
+    const root = setup();
+    assert.deepEqual(apply(root, 2, ops).event_acks, []);
+    assert.equal(root.pending_event_acks.size, 0);
+  }
+  const blocked = key(C.MAX_PENDING_EVENT_ACKS + 1);
+  const later = key(C.MAX_PENDING_EVENT_ACKS + 2, { phase: C.KEY_PHASE_UP });
+  function saturated() {
+    const root = setup();
+    for (let seq = 2; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) {
+      assert.equal(root.dispatchTreeEvent(key(seq)).ack_required, true);
+    }
+    assert.equal(root.dispatchTreeEvent(blocked).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(root.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
+    return root;
+  }
+  const full = saturated();
+  assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(full.last_tree_event_seq, BigInt(C.MAX_PENDING_EVENT_ACKS));
+  assert.equal(apply(full, 2, [ack]).status, 'accepted');
+  assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  const altered = key(C.MAX_PENDING_EVENT_ACKS + 1, { key: 'Escape', code: 'Escape' });
+  assert.equal(full.dispatchTreeEvent(altered).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(full.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 1)).ack_required, true);
+  assert.equal(full.dispatchTreeEvent(later).ack_required, false);
+  assert.equal(full.close(header).status, 'closed');
+  assert.equal(full.pending_event_acks.size, 0);
+  assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_ROOT_CLOSED);
+
+  const resizing = setup();
+  const resize = decodeFrame(encodeEventFrame({
+    root_id: 1, root_incarnation: 1n, event_seq: 2n, timestamp_us: 3n,
+    event_kind: C.EV_RESIZE, old_resize_epoch: 1n, new_resize_epoch: 2n,
+    width_milli: 1000, height_milli: 1000, dpi_scale_milli: 1000,
+  }));
+  const busy = saturated();
+  assert.equal(busy.resize(resize).status, 'resized');
+  assert.equal(busy.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(busy.close(header).status, 'closed');
+  const reset = saturated();
+  assert.equal(apply(reset, 1, []).error_code, C.ERR_DUPLICATE_COMMIT_SEQ);
+  assert.equal(reset.resync().status, 'resynced');
+  assert.equal(reset.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 2,
+    { structural_epoch: 2n, target_node: nil })).status, 'delivered');
+  const deleted = saturated();
+  assert.equal(apply(deleted, 2, [remove]).status, 'accepted');
+  assert.equal(deleted.dispatchTreeEvent(blocked).error_code, C.ERR_NODE_NOT_FOUND);
+  assert.equal(deleted.dispatchTreeEvent({ ...later, target_node: nil }).status, 'delivered');
+  assert.equal(resizing.resize(resize).status, 'resized');
+  assert.equal(resizing.pending_event_acks.size, 1);
+  assert.equal(apply(resizing, 2, [ack]).event_acks.length, 1);
+  const recovering = setup();
+  assert.equal(apply(recovering, 1, []).error_code, C.ERR_DUPLICATE_COMMIT_SEQ);
+  assert.equal(recovering.dispatchTreeEvent(key(3)).error_code, C.ERR_RESYNC_REQUIRED);
+  assert.equal(recovering.resize(resize).status, 'resized');
+  assert.equal(recovering.close(header).status, 'closed');
+  assert.equal(recovering.pending_event_acks.size, 0);
+
+  const last = setup();
+  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).status, 'delivered');
+  assert.equal(last.dispatchTreeEvent(key(2)).error_code, C.ERR_STALE_EVENT);
+  assert.equal(last.resync().status, 'resynced');
+  assert.equal(last.last_tree_event_seq, C.U64_MAX_SENTINEL);
+  assert.equal(last.dispatchTreeEvent(key(2, { structural_epoch: 2n, target_node: nil })).error_code, C.ERR_STALE_EVENT);
+}
+
+function verifySchedulerTraces() {
+  const doc = JSON.parse(fs.readFileSync(TRACES_PATH, 'utf8'));
+  assert.equal(doc.schema_version, 1);
+  assert.equal(doc.wire_version, C.WIRE_VERSION);
+  assert.ok(doc.traces.length >= 12, `Expected >= 12 golden stateful scheduler traces, got ${doc.traces.length}`);
+
+  let eventSeqCounter = 1n;
+
+  for (const trace of doc.traces) {
+    let sim = new RootSim(
+      trace.root_id,
+      BigInt(trace.root_incarnation),
+      BigInt(trace.structural_epoch),
+      BigInt(trace.resize_epoch)
+    );
+    if (trace.pre_advance_slots) {
+      for (const slot of trace.pre_advance_slots) {
+        sim.preAdvanceSlot(slot.index, slot.gen, slot.state, 0n);
+      }
+    }
+
+    const snapshots = new Map();
+    let queued, dequeued;
+
+    for (let idx = 0; idx < trace.steps.length; idx++) {
+      const step = trace.steps[idx];
+      const ctx = `${trace.id} step ${idx} (${step.action})`;
+      let res;
+
+      if (step.action === 'apply_commit') {
+        const frameBytes = encodeCommitBatch(
+          {
+            root_id: step.root_id ?? sim.root_id,
+            root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
+            structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
+            commit_seq: BigInt(step.commit_seq),
+          },
+          step.ops
+        );
+        res = sim.applyCommitFrameBytes(frameBytes);
+      } else if (step.action === 'stage_chunk') {
+        // Encode and decode as a genuine BRW1 binary commit chunk frame!
+        const payload = new Uint8Array(Buffer.from(step.payload_hex, 'hex'));
+        const frameBytes = encodeCommitChunk({
+          root_id: step.root_id ?? sim.root_id,
+          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
+          structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
+          commit_seq: BigInt(step.commit_seq),
+          chunk_index: step.chunk_index,
+          chunk_count: step.chunk_count,
+          op_count: step.op_count,
+          payload,
+        });
+        res = sim.applyCommitFrameBytes(frameBytes);
+      } else if (step.action === 'capture') {
+        queued = encodeEventFrame(step.event);
+        dequeued = decodeFrame(queued, C.FRAME_KIND_EVENT);
+        res = { status: 'captured' };
+      } else if (step.action === 'dispatch_queued') {
+        res = sim.dispatchTreeEvent(decodeFrame(queued, C.FRAME_KIND_EVENT));
+      } else if (step.action === 'dispatch_dequeued') {
+        res = sim.dispatchTreeEvent(dequeued);
+      } else if (step.action === 'dispatch') {
+        res = sim.dispatchTreeEvent(decodeFrame(encodeEventFrame(step.event), C.FRAME_KIND_EVENT));
+      } else if (step.action === 'measure_req') {
+        const frameBytes = encodeControlFrame({
+          ctrl_kind: C.CTRL_MEASURE_REQ,
+          root_id: step.root_id ?? sim.root_id,
+          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
+          structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
+          resize_epoch: BigInt(step.resize_epoch),
+          commit_seq: BigInt(step.commit_seq),
+          request_id: BigInt(step.request_id),
+          node_id: step.node_id,
+        });
+        const decoded = decodeFrame(frameBytes, C.FRAME_KIND_CONTROL);
+        res = sim.requestMeasure({ ...decoded, defer_until_resize: Boolean(step.defer_until_resize) });
+      } else if (step.action === 'resize') {
+        const frameBytes = encodeEventFrame({
+          event_kind: C.EV_RESIZE,
+          root_id: step.root_id ?? sim.root_id,
+          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
+          event_seq: eventSeqCounter++,
+          timestamp_us: 1000n * eventSeqCounter,
+          old_resize_epoch: BigInt(step.old_resize_epoch),
+          new_resize_epoch: BigInt(step.new_resize_epoch),
+          width_milli: 1280000,
+          height_milli: 800000,
+          dpi_scale_milli: 2000,
+        });
+        const decoded = decodeFrame(frameBytes, C.FRAME_KIND_EVENT);
+        res = sim.resize(decoded);
+      } else if (step.action === 'present_auth') {
+        const frameBytes = encodeControlFrame({
+          ctrl_kind: C.CTRL_PRESENT_AUTH,
+          ctrl_flags: step.ctrl_flags ?? 0,
+          root_id: step.root_id ?? sim.root_id,
+          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
+          structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
+          resize_epoch: BigInt(step.resize_epoch),
+          commit_seq: BigInt(step.commit_seq),
+        });
+        const decoded = decodeFrame(frameBytes, C.FRAME_KIND_CONTROL);
+        res = sim.authorizePresent(decoded);
+      } else if (step.action === 'resync') {
+        res = sim.resync();
+      } else if (step.action === 'close') {
+        const frameBytes = encodeEventFrame({
+          event_kind: C.EV_CLOSE,
+          root_id: step.root_id ?? sim.root_id,
+          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
+          event_seq: eventSeqCounter++,
+          timestamp_us: 1000n * eventSeqCounter,
+          close_reason: C.CLOSE_REASON_USER,
+        });
+        res = sim.close(decodeFrame(frameBytes, C.FRAME_KIND_EVENT));
+      } else if (step.action === 'remount') {
+        sim = new RootSim(trace.root_id, BigInt(step.root_incarnation), 1n, 1n);
+        res = { status: 'remounted' };
+      } else {
+        throw new Error(`Unknown trace action ${step.action} in ${ctx}`);
+      }
+
+      const exp = step.expect;
+      assert.equal(res.status, exp.status, `${ctx}: status mismatch (got ${JSON.stringify(res)})`);
+      if (exp.error_code !== undefined) assert.equal(res.error_code, exp.error_code, `${ctx}: error_code`);
+      if (exp.error_name !== undefined) assert.equal(res.error_name, exp.error_name, `${ctx}: error_name`);
+      if (exp.failed_op_index !== undefined) assert.equal(res.failed_op_index, exp.failed_op_index, `${ctx}: failed_op_index`);
+      if (exp.requires_resync !== undefined) assert.equal(res.requires_resync, exp.requires_resync, `${ctx}: requires_resync`);
+      if (exp.no_control_reply) {
+        assert.equal(res.ctrl_kind, undefined, `${ctx}: unexpected control reply`);
+        assert.equal(sim.requires_resync, false, `${ctx}: live root needs resync`);
+      }
+      if (exp.released_node_count !== undefined) assert.equal(res.released_node_count, exp.released_node_count, `${ctx}: released_node_count`);
+      if (exp.measure_status !== undefined) assert.equal(res.measure_status, exp.measure_status, `${ctx}: measure_status`);
+      if (exp.waiting_for_commit !== undefined) assert.equal(Boolean(res.waiting_for_commit), exp.waiting_for_commit, `${ctx}: waiting_for_commit`);
+      if (exp.measure_recovery_stage !== undefined) assert.equal(res.measure_recovery_stage, exp.measure_recovery_stage, `${ctx}: measure_recovery_stage`);
+      if (exp.cancelled_requests !== undefined) assert.deepEqual(res.cancelled_requests, exp.cancelled_requests, `${ctx}: cancelled_requests`);
+      if (exp.preserved_retired_slots !== undefined) assert.deepEqual(res.preserved_retired_slots, exp.preserved_retired_slots, `${ctx}: preserved_retired_slots`);
+      if (exp.structural_epoch !== undefined) assert.equal(res.structural_epoch, exp.structural_epoch, `${ctx}: structural_epoch`);
+      if (exp.presented_frames !== undefined) assert.deepEqual(sim.presented_frames, exp.presented_frames, `${ctx}: presented_frames`);
+      if (exp.resolved_measures !== undefined) {
+        const simplified = (res.resolved_measures ?? []).map(({ request_id, measure_status }) => ({ request_id, measure_status }));
+        assert.deepEqual(simplified, exp.resolved_measures, `${ctx}: resolved_measures`);
+      }
+      if (exp.live_node_indices !== undefined) {
+        const live = Array.from(sim.nodes.keys()).sort((a, b) => a - b);
+        assert.deepEqual(live, exp.live_node_indices, `${ctx}: live_node_indices`);
+      }
+      if (exp.node_children !== undefined) {
+        const node = sim.nodes.get(exp.node_children.node_index);
+        assert.ok(node, `${ctx}: node ${exp.node_children.node_index} missing`);
+        assert.deepEqual(
+          node.children.map((c) => c.index),
+          exp.node_children.child_indices,
+          `${ctx}: child order mismatch`
+        );
+      }
+      if (exp.ack_required !== undefined) assert.equal(res.ack_required, exp.ack_required, ctx);
+      if (exp.pending_acks !== undefined) assert.equal(sim.pending_event_acks.size, exp.pending_acks, ctx);
+      if (exp.event_ack_count !== undefined) {
+        assert.equal(sim.event_ack_count, exp.event_ack_count, `${ctx}: event_ack_count`);
+      }
+      if (exp.expected_tree_hash !== undefined) {
+        assert.equal(sim.canonicalTreeHashHex(), exp.expected_tree_hash, `${ctx}: canonical tree hash mismatch`);
+      }
+      if (exp.slot_1_state !== undefined) {
+        assert.equal(sim.slots.get(1)?.state, exp.slot_1_state, `${ctx}: slot_1_state`);
+      }
+      if (exp.staged_chunks_cleared) {
+        assert.equal(sim.staged_chunks, null, `${ctx}: staged_chunks should be null`);
+      }
+      if (exp.snapshot_label) {
+        snapshots.set(exp.snapshot_label, {
+          treeHash: sim.canonicalTreeHashHex(),
+          allocSnap: sim.allocatorSnapshot(),
+        });
+      }
+      if (exp.tree_hash_equals) {
+        const prev = snapshots.get(exp.tree_hash_equals);
+        assert.ok(prev, `Unknown snapshot label ${exp.tree_hash_equals}`);
+        assert.equal(sim.canonicalTreeHashHex(), prev.treeHash, `${ctx}: canonical tree hash mutated on rollback!`);
+      }
+      if (exp.allocator_snapshot_equals) {
+        const prev = snapshots.get(exp.allocator_snapshot_equals);
+        assert.ok(prev, `Unknown snapshot label ${exp.allocator_snapshot_equals}`);
+        assert.equal(sim.allocatorSnapshot(), prev.allocSnap, `${ctx}: allocator snapshot mutated on rollback!`);
+      }
+    }
+  }
+  return doc.traces.length;
+}
+
+function verifyGeneratedFixtureDrift() {
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, bloodFixtureSource } = buildAllArtifacts();
+  for (const v of validSpecs) {
+    const disk = fs.readFileSync(path.join(VECTORS_DIR, v.relPath));
+    assert.equal(Buffer.compare(disk, Buffer.from(v.bytes)), 0, `Disk .bin drifted for ${v.relPath}`);
+  }
+  for (const m of malformedSpecs) {
+    const disk = fs.readFileSync(path.join(VECTORS_DIR, m.relPath));
+    assert.equal(Buffer.compare(disk, Buffer.from(m.bytes)), 0, `Disk .bin drifted for ${m.relPath}`);
+  }
+
+  const actualManifest = fs.readFileSync(MANIFEST_PATH, 'utf8');
+  assert.equal(actualManifest, manifestJson, 'wire/v1/vectors/manifest.json drifted from generator');
+
+  const actualTraces = fs.readFileSync(TRACES_PATH, 'utf8');
+  assert.equal(actualTraces, tracesJson, 'wire/v1/traces/scheduler_traces.json drifted from generator');
+
+  const actualBlood = fs.readFileSync(BLOOD_FIXTURE_PATH, 'utf8');
+  assert.equal(actualBlood, bloodFixtureSource, 'pkg/wire/src/vectors_fixture.blood drifted from committed .bin vectors');
+}
+
+function main() {
+  const constCount = verifySchemaAndGeneratedConstants();
+  verifyCodecSafetyGuards();
+  verifyEncoderConstraints();
+  verifyEventAdmission();
+  verifyStagingAndDeepTreeRegressions();
+  verifyTextMeasureReplayFencing();
+  const { validCount, malformedCount } = verifyBinaryVectors();
+  const traceCount = verifySchedulerTraces();
+  verifyGeneratedFixtureDrift();
+  console.log(
+    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, and Blood fixture parity`
+  );
+}
+
+main();

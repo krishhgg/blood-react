@@ -1,0 +1,956 @@
+/// Generated from `wire/v1/schema.json` by `scripts/gen-wire-constants.mjs`.
+/// Do not edit manually; run `node scripts/gen-wire-constants.mjs`.
+namespace breact.wire
+
+// --- Outer envelope, identity, and canonical hash constants ---
+
+/// ASCII 'B' — byte 0 of WIRE_MAGIC.
+pub const WIRE_MAGIC_B0: u8 = 0x42u8
+/// ASCII 'R' — byte 1 of WIRE_MAGIC.
+pub const WIRE_MAGIC_B1: u8 = 0x52u8
+/// ASCII 'W' — byte 2 of WIRE_MAGIC.
+pub const WIRE_MAGIC_B2: u8 = 0x57u8
+/// ASCII '1' — byte 3 of WIRE_MAGIC.
+pub const WIRE_MAGIC_B3: u8 = 0x31u8
+/// Little-endian u32 representation of "BRW1".
+pub const WIRE_MAGIC_U32: u32 = 0x31575242u32
+/// Frozen Wire Protocol V1 version number.
+pub const WIRE_VERSION: u16 = 1u16
+/// Lower 4 bits of envelope flags carrying the frame kind discriminator.
+pub const FRAME_KIND_MASK: u16 = 0x000Fu16
+/// Upper 12 bits of envelope flags; MUST be 0 in V1.
+pub const FRAME_FLAGS_RESERVED_MASK: u16 = 0xFFF0u16
+/// Common prefix bytes across all frames: magic(4) + version(2) + flags(2).
+pub const ENVELOPE_PREFIX_BYTES: u32 = 8u32
+/// Header bytes for Event, Control, and TextMeasure frames.
+pub const ENVELOPE_HEADER_BYTES: u32 = 16u32
+/// Exact packed header byte length of a Commit Batch frame.
+pub const COMMIT_HEADER_BYTES: u32 = 60u32
+/// Encoded byte width of NodeId { index: u32, gen: u32 }.
+pub const NODE_ID_BYTES: u32 = 8u32
+/// Index component of the sole canonical null NodeId.
+pub const NULL_NODE_INDEX: u32 = 0u32
+/// Reserved generation 0; valid only when index == 0.
+pub const NULL_NODE_GEN: u32 = 0u32
+/// Maximum slot generation; slots freed at MAX_NODE_GEN retire permanently until root_incarnation closes.
+pub const MAX_NODE_GEN: u32 = 0xFFFFFFFFu32
+/// Sentinel failed_op_index for frame/header/root-level errors outside a specific operation.
+pub const NO_OP_INDEX: u32 = 0xFFFFFFFFu32
+/// Little-endian u32 representation of "BRCT" canonical tree serialization magic.
+pub const CANONICAL_TREE_MAGIC_U32: u32 = 0x54435242u32
+/// Frozen canonical retained-tree serialization format version.
+pub const CANONICAL_TREE_VERSION: u32 = 1u32
+/// FNV-1a 64-bit offset basis for canonical tree hashing.
+pub const FNV1A_64_OFFSET_BASIS: u64 = 0xCBF29CE484222325u64
+/// FNV-1a 64-bit prime for canonical tree hashing.
+pub const FNV1A_64_PRIME: u64 = 0x00000100000001B3u64
+/// Canonical IEEE-754 quiet NaN bit pattern for canonical tree hashing.
+pub const CANONICAL_NAN_BITS: u64 = 0x7FF8000000000000u64
+/// Maximum monotonic u64 counter value; incrementing past this fails with ERR_COUNTER_EXHAUSTED.
+pub const U64_MAX_SENTINEL: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+// --- Commit batch header byte offsets (60-byte packed header) ---
+
+/// Byte offset of magic (4 bytes) in commit batch header.
+pub const COMMIT_OFF_MAGIC: u32 = 0u32
+/// Byte offset of version (u16) in commit batch header.
+pub const COMMIT_OFF_VERSION: u32 = 4u32
+/// Byte offset of flags (u16) in commit batch header.
+pub const COMMIT_OFF_FLAGS: u32 = 6u32
+/// Byte offset of root_id (u32) in commit batch header.
+pub const COMMIT_OFF_ROOT_ID: u32 = 8u32
+/// Byte offset of root_incarnation (u64) in commit batch header.
+pub const COMMIT_OFF_ROOT_INCARNATION: u32 = 12u32
+/// Byte offset of structural_epoch (u64) in commit batch header.
+pub const COMMIT_OFF_STRUCTURAL_EPOCH: u32 = 20u32
+/// Byte offset of commit_seq (u64) in commit batch header.
+pub const COMMIT_OFF_COMMIT_SEQ: u32 = 28u32
+/// Byte offset of tx_group_id (u64, must be 0 in V1) in commit batch header.
+pub const COMMIT_OFF_TX_GROUP_ID: u32 = 36u32
+/// Byte offset of chunk_index (u32) in commit batch header.
+pub const COMMIT_OFF_CHUNK_INDEX: u32 = 44u32
+/// Byte offset of chunk_count (u32) in commit batch header.
+pub const COMMIT_OFF_CHUNK_COUNT: u32 = 48u32
+/// Byte offset of op_count (u32) in commit batch header.
+pub const COMMIT_OFF_OP_COUNT: u32 = 52u32
+/// Byte offset of payload_len (u32) in commit batch header.
+pub const COMMIT_OFF_PAYLOAD_LEN: u32 = 56u32
+
+// --- Event, Control, and TextMeasure envelope byte offsets (16-byte packed header) ---
+
+/// Byte offset of magic (4 bytes) in Event/Control/TextMeasure header.
+pub const ENV_OFF_MAGIC: u32 = 0u32
+/// Byte offset of version (u16) in Event/Control/TextMeasure header.
+pub const ENV_OFF_VERSION: u32 = 4u32
+/// Byte offset of flags (u16) in Event/Control/TextMeasure header.
+pub const ENV_OFF_FLAGS: u32 = 6u32
+/// Byte offset of kind discriminator (u8) in Event/Control/TextMeasure header.
+pub const ENV_OFF_KIND: u32 = 8u32
+/// Byte offset of sub_flags (u8) in Event/Control/TextMeasure header.
+pub const ENV_OFF_SUB_FLAGS: u32 = 9u32
+/// Byte offset of reserved (u16, must be 0) in Event/Control/TextMeasure header.
+pub const ENV_OFF_RESERVED: u32 = 10u32
+/// Byte offset of payload_len (u32) in Event/Control/TextMeasure header.
+pub const ENV_OFF_PAYLOAD_LEN: u32 = 12u32
+
+// --- Hard protocol size and count limits ---
+
+/// Default 64 KiB desktop 3-buffer pool slot capacity.
+pub const POOL_BUFFER_DEFAULT_BYTES: u32 = 65536u32
+/// Maximum byte size of one Commit Batch chunk frame (header + payload).
+pub const MAX_CHUNK_FRAME_BYTES: u32 = 65536u32
+/// Maximum payload byte size of one Commit Batch chunk (65536 - 60).
+pub const MAX_CHUNK_PAYLOAD_BYTES: u32 = 65476u32
+/// Maximum number of chunks allowed in one atomic multi-chunk commit.
+pub const MAX_CHUNKS_PER_COMMIT: u32 = 256u32
+/// Maximum reassembled payload bytes across all chunks of one commit (256 * 65476).
+pub const MAX_COMMIT_PAYLOAD_BYTES: u32 = 16761856u32
+/// Maximum payload bytes for Event, Control, or TextMeasure frames (16 MiB).
+pub const MAX_FRAME_PAYLOAD_BYTES: u32 = 16777216u32
+/// Maximum operations allowed in a single commit batch.
+pub const MAX_OPS_PER_COMMIT: u32 = 65536u32
+/// Maximum byte length of a single UTF-8 string field (4 MiB).
+pub const MAX_STRING_BYTES: u32 = 4194304u32
+/// Maximum prop entries in a single OP_SET_PROPS operation.
+pub const MAX_PROPS_PER_OP: u32 = 1024u32
+/// Maximum dynamic style overrides in a single OP_SET_STYLE operation.
+pub const MAX_STYLE_OVERRIDES_PER_OP: u32 = 512u32
+/// Maximum outstanding preventable events per root before dispatch backpressure.
+pub const MAX_PENDING_EVENT_ACKS: u32 = 256u32
+/// Required nonzero capture-time structural_epoch u64 after EV_POINTER through EV_FOCUS bodies.
+pub const TREE_EVENT_TRAILER_BYTES: u32 = 8u32
+/// Maximum measurement items in one TEXT_MEASURE_BATCH_REQ or RESP frame.
+pub const MAX_TEXT_MEASURE_ITEMS: u32 = 4096u32
+/// Hard deterministic upper bound on pre-layout JS text measurement rounds per pass.
+pub const MAX_TEXT_MEASURE_ROUNDS: u32 = 6u32
+/// Maximum unique grapheme probes paged per round for overlong unbroken tokens.
+pub const MAX_MID_WORD_GRAPHEMES: u32 = 256u32
+/// Maximum grapheme prefix ellipsis probes per overflowing line.
+pub const MAX_ELLIPSIS_PROBES: u32 = 128u32
+/// Maximum live opaque transfer buffer handles per Wasm instance.
+pub const MAX_HANDLES_PER_INSTANCE: u32 = 65536u32
+
+// --- Outer envelope frame kind discriminators ---
+
+/// JS-to-Blood atomic commit batch frame (60-byte header).
+pub const FRAME_KIND_COMMIT: u16 = 0u16
+/// Host-to-JS input and lifecycle event frame (16-byte header).
+pub const FRAME_KIND_EVENT: u16 = 1u16
+/// Bidirectional protocol control and reply frame (16-byte header).
+pub const FRAME_KIND_CONTROL: u16 = 2u16
+/// Pre-layout batched text measurement request/response frame (16-byte header).
+pub const FRAME_KIND_TEXT_MEASURE: u16 = 3u16
+
+// --- Commit mutation opcodes ---
+
+/// Create a detached node with JS-allocated NodeId, NodeKind, and initial flags.
+pub const OP_CREATE_NODE: u8 = 1u8
+/// Attach a detached child under parent before before_sibling (or append if null).
+pub const OP_INSERT_BEFORE: u8 = 2u8
+/// Reorder or reparent an existing child under parent before before_sibling.
+pub const OP_MOVE_BEFORE: u8 = 3u8
+/// Unlink child from parent without deleting its subtree.
+pub const OP_REMOVE_CHILD: u8 = 4u8
+/// Unlink if attached and recursively delete node and descendants on commit.
+pub const OP_DELETE_SUBTREE: u8 = 5u8
+/// Patch or replace typed node properties (string/int64/float64/bool/null/remove).
+pub const OP_SET_PROPS: u8 = 6u8
+/// Bind static Tailwind style table entry and/or apply dynamic inline style overrides.
+pub const OP_SET_STYLE: u8 = 7u8
+/// Update UTF-8 text content of a text-bearing node with optional ack_edit_rev.
+pub const OP_SET_TEXT: u8 = 8u8
+/// Toggle Suspense hidden flag while preserving full subtree state.
+pub const OP_SET_HIDDEN: u8 = 9u8
+/// Set capture, bubble, passive, and prevent_default event bitmasks.
+pub const OP_SET_EVENT_MASK: u8 = 10u8
+/// Set, patch, or clear ARIA role, labels, states, and generation-safe relation refs.
+pub const OP_SET_A11Y: u8 = 11u8
+/// Reconcile controlled text selection (UTF-8 + UTF-16) and IME composition state.
+pub const OP_SET_EDIT_STATE: u8 = 12u8
+/// Acknowledge masked event sequence number and preventDefault disposition.
+pub const OP_EVENT_ACK: u8 = 13u8
+
+// --- Retained tree node kinds ---
+
+/// Generic layout and visual box container.
+pub const NODE_KIND_VIEW: u8 = 1u8
+/// Block or inline text container node.
+pub const NODE_KIND_TEXT: u8 = 2u8
+/// Inline styled text span node.
+pub const NODE_KIND_TEXT_SPAN: u8 = 3u8
+/// Raster image node.
+pub const NODE_KIND_IMAGE: u8 = 4u8
+/// Vector SVG graphic node.
+pub const NODE_KIND_SVG: u8 = 5u8
+/// Immediate-mode custom drawing canvas node.
+pub const NODE_KIND_CANVAS: u8 = 6u8
+/// Single-line editable text input node.
+pub const NODE_KIND_INPUT: u8 = 7u8
+/// Multi-line editable text input node.
+pub const NODE_KIND_TEXT_AREA: u8 = 8u8
+/// Scrollable viewport container node.
+pub const NODE_KIND_SCROLL_VIEW: u8 = 9u8
+/// Logical overlay/portal subtree root node.
+pub const NODE_KIND_PORTAL: u8 = 10u8
+/// Non-visual logical grouping container node.
+pub const NODE_KIND_FRAGMENT_ROOT: u8 = 11u8
+
+// --- Initial node flags for OP_CREATE_NODE ---
+
+/// Node starts hidden (Suspense).
+pub const NODE_FLAG_HIDDEN: u8 = 0x01u8
+/// Node can receive keyboard focus.
+pub const NODE_FLAG_FOCUSABLE: u8 = 0x02u8
+/// Reserved initial_flags bits; MUST be 0.
+pub const NODE_FLAG_RESERVED_MASK: u8 = 0xFCu8
+
+// --- Mode flags for OP_SET_PROPS ---
+
+/// Merge prop entries into existing node props.
+pub const PROPS_MODE_PATCH: u8 = 0x00u8
+/// Clear all existing props before applying entries.
+pub const PROPS_MODE_REPLACE_ALL: u8 = 0x01u8
+/// Reserved mode_flags bits; MUST be 0.
+pub const PROPS_MODE_RESERVED_MASK: u8 = 0xFEu8
+
+// --- Value kind tags for OP_SET_PROPS ---
+
+/// Set key to a strict UTF-8 string.
+pub const PROP_VAL_SET_STRING: u8 = 1u8
+/// Set key to a signed 64-bit little-endian integer.
+pub const PROP_VAL_SET_INT64: u8 = 2u8
+/// Set key to an IEEE-754 little-endian f64.
+pub const PROP_VAL_SET_FLOAT64: u8 = 3u8
+/// Set key to a boolean byte (0 or 1).
+pub const PROP_VAL_SET_BOOL: u8 = 4u8
+/// Set key explicitly to null (key remains present).
+pub const PROP_VAL_SET_NULL: u8 = 5u8
+/// Delete key from the node prop map.
+pub const PROP_VAL_REMOVE: u8 = 6u8
+
+// --- Style flags for OP_SET_STYLE ---
+
+/// Apply style_table_version and style_table_id.
+pub const STYLE_FLAG_APPLY_TABLE: u8 = 0x01u8
+/// Clear existing dynamic overrides before applying entries.
+pub const STYLE_FLAG_CLEAR_OVERRIDES: u8 = 0x02u8
+/// Reserved style_flags bits; MUST be 0.
+pub const STYLE_FLAG_RESERVED_MASK: u8 = 0xFCu8
+
+// --- Dynamic override value kinds for OP_SET_STYLE ---
+
+/// Remove dynamic override for prop_id.
+pub const STYLE_VAL_UNSET: u8 = 0u8
+/// Signed i32 pixel length in 1/1000 px.
+pub const STYLE_VAL_MILLI_PX: u8 = 1u8
+/// Signed i32 percentage in 1/1000 % (100000 = 100%).
+pub const STYLE_VAL_PERCENT_MILLI: u8 = 2u8
+/// Unsigned u32 CSS keyword enum value.
+pub const STYLE_VAL_ENUM: u8 = 3u8
+/// Four explicit bytes [r, g, b, a] in sRGB 8-bit channels.
+pub const STYLE_VAL_COLOR_RGBA8: u8 = 4u8
+/// IEEE-754 little-endian f64 unitless value.
+pub const STYLE_VAL_FLOAT64: u8 = 5u8
+/// Signed i32 integer value (zIndex, fontWeight, columns).
+pub const STYLE_VAL_INT32: u8 = 6u8
+/// Strict UTF-8 string value (e.g. fontFamily).
+pub const STYLE_VAL_STRING: u8 = 7u8
+
+// --- Static and dynamic style property IDs ---
+
+/// CSS display.
+pub const STYLE_PROP_DISPLAY: u16 = 1u16
+/// CSS flex-direction.
+pub const STYLE_PROP_FLEX_DIRECTION: u16 = 2u16
+/// CSS flex-wrap.
+pub const STYLE_PROP_FLEX_WRAP: u16 = 3u16
+/// CSS justify-content.
+pub const STYLE_PROP_JUSTIFY_CONTENT: u16 = 4u16
+/// CSS align-items.
+pub const STYLE_PROP_ALIGN_ITEMS: u16 = 5u16
+/// CSS align-self.
+pub const STYLE_PROP_ALIGN_SELF: u16 = 6u16
+/// CSS align-content.
+pub const STYLE_PROP_ALIGN_CONTENT: u16 = 7u16
+/// CSS flex-grow.
+pub const STYLE_PROP_FLEX_GROW: u16 = 8u16
+/// CSS flex-shrink.
+pub const STYLE_PROP_FLEX_SHRINK: u16 = 9u16
+/// CSS flex-basis.
+pub const STYLE_PROP_FLEX_BASIS: u16 = 10u16
+/// CSS row-gap.
+pub const STYLE_PROP_GAP_ROW: u16 = 11u16
+/// CSS column-gap.
+pub const STYLE_PROP_GAP_COL: u16 = 12u16
+/// CSS width.
+pub const STYLE_PROP_WIDTH: u16 = 13u16
+/// CSS height.
+pub const STYLE_PROP_HEIGHT: u16 = 14u16
+/// CSS min-width.
+pub const STYLE_PROP_MIN_WIDTH: u16 = 15u16
+/// CSS min-height.
+pub const STYLE_PROP_MIN_HEIGHT: u16 = 16u16
+/// CSS max-width.
+pub const STYLE_PROP_MAX_WIDTH: u16 = 17u16
+/// CSS max-height.
+pub const STYLE_PROP_MAX_HEIGHT: u16 = 18u16
+/// CSS margin-top.
+pub const STYLE_PROP_MARGIN_TOP: u16 = 19u16
+/// CSS margin-right.
+pub const STYLE_PROP_MARGIN_RIGHT: u16 = 20u16
+/// CSS margin-bottom.
+pub const STYLE_PROP_MARGIN_BOTTOM: u16 = 21u16
+/// CSS margin-left.
+pub const STYLE_PROP_MARGIN_LEFT: u16 = 22u16
+/// CSS padding-top.
+pub const STYLE_PROP_PADDING_TOP: u16 = 23u16
+/// CSS padding-right.
+pub const STYLE_PROP_PADDING_RIGHT: u16 = 24u16
+/// CSS padding-bottom.
+pub const STYLE_PROP_PADDING_BOTTOM: u16 = 25u16
+/// CSS padding-left.
+pub const STYLE_PROP_PADDING_LEFT: u16 = 26u16
+/// CSS border-top-width.
+pub const STYLE_PROP_BORDER_TOP_WIDTH: u16 = 27u16
+/// CSS border-right-width.
+pub const STYLE_PROP_BORDER_RIGHT_WIDTH: u16 = 28u16
+/// CSS border-bottom-width.
+pub const STYLE_PROP_BORDER_BOTTOM_WIDTH: u16 = 29u16
+/// CSS border-left-width.
+pub const STYLE_PROP_BORDER_LEFT_WIDTH: u16 = 30u16
+/// CSS border-radius.
+pub const STYLE_PROP_BORDER_RADIUS: u16 = 31u16
+/// CSS border-color.
+pub const STYLE_PROP_BORDER_COLOR: u16 = 32u16
+/// CSS background-color.
+pub const STYLE_PROP_BACKGROUND_COLOR: u16 = 33u16
+/// CSS text color.
+pub const STYLE_PROP_COLOR: u16 = 34u16
+/// CSS opacity.
+pub const STYLE_PROP_OPACITY: u16 = 35u16
+/// CSS overflow-x.
+pub const STYLE_PROP_OVERFLOW_X: u16 = 36u16
+/// CSS overflow-y.
+pub const STYLE_PROP_OVERFLOW_Y: u16 = 37u16
+/// CSS position.
+pub const STYLE_PROP_POSITION: u16 = 38u16
+/// CSS top.
+pub const STYLE_PROP_TOP: u16 = 39u16
+/// CSS right.
+pub const STYLE_PROP_RIGHT: u16 = 40u16
+/// CSS bottom.
+pub const STYLE_PROP_BOTTOM: u16 = 41u16
+/// CSS left.
+pub const STYLE_PROP_LEFT: u16 = 42u16
+/// CSS z-index.
+pub const STYLE_PROP_Z_INDEX: u16 = 43u16
+/// CSS font-family.
+pub const STYLE_PROP_FONT_FAMILY: u16 = 44u16
+/// CSS font-size.
+pub const STYLE_PROP_FONT_SIZE: u16 = 45u16
+/// CSS font-weight.
+pub const STYLE_PROP_FONT_WEIGHT: u16 = 46u16
+/// CSS line-height.
+pub const STYLE_PROP_LINE_HEIGHT: u16 = 47u16
+/// CSS letter-spacing.
+pub const STYLE_PROP_LETTER_SPACING: u16 = 48u16
+/// CSS text-align.
+pub const STYLE_PROP_TEXT_ALIGN: u16 = 49u16
+/// CSS white-space.
+pub const STYLE_PROP_WHITE_SPACE: u16 = 50u16
+/// CSS text-overflow.
+pub const STYLE_PROP_TEXT_OVERFLOW: u16 = 51u16
+/// Maximum clamped text lines.
+pub const STYLE_PROP_MAX_LINES: u16 = 52u16
+/// CSS grid-template-columns.
+pub const STYLE_PROP_GRID_TEMPLATE_COLUMNS: u16 = 53u16
+/// CSS grid-template-rows.
+pub const STYLE_PROP_GRID_TEMPLATE_ROWS: u16 = 54u16
+/// CSS grid-column.
+pub const STYLE_PROP_GRID_COLUMN: u16 = 55u16
+/// CSS grid-row.
+pub const STYLE_PROP_GRID_ROW: u16 = 56u16
+/// CSS visibility.
+pub const STYLE_PROP_VISIBILITY: u16 = 57u16
+/// CSS cursor.
+pub const STYLE_PROP_CURSOR: u16 = 58u16
+/// CSS pointer-events.
+pub const STYLE_PROP_POINTER_EVENTS: u16 = 59u16
+/// CSS transform.
+pub const STYLE_PROP_TRANSFORM: u16 = 60u16
+/// Highest valid StylePropId in Wire V1.
+pub const STYLE_PROP_MAX_V1: u16 = 60u16
+
+// --- Flags for OP_SET_TEXT ---
+
+/// OP_SET_TEXT carries an active ack_edit_rev for optimistic-input reconciliation.
+pub const SET_TEXT_FLAG_HAS_ACK_EDIT_REV: u8 = 0x01u8
+/// Reserved OP_SET_TEXT flags; MUST be 0.
+pub const SET_TEXT_FLAG_RESERVED_MASK: u8 = 0xFEu8
+
+// --- Event listener and preventDefault bitmask bits ---
+
+/// Pointer down listener bit.
+pub const EVENT_MASK_POINTER_DOWN: u32 = 0x00000001u32
+/// Pointer up listener bit.
+pub const EVENT_MASK_POINTER_UP: u32 = 0x00000002u32
+/// Pointer move listener bit.
+pub const EVENT_MASK_POINTER_MOVE: u32 = 0x00000004u32
+/// Pointer cancel listener bit.
+pub const EVENT_MASK_POINTER_CANCEL: u32 = 0x00000008u32
+/// Pointer enter/leave listener bit.
+pub const EVENT_MASK_POINTER_ENTER_LEAVE: u32 = 0x00000010u32
+/// Context menu / secondary click listener bit.
+pub const EVENT_MASK_CONTEXT_MENU: u32 = 0x00000020u32
+/// Key down listener bit.
+pub const EVENT_MASK_KEY_DOWN: u32 = 0x00000040u32
+/// Key up listener bit.
+pub const EVENT_MASK_KEY_UP: u32 = 0x00000080u32
+/// Text input listener bit.
+pub const EVENT_MASK_TEXT_INPUT: u32 = 0x00000100u32
+/// IME composition listener bit.
+pub const EVENT_MASK_IME: u32 = 0x00000200u32
+/// Scroll offset change listener bit.
+pub const EVENT_MASK_SCROLL: u32 = 0x00000400u32
+/// Mouse/trackpad wheel listener bit.
+pub const EVENT_MASK_WHEEL: u32 = 0x00000800u32
+/// Focus gained listener bit.
+pub const EVENT_MASK_FOCUS: u32 = 0x00001000u32
+/// Focus lost listener bit.
+pub const EVENT_MASK_BLUR: u32 = 0x00002000u32
+/// Text selection change listener bit.
+pub const EVENT_MASK_SELECTION_CHANGE: u32 = 0x00004000u32
+/// Assistive technology action listener bit.
+pub const EVENT_MASK_A11Y_ACTION: u32 = 0x00008000u32
+/// Reserved upper event mask bits; MUST be 0.
+pub const EVENT_MASK_RESERVED_BITS: u32 = 0xFFFF0000u32
+
+// --- Flags for OP_SET_A11Y ---
+
+/// Remove all accessibility metadata from the target node.
+pub const A11Y_OP_CLEAR_ALL: u8 = 0x01u8
+/// Reserved a11y_flags bits; MUST be 0.
+pub const A11Y_OP_RESERVED_MASK: u8 = 0xFEu8
+
+// --- Present and clear field mask bits for OP_SET_A11Y ---
+
+/// ARIA role field bit.
+pub const A11Y_FIELD_ROLE: u16 = 0x0001u16
+/// ARIA state_flags field bit.
+pub const A11Y_FIELD_STATE_FLAGS: u16 = 0x0002u16
+/// ARIA label string bit.
+pub const A11Y_FIELD_LABEL: u16 = 0x0004u16
+/// ARIA value string bit.
+pub const A11Y_FIELD_VALUE: u16 = 0x0008u16
+/// ARIA description string bit.
+pub const A11Y_FIELD_DESCRIPTION: u16 = 0x0010u16
+/// Generation-safe labelled_by NodeId relation bit.
+pub const A11Y_FIELD_LABELLED_BY: u16 = 0x0020u16
+/// Generation-safe described_by NodeId relation bit.
+pub const A11Y_FIELD_DESCRIBED_BY: u16 = 0x0040u16
+/// Generation-safe controls NodeId relation bit.
+pub const A11Y_FIELD_CONTROLS: u16 = 0x0080u16
+/// Generation-safe active_descendant NodeId relation bit.
+pub const A11Y_FIELD_ACTIVE_DESCENDANT: u16 = 0x0100u16
+/// Reserved present_mask / clear_mask bits; MUST be 0.
+pub const A11Y_FIELD_RESERVED_MASK: u16 = 0xFE00u16
+
+// --- ARIA role enum values ---
+
+/// No explicit ARIA role.
+pub const A11Y_ROLE_NONE: u8 = 0u8
+/// ARIA group.
+pub const A11Y_ROLE_GROUP: u8 = 1u8
+/// ARIA region.
+pub const A11Y_ROLE_REGION: u8 = 2u8
+/// ARIA main landmark.
+pub const A11Y_ROLE_MAIN: u8 = 3u8
+/// ARIA navigation landmark.
+pub const A11Y_ROLE_NAVIGATION: u8 = 4u8
+/// ARIA dialog.
+pub const A11Y_ROLE_DIALOG: u8 = 5u8
+/// ARIA alertdialog.
+pub const A11Y_ROLE_ALERT_DIALOG: u8 = 6u8
+/// ARIA button.
+pub const A11Y_ROLE_BUTTON: u8 = 7u8
+/// ARIA link.
+pub const A11Y_ROLE_LINK: u8 = 8u8
+/// ARIA checkbox.
+pub const A11Y_ROLE_CHECKBOX: u8 = 9u8
+/// ARIA radio.
+pub const A11Y_ROLE_RADIO: u8 = 10u8
+/// ARIA switch.
+pub const A11Y_ROLE_SWITCH: u8 = 11u8
+/// ARIA textbox.
+pub const A11Y_ROLE_TEXTBOX: u8 = 12u8
+/// ARIA searchbox.
+pub const A11Y_ROLE_SEARCHBOX: u8 = 13u8
+/// ARIA combobox.
+pub const A11Y_ROLE_COMBOBOX: u8 = 14u8
+/// ARIA listbox.
+pub const A11Y_ROLE_LISTBOX: u8 = 15u8
+/// ARIA option.
+pub const A11Y_ROLE_OPTION: u8 = 16u8
+/// ARIA list.
+pub const A11Y_ROLE_LIST: u8 = 17u8
+/// ARIA listitem.
+pub const A11Y_ROLE_LIST_ITEM: u8 = 18u8
+/// ARIA menu.
+pub const A11Y_ROLE_MENU: u8 = 19u8
+/// ARIA menuitem.
+pub const A11Y_ROLE_MENU_ITEM: u8 = 20u8
+/// ARIA tablist.
+pub const A11Y_ROLE_TAB_LIST: u8 = 21u8
+/// ARIA tab.
+pub const A11Y_ROLE_TAB: u8 = 22u8
+/// ARIA tabpanel.
+pub const A11Y_ROLE_TAB_PANEL: u8 = 23u8
+/// ARIA tree.
+pub const A11Y_ROLE_TREE: u8 = 24u8
+/// ARIA treeitem.
+pub const A11Y_ROLE_TREE_ITEM: u8 = 25u8
+/// ARIA grid.
+pub const A11Y_ROLE_GRID: u8 = 26u8
+/// ARIA gridcell.
+pub const A11Y_ROLE_GRID_CELL: u8 = 27u8
+/// ARIA heading.
+pub const A11Y_ROLE_HEADING: u8 = 28u8
+/// ARIA img.
+pub const A11Y_ROLE_IMG: u8 = 29u8
+/// ARIA slider.
+pub const A11Y_ROLE_SLIDER: u8 = 30u8
+/// ARIA progressbar.
+pub const A11Y_ROLE_PROGRESSBAR: u8 = 31u8
+/// ARIA status.
+pub const A11Y_ROLE_STATUS: u8 = 32u8
+/// ARIA alert.
+pub const A11Y_ROLE_ALERT: u8 = 33u8
+/// ARIA tooltip.
+pub const A11Y_ROLE_TOOLTIP: u8 = 34u8
+/// ARIA separator.
+pub const A11Y_ROLE_SEPARATOR: u8 = 35u8
+/// ARIA scrollbar.
+pub const A11Y_ROLE_SCROLLBAR: u8 = 36u8
+/// ARIA static text.
+pub const A11Y_ROLE_TEXT: u8 = 37u8
+/// Highest valid A11yRole in Wire V1.
+pub const A11Y_ROLE_MAX_V1: u8 = 37u8
+
+// --- ARIA state flag bits ---
+
+/// aria-disabled.
+pub const A11Y_STATE_DISABLED: u32 = 0x00000001u32
+/// aria-checked=true.
+pub const A11Y_STATE_CHECKED: u32 = 0x00000002u32
+/// aria-expanded=true.
+pub const A11Y_STATE_EXPANDED: u32 = 0x00000004u32
+/// aria-selected=true.
+pub const A11Y_STATE_SELECTED: u32 = 0x00000008u32
+/// aria-pressed=true.
+pub const A11Y_STATE_PRESSED: u32 = 0x00000010u32
+/// aria-readonly=true.
+pub const A11Y_STATE_READONLY: u32 = 0x00000020u32
+/// aria-required=true.
+pub const A11Y_STATE_REQUIRED: u32 = 0x00000040u32
+/// aria-invalid=true.
+pub const A11Y_STATE_INVALID: u32 = 0x00000080u32
+/// aria-busy=true.
+pub const A11Y_STATE_BUSY: u32 = 0x00000100u32
+/// aria-modal=true.
+pub const A11Y_STATE_MODAL: u32 = 0x00000200u32
+/// aria-live=polite.
+pub const A11Y_STATE_LIVE_POLITE: u32 = 0x00000400u32
+/// aria-live=assertive.
+pub const A11Y_STATE_LIVE_ASSERTIVE: u32 = 0x00000800u32
+/// aria-hidden=true.
+pub const A11Y_STATE_HIDDEN: u32 = 0x00001000u32
+/// aria-multiline=true.
+pub const A11Y_STATE_MULTILINE: u32 = 0x00002000u32
+/// Node holds accessibility focus.
+pub const A11Y_STATE_FOCUSED: u32 = 0x00004000u32
+/// aria-checked=mixed / aria-pressed=mixed.
+pub const A11Y_STATE_MIXED: u32 = 0x00008000u32
+/// Reserved upper a11y state_flags bits; MUST be 0.
+pub const A11Y_STATE_RESERVED_BITS: u32 = 0xFFFF0000u32
+
+// --- IME composition reconciliation behaviors for OP_SET_EDIT_STATE ---
+
+/// Preserve active OS IME composition.
+pub const IME_BEHAVIOR_PRESERVE: u8 = 0u8
+/// Commit active OS IME preedit before applying edit state.
+pub const IME_BEHAVIOR_COMMIT_COMPOSITION: u8 = 1u8
+/// Cancel active OS IME preedit before applying edit state.
+pub const IME_BEHAVIOR_CANCEL_COMPOSITION: u8 = 2u8
+
+// --- Flags for OP_SET_EDIT_STATE ---
+
+/// Apply UTF-8 and UTF-16 selection offsets.
+pub const EDIT_FLAG_HAS_SELECTION: u8 = 0x01u8
+/// Force controlled selection overwrite when ack_edit_rev >= node.edit_rev.
+pub const EDIT_FLAG_FORCE_OVERWRITE: u8 = 0x02u8
+/// Reserved edit_flags bits; MUST be 0.
+pub const EDIT_FLAG_RESERVED_MASK: u8 = 0xFCu8
+
+// --- Host-to-JS event kind discriminators ---
+
+/// Pointer down/up/move/cancel/enter/leave event.
+pub const EV_POINTER: u8 = 1u8
+/// Keyboard key down/up event.
+pub const EV_KEY: u8 = 2u8
+/// Text input or optimistic edit revision event.
+pub const EV_INPUT: u8 = 3u8
+/// IME preedit/commit/cancel event.
+pub const EV_IME: u8 = 4u8
+/// 2D scroll event with 64-bit milli-px offsets.
+pub const EV_SCROLL: u8 = 5u8
+/// Node or window focus transition event.
+pub const EV_FOCUS: u8 = 6u8
+/// Viewport resize advancing resize_epoch within root_incarnation.
+pub const EV_RESIZE: u8 = 7u8
+/// Root close terminating root_incarnation.
+pub const EV_CLOSE: u8 = 8u8
+
+// --- Pointer event phases ---
+
+/// Pointer button pressed.
+pub const POINTER_PHASE_DOWN: u8 = 1u8
+/// Pointer button released.
+pub const POINTER_PHASE_UP: u8 = 2u8
+/// Pointer moved.
+pub const POINTER_PHASE_MOVE: u8 = 3u8
+/// Pointer stream cancelled.
+pub const POINTER_PHASE_CANCEL: u8 = 4u8
+/// Pointer entered target.
+pub const POINTER_PHASE_ENTER: u8 = 5u8
+/// Pointer left target.
+pub const POINTER_PHASE_LEAVE: u8 = 6u8
+
+// --- Pointer button identifiers (Left, Right, Middle, Aux) ---
+
+/// No button transition (e.g. move/enter/leave).
+pub const POINTER_BUTTON_NONE: u8 = 0u8
+/// Primary (left) mouse button.
+pub const POINTER_BUTTON_LEFT: u8 = 1u8
+/// Secondary (right) mouse button.
+pub const POINTER_BUTTON_RIGHT: u8 = 2u8
+/// Auxiliary (middle) mouse button.
+pub const POINTER_BUTTON_MIDDLE: u8 = 3u8
+/// Back / extra mouse button 1.
+pub const POINTER_BUTTON_AUX1: u8 = 4u8
+/// Forward / extra mouse button 2.
+pub const POINTER_BUTTON_AUX2: u8 = 5u8
+
+// --- Pointer device types ---
+
+/// Mouse pointer.
+pub const POINTER_TYPE_MOUSE: u8 = 1u8
+/// Touch contact.
+pub const POINTER_TYPE_TOUCH: u8 = 2u8
+/// Stylus / pen.
+pub const POINTER_TYPE_PEN: u8 = 3u8
+
+// --- Keyboard and pointer modifier bits ---
+
+/// Shift modifier held.
+pub const MOD_SHIFT: u32 = 0x00000001u32
+/// Control modifier held.
+pub const MOD_CTRL: u32 = 0x00000002u32
+/// Alt / Option modifier held.
+pub const MOD_ALT: u32 = 0x00000004u32
+/// Meta / Command / Super modifier held.
+pub const MOD_META: u32 = 0x00000008u32
+/// Primary button currently depressed.
+pub const MOD_BUTTON_LEFT: u32 = 0x00000010u32
+/// Secondary button currently depressed.
+pub const MOD_BUTTON_RIGHT: u32 = 0x00000020u32
+/// Middle button currently depressed.
+pub const MOD_BUTTON_MIDDLE: u32 = 0x00000040u32
+/// Reserved upper modifier bits; MUST be 0.
+pub const MOD_RESERVED_BITS: u32 = 0xFFFFFF80u32
+
+// --- Keyboard event phases ---
+
+/// Key pressed.
+pub const KEY_PHASE_DOWN: u8 = 1u8
+/// Key released.
+pub const KEY_PHASE_UP: u8 = 2u8
+
+// --- Keyboard event flags ---
+
+/// Auto-repeat key press.
+pub const KEY_FLAG_REPEAT: u8 = 0x01u8
+/// Key occurred during active IME composition.
+pub const KEY_FLAG_IS_COMPOSING: u8 = 0x02u8
+/// Reserved key_flags bits; MUST be 0.
+pub const KEY_FLAG_RESERVED_MASK: u8 = 0xFCu8
+
+// --- Input event routing kinds ---
+
+/// Unmasked edit already applied locally on UI thread with incremented edit_rev.
+pub const INPUT_KIND_OPTIMISTIC: u8 = 1u8
+/// Masked event queued asynchronously awaiting JS OP_EVENT_ACK.
+pub const INPUT_KIND_PREVENTABLE: u8 = 2u8
+
+// --- IME event phases ---
+
+/// Active IME composition preedit text update.
+pub const IME_PHASE_PREEDIT: u8 = 1u8
+/// Finalized IME committed text.
+pub const IME_PHASE_COMMIT: u8 = 2u8
+/// IME composition cancelled (text MUST be empty).
+pub const IME_PHASE_CANCEL: u8 = 3u8
+
+// --- Scroll event phases ---
+
+/// Discrete wheel or programmatic scroll.
+pub const SCROLL_PHASE_NONE: u8 = 0u8
+/// Gesture scroll began.
+pub const SCROLL_PHASE_BEGAN: u8 = 1u8
+/// Gesture scroll updated.
+pub const SCROLL_PHASE_CHANGED: u8 = 2u8
+/// Gesture scroll ended.
+pub const SCROLL_PHASE_ENDED: u8 = 3u8
+/// Inertial momentum scroll phase.
+pub const SCROLL_PHASE_MOMENTUM: u8 = 4u8
+
+// --- Focus transition kinds ---
+
+/// Target node gained focus.
+pub const FOCUS_GAINED: u8 = 1u8
+/// Target node lost focus.
+pub const FOCUS_LOST: u8 = 2u8
+/// Host window gained OS focus.
+pub const FOCUS_WINDOW_GAINED: u8 = 3u8
+/// Host window lost OS focus.
+pub const FOCUS_WINDOW_LOST: u8 = 4u8
+
+// --- Root close reasons ---
+
+/// User closed the window.
+pub const CLOSE_REASON_USER: u8 = 1u8
+/// Application requested root unmount/close.
+pub const CLOSE_REASON_PROGRAMMATIC: u8 = 2u8
+/// OS or runtime shutdown.
+pub const CLOSE_REASON_SYSTEM_SHUTDOWN: u8 = 3u8
+
+// --- Protocol control and reply frame kinds ---
+
+/// Host acknowledges atomic commit and deletion reuse watermark.
+pub const CTRL_COMMIT_ACCEPTED: u8 = 1u8
+/// Host rejects commit with typed ErrorCode and requires_resync=1.
+pub const CTRL_COMMIT_REJECTED: u8 = 2u8
+/// JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD.
+pub const CTRL_MEASURE_REQ: u8 = 3u8
+/// Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch.
+pub const CTRL_MEASURE_REPLY: u8 = 4u8
+/// JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq).
+pub const CTRL_PRESENT_AUTH: u8 = 5u8
+/// Host notifies font_epoch and dpi_scale_milli update.
+pub const CTRL_FONT_EPOCH: u8 = 6u8
+
+// --- CTRL_MEASURE_REPLY status codes ---
+
+/// Measurement succeeded with valid milli-px rect.
+pub const MEASURE_STATUS_OK: u8 = 0u8
+/// Root closed or structural_epoch/resize_epoch invalidated waiting measurement.
+pub const MEASURE_STATUS_CLOSED: u8 = 1u8
+/// Measurement explicitly cancelled.
+pub const MEASURE_STATUS_CANCELLED: u8 = 2u8
+/// Requested NodeId missing or generation mismatched.
+pub const MEASURE_STATUS_INVALID_NODE: u8 = 3u8
+
+// --- CTRL_PRESENT_AUTH sub_flags bits ---
+
+/// Valid only on CTRL_PRESENT_AUTH sub_flags after live-epoch Measure Ok when no corrective commit is needed.
+pub const PRESENT_FLAG_NO_CORRECTION_NEEDED: u8 = 0x01u8
+/// Reserved CTRL_PRESENT_AUTH sub_flags bits; MUST be 0.
+pub const PRESENT_FLAG_RESERVED_MASK: u8 = 0xFEu8
+
+// --- Pre-layout text measurement frame kinds ---
+
+/// Blood/Wasm -> JS batched pre-layout text measurement request.
+pub const TEXT_MEASURE_BATCH_REQ: u8 = 1u8
+/// JS -> Blood/Wasm batched text metrics response in milli-pixels.
+pub const TEXT_MEASURE_BATCH_RESP: u8 = 2u8
+
+// --- Pre-layout text measurement pull-supply status codes ---
+
+/// Prepare or layout pass completed without requiring more text metrics.
+pub const TEXT_STATUS_OK: u32 = 0u32
+/// Pending TEXT_MEASURE_BATCH_REQ written to destination handle.
+pub const TEXT_STATUS_NEED_TEXT: u32 = 1u32
+/// Destination handle capacity insufficient; grow to required_bytes and call copy_requests.
+pub const TEXT_STATUS_BUF_TOO_SMALL: u32 = 2u32
+/// Invalid handle, malformed input, or counter exhaustion.
+pub const TEXT_STATUS_ERR: u32 = 3u32
+
+// --- TEXT_MEASURE_BATCH_REQ batch flags ---
+
+/// Batch is a bounded paging continuation (>256 unique graphemes).
+pub const TEXT_BATCH_FLAG_PAGED_CONTINUATION: u32 = 0x00000001u32
+/// Reserved req_batch_flags bits; MUST be 0.
+pub const TEXT_BATCH_FLAG_RESERVED_BITS: u32 = 0xFFFFFFFEu32
+
+// --- TEXT_MEASURE_BATCH_REQ per-item flags ---
+
+/// Right-to-left base direction.
+pub const TEXT_REQ_FLAG_RTL: u16 = 0x0001u16
+/// Round-2 whole-line shaping verification probe.
+pub const TEXT_REQ_FLAG_WHOLE_LINE: u16 = 0x0002u16
+/// Full prefix + ellipsis candidate measurement.
+pub const TEXT_REQ_FLAG_ELLIPSIS_CANDIDATE: u16 = 0x0004u16
+/// Cumulative caret prefix measurement (with Arabic ZWJ preservation).
+pub const TEXT_REQ_FLAG_CARET_PREFIX: u16 = 0x0008u16
+/// Single extended grapheme cluster measurement.
+pub const TEXT_REQ_FLAG_GRAPHEME: u16 = 0x0010u16
+/// Reserved text req_flags bits; MUST be 0.
+pub const TEXT_REQ_FLAG_RESERVED_MASK: u16 = 0xFFE0u16
+
+// --- Laid-out text line result flags ---
+
+/// Line was truncated with ellipsis.
+pub const TEXT_LINE_FLAG_ELLIPSIS: u32 = 0x00000001u32
+/// Line ended with a grapheme-safe mid-word break.
+pub const TEXT_LINE_FLAG_MID_WORD_BREAK: u32 = 0x00000002u32
+/// Line width was verified by whole-line shaping measurement.
+pub const TEXT_LINE_FLAG_WHOLE_LINE_MEASURED: u32 = 0x00000004u32
+/// Trailing empty line emitted after terminal LF/CR/CRLF.
+pub const TEXT_LINE_FLAG_TERMINAL_EMPTY: u32 = 0x00000008u32
+
+// --- Laid-out text node output flags ---
+
+/// Node text was truncated to max_lines.
+pub const TEXT_OUT_FLAG_TRUNCATED: u32 = 0x00000001u32
+/// Layout recomputed due to available width change.
+pub const TEXT_OUT_FLAG_INVALIDATED_BY_WIDTH: u32 = 0x00000002u32
+/// All required whole-line verifications completed; MUST be omitted when ROUND_CAP_EXHAUSTED.
+pub const TEXT_OUT_FLAG_WHOLE_LINE_VERIFIED: u32 = 0x00000004u32
+/// Bounded fallback sizing used on unmeasured segments.
+pub const TEXT_OUT_FLAG_FALLBACK_USED: u32 = 0x00000008u32
+/// Layout completed in 0 JS rounds from cache.
+pub const TEXT_OUT_FLAG_CACHE_REUSED: u32 = 0x00000010u32
+/// MAX_TEXT_MEASURE_ROUNDS (6) reached; node stays dirty and WHOLE_LINE_VERIFIED is omitted.
+pub const TEXT_OUT_FLAG_ROUND_CAP_EXHAUSTED: u32 = 0x00000020u32
+
+// --- Opaque Wasm handle-table ownership states ---
+
+/// Handle slot is free or retired.
+pub const HANDLE_OWNER_RELEASED: u8 = 0u8
+/// Host/JS may write into [offset .. offset + capacity).
+pub const HANDLE_OWNER_HOST_WRITABLE: u8 = 1u8
+/// Wasm core owns buffer during active call.
+pub const HANDLE_OWNER_WASM_OWNED: u8 = 2u8
+/// Host/JS may read [offset .. offset + init_len).
+pub const HANDLE_OWNER_HOST_READABLE: u8 = 3u8
+
+// --- Authoritative Blood node-slot allocator states ---
+
+/// Slot currently owns a live node in the retained tree.
+pub const SLOT_STATE_LIVE: u8 = 1u8
+/// Node deleted locally, awaiting committed ack before JS reuse.
+pub const SLOT_STATE_PENDING_DELETE_ACK: u8 = 2u8
+/// Deletion acknowledged; slot may be reallocated with gen + 1.
+pub const SLOT_STATE_REUSABLE: u8 = 3u8
+/// Slot freed at MAX_NODE_GEN (0xFFFFFFFF); permanently retired for this root_incarnation.
+pub const SLOT_STATE_RETIRED: u8 = 4u8
+
+// --- Typed Wire V1 and scheduler error codes ---
+
+/// No error.
+pub const ERR_OK: u16 = 0u16
+/// Frame or operation ended before required bytes were available.
+pub const ERR_TRUNCATED: u16 = 1u16
+/// Frame magic bytes did not match "BRW1".
+pub const ERR_BAD_MAGIC: u16 = 2u16
+/// Envelope version was not WIRE_VERSION (1).
+pub const ERR_UNSUPPORTED_VERSION: u16 = 3u16
+/// A reserved flag bit or reserved padding byte was non-zero.
+pub const ERR_RESERVED_BITS_NON_ZERO: u16 = 4u16
+/// Envelope frame_kind bits were unrecognized or did not match expected channel.
+pub const ERR_UNKNOWN_FRAME_KIND: u16 = 5u16
+/// Unconsumed trailing bytes existed after declared frame or op payload.
+pub const ERR_TRAILING_BYTES: u16 = 6u16
+/// Header payload_len exceeded actual remaining frame bytes.
+pub const ERR_PAYLOAD_LENGTH_MISMATCH: u16 = 7u16
+/// Frame, chunk, op, prop, style, string, or measure batch limit exceeded.
+pub const ERR_LIMIT_EXCEEDED: u16 = 8u16
+/// Header or fixed record field violated a required invariant (e.g. zero id/seq, non-monotonic resize_epoch, requires_resync != 1).
+pub const ERR_INVALID_HEADER_FIELD: u16 = 9u16
+/// Non-zero tx_group_id rejected in Wire V1.
+pub const ERR_UNSUPPORTED_TX_GROUP: u16 = 10u16
+/// Invalid chunk_count (0 or > max), chunk_index >= chunk_count, or empty multi-chunk payload.
+pub const ERR_INVALID_CHUNK_HEADER: u16 = 11u16
+/// Unrecognized mutation opcode, event_kind, ctrl_kind, or text_measure_kind.
+pub const ERR_UNKNOWN_OPCODE: u16 = 20u16
+/// Invalid NodeId (non-zero index with gen == 0, or null NodeId where non-null is required).
+pub const ERR_BAD_NODE_ID: u16 = 21u16
+/// Byte sequence violated strict RFC 3629 UTF-8 encoding.
+pub const ERR_INVALID_UTF8: u16 = 22u16
+/// Enum discriminant or boolean byte outside defined Wire V1 range.
+pub const ERR_INVALID_ENUM_VALUE: u16 = 23u16
+/// Mutually exclusive flags or overlapping present_mask/clear_mask bits.
+pub const ERR_CONFLICTING_FLAGS: u16 = 24u16
+/// Empty prop key in OP_SET_PROPS.
+pub const ERR_INVALID_PROP_KEY: u16 = 25u16
+/// Subsequent chunk header disagreed with chunk 0 metadata.
+pub const ERR_CHUNK_HEADER_MISMATCH: u16 = 40u16
+/// Chunk index did not match expected next sequential chunk.
+pub const ERR_CHUNK_OUT_OF_ORDER: u16 = 41u16
+/// Chunk index was already staged for this commit.
+pub const ERR_DUPLICATE_CHUNK: u16 = 42u16
+/// commit_seq <= latest_applied_commit for this root.
+pub const ERR_DUPLICATE_COMMIT_SEQ: u16 = 43u16
+/// commit_seq > latest_applied_commit + 1.
+pub const ERR_COMMIT_SEQ_GAP: u16 = 44u16
+/// Root is latched in requires_resync after prior CommitRejected.
+pub const ERR_RESYNC_REQUIRED: u16 = 45u16
+/// root_incarnation did not match active mounted incarnation.
+pub const ERR_STALE_INCARNATION: u16 = 46u16
+/// structural_epoch did not match active root structural_epoch.
+pub const ERR_STALE_STRUCTURAL_EPOCH: u16 = 47u16
+/// root_id is not registered.
+pub const ERR_UNKNOWN_ROOT: u16 = 48u16
+/// Root incarnation has closed.
+pub const ERR_ROOT_CLOSED: u16 = 49u16
+/// Incoming frame or chunk root_id did not match the target or staged root.
+pub const ERR_ROOT_MISMATCH: u16 = 50u16
+/// Tree event sequence was already admitted or superseded.
+pub const ERR_STALE_EVENT: u16 = 51u16
+/// No outstanding delivery matches the event sequence, node and bit.
+pub const ERR_UNMATCHED_EVENT_ACK: u16 = 52u16
+/// OP_CREATE_NODE targeted a currently live slot.
+pub const ERR_NODE_ALREADY_EXISTS: u16 = 60u16
+/// Operation referenced a non-existent or deleted node.
+pub const ERR_NODE_NOT_FOUND: u16 = 61u16
+/// NodeId generation did not match live or expected next slot generation.
+pub const ERR_GENERATION_MISMATCH: u16 = 62u16
+/// Attempted to allocate or reuse a slot permanently retired at MAX_NODE_GEN.
+pub const ERR_SLOT_RETIRED: u16 = 63u16
+/// Attempted to reuse a deleted slot before its committed deletion acknowledgment.
+pub const ERR_REUSE_BEFORE_ACK: u16 = 64u16
+/// OP_INSERT_BEFORE targeted a node already attached to a parent or root.
+pub const ERR_ALREADY_ATTACHED: u16 = 65u16
+/// Insert or move would create a self-parent or ancestor cycle.
+pub const ERR_CYCLE_DETECTED: u16 = 66u16
+/// before_sibling was not a direct child of parent or equaled child.
+pub const ERR_INVALID_SIBLING: u16 = 67u16
+/// OP_REMOVE_CHILD child was not a direct child of parent.
+pub const ERR_NOT_CHILD_OF_PARENT: u16 = 68u16
+/// Operation targeted an incompatible NodeKind (e.g. OP_SET_TEXT on View).
+pub const ERR_NODE_KIND_MISMATCH: u16 = 69u16
+/// PresentAuth targeted a stale resize_epoch, superseded commit_seq, or already-presented frame.
+pub const ERR_STALE_PRESENT_AUTH: u16 = 80u16
+/// Presentation suppressed while measuring root awaits live-epoch Measure Ok or corrective commit.
+pub const ERR_PRESENT_SUPPRESSED: u16 = 81u16
+/// CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a future commit waits for application or cancellation.
+pub const ERR_COMMIT_NOT_APPLIED: u16 = 82u16
+/// Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap.
+pub const ERR_COUNTER_EXHAUSTED: u16 = 83u16
+/// TEXT_MEASURE_BATCH_RESP batch_id, request_id, or font_epoch was stale or already consumed.
+pub const ERR_STALE_MEASURE_BATCH: u16 = 84u16
+/// Opaque Wasm handle index out of range or released.
+pub const ERR_HANDLE_INVALID: u16 = 85u16
+/// Opaque Wasm handle generation mismatch.
+pub const ERR_HANDLE_GEN_MISMATCH: u16 = 86u16
+/// Opaque Wasm handle was not in the required ownership state.
+pub const ERR_HANDLE_OWNER_MISMATCH: u16 = 87u16

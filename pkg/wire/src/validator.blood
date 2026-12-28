@@ -1,0 +1,1191 @@
+/// Pure-Blood (`caps: []`) Wire Protocol V1 (`BRW1`) frame validator, strict RFC 3629
+/// UTF-8 validator, NodeId validation, FNV-1a-64 canonical hasher, and strict
+/// field-by-field sequential error precedence engine.
+/// Runs identically on native Blood, Blood VM, and freestanding WebAssembly.
+namespace breact.wire
+
+/// Generational node identifier (`{ 0, 0 }` is the sole canonical null `NodeId`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct NodeId {
+    pub index: u32
+    pub gen: u32
+}
+
+pub const NULL_NODE_ID: NodeId = NodeId { index: 0u32, gen: 0u32 }
+
+pub fn NodeId.is_null(id: NodeId) -> bool {
+    id.index == 0u32 && id.gen == 0u32
+}
+
+/// Returns `true` for a valid live non-null `NodeId` (`index >= 1 && gen >= 1`).
+pub fn NodeId.is_valid_non_null(id: NodeId) -> bool {
+    id.index != 0u32 && id.gen != 0u32
+}
+
+/// Returns `true` if `id` is either canonical null `{0, 0}` or a valid non-null `NodeId`.
+/// Rejects both `{ index != 0, gen == 0 }` and `{ index == 0, gen != 0 }`.
+pub fn NodeId.is_valid_optional(id: NodeId) -> bool {
+    id.is_null() || id.is_valid_non_null()
+}
+
+/// Advances a slot generation without wraparound.
+/// Returns `.None` when `gen == MAX_NODE_GEN` (slot must retire permanently until `root_incarnation` closes).
+pub fn next_node_gen(current_gen: u32) -> Option<u32> {
+    if current_gen == MAX_NODE_GEN {
+        .None
+    } else {
+        .Some(current_gen + 1u32)
+    }
+}
+
+/// Typed Wire V1 decode/validation error with deterministic `failed_op_index`.
+@derive(Copy, Eq, Show)
+pub struct Error {
+    pub code: u16
+    pub failed_op_index: u32
+}
+
+/// Summary returned when a Wire V1 frame validates cleanly.
+@derive(Copy, Eq, Show)
+pub struct ValidatedFrame {
+    pub frame_kind: u16
+    pub sub_kind: u8
+    pub op_count: u32
+    pub chunk_index: u32
+    pub chunk_count: u32
+    pub payload_offset: u64
+    pub payload_len: u32
+}
+
+/// Result of validating one Wire V1 frame.
+@derive(Copy, Eq, Show)
+pub enum ValidateResult {
+    Ok(ValidatedFrame)
+    Err(Error)
+}
+
+/// Result of validating a reassembled op stream.
+@derive(Copy, Eq, Show)
+pub enum OpsValidateResult {
+    Ok { op_count: u32 }
+    Err(Error)
+}
+
+/// Computes canonical 64-bit FNV-1a hash over raw bytes.
+pub fn fnv1a_64(bytes: [u8]) -> u64 {
+    let h: u64 = FNV1A_64_OFFSET_BASIS
+    for i in 0u64..bytes.len() {
+        h = (h ^ bytes[i].to_u64()).wrapping_mul(FNV1A_64_PRIME)
+    }
+    h
+}
+
+/// Strict RFC 3629 UTF-8 byte validator (rejects overlongs, UTF-16 surrogates,
+/// code points > U+10FFFF, and truncated or stray continuation bytes).
+/// Leading U+FEFF (EF BB BF) is valid UTF-8 and preserved verbatim.
+pub fn is_valid_utf8(bytes: [u8]) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = bytes.len()
+    while i < n {
+        let b0 = bytes[i]
+        if b0 <= 0x7Fu8 {
+            i = i + 1u64
+        } else if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+            if i + 1u64 >= n { return false }
+            if (bytes[i + 1u64] & 0xC0u8) != 0x80u8 { return false }
+            i = i + 2u64
+        } else if b0 == 0xE0u8 {
+            if i + 2u64 >= n { return false }
+            let b1 = bytes[i + 1u64]
+            let b2 = bytes[i + 2u64]
+            if b1 < 0xA0u8 || b1 > 0xBFu8 || (b2 & 0xC0u8) != 0x80u8 { return false }
+            i = i + 3u64
+        } else if (b0 >= 0xE1u8 && b0 <= 0xECu8) || (b0 >= 0xEEu8 && b0 <= 0xEFu8) {
+            if i + 2u64 >= n { return false }
+            if (bytes[i + 1u64] & 0xC0u8) != 0x80u8 || (bytes[i + 2u64] & 0xC0u8) != 0x80u8 { return false }
+            i = i + 3u64
+        } else if b0 == 0xEDu8 {
+            if i + 2u64 >= n { return false }
+            let b1 = bytes[i + 1u64]
+            let b2 = bytes[i + 2u64]
+            if b1 < 0x80u8 || b1 > 0x9Fu8 || (b2 & 0xC0u8) != 0x80u8 { return false }
+            i = i + 3u64
+        } else if b0 == 0xF0u8 {
+            if i + 3u64 >= n { return false }
+            let b1 = bytes[i + 1u64]
+            let b2 = bytes[i + 2u64]
+            let b3 = bytes[i + 3u64]
+            if b1 < 0x90u8 || b1 > 0xBFu8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 { return false }
+            i = i + 4u64
+        } else if b0 >= 0xF1u8 && b0 <= 0xF3u8 {
+            if i + 3u64 >= n { return false }
+            if (bytes[i + 1u64] & 0xC0u8) != 0x80u8 || (bytes[i + 2u64] & 0xC0u8) != 0x80u8 || (bytes[i + 3u64] & 0xC0u8) != 0x80u8 {
+                return false
+            }
+            i = i + 4u64
+        } else if b0 == 0xF4u8 {
+            if i + 3u64 >= n { return false }
+            let b1 = bytes[i + 1u64]
+            let b2 = bytes[i + 2u64]
+            let b3 = bytes[i + 3u64]
+            if b1 < 0x80u8 || b1 > 0x8Fu8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 { return false }
+            i = i + 4u64
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn read_u16_le(bytes: [u8], pos: u64) -> u16 {
+    bytes[pos].to_u16() | (bytes[pos + 1u64].to_u16() << 8u16)
+}
+
+priv fn read_u32_le(bytes: [u8], pos: u64) -> u32 {
+    bytes[pos].to_u32()
+        | (bytes[pos + 1u64].to_u32() << 8u32)
+        | (bytes[pos + 2u64].to_u32() << 16u32)
+        | (bytes[pos + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_i32_le(bytes: [u8], pos: u64) -> i32 {
+    read_u32_le(bytes, pos).to_i32()
+}
+
+priv fn read_u64_le(bytes: [u8], pos: u64) -> u64 {
+    let lo = read_u32_le(bytes, pos).to_u64()
+    let hi = read_u32_le(bytes, pos + 4u64).to_u64()
+    lo | (hi << 32u64)
+}
+
+priv fn fail_frame(code: u16) -> ValidateResult {
+    .Err(Error { code, failed_op_index: NO_OP_INDEX })
+}
+
+priv fn fail_op(code: u16, op_index: u32) -> OpsValidateResult {
+    .Err(Error { code, failed_op_index: op_index })
+}
+
+priv fn err_at(code: u16, op_index: u32) -> Option<Error> {
+    .Some(Error { code, failed_op_index: op_index })
+}
+
+/// Validates `count` individual reserved `[u8; N]` padding bytes strictly one byte at a time.
+priv fn take_zero_bytes_each(bytes: [u8], pos: u64, end: u64, count: u64, op_index: u32) -> (u64, Option<Error>) {
+    let p = pos
+    for _ in 0u64..count {
+        if p >= end {
+            return (p, err_at(ERR_TRUNCATED, op_index))
+        }
+        if bytes[p] != 0u8 {
+            return (p, err_at(ERR_RESERVED_BITS_NON_ZERO, op_index))
+        }
+        p = p + 1u64
+    }
+    (p, .None)
+}
+
+/// Reads and validates a single `reserved: u16` primitive (2 bytes available, then == 0).
+priv fn take_u16_zero(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (u64, Option<Error>) {
+    if end - pos < 2u64 {
+        return (pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    if read_u16_le(bytes, pos) != 0u16 {
+        return (pos, err_at(ERR_RESERVED_BITS_NON_ZERO, op_index))
+    }
+    (pos + 2u64, .None)
+}
+
+/// Reads and validates a single `reserved: u32` primitive (4 bytes available, then == 0).
+priv fn take_u32_zero(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (u64, Option<Error>) {
+    if end - pos < 4u64 {
+        return (pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    if read_u32_le(bytes, pos) != 0u32 {
+        return (pos, err_at(ERR_RESERVED_BITS_NON_ZERO, op_index))
+    }
+    (pos + 4u64, .None)
+}
+
+/// Reads a single `u8` field.
+priv fn take_u8(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (u8, u64, Option<Error>) {
+    if pos >= end {
+        return (0u8, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    (bytes[pos], pos + 1u64, .None)
+}
+
+/// Reads a single `u16` field.
+priv fn take_u16(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (u16, u64, Option<Error>) {
+    if end - pos < 2u64 {
+        return (0u16, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    (read_u16_le(bytes, pos), pos + 2u64, .None)
+}
+
+/// Reads a single `u32` field.
+priv fn take_u32(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (u32, u64, Option<Error>) {
+    if end - pos < 4u64 {
+        return (0u32, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    (read_u32_le(bytes, pos), pos + 4u64, .None)
+}
+
+/// Reads a single `i32` field.
+priv fn take_i32(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (i32, u64, Option<Error>) {
+    if end - pos < 4u64 {
+        return (0i32, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    (read_i32_le(bytes, pos), pos + 4u64, .None)
+}
+
+/// Reads a single `u64` field.
+priv fn take_u64(bytes: [u8], pos: u64, end: u64, op_index: u32) -> (u64, u64, Option<Error>) {
+    if end - pos < 8u64 {
+        return (0u64, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    (read_u64_le(bytes, pos), pos + 8u64, .None)
+}
+
+/// Reads and validates an indivisible 8-byte `NodeId` primitive.
+priv fn take_node_id(bytes: [u8], pos: u64, end: u64, allow_null: bool, op_index: u32) -> (u64, Option<Error>) {
+    if end - pos < 8u64 {
+        return (pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    let id = NodeId {
+        index: read_u32_le(bytes, pos)
+        gen: read_u32_le(bytes, pos + 4u64)
+    }
+    if allow_null {
+        if !id.is_valid_optional() {
+            return (pos, err_at(ERR_BAD_NODE_ID, op_index))
+        }
+    } else {
+        if !id.is_valid_non_null() {
+            return (pos, err_at(ERR_BAD_NODE_ID, op_index))
+        }
+    }
+    (pos + 8u64, .None)
+}
+
+/// Reads and validates a `Utf8Str` (`u32 len` + strict UTF-8 bytes) starting at `pos`.
+/// Returns `(byte_len, next_pos, error)`.
+priv fn take_utf8_str(bytes: [u8], pos: u64, end: u64, op_index: u32, require_non_empty: bool) -> (u32, u64, Option<Error>) {
+    if end - pos < 4u64 {
+        return (0u32, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    let byte_len = read_u32_le(bytes, pos)
+    if byte_len > MAX_STRING_BYTES {
+        return (0u32, pos, err_at(ERR_LIMIT_EXCEEDED, op_index))
+    }
+    let str_start = pos + 4u64
+    let str_len = byte_len.to_u64()
+    if end - str_start < str_len {
+        return (0u32, pos, err_at(ERR_TRUNCATED, op_index))
+    }
+    if !is_valid_utf8(bytes[str_start..(str_start + str_len)]) {
+        return (0u32, pos, err_at(ERR_INVALID_UTF8, op_index))
+    }
+    if require_non_empty && byte_len == 0u32 {
+        return (0u32, pos, err_at(ERR_INVALID_PROP_KEY, op_index))
+    }
+    (byte_len, str_start + str_len, .None)
+}
+
+/// Validates a contiguous or reassembled Commit Batch op payload containing `op_count` ops.
+/// Strictly checks availability and validity field-by-field in ascending wire order.
+pub fn validate_commit_ops(payload: [u8], op_count: u32) -> OpsValidateResult {
+    let pos: u64 = 0u64
+    let end: u64 = payload.len()
+    for i in 0u32..op_count {
+        let (opcode, p0, e0) = take_u8(payload, pos, end, i)
+        if e0 is .Some(err) { return .Err(err) }
+        pos = p0
+
+        if opcode == OP_CREATE_NODE {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (kind, p2, e2) = take_u8(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if kind < NODE_KIND_VIEW || kind > NODE_KIND_FRAGMENT_ROOT {
+                return fail_op(ERR_INVALID_ENUM_VALUE, i)
+            }
+            pos = p2
+            let (init_flags, p3, e3) = take_u8(payload, pos, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            if (init_flags & NODE_FLAG_RESERVED_MASK) != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p3
+            let (p4, e4) = take_u16_zero(payload, pos, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            pos = p4
+        } else if opcode == OP_INSERT_BEFORE || opcode == OP_MOVE_BEFORE {
+            let (p1, e1) = take_node_id(payload, pos, end, true, i)
+            if e1 is .Some(err) { return .Err(err) }
+            let (p2, e2) = take_node_id(payload, p1, end, false, i)
+            if e2 is .Some(err) { return .Err(err) }
+            let (p3, e3) = take_node_id(payload, p2, end, true, i)
+            if e3 is .Some(err) { return .Err(err) }
+            pos = p3
+        } else if opcode == OP_REMOVE_CHILD {
+            let (p1, e1) = take_node_id(payload, pos, end, true, i)
+            if e1 is .Some(err) { return .Err(err) }
+            let (p2, e2) = take_node_id(payload, p1, end, false, i)
+            if e2 is .Some(err) { return .Err(err) }
+            pos = p2
+        } else if opcode == OP_DELETE_SUBTREE {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+        } else if opcode == OP_SET_PROPS {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (mode_flags, p2, e2) = take_u8(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if (mode_flags & PROPS_MODE_RESERVED_MASK) != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p2
+            let (res_b, p3, e3) = take_u8(payload, pos, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            if res_b != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p3
+            let (entry_count, p4, e4) = take_u16(payload, pos, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            if entry_count.to_u32() > MAX_PROPS_PER_OP {
+                return fail_op(ERR_LIMIT_EXCEEDED, i)
+            }
+            pos = p4
+            for _ in 0u16..entry_count {
+                let (_, pk, ek) = take_utf8_str(payload, pos, end, i, true)
+                if ek is .Some(err) { return .Err(err) }
+                pos = pk
+                let (val_kind, pv, ev) = take_u8(payload, pos, end, i)
+                if ev is .Some(err) { return .Err(err) }
+                pos = pv
+                if val_kind == PROP_VAL_SET_STRING {
+                    let (_, ps, es) = take_utf8_str(payload, pos, end, i, false)
+                    if es is .Some(err) { return .Err(err) }
+                    pos = ps
+                } else if val_kind == PROP_VAL_SET_INT64 || val_kind == PROP_VAL_SET_FLOAT64 {
+                    if end - pos < 8u64 { return fail_op(ERR_TRUNCATED, i) }
+                    pos = pos + 8u64
+                } else if val_kind == PROP_VAL_SET_BOOL {
+                    let (b, pb, eb) = take_u8(payload, pos, end, i)
+                    if eb is .Some(err) { return .Err(err) }
+                    if b > 1u8 { return fail_op(ERR_INVALID_ENUM_VALUE, i) }
+                    pos = pb
+                } else if val_kind == PROP_VAL_SET_NULL || val_kind == PROP_VAL_REMOVE {
+                    // 0 value bytes
+                } else {
+                    return fail_op(ERR_INVALID_ENUM_VALUE, i)
+                }
+            }
+        } else if opcode == OP_SET_STYLE {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (style_flags, p2, e2) = take_u8(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if (style_flags & STYLE_FLAG_RESERVED_MASK) != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p2
+            let (res_b, p3, e3) = take_u8(payload, pos, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            if res_b != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p3
+            let (override_count, p4, e4) = take_u16(payload, pos, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            if override_count.to_u32() > MAX_STYLE_OVERRIDES_PER_OP {
+                return fail_op(ERR_LIMIT_EXCEEDED, i)
+            }
+            pos = p4
+            let (table_ver, p5, e5) = take_u32(payload, pos, end, i)
+            if e5 is .Some(err) { return .Err(err) }
+            if (style_flags & STYLE_FLAG_APPLY_TABLE) == 0u8 && table_ver != 0u32 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p5
+            let (table_id, p6, e6) = take_u32(payload, pos, end, i)
+            if e6 is .Some(err) { return .Err(err) }
+            if (style_flags & STYLE_FLAG_APPLY_TABLE) == 0u8 && table_id != 0u32 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p6
+            for _ in 0u16..override_count {
+                let (prop_id, pp, ep) = take_u16(payload, pos, end, i)
+                if ep is .Some(err) { return .Err(err) }
+                if prop_id == 0u16 || prop_id > STYLE_PROP_MAX_V1 {
+                    return fail_op(ERR_INVALID_ENUM_VALUE, i)
+                }
+                pos = pp
+                let (val_kind, pk, ek) = take_u8(payload, pos, end, i)
+                if ek is .Some(err) { return .Err(err) }
+                if val_kind > STYLE_VAL_STRING {
+                    return fail_op(ERR_INVALID_ENUM_VALUE, i)
+                }
+                pos = pk
+                let (val_res, pr, er) = take_u8(payload, pos, end, i)
+                if er is .Some(err) { return .Err(err) }
+                if val_res != 0u8 {
+                    return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+                }
+                pos = pr
+                if val_kind == STYLE_VAL_UNSET {
+                    // 0 bytes
+                } else if val_kind == STYLE_VAL_MILLI_PX || val_kind == STYLE_VAL_PERCENT_MILLI || val_kind == STYLE_VAL_ENUM || val_kind == STYLE_VAL_COLOR_RGBA8 || val_kind == STYLE_VAL_INT32 {
+                    if end - pos < 4u64 { return fail_op(ERR_TRUNCATED, i) }
+                    pos = pos + 4u64
+                } else if val_kind == STYLE_VAL_FLOAT64 {
+                    if end - pos < 8u64 { return fail_op(ERR_TRUNCATED, i) }
+                    pos = pos + 8u64
+                } else {
+                    let (_, ps, es) = take_utf8_str(payload, pos, end, i, false)
+                    if es is .Some(err) { return .Err(err) }
+                    pos = ps
+                }
+            }
+        } else if opcode == OP_SET_TEXT {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (text_flags, p2, e2) = take_u8(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if (text_flags & SET_TEXT_FLAG_RESERVED_MASK) != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p2
+            let (p3, e3) = take_zero_bytes_each(payload, pos, end, 3u64, i)
+            if e3 is .Some(err) { return .Err(err) }
+            pos = p3
+            let (ack_rev, p4, e4) = take_u64(payload, pos, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            if (text_flags & SET_TEXT_FLAG_HAS_ACK_EDIT_REV) == 0u8 && ack_rev != 0u64 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            pos = p4
+            let (_, p5, e5) = take_utf8_str(payload, pos, end, i, false)
+            if e5 is .Some(err) { return .Err(err) }
+            pos = p5
+        } else if opcode == OP_SET_HIDDEN {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (hidden_b, p2, e2) = take_u8(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if hidden_b > 1u8 { return fail_op(ERR_INVALID_ENUM_VALUE, i) }
+            pos = p2
+            let (p3, e3) = take_zero_bytes_each(payload, pos, end, 3u64, i)
+            if e3 is .Some(err) { return .Err(err) }
+            pos = p3
+        } else if opcode == OP_SET_EVENT_MASK {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (cap_m, p2, e2) = take_u32(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if (cap_m & EVENT_MASK_RESERVED_BITS) != 0u32 { return fail_op(ERR_RESERVED_BITS_NON_ZERO, i) }
+            let (bub_m, p3, e3) = take_u32(payload, p2, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            if (bub_m & EVENT_MASK_RESERVED_BITS) != 0u32 { return fail_op(ERR_RESERVED_BITS_NON_ZERO, i) }
+            let (pas_m, p4, e4) = take_u32(payload, p3, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            if (pas_m & EVENT_MASK_RESERVED_BITS) != 0u32 { return fail_op(ERR_RESERVED_BITS_NON_ZERO, i) }
+            let (prv_m, p5, e5) = take_u32(payload, p4, end, i)
+            if e5 is .Some(err) { return .Err(err) }
+            if (prv_m & EVENT_MASK_RESERVED_BITS) != 0u32 { return fail_op(ERR_RESERVED_BITS_NON_ZERO, i) }
+            pos = p5
+        } else if opcode == OP_SET_A11Y {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            pos = p1
+            let (a11y_flags, p2, e2) = take_u8(payload, pos, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if (a11y_flags & A11Y_OP_RESERVED_MASK) != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            let clear_all = (a11y_flags & A11Y_OP_CLEAR_ALL) != 0u8
+            pos = p2
+            let (role, p3, e3) = take_u8(payload, pos, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            if role > A11Y_ROLE_MAX_V1 {
+                return fail_op(ERR_INVALID_ENUM_VALUE, i)
+            }
+            if clear_all && role != 0u8 {
+                return fail_op(ERR_CONFLICTING_FLAGS, i)
+            }
+            pos = p3
+            let (present_mask, p4, e4) = take_u16(payload, pos, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            if (present_mask & A11Y_FIELD_RESERVED_MASK) != 0u16 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            if clear_all && present_mask != 0u16 {
+                return fail_op(ERR_CONFLICTING_FLAGS, i)
+            }
+            pos = p4
+            let (clear_mask, p5, e5) = take_u16(payload, pos, end, i)
+            if e5 is .Some(err) { return .Err(err) }
+            if (clear_mask & A11Y_FIELD_RESERVED_MASK) != 0u16 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            if (clear_all && clear_mask != 0u16) || (present_mask & clear_mask) != 0u16 {
+                return fail_op(ERR_CONFLICTING_FLAGS, i)
+            }
+            pos = p5
+            let (p6, e6) = take_u16_zero(payload, pos, end, i)
+            if e6 is .Some(err) { return .Err(err) }
+            pos = p6
+            let (state_flags, p7, e7) = take_u32(payload, pos, end, i)
+            if e7 is .Some(err) { return .Err(err) }
+            if (state_flags & A11Y_STATE_RESERVED_BITS) != 0u32 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            if clear_all && state_flags != 0u32 {
+                return fail_op(ERR_CONFLICTING_FLAGS, i)
+            }
+            pos = p7
+            if !clear_all {
+                if (present_mask & A11Y_FIELD_LABEL) != 0u16 {
+                    let (_, pn, en) = take_utf8_str(payload, pos, end, i, false)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+                if (present_mask & A11Y_FIELD_VALUE) != 0u16 {
+                    let (_, pn, en) = take_utf8_str(payload, pos, end, i, false)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+                if (present_mask & A11Y_FIELD_DESCRIPTION) != 0u16 {
+                    let (_, pn, en) = take_utf8_str(payload, pos, end, i, false)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+                if (present_mask & A11Y_FIELD_LABELLED_BY) != 0u16 {
+                    let (pn, en) = take_node_id(payload, pos, end, true, i)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+                if (present_mask & A11Y_FIELD_DESCRIBED_BY) != 0u16 {
+                    let (pn, en) = take_node_id(payload, pos, end, true, i)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+                if (present_mask & A11Y_FIELD_CONTROLS) != 0u16 {
+                    let (pn, en) = take_node_id(payload, pos, end, true, i)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+                if (present_mask & A11Y_FIELD_ACTIVE_DESCENDANT) != 0u16 {
+                    let (pn, en) = take_node_id(payload, pos, end, true, i)
+                    if en is .Some(e) { return .Err(e) }
+                    pos = pn
+                }
+            }
+        } else if opcode == OP_SET_EDIT_STATE {
+            let (p1, e1) = take_node_id(payload, pos, end, false, i)
+            if e1 is .Some(err) { return .Err(err) }
+            let (_, p2, e2) = take_u64(payload, p1, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            let (_, p3, e3) = take_u32(payload, p2, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            let (_, p4, e4) = take_u32(payload, p3, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            let (_, p5, e5) = take_u32(payload, p4, end, i)
+            if e5 is .Some(err) { return .Err(err) }
+            let (_, p6, e6) = take_u32(payload, p5, end, i)
+            if e6 is .Some(err) { return .Err(err) }
+            let (ime_behavior, p7, e7) = take_u8(payload, p6, end, i)
+            if e7 is .Some(err) { return .Err(err) }
+            if ime_behavior > IME_BEHAVIOR_CANCEL_COMPOSITION {
+                return fail_op(ERR_INVALID_ENUM_VALUE, i)
+            }
+            let (edit_flags, p8, e8) = take_u8(payload, p7, end, i)
+            if e8 is .Some(err) { return .Err(err) }
+            if (edit_flags & EDIT_FLAG_RESERVED_MASK) != 0u8 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            let (p9, e9) = take_u16_zero(payload, p8, end, i)
+            if e9 is .Some(err) { return .Err(err) }
+            pos = p9
+        } else if opcode == OP_EVENT_ACK {
+            let (p1, e1) = take_node_id(payload, pos, end, true, i)
+            if e1 is .Some(err) { return .Err(err) }
+            let (event_seq, p2, e2) = take_u64(payload, p1, end, i)
+            if e2 is .Some(err) { return .Err(err) }
+            if event_seq == 0u64 { return fail_op(ERR_INVALID_HEADER_FIELD, i) }
+            let (event_bit, p3, e3) = take_u32(payload, p2, end, i)
+            if e3 is .Some(err) { return .Err(err) }
+            if (event_bit & EVENT_MASK_RESERVED_BITS) != 0u32 {
+                return fail_op(ERR_RESERVED_BITS_NON_ZERO, i)
+            }
+            let (prevented_b, p4, e4) = take_u8(payload, p3, end, i)
+            if e4 is .Some(err) { return .Err(err) }
+            if prevented_b > 1u8 {
+                return fail_op(ERR_INVALID_ENUM_VALUE, i)
+            }
+            let (p5, e5) = take_zero_bytes_each(payload, p4, end, 3u64, i)
+            if e5 is .Some(err) { return .Err(err) }
+            pos = p5
+        } else {
+            return fail_op(ERR_UNKNOWN_OPCODE, i)
+        }
+    }
+    if pos != end {
+        return fail_op(ERR_TRAILING_BYTES, NO_OP_INDEX)
+    }
+    .Ok { op_count }
+}
+
+priv fn validate_event_body(kind: u8, body: [u8]) -> Option<Error> {
+    let end = body.len()
+    let pos: u64 = 0u64
+
+    // Common 28-byte event routing header — strictly field-by-field!
+    let (root_id, p1, e1) = take_u32(body, pos, end, NO_OP_INDEX)
+    if e1 is .Some(e) { return .Some(e) }
+    if root_id == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+    let (root_inc, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+    if e2 is .Some(e) { return .Some(e) }
+    if root_inc == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+    let (event_seq, p3, e3) = take_u64(body, p2, end, NO_OP_INDEX)
+    if e3 is .Some(e) { return .Some(e) }
+    if event_seq == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+    let (_, p4, e4) = take_u64(body, p3, end, NO_OP_INDEX)
+    if e4 is .Some(e) { return .Some(e) }
+    pos = p4
+
+    if kind == EV_POINTER {
+        let (q1, eq1) = take_node_id(body, pos, end, true, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        let (phase, q2, eq2) = take_u8(body, q1, end, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        if phase < POINTER_PHASE_DOWN || phase > POINTER_PHASE_LEAVE { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (button, q3, eq3) = take_u8(body, q2, end, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        if button > POINTER_BUTTON_AUX2 { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (ptype, q4, eq4) = take_u8(body, q3, end, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        if ptype < POINTER_TYPE_MOUSE || ptype > POINTER_TYPE_PEN { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (res_b, q5, eq5) = take_u8(body, q4, end, NO_OP_INDEX)
+        if eq5 is .Some(e) { return .Some(e) }
+        if res_b != 0u8 { return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX) }
+        let (_, q6, eq6) = take_u32(body, q5, end, NO_OP_INDEX)
+        if eq6 is .Some(e) { return .Some(e) }
+        let (mods, q7, eq7) = take_u32(body, q6, end, NO_OP_INDEX)
+        if eq7 is .Some(e) { return .Some(e) }
+        if (mods & MOD_RESERVED_BITS) != 0u32 { return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX) }
+        let (_, q8, eq8) = take_i32(body, q7, end, NO_OP_INDEX)
+        if eq8 is .Some(e) { return .Some(e) }
+        let (_, q9, eq9) = take_i32(body, q8, end, NO_OP_INDEX)
+        if eq9 is .Some(e) { return .Some(e) }
+        pos = q9
+    } else if kind == EV_KEY {
+        let (q1, eq1) = take_node_id(body, pos, end, true, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        let (phase, q2, eq2) = take_u8(body, q1, end, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        if phase != KEY_PHASE_DOWN && phase != KEY_PHASE_UP { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (key_flags, q3, eq3) = take_u8(body, q2, end, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        if (key_flags & KEY_FLAG_RESERVED_MASK) != 0u8 { return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX) }
+        let (q4, eq4) = take_u16_zero(body, q3, end, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        let (mods, q5, eq5) = take_u32(body, q4, end, NO_OP_INDEX)
+        if eq5 is .Some(e) { return .Some(e) }
+        if (mods & MOD_RESERVED_BITS) != 0u32 { return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX) }
+        let (_, q6, eq6) = take_u32(body, q5, end, NO_OP_INDEX)
+        if eq6 is .Some(e) { return .Some(e) }
+        let (_, q7, eq7) = take_utf8_str(body, q6, end, NO_OP_INDEX, false)
+        if eq7 is .Some(e) { return .Some(e) }
+        let (_, q8, eq8) = take_utf8_str(body, q7, end, NO_OP_INDEX, false)
+        if eq8 is .Some(e) { return .Some(e) }
+        pos = q8
+    } else if kind == EV_INPUT {
+        let (q1, eq1) = take_node_id(body, pos, end, false, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        let (_, q2, eq2) = take_u64(body, q1, end, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        let (_, q3, eq3) = take_u32(body, q2, end, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        let (_, q4, eq4) = take_u32(body, q3, end, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        let (_, q5, eq5) = take_u32(body, q4, end, NO_OP_INDEX)
+        if eq5 is .Some(e) { return .Some(e) }
+        let (_, q6, eq6) = take_u32(body, q5, end, NO_OP_INDEX)
+        if eq6 is .Some(e) { return .Some(e) }
+        let (input_kind, q7, eq7) = take_u8(body, q6, end, NO_OP_INDEX)
+        if eq7 is .Some(e) { return .Some(e) }
+        if input_kind != INPUT_KIND_OPTIMISTIC && input_kind != INPUT_KIND_PREVENTABLE {
+            return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX)
+        }
+        let (q8, eq8) = take_zero_bytes_each(body, q7, end, 3u64, NO_OP_INDEX)
+        if eq8 is .Some(e) { return .Some(e) }
+        let (_, q9, eq9) = take_utf8_str(body, q8, end, NO_OP_INDEX, false)
+        if eq9 is .Some(e) { return .Some(e) }
+        pos = q9
+    } else if kind == EV_IME {
+        let (q1, eq1) = take_node_id(body, pos, end, false, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        let (ime_phase, q2, eq2) = take_u8(body, q1, end, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        if ime_phase < IME_PHASE_PREEDIT || ime_phase > IME_PHASE_CANCEL {
+            return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX)
+        }
+        let (q3, eq3) = take_zero_bytes_each(body, q2, end, 3u64, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        let (_, q4, eq4) = take_u32(body, q3, end, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        let (_, q5, eq5) = take_u32(body, q4, end, NO_OP_INDEX)
+        if eq5 is .Some(e) { return .Some(e) }
+        let (_, q6, eq6) = take_u32(body, q5, end, NO_OP_INDEX)
+        if eq6 is .Some(e) { return .Some(e) }
+        let (_, q7, eq7) = take_u32(body, q6, end, NO_OP_INDEX)
+        if eq7 is .Some(e) { return .Some(e) }
+        let (text_len, q8, eq8) = take_utf8_str(body, q7, end, NO_OP_INDEX, false)
+        if eq8 is .Some(e) { return .Some(e) }
+        if ime_phase == IME_PHASE_CANCEL && text_len != 0u32 {
+            return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX)
+        }
+        pos = q8
+    } else if kind == EV_SCROLL {
+        let (q1, eq1) = take_node_id(body, pos, end, true, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        let (_, q2, eq2) = take_u64(body, q1, end, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        let (_, q3, eq3) = take_u64(body, q2, end, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        let (_, q4, eq4) = take_i32(body, q3, end, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        let (_, q5, eq5) = take_i32(body, q4, end, NO_OP_INDEX)
+        if eq5 is .Some(e) { return .Some(e) }
+        let (scroll_phase, q6, eq6) = take_u8(body, q5, end, NO_OP_INDEX)
+        if eq6 is .Some(e) { return .Some(e) }
+        if scroll_phase > SCROLL_PHASE_MOMENTUM { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (q7, eq7) = take_zero_bytes_each(body, q6, end, 3u64, NO_OP_INDEX)
+        if eq7 is .Some(e) { return .Some(e) }
+        let (_, q8, eq8) = take_i32(body, q7, end, NO_OP_INDEX)
+        if eq8 is .Some(e) { return .Some(e) }
+        let (_, q9, eq9) = take_i32(body, q8, end, NO_OP_INDEX)
+        if eq9 is .Some(e) { return .Some(e) }
+        pos = q9
+    } else if kind == EV_FOCUS {
+        let (q1, eq1) = take_node_id(body, pos, end, true, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        let (q2, eq2) = take_node_id(body, q1, end, true, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        let (fk, q3, eq3) = take_u8(body, q2, end, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        if fk < FOCUS_GAINED || fk > FOCUS_WINDOW_LOST { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (q4, eq4) = take_zero_bytes_each(body, q3, end, 3u64, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        pos = q4
+    } else if kind == EV_RESIZE {
+        let (old_ep, q1, eq1) = take_u64(body, pos, end, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        if old_ep == 0u64 || old_ep == U64_MAX_SENTINEL { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (new_ep, q2, eq2) = take_u64(body, q1, end, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        if new_ep != old_ep + 1u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (w, q3, eq3) = take_i32(body, q2, end, NO_OP_INDEX)
+        if eq3 is .Some(e) { return .Some(e) }
+        if w < 0i32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (h, q4, eq4) = take_i32(body, q3, end, NO_OP_INDEX)
+        if eq4 is .Some(e) { return .Some(e) }
+        if h < 0i32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (dpi, q5, eq5) = take_u32(body, q4, end, NO_OP_INDEX)
+        if eq5 is .Some(e) { return .Some(e) }
+        if dpi == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        pos = q5
+    } else {
+        // EV_CLOSE
+        let (reason, q1, eq1) = take_u8(body, pos, end, NO_OP_INDEX)
+        if eq1 is .Some(e) { return .Some(e) }
+        if reason < CLOSE_REASON_USER || reason > CLOSE_REASON_SYSTEM_SHUTDOWN {
+            return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX)
+        }
+        let (q2, eq2) = take_zero_bytes_each(body, q1, end, 3u64, NO_OP_INDEX)
+        if eq2 is .Some(e) { return .Some(e) }
+        pos = q2
+    }
+
+    if kind <= EV_FOCUS {
+        let (epoch, next_pos, err) = take_u64(body, pos, end, NO_OP_INDEX)
+        if err is .Some(e) { return .Some(e) }
+        if epoch == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        pos = next_pos
+    }
+    if pos != end {
+        return err_at(ERR_TRAILING_BYTES, NO_OP_INDEX)
+    }
+    .None
+}
+
+priv fn validate_control_body(kind: u8, body: [u8]) -> Option<Error> {
+    let end = body.len()
+    let pos: u64 = 0u64
+    if kind == CTRL_COMMIT_ACCEPTED {
+        let (root_id, p1, e1) = take_u32(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if root_id == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (inc, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if inc == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (se, p3, e3) = take_u64(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        if se == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (cseq, p4, e4) = take_u64(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        if cseq == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (_, p5, e5) = take_u64(body, p4, end, NO_OP_INDEX)
+        if e5 is .Some(e) { return .Some(e) }
+        let (_, p6, e6) = take_u32(body, p5, end, NO_OP_INDEX)
+        if e6 is .Some(e) { return .Some(e) }
+        let (_, p7, e7) = take_u32(body, p6, end, NO_OP_INDEX)
+        if e7 is .Some(e) { return .Some(e) }
+        pos = p7
+    } else if kind == CTRL_COMMIT_REJECTED {
+        let (_, p1, e1) = take_u32(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        let (_, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        let (_, p3, e3) = take_u64(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        let (_, p4, e4) = take_u64(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        let (err_code, p5, e5) = take_u16(body, p4, end, NO_OP_INDEX)
+        if e5 is .Some(e) { return .Some(e) }
+        if err_code == 0u16 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (req_resync, p6, e6) = take_u8(body, p5, end, NO_OP_INDEX)
+        if e6 is .Some(e) { return .Some(e) }
+        if req_resync != 1u8 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (res_b, p7, e7) = take_u8(body, p6, end, NO_OP_INDEX)
+        if e7 is .Some(e) { return .Some(e) }
+        if res_b != 0u8 { return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX) }
+        let (_, p8, e8) = take_u32(body, p7, end, NO_OP_INDEX)
+        if e8 is .Some(e) { return .Some(e) }
+        pos = p8
+    } else if kind == CTRL_MEASURE_REQ {
+        let (root_id, p1, e1) = take_u32(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if root_id == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (inc, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if inc == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (se, p3, e3) = take_u64(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        if se == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (re, p4, e4) = take_u64(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        if re == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (cseq, p5, e5) = take_u64(body, p4, end, NO_OP_INDEX)
+        if e5 is .Some(e) { return .Some(e) }
+        if cseq == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (req_id, p6, e6) = take_u64(body, p5, end, NO_OP_INDEX)
+        if e6 is .Some(e) { return .Some(e) }
+        if req_id == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (p7, e7) = take_node_id(body, p6, end, false, NO_OP_INDEX)
+        if e7 is .Some(e) { return .Some(e) }
+        pos = p7
+    } else if kind == CTRL_MEASURE_REPLY {
+        let (root_id, p1, e1) = take_u32(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if root_id == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (inc, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if inc == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (se, p3, e3) = take_u64(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        if se == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (re, p4, e4) = take_u64(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        if re == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (cseq, p5, e5) = take_u64(body, p4, end, NO_OP_INDEX)
+        if e5 is .Some(e) { return .Some(e) }
+        if cseq == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (req_id, p6, e6) = take_u64(body, p5, end, NO_OP_INDEX)
+        if e6 is .Some(e) { return .Some(e) }
+        if req_id == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (p7, e7) = take_node_id(body, p6, end, false, NO_OP_INDEX)
+        if e7 is .Some(e) { return .Some(e) }
+        let (status, p8, e8) = take_u8(body, p7, end, NO_OP_INDEX)
+        if e8 is .Some(e) { return .Some(e) }
+        if status > MEASURE_STATUS_INVALID_NODE { return err_at(ERR_INVALID_ENUM_VALUE, NO_OP_INDEX) }
+        let (p9, e9) = take_zero_bytes_each(body, p8, end, 3u64, NO_OP_INDEX)
+        if e9 is .Some(e) { return .Some(e) }
+        let (xm, p10, e10) = take_i32(body, p9, end, NO_OP_INDEX)
+        if e10 is .Some(e) { return .Some(e) }
+        if status != MEASURE_STATUS_OK && xm != 0i32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (ym, p11, e11) = take_i32(body, p10, end, NO_OP_INDEX)
+        if e11 is .Some(e) { return .Some(e) }
+        if status != MEASURE_STATUS_OK && ym != 0i32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (wm, p12, e12) = take_i32(body, p11, end, NO_OP_INDEX)
+        if e12 is .Some(e) { return .Some(e) }
+        if status != MEASURE_STATUS_OK && wm != 0i32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (hm, p13, e13) = take_i32(body, p12, end, NO_OP_INDEX)
+        if e13 is .Some(e) { return .Some(e) }
+        if status != MEASURE_STATUS_OK && hm != 0i32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        pos = p13
+    } else if kind == CTRL_PRESENT_AUTH {
+        let (root_id, p1, e1) = take_u32(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if root_id == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (inc, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if inc == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (se, p3, e3) = take_u64(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        if se == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (re, p4, e4) = take_u64(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        if re == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (cseq, p5, e5) = take_u64(body, p4, end, NO_OP_INDEX)
+        if e5 is .Some(e) { return .Some(e) }
+        if cseq == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        pos = p5
+    } else {
+        // CTRL_FONT_EPOCH
+        let (fe, p1, e1) = take_u64(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if fe == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (dpi, p2, e2) = take_u32(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if dpi == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (p3, e3) = take_u32_zero(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        pos = p3
+    }
+
+    if pos != end {
+        return err_at(ERR_TRAILING_BYTES, NO_OP_INDEX)
+    }
+    .None
+}
+
+priv fn validate_text_measure_body(kind: u8, body: [u8]) -> Option<Error> {
+    let end = body.len()
+    let pos: u64 = 0u64
+    if kind == TEXT_MEASURE_BATCH_REQ {
+        let (batch_id, p1, e1) = take_u64(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if batch_id == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (font_epoch, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if font_epoch == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (dpi, p3, e3) = take_u32(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        if dpi == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (item_count, p4, e4) = take_u32(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        if item_count > MAX_TEXT_MEASURE_ITEMS { return err_at(ERR_LIMIT_EXCEEDED, NO_OP_INDEX) }
+        let (round_idx, p5, e5) = take_u32(body, p4, end, NO_OP_INDEX)
+        if e5 is .Some(e) { return .Some(e) }
+        if round_idx == 0u32 || round_idx > MAX_TEXT_MEASURE_ROUNDS {
+            return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX)
+        }
+        let (batch_flags, p6, e6) = take_u32(body, p5, end, NO_OP_INDEX)
+        if e6 is .Some(e) { return .Some(e) }
+        if (batch_flags & TEXT_BATCH_FLAG_RESERVED_BITS) != 0u32 {
+            return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX)
+        }
+        pos = p6
+        for _ in 0u32..item_count {
+            let (req_id, q1, eq1) = take_u64(body, pos, end, NO_OP_INDEX)
+            if eq1 is .Some(e) { return .Some(e) }
+            if req_id == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+            let (_, q2, eq2) = take_u32(body, q1, end, NO_OP_INDEX)
+            if eq2 is .Some(e) { return .Some(e) }
+            let (size_milli, q3, eq3) = take_u32(body, q2, end, NO_OP_INDEX)
+            if eq3 is .Some(e) { return .Some(e) }
+            if size_milli == 0u32 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+            let (_, q4, eq4) = take_u16(body, q3, end, NO_OP_INDEX)
+            if eq4 is .Some(e) { return .Some(e) }
+            let (req_flags, q5, eq5) = take_u16(body, q4, end, NO_OP_INDEX)
+            if eq5 is .Some(e) { return .Some(e) }
+            if (req_flags & TEXT_REQ_FLAG_RESERVED_MASK) != 0u16 {
+                return err_at(ERR_RESERVED_BITS_NON_ZERO, NO_OP_INDEX)
+            }
+            let (_, q6, eq6) = take_u32(body, q5, end, NO_OP_INDEX)
+            if eq6 is .Some(e) { return .Some(e) }
+            let (_, q7, eq7) = take_i32(body, q6, end, NO_OP_INDEX)
+            if eq7 is .Some(e) { return .Some(e) }
+            let (q8, eq8) = take_u32_zero(body, q7, end, NO_OP_INDEX)
+            if eq8 is .Some(e) { return .Some(e) }
+            let (_, q9, eq9) = take_utf8_str(body, q8, end, NO_OP_INDEX, false)
+            if eq9 is .Some(e) { return .Some(e) }
+            pos = q9
+        }
+    } else {
+        let (batch_id, p1, e1) = take_u64(body, pos, end, NO_OP_INDEX)
+        if e1 is .Some(e) { return .Some(e) }
+        if batch_id == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (font_epoch, p2, e2) = take_u64(body, p1, end, NO_OP_INDEX)
+        if e2 is .Some(e) { return .Some(e) }
+        if font_epoch == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+        let (item_count, p3, e3) = take_u32(body, p2, end, NO_OP_INDEX)
+        if e3 is .Some(e) { return .Some(e) }
+        if item_count > MAX_TEXT_MEASURE_ITEMS { return err_at(ERR_LIMIT_EXCEEDED, NO_OP_INDEX) }
+        let (p4, e4) = take_u32_zero(body, p3, end, NO_OP_INDEX)
+        if e4 is .Some(e) { return .Some(e) }
+        pos = p4
+        for _ in 0u32..item_count {
+            let (req_id, q1, eq1) = take_u64(body, pos, end, NO_OP_INDEX)
+            if eq1 is .Some(e) { return .Some(e) }
+            if req_id == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+            let (item_ep, q2, eq2) = take_u64(body, q1, end, NO_OP_INDEX)
+            if eq2 is .Some(e) { return .Some(e) }
+            if item_ep == 0u64 { return err_at(ERR_INVALID_HEADER_FIELD, NO_OP_INDEX) }
+            let (_, q3, eq3) = take_i32(body, q2, end, NO_OP_INDEX)
+            if eq3 is .Some(e) { return .Some(e) }
+            let (_, q4, eq4) = take_i32(body, q3, end, NO_OP_INDEX)
+            if eq4 is .Some(e) { return .Some(e) }
+            let (_, q5, eq5) = take_i32(body, q4, end, NO_OP_INDEX)
+            if eq5 is .Some(e) { return .Some(e) }
+            let (_, q6, eq6) = take_i32(body, q5, end, NO_OP_INDEX)
+            if eq6 is .Some(e) { return .Some(e) }
+            let (_, q7, eq7) = take_i32(body, q6, end, NO_OP_INDEX)
+            if eq7 is .Some(e) { return .Some(e) }
+            let (q8, eq8) = take_u32_zero(body, q7, end, NO_OP_INDEX)
+            if eq8 is .Some(e) { return .Some(e) }
+            pos = q8
+        }
+    }
+
+    if pos != end {
+        return err_at(ERR_TRAILING_BYTES, NO_OP_INDEX)
+    }
+    .None
+}
+
+/// Validates any Wire V1 frame enforcing the exact deterministic error precedence ordering
+/// documented in `docs/architecture/wire-v1-spec.md` §2.4.
+pub fn validate_frame(bytes: [u8]) -> ValidateResult {
+    let n = bytes.len()
+    // 1..2: magic
+    if n < 4u64 { return fail_frame(ERR_TRUNCATED) }
+    if read_u32_le(bytes, 0u64) != WIRE_MAGIC_U32 { return fail_frame(ERR_BAD_MAGIC) }
+
+    // 3..4: version
+    if n < 6u64 { return fail_frame(ERR_TRUNCATED) }
+    if read_u16_le(bytes, 4u64) != WIRE_VERSION { return fail_frame(ERR_UNSUPPORTED_VERSION) }
+
+    // 5..7: flags & frame_kind
+    if n < 8u64 { return fail_frame(ERR_TRUNCATED) }
+    let flags = read_u16_le(bytes, 6u64)
+    if (flags & FRAME_FLAGS_RESERVED_MASK) != 0u16 {
+        return fail_frame(ERR_RESERVED_BITS_NON_ZERO)
+    }
+    let frame_kind = flags & FRAME_KIND_MASK
+    if frame_kind > FRAME_KIND_TEXT_MEASURE {
+        return fail_frame(ERR_UNKNOWN_FRAME_KIND)
+    }
+
+    if frame_kind == FRAME_KIND_COMMIT {
+        if n < COMMIT_HEADER_BYTES.to_u64() { return fail_frame(ERR_TRUNCATED) }
+        let root_id = read_u32_le(bytes, COMMIT_OFF_ROOT_ID.to_u64())
+        let root_inc = read_u64_le(bytes, COMMIT_OFF_ROOT_INCARNATION.to_u64())
+        let se = read_u64_le(bytes, COMMIT_OFF_STRUCTURAL_EPOCH.to_u64())
+        let cseq = read_u64_le(bytes, COMMIT_OFF_COMMIT_SEQ.to_u64())
+        let tx_group = read_u64_le(bytes, COMMIT_OFF_TX_GROUP_ID.to_u64())
+        let chunk_idx = read_u32_le(bytes, COMMIT_OFF_CHUNK_INDEX.to_u64())
+        let chunk_cnt = read_u32_le(bytes, COMMIT_OFF_CHUNK_COUNT.to_u64())
+        let op_count = read_u32_le(bytes, COMMIT_OFF_OP_COUNT.to_u64())
+        let payload_len = read_u32_le(bytes, COMMIT_OFF_PAYLOAD_LEN.to_u64())
+
+        if tx_group != 0u64 { return fail_frame(ERR_UNSUPPORTED_TX_GROUP) }
+        if root_id == 0u32 || root_inc == 0u64 || se == 0u64 || cseq == 0u64 {
+            return fail_frame(ERR_INVALID_HEADER_FIELD)
+        }
+        if chunk_cnt == 0u32 || chunk_cnt > MAX_CHUNKS_PER_COMMIT || chunk_idx >= chunk_cnt {
+            return fail_frame(ERR_INVALID_CHUNK_HEADER)
+        }
+        if op_count > MAX_OPS_PER_COMMIT || payload_len > MAX_CHUNK_PAYLOAD_BYTES {
+            return fail_frame(ERR_LIMIT_EXCEEDED)
+        }
+        if chunk_cnt > 1u32 && payload_len == 0u32 {
+            return fail_frame(ERR_INVALID_CHUNK_HEADER)
+        }
+
+        let header_len = COMMIT_HEADER_BYTES.to_u64()
+        let expected_len = header_len + payload_len.to_u64()
+        if n < expected_len { return fail_frame(ERR_PAYLOAD_LENGTH_MISMATCH) }
+        if n > expected_len { return fail_frame(ERR_TRAILING_BYTES) }
+
+        if chunk_cnt == 1u32 {
+            match validate_commit_ops(bytes[header_len..expected_len], op_count) {
+                .Ok { .. } => {},
+                .Err(err) => { return .Err(err) },
+            }
+        }
+        return .Ok(ValidatedFrame {
+            frame_kind
+            sub_kind: 0u8
+            op_count
+            chunk_index: chunk_idx
+            chunk_count: chunk_cnt
+            payload_offset: header_len
+            payload_len
+        })
+    }
+
+    // Non-commit 16-byte envelope
+    let env_len = ENVELOPE_HEADER_BYTES.to_u64()
+    if n < env_len { return fail_frame(ERR_TRUNCATED) }
+    let sub_kind = bytes[ENV_OFF_KIND.to_u64()]
+    let sub_flags = bytes[ENV_OFF_SUB_FLAGS.to_u64()]
+    let reserved = read_u16_le(bytes, ENV_OFF_RESERVED.to_u64())
+    let payload_len = read_u32_le(bytes, ENV_OFF_PAYLOAD_LEN.to_u64())
+
+    if reserved != 0u16 { return fail_frame(ERR_RESERVED_BITS_NON_ZERO) }
+
+    if frame_kind == FRAME_KIND_EVENT {
+        if sub_kind < EV_POINTER || sub_kind > EV_CLOSE { return fail_frame(ERR_UNKNOWN_OPCODE) }
+        if sub_flags != 0u8 { return fail_frame(ERR_RESERVED_BITS_NON_ZERO) }
+    } else if frame_kind == FRAME_KIND_CONTROL {
+        if sub_kind < CTRL_COMMIT_ACCEPTED || sub_kind > CTRL_FONT_EPOCH { return fail_frame(ERR_UNKNOWN_OPCODE) }
+        if sub_kind == CTRL_PRESENT_AUTH {
+            if (sub_flags & PRESENT_FLAG_RESERVED_MASK) != 0u8 { return fail_frame(ERR_RESERVED_BITS_NON_ZERO) }
+        } else if sub_flags != 0u8 {
+            return fail_frame(ERR_RESERVED_BITS_NON_ZERO)
+        }
+    } else {
+        if sub_kind != TEXT_MEASURE_BATCH_REQ && sub_kind != TEXT_MEASURE_BATCH_RESP {
+            return fail_frame(ERR_UNKNOWN_OPCODE)
+        }
+        if sub_flags != 0u8 { return fail_frame(ERR_RESERVED_BITS_NON_ZERO) }
+    }
+
+    if payload_len > MAX_FRAME_PAYLOAD_BYTES { return fail_frame(ERR_LIMIT_EXCEEDED) }
+    let expected_len = env_len + payload_len.to_u64()
+    if n < expected_len { return fail_frame(ERR_PAYLOAD_LENGTH_MISMATCH) }
+    if n > expected_len { return fail_frame(ERR_TRAILING_BYTES) }
+
+    let body = bytes[env_len..expected_len]
+    let body_err = if frame_kind == FRAME_KIND_EVENT {
+        validate_event_body(sub_kind, body)
+    } else if frame_kind == FRAME_KIND_CONTROL {
+        validate_control_body(sub_kind, body)
+    } else {
+        validate_text_measure_body(sub_kind, body)
+    }
+    if body_err is .Some(err) {
+        return .Err(err)
+    }
+    .Ok(ValidatedFrame {
+        frame_kind
+        sub_kind
+        op_count: 0u32
+        chunk_index: 0u32
+        chunk_count: 1u32
+        payload_offset: env_len
+        payload_len
+    })
+}
