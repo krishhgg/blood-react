@@ -98,5 +98,10 @@ export function openReact(directory, callbacks) {
     }
   }
 
-  return { React, major, createPortal: reconciler.createPortal, createRoot, settle };
+  return {
+    React, major, createPortal: reconciler.createPortal, createRoot, settle,
+    flushSync: major === 18 ? reconciler.flushSync : reconciler.flushSyncFromReconciler,
+    // Updates made inside get the priority of a click. React does them soon, but not at once.
+    discreteUpdates: work => reconciler.discreteUpdates(work),
+  };
 }
