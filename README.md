@@ -81,7 +81,7 @@ Use Node 22 with Corepack to compare TypeScript commits and control frames with 
 )
 ```
 
-`encodeCommitFrames` takes a commit identity and an ordered array of `CreateNode`, `InsertBefore`, `MoveBefore`, `RemoveChild`, `DeleteSubtree`, `SetHidden`, `SetProps`, `SetStyle`, `SetA11y`, `SetEventMask`, `EventAck`, `SetText` or `SetEditState` operations. It returns independent byte buffers in transmission order, including one frame for an empty commit. Leave out `flags` or pass a literal `0`. TypeScript rejects `FRAME_KIND_COMMIT` there because the generated constants are typed as `number`. An operation can span multiple frames. A frame can end inside a UTF-8 sequence, so reassemble the payload before decoding it. Tree validation and transport are separate steps.
+`encodeCommitFrames` takes a commit identity and an ordered array of `CreateNode`, `InsertBefore`, `MoveBefore`, `RemoveChild`, `DeleteSubtree`, `SetHidden`, `SetProps`, `SetStyle`, `SetA11y`, `SetEventMask`, `EventAck`, `SetText` or `SetEditState` operations. It returns independent byte buffers in transmission order, including one frame for an empty commit. Leave out `flags` or pass a literal `0`. TypeScript rejects `FRAME_KIND_COMMIT` there because it is typed as `number`. An operation can span multiple frames. A frame can end inside a UTF-8 sequence, so reassemble the payload before decoding it. Tree validation and transport are separate steps.
 
 Use a node ID for `SetEventMask` and a node ID or `null` (root) for `EventAck`. The four masks and `event_bit` accept values from 0 through 65,535. Pass `event_seq` as a positive 64-bit `bigint` and `prevented` as a boolean. Encoding an acknowledgment does not dispatch an event or confirm that the receiver is waiting for it.
 

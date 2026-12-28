@@ -1,6 +1,6 @@
 # QuickJS React runtime
 
-QuickJS React runtime launches `breact-js-spike` (`breact.js.spike.main`) to execute bundled React 18.3.1 (`react-reconciler@0.29.2`) and React 19.3.1 (`react-reconciler@0.34.0`) applications on a dedicated 2 MiB stack QuickJS-ng `v0.19.0` thread from JS source or trusted `BRBC` precompiled bytecode, apply the resulting mutation buffer through the per-root coordinator, present the first frame to a headless Blood `ui.Window`, and emit timing and heap metrics.
+QuickJS React runtime launches `breact-js-spike` (`breact.js.spike.main`) to execute bundled React 18.3.1 (`react-reconciler@0.29.2`) and React 19.3.1 (`react-reconciler@0.34.0`) test components on a dedicated 2 MiB stack QuickJS-ng `v0.19.0` thread from JS source or trusted `BRBC` precompiled bytecode, apply the resulting mutation buffer through the per-root coordinator, present the first frame to a headless Blood `ui.Window`, and emit timing and heap metrics.
 
 ## Sub-features
 
