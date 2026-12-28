@@ -235,25 +235,29 @@ export class WireWriter {
   }
 
   u8(v) {
+    if (!Number.isInteger(v) || v < 0 || v > 0xff) throw new RangeError(`u8 out of range: ${v}`);
     this.ensure(1);
-    this.buf[this.len++] = v & 0xff;
+    this.buf[this.len++] = v;
   }
 
   u16(v) {
+    if (!Number.isInteger(v) || v < 0 || v > 0xffff) throw new RangeError(`u16 out of range: ${v}`);
     this.ensure(2);
-    this.view.setUint16(this.len, v >>> 0, true);
+    this.view.setUint16(this.len, v, true);
     this.len += 2;
   }
 
   u32(v) {
+    if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw new RangeError(`u32 out of range: ${v}`);
     this.ensure(4);
-    this.view.setUint32(this.len, v >>> 0, true);
+    this.view.setUint32(this.len, v, true);
     this.len += 4;
   }
 
   i32(v) {
+    if (!Number.isInteger(v) || v < -0x80000000 || v > 0x7fffffff) throw new RangeError(`i32 out of range: ${v}`);
     this.ensure(4);
-    this.view.setInt32(this.len, v | 0, true);
+    this.view.setInt32(this.len, v, true);
     this.len += 4;
   }
 
@@ -453,6 +457,18 @@ class WireReader {
 }
 
 // --- Encoders ---
+
+// This reference codec favors conformance over throughput. Reuse the decoder's
+// stateless rules so new field constraints apply in both directions.
+function checkedEncoding(bytes, validate = decodeFrame) {
+  try {
+    validate(bytes);
+  } catch (cause) {
+    if (!(cause instanceof WireDecodeError)) throw cause;
+    throw new RangeError(`Invalid Wire V1 encoding: ${cause.message}`, { cause });
+  }
+  return bytes;
+}
 
 // Check before DataView narrows the value and silently drops out-of-range bits.
 function checkedFlags(value, reserved, max = 0xff) {
@@ -688,7 +704,7 @@ export function encodeCommitChunk({
       `Commit chunk payload (${payload.length} B) exceeds MAX_CHUNK_PAYLOAD_BYTES (${C.MAX_CHUNK_PAYLOAD_BYTES} B); use encodeCommitBatches() for multi-chunk segmentation`
     );
   }
-  return encodeCommitChunkRawForTesting({
+  return checkedEncoding(encodeCommitChunkRawForTesting({
     root_id,
     root_incarnation,
     structural_epoch,
@@ -698,7 +714,7 @@ export function encodeCommitChunk({
     chunk_count,
     op_count,
     payload,
-  });
+  }));
 }
 
 /**
@@ -707,6 +723,9 @@ export function encodeCommitChunk({
  * oversized single chunk.
  */
 export function encodeCommitBatch(header, ops) {
+  if ((header.chunk_index ?? 0) !== 0 || (header.chunk_count ?? 1) !== 1) {
+    throw new RangeError('Single-batch encoding requires chunk 0 of 1; use encodeCommitBatches for segmentation');
+  }
   if (coerceU64(header.tx_group_id ?? 0n) !== 0n) {
     throw new RangeError(`tx_group_id MUST be 0 in Wire V1 (got ${header.tx_group_id})`);
   }
@@ -719,8 +738,8 @@ export function encodeCommitBatch(header, ops) {
   return encodeCommitChunk({
     ...header,
     tx_group_id: 0n,
-    chunk_index: header.chunk_index ?? 0,
-    chunk_count: header.chunk_count ?? 1,
+    chunk_index: 0,
+    chunk_count: 1,
     op_count: ops.length,
     payload,
   });
@@ -755,6 +774,8 @@ export function encodeCommitBatches(header, ops) {
       }),
     ];
   }
+  // A chunk may end mid-operation. Validate the complete stream before splitting.
+  checkedEncoding(payload, (bytes) => decodeCommitOps(bytes, ops.length));
   const chunkCount = Math.ceil(payload.length / C.MAX_CHUNK_PAYLOAD_BYTES);
   const frames = [];
   for (let i = 0; i < chunkCount; i++) {
@@ -785,7 +806,7 @@ function encodeEnvelope(frameKind, kindByte, subFlags, bodyBytes) {
   w.u16(0);
   w.u32(bodyBytes.length);
   w.bytes(bodyBytes);
-  return w.finish();
+  return checkedEncoding(w.finish());
 }
 
 export function encodeEventFrame(ev) {
@@ -812,7 +833,7 @@ export function encodeEventFrame(ev) {
       w.u8(checkedFlags(ev.key_flags ?? 0, C.KEY_FLAG_RESERVED_MASK));
       w.u16(0);
       w.u32(checkedFlags(ev.mods ?? 0, C.MOD_RESERVED_BITS, 0xffffffff));
-      w.u32(ev.key_code);
+      w.u32(ev.key_code ?? 0);
       w.utf8Str(ev.key);
       w.utf8Str(ev.code);
       break;

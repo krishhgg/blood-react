@@ -18,7 +18,6 @@ import {
   encodeCommitBatch,
   encodeCommitBatchRawForTesting,
   encodeCommitBatches,
-  encodeCommitChunk,
   encodeCommitChunkRawForTesting,
   encodeControlFrame,
   encodeEventFrame,
@@ -844,7 +843,7 @@ export function buildAllArtifacts() {
     w.u8(C.OP_CREATE_NODE);
     w.u32(2);
     w.u32(1);
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -913,7 +912,7 @@ export function buildAllArtifacts() {
     padded[opPayload.length] = 0xaa;
     padded[opPayload.length + 1] = 0xbb;
     padded[opPayload.length + 2] = 0xcc;
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -942,7 +941,7 @@ export function buildAllArtifacts() {
     w.u8(C.NODE_KIND_VIEW);
     w.u8(0);
     w.u16(0);
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -962,7 +961,7 @@ export function buildAllArtifacts() {
     w.u8(C.NODE_KIND_VIEW);
     w.u8(0);
     w.u16(0);
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -982,7 +981,7 @@ export function buildAllArtifacts() {
     w.zeros(3);
     w.u64(0n);
     w.rawStrBytes(new Uint8Array([0xed, 0xa0, 0x80]));
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1004,7 +1003,7 @@ export function buildAllArtifacts() {
     w.utf8Str('label');
     w.u8(C.PROP_VAL_SET_STRING);
     w.rawStrBytes(new Uint8Array([0xc0, 0xaf]));
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1021,7 +1020,7 @@ export function buildAllArtifacts() {
     w.u8(C.OP_DELETE_SUBTREE);
     w.nodeId({ index: 1, gen: 1 });
     w.u8(0xfe);
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1034,7 +1033,7 @@ export function buildAllArtifacts() {
 
   // 5.14 payload_len mismatch (header claims 20 bytes, frame contains 10)
   {
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1049,7 +1048,7 @@ export function buildAllArtifacts() {
 
   // 5.15 chunk_index >= chunk_count
   {
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1064,7 +1063,7 @@ export function buildAllArtifacts() {
 
   // 5.16 chunk_count == 0
   {
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1079,7 +1078,7 @@ export function buildAllArtifacts() {
 
   // 5.17 op_count > MAX_OPS_PER_COMMIT
   {
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1092,7 +1091,7 @@ export function buildAllArtifacts() {
 
   // 5.18 payload_len > MAX_CHUNK_PAYLOAD_BYTES
   {
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1156,7 +1155,7 @@ export function buildAllArtifacts() {
     w.u16(0);
     w.u32(0);
     w.utf8Str('Click');
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1173,7 +1172,7 @@ export function buildAllArtifacts() {
     w.u8(C.OP_CREATE_NODE);
     w.nodeId({ index: 1, gen: 1 });
     w.u8(0); // invalid node_kind, missing initial_flags + reserved!
-    const frame = encodeCommitChunk({
+    const frame = encodeCommitChunkRawForTesting({
       root_id: 1,
       root_incarnation: 1n,
       structural_epoch: 1n,
@@ -1219,13 +1218,15 @@ export function buildAllArtifacts() {
       event_seq: 20n,
       timestamp_us: 1700000000132000n,
       target_node: { index: 4, gen: 1 },
-      ime_phase: C.IME_PHASE_CANCEL,
+      ime_phase: C.IME_PHASE_PREEDIT,
       cursor_start_utf8: 0,
       cursor_end_utf8: 0,
       cursor_start_utf16: 0,
       cursor_end_utf16: 0,
       text: '\uFEFF',
     });
+    // Corrupt only the phase byte (§6.1) after encoding valid preedit text.
+    frame[C.ENVELOPE_HEADER_BYTES + 36] = C.IME_PHASE_CANCEL;
     addMalformed(
       'event_ime_cancel_ufeff_nonempty',
       'U+FEFF BOM preservation regression: EV_IME Cancel carrying 3-byte U+FEFF string MUST fail ERR_INVALID_HEADER_FIELD identically in Blood and JS.',

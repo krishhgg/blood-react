@@ -561,6 +561,50 @@ function verifyEncoderFlags(decoded, name) {
   }
 }
 
+function verifyEncoderConstraints() {
+  const sample = (name) => decodeFrame(fs.readFileSync(path.join(VECTORS_DIR, 'valid', name + '.bin')));
+  const reject = (msg, patch) => assert.throws(() => reEncodeDecoded({ ...msg, ...patch }), RangeError);
+  const roundTrip = (msg) => assert.deepEqual(decodeFrame(reEncodeDecoded(msg)), msg);
+
+  const ime = { ...sample('event_ime_preedit'), ime_phase: C.IME_PHASE_CANCEL };
+  reject(ime, {});
+  reject(ime, { text: '\uFEFF' });
+  roundTrip({ ...ime, text: '' });
+
+  const rejected = sample('ctrl_commit_rejected');
+  for (const requires_resync of [0, 2, 257]) reject(rejected, { requires_resync });
+  reject(rejected, { error_code: 0 });
+  roundTrip(rejected);
+
+  const closed = sample('ctrl_measure_reply_closed');
+  for (const status of [C.MEASURE_STATUS_CLOSED, C.MEASURE_STATUS_CANCELLED, C.MEASURE_STATUS_INVALID_NODE]) {
+    const msg = { ...closed, status };
+    for (const field of ['x_milli', 'y_milli', 'width_milli', 'height_milli']) {
+      reject(msg, { [field]: 1 });
+    }
+    roundTrip(msg);
+  }
+  reject(closed, { width_milli: 2 ** 32 });
+  roundTrip({ ...closed, status: C.MEASURE_STATUS_OK, x_milli: -1, width_milli: 1 });
+
+  const resize = sample('event_resize');
+  reject(resize, { new_resize_epoch: resize.old_resize_epoch });
+  reject(sample('text_measure_batch_req_multiscript'), { round_index: 0 });
+  const { header } = sample('commit_empty');
+  assert.throws(() => encodeCommitBatch({ ...header, chunk_count: 2 }, [{ opcode: C.OP_SET_HIDDEN,
+    node_id: { index: 1, gen: 1 }, hidden: true }]), RangeError);
+  assert.throws(() => encodeCommitChunk({ ...header, op_count: 1, payload: new Uint8Array() }), RangeError);
+  reject(rejected, { error_code: 65537 });
+  reject(resize, { root_id: 2 ** 32 + 1 });
+  const badNode = { opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: 0 };
+  for (const encode of [encodeCommitBatch, encodeCommitBatches]) {
+    assert.throws(() => encode({ ...header, root_id: 0 }, []), RangeError);
+    assert.throws(() => encode(header, [badNode]), RangeError);
+  }
+  const longText = { opcode: C.OP_SET_TEXT, node_id: badNode.node_id, text: 'x'.repeat(C.MAX_CHUNK_PAYLOAD_BYTES) };
+  assert.throws(() => encodeCommitBatches(header, [longText, badNode]), RangeError);
+}
+
 function verifyBinaryVectors() {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   assert.equal(manifest.schema_version, 1);
@@ -1061,6 +1105,7 @@ function verifyGeneratedFixtureDrift() {
 function main() {
   const constCount = verifySchemaAndGeneratedConstants();
   verifyCodecSafetyGuards();
+  verifyEncoderConstraints();
   verifyEventAdmission();
   verifyStagingAndDeepTreeRegressions();
   verifyTextMeasureReplayFencing();

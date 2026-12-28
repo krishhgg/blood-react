@@ -17,7 +17,7 @@ Run the protocol checks in the repository README from the checkout root. The [Wi
 Preconditions: Use Node 22 and Blood 0.0.23 with locked dependencies fetched. Set `EVIDENCE_DIR` as described in the verification map. These commands run without GPU setup.
 
 - **Constants** — Run `mkdir -p "$EVIDENCE_DIR/wire-v1"` then `node scripts/gen-wire-constants.mjs --check`. Expect a zero exit and 409 synchronized constants.
-- **Binary replay** — Run `node scripts/verify-wire-vectors.mjs`. Expect 31 valid frames, 34 malformed frames, 11 traces, and Blood fixture parity. This includes delayed commits and close events after remount, stale input after tree replacement, acknowledgment rollback and ordered retry at capacity, conflicting accessibility masks, and reserved flag rejection.
+- **Binary replay** — Run `node scripts/verify-wire-vectors.mjs`. Expect 31 valid frames, 34 malformed frames, 11 traces, and Blood fixture parity. This includes delayed commits and close events after remount, stale input after tree replacement, acknowledgment rollback and ordered retry at capacity, conflicting accessibility masks, and reserved flag rejection. Check that the public encoders reject nonempty IME cancellation, rejected commits without resync, and nonzero rectangles on failed measurement replies.
 - **Blood validation** — Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/wire/` and `BLOOD_NO_VERDICT_CACHE=1 blood test --engine vm pkg/core/ pkg/wire/`. Expect every selected test to execute and pass with zero skips and refusals. Record the commands, outputs and exit codes under `$EVIDENCE_DIR/wire-v1/`.
 
 ## Gotchas
