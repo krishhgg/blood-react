@@ -1,10 +1,12 @@
 import {
   EDIT_FLAG_HAS_SELECTION, EVENT_MASK_KEY_DOWN, IME_BEHAVIOR_PRESERVE, NODE_KIND_INPUT,
   PRESENT_FLAG_NO_CORRECTION_NEEDED, PROPS_MODE_PATCH, PROPS_MODE_REPLACE_ALL, SET_TEXT_FLAG_HAS_ACK_EDIT_REV,
+  STYLE_FLAG_APPLY_TABLE, STYLE_FLAG_CLEAR_OVERRIDES, STYLE_PROP_BACKGROUND_COLOR,
 } from '../../../wire/v1/constants.js';
 import {
   encodeCommitFrames, type Commit, type CommitOp, type EventOp, type SetEditStateOp,
-  type PropEntry, type SetPropsOp, type SetTextOp, type StructuralCommit, type StructuralOp,
+  type PropEntry, type SetPropsOp, type SetStyleOp, type SetTextOp, type StructuralCommit, type StructuralOp,
+  type StyleOverride,
 } from '../src/commit-frames.js';
 import {
   encodeMeasureRequest, encodePresentAuthorization, type MeasureRequest, type PresentAuthorization,
@@ -57,6 +59,23 @@ const entries: readonly PropEntry[] = [
 ];
 const props: SetPropsOp = { kind: 'SetProps', node_id: node, mode_flags: PROPS_MODE_REPLACE_ALL, entries };
 encodeCommitFrames({ ...identity, ops: [props, ...ops, { ...props, mode_flags: PROPS_MODE_PATCH, entries: [] }] });
+
+const color = [0, 10, 20, 255] as const;
+const overrides: readonly StyleOverride[] = [
+  { prop_id: 1, kind: 'Enum', value: 0xffffffff },
+  { prop_id: 2, kind: 'MilliPx', value: -500 },
+  { prop_id: 3, kind: 'PercentMilli', value: 100000 },
+  { prop_id: STYLE_PROP_BACKGROUND_COLOR, kind: 'ColorRGBA8', value: color },
+  { prop_id: 4, kind: 'Float64', value: -0 },
+  { prop_id: 5, kind: 'Int32', value: -1 },
+  { prop_id: 60, kind: 'String', value: '' },
+  { prop_id: 60, kind: 'Unset' },
+];
+const style: SetStyleOp = {
+  kind: 'SetStyle', node_id: node, style_flags: STYLE_FLAG_APPLY_TABLE | STYLE_FLAG_CLEAR_OVERRIDES,
+  style_table_version: 1, style_table_id: 0, overrides,
+};
+encodeCommitFrames({ ...identity, ops: [props, style, ...ops, { ...style, style_flags: 0, style_table_version: 0 }] });
 
 const control = { ...identity, resize_epoch: 1n };
 const request: MeasureRequest = { ...control, request_id: 1n, node_id: node };
@@ -112,6 +131,38 @@ const missingString: PropEntry = { key: 's', kind: 'String' };
 const removePayload: PropEntry = { key: 'n', kind: 'Remove', value: null };
 // @ts-expect-error Null still needs a string key.
 const numericKey: PropEntry = { key: 1, kind: 'Null' };
+// @ts-expect-error Structural commits exclude style updates.
+const styleStructural: StructuralCommit = { ...identity, ops: [style] };
+// @ts-expect-error Style updates require a non-null node.
+const missingStyleTarget: CommitOp = { ...style, node_id: null };
+// @ts-expect-error Table fields are required even when the flags are zero.
+const missingTable: SetStyleOp = { kind: 'SetStyle', node_id: node, style_flags: 0, overrides };
+// @ts-expect-error A table ID is a number.
+const bigintTable: CommitOp = { ...style, style_table_id: 1n };
+// @ts-expect-error The style operation is readonly.
+style.style_flags = 0;
+// @ts-expect-error Overrides form a readonly sequence.
+style.overrides.push({ prop_id: 1, kind: 'Unset' });
+// @ts-expect-error Override fields are readonly.
+overrides[0]!.prop_id = 1;
+// @ts-expect-error The property ID is numeric.
+const namedStyle: StyleOverride = { prop_id: 'width', kind: 'Unset' };
+// @ts-expect-error Unset carries no payload.
+const unsetPayload: StyleOverride = { prop_id: 1, kind: 'Unset', value: 0 };
+// @ts-expect-error Numeric overrides require a number.
+const bigintStyle: StyleOverride = { prop_id: 1, kind: 'MilliPx', value: 1n };
+// @ts-expect-error Strings require a payload.
+const absentStyleString: StyleOverride = { prop_id: 1, kind: 'String' };
+// @ts-expect-error Style strings do not coerce numbers.
+const numericStyleString: StyleOverride = { prop_id: 1, kind: 'String', value: 1 };
+// @ts-expect-error RGBA requires all four channels.
+const rgb: StyleOverride = { prop_id: 1, kind: 'ColorRGBA8', value: [1, 2, 3] };
+// @ts-expect-error RGBA cannot have a fifth channel.
+const extraChannel: StyleOverride = { prop_id: 1, kind: 'ColorRGBA8', value: [1, 2, 3, 4, 5] };
+if (overrides[0]?.kind === 'ColorRGBA8') {
+  // @ts-expect-error The channel tuple is readonly.
+  overrides[0].value[0] = 1;
+}
 // @ts-expect-error Root IDs are numbers.
 encodeCommitFrames({ ...mixed, root_id: 1n });
 // @ts-expect-error Measurement requests require a request ID.

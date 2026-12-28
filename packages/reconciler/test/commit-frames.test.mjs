@@ -21,6 +21,10 @@ const setProps = (entries, mode_flags = C.PROPS_MODE_PATCH, node_id = id(1)) =>
   ({ kind: 'SetProps', node_id, mode_flags, entries });
 const decodedProps = (entries, mode_flags = C.PROPS_MODE_PATCH, node_id = id(1)) =>
   ({ opcode: C.OP_SET_PROPS, node_id, mode_flags, entries });
+const setStyle = (overrides, style_flags = 0, style_table_version = 0, style_table_id = 0) =>
+  ({ kind: 'SetStyle', node_id: id(1), style_flags, style_table_version, style_table_id, overrides });
+const decodedStyle = ({ kind, overrides, ...fields }, expected = []) =>
+  ({ opcode: C.OP_SET_STYLE, ...fields, overrides: expected });
 const decodedText = ({ node_id, text_flags, ack_edit_rev, text }) =>
   ({ opcode: C.OP_SET_TEXT, node_id, text_flags, ack_edit_rev: String(ack_edit_rev), text });
 const textPrefix = 25; // §5.8 includes the u32 UTF-8 byte length.
@@ -57,6 +61,18 @@ const cases = [
   ['commit_utf8_leading_bom_ufeff', { ...base, commit_seq: 3n }, [
     setText(id(2), '\ufeffA'),
     setProps([{ key: '\ufeff', kind: 'String', value: '\ufeffhello' }]),
+  ]],
+  ['commit_style_table_and_overrides', { ...base, commit_seq: 4n }, [
+    setStyle([
+      { prop_id: C.STYLE_PROP_WIDTH, kind: 'MilliPx', value: 320500 },
+      { prop_id: C.STYLE_PROP_HEIGHT, kind: 'PercentMilli', value: 100000 },
+      { prop_id: C.STYLE_PROP_DISPLAY, kind: 'Enum', value: 2 },
+      { prop_id: C.STYLE_PROP_BACKGROUND_COLOR, kind: 'ColorRGBA8', value: [24, 30, 44, 255] },
+      { prop_id: C.STYLE_PROP_OPACITY, kind: 'Float64', value: 0.75 },
+      { prop_id: C.STYLE_PROP_Z_INDEX, kind: 'Int32', value: 10 },
+      { prop_id: C.STYLE_PROP_FONT_FAMILY, kind: 'String', value: 'Noto Sans' },
+      { prop_id: C.STYLE_PROP_MIN_WIDTH, kind: 'Unset' },
+    ], C.STYLE_FLAG_APPLY_TABLE | C.STYLE_FLAG_CLEAR_OVERRIDES, 3, 42),
   ]],
   ['commit_text_and_edit_state', { ...base, commit_seq: 5n }, [
     setText(id(2), 'Cafe\u0301 日本語 مرحبا'),
@@ -744,6 +760,200 @@ test('late SetProps failure preserves prior frames and permits a corrected retry
     assert.deepEqual(frames, saved);
   }
   entries[1] = last;
+  const retry = encodeCommitFrames(commit);
+  for (const frame of frames) frame.fill(0);
+  assert.deepEqual(retry, saved);
+});
+
+test('SetStyle preserves table clears, empty batches and repeated IDs in mixed commits', () => {
+  const target = id(0xffffffff, 0xffffffff);
+  const bind = { ...setStyle([], C.STYLE_FLAG_APPLY_TABLE, 0xffffffff, 0xffffffff), node_id: target };
+  const clear = setStyle([], C.STYLE_FLAG_APPLY_TABLE, 1, 0);
+  const reset = setStyle([], C.STYLE_FLAG_CLEAR_OVERRIDES);
+  const value = '\ufeffe\u0301\0😺';
+  const patch = setStyle([
+    { prop_id: 60, kind: 'String', value: '' }, { prop_id: 1, kind: 'Unset' },
+    { prop_id: 60, kind: 'Unset' }, { prop_id: 60, kind: 'String', value },
+  ]);
+  const text = setText(id(1), 'after');
+  const ops = [bind, setProps([]), patch, text, reset, edit, clear, ack(null, 1n, 0, false), setStyle([]), del];
+  const [frame] = encodeCommitFrames({ ...base, ops });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    decodedStyle(bind), decodedProps([]), decodedStyle(patch, [
+      { prop_id: 60, val_kind: C.STYLE_VAL_STRING, value: '' }, { prop_id: 1, val_kind: C.STYLE_VAL_UNSET },
+      { prop_id: 60, val_kind: C.STYLE_VAL_UNSET }, { prop_id: 60, val_kind: C.STYLE_VAL_STRING, value },
+    ]), decodedText(text), decodedStyle(reset), decodedEdit(edit), decodedStyle(clear),
+    { opcode: C.OP_EVENT_ACK, node_id: id(0, 0), event_seq: '1', event_bit: 0, prevented: false },
+    decodedStyle(setStyle([])), { opcode: C.OP_DELETE_SUBTREE, node_id: id(5) },
+  ]);
+});
+
+test('SetStyle preserves signed and unsigned endpoints and IEEE-754 values including negative zero', () => {
+  const signed = [-0x80000000, -1, 0, 0x7fffffff];
+  const overrides = [];
+  const expected = [];
+  for (const [kind, val_kind, values] of [
+    ['MilliPx', C.STYLE_VAL_MILLI_PX, signed], ['PercentMilli', C.STYLE_VAL_PERCENT_MILLI, signed],
+    ['Int32', C.STYLE_VAL_INT32, signed], ['Enum', C.STYLE_VAL_ENUM, [0, 0x80000000, 0xffffffff]],
+    ['Float64', C.STYLE_VAL_FLOAT64, [-0, 0, -1.25, Number.MIN_VALUE, Number.MAX_VALUE, Infinity, -Infinity, NaN]],
+  ]) {
+    for (const value of values) {
+      overrides.push({ prop_id: 1, kind, value });
+      expected.push({ prop_id: 1, val_kind, value });
+    }
+  }
+  const op = setStyle(overrides, C.STYLE_FLAG_APPLY_TABLE);
+  const [frame] = encodeCommitFrames({ ...base, ops: [op] });
+  assert.deepEqual(decodeFrame(frame).ops, [decodedStyle(op, expected)]);
+});
+
+test('SetStyle requires a target, legal flags and explicit conditional u32 table fields', () => {
+  function reject(fields) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...setStyle([]), ...fields }] }), RangeError);
+  }
+  for (const node_id of [null, undefined, {}, id(0, 0), ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }])]) {
+    reject({ node_id });
+  }
+  for (const style_flags of [4, 8, 16, 32, 64, 128, 255, 256, 257, ...invalidU32.slice(1), null, true]) {
+    reject({ style_flags });
+  }
+  for (const field of ['style_table_id', 'style_table_version']) {
+    for (const style_flags of [0, C.STYLE_FLAG_CLEAR_OVERRIDES]) {
+      reject({ style_flags, [field]: 1 });
+      reject({ style_flags, [field]: undefined });
+    }
+    for (const value of [...invalidU32.slice(1), null, false, new Number(0)]) {
+      reject({ style_flags: C.STYLE_FLAG_APPLY_TABLE, [field]: value });
+    }
+  }
+});
+
+test('SetStyle rejects malformed overrides, prop IDs, value kinds and RGBA channels without coercion', () => {
+  function reject(overrides) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [setStyle(overrides)] }), RangeError);
+  }
+  for (const overrides of [null, undefined, {}, { length: 0 }, 'x', Array(1), [null], [{}]]) reject(overrides);
+  for (const prop_id of [61, 65537, ...invalidU32, null, true]) reject([{ prop_id, kind: 'Unset' }]);
+  const invalid = [1.5, NaN, Infinity, '1', 1n, null, undefined, false, new Number(1)];
+  const badSigned = [-0x80000001, 0x80000000, ...invalid];
+  for (const [kind, values] of [
+    ['MilliPx', badSigned], ['PercentMilli', badSigned], ['Int32', badSigned],
+    ['Enum', [-1, 2 ** 32, ...invalid]], ['Float64', [null, undefined, '1', 1n, true, new Number(1)]],
+    ['String', [undefined, false, null, 1, new String('x'), '\ud800', '\udfff', '\ud800x', '😺\ud800']],
+    ['Unset', [null, 0, false, '']], ['Unknown', [0]], [1, [0]], [undefined, [undefined]],
+    ['ColorRGBA8', [null, undefined, 'rgba', new Uint8Array(4), { length: 4 }, Array(4), [1, 2, 3], [1, 2, 3, 4, 5]]],
+  ]) {
+    for (const value of values) reject([{ prop_id: 1, kind, value }]);
+  }
+  for (let i = 0; i < 4; i++) {
+    for (const bad of [-1, 256, ...invalid]) {
+      const value = [0, 1, 2, 255];
+      value[i] = bad;
+      reject([{ prop_id: 1, kind: 'ColorRGBA8', value }]);
+    }
+  }
+});
+
+test('SetStyle reads caller fields, overrides and RGBA channels once through deferred output', () => {
+  const value = '\ufeff' + '😺'.repeat(16);
+  const overrides = once([
+    once({ prop_id: 1, kind: 'String', value }),
+    once({ prop_id: 2, kind: 'ColorRGBA8', value: once([0, 255, 1, 128]) }),
+    once({ prop_id: 1, kind: 'Unset' }),
+  ]);
+  const op = once({ ...setStyle(overrides, C.STYLE_FLAG_APPLY_TABLE, 2, 3), node_id: once(id(1)) });
+  const [frame] = encodeCommitFrames(once({ ...base, ops: once([op]) }));
+  assert.deepEqual(decodeFrame(frame).ops, [decodedStyle(setStyle([], C.STYLE_FLAG_APPLY_TABLE, 2, 3), [
+    { prop_id: 1, val_kind: C.STYLE_VAL_STRING, value },
+    { prop_id: 2, val_kind: C.STYLE_VAL_COLOR_RGBA8, value: [0, 255, 1, 128] },
+    { prop_id: 1, val_kind: C.STYLE_VAL_UNSET },
+  ])]);
+});
+
+test('SetStyle accepts 512 overrides and rejects invalid counts before reading any entry', () => {
+  const overrides = Array.from({ length: C.MAX_STYLE_OVERRIDES_PER_OP }, (_, i) =>
+    ({ prop_id: i % C.STYLE_PROP_MAX_V1 + 1, kind: 'Int32', value: -i - 1 }));
+  const op = setStyle(overrides);
+  const [frame] = encodeCommitFrames({ ...base, ops: [op, edit] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    decodedStyle(op, overrides.map(({ prop_id, value }) => ({ prop_id, val_kind: C.STYLE_VAL_INT32, value }))),
+    decodedEdit(edit),
+  ]);
+  for (const length of [513, -1, 1.5, NaN, Infinity, '1', 2 ** 32 + 1]) {
+    const invalid = new Proxy([], {
+      get(target, key) {
+        assert.equal(key, 'length');
+        return length;
+      },
+    });
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [setStyle(invalid)] }), RangeError);
+  }
+});
+
+test('SetStyle reassembles split counts, table fields, override metadata, numbers, channels and UTF-8', () => {
+  const value = 'x'.repeat(64) + '😺';
+  const op = setStyle([
+    { prop_id: 60, kind: 'Int32', value: -1234567 },
+    { prop_id: 2, kind: 'ColorRGBA8', value: [255, 0, 12, 128] },
+    { prop_id: 3, kind: 'Float64', value: -Math.PI },
+    { prop_id: 4, kind: 'String', value },
+  ], C.STYLE_FLAG_APPLY_TABLE, 0x12345678, 0x9abcdef0);
+  const expected = decodedStyle(op, [
+    { prop_id: 60, val_kind: C.STYLE_VAL_INT32, value: -1234567 },
+    { prop_id: 2, val_kind: C.STYLE_VAL_COLOR_RGBA8, value: [255, 0, 12, 128] },
+    { prop_id: 3, val_kind: C.STYLE_VAL_FLOAT64, value: -Math.PI },
+    { prop_id: 4, val_kind: C.STYLE_VAL_STRING, value },
+  ]);
+  // The 21-byte header is followed by 8, 8, 12 and 8 + 68 bytes.
+  const size = 21 + 8 + 8 + 12 + 8 + 68;
+  for (const split of [12, 15, 19, 22, 24, 27, 35, 45, 55, size - 2]) {
+    const prefix = C.MAX_CHUNK_PAYLOAD_BYTES - split;
+    const text = setText(id(1), 'p'.repeat(prefix - textPrefix));
+    const frames = encodeCommitFrames({ ...base, ops: [text, op, del] });
+    assert.deepEqual(reassemble(frames, 3, prefix + size + 9), [
+      decodedText(text), expected, { opcode: C.OP_DELETE_SUBTREE, node_id: del.node_id },
+    ]);
+  }
+});
+
+test('SetStyle enforces exact UTF-8 and commit byte limits including all metadata', () => {
+  const string = value => ({ prop_id: 1, kind: 'String', value });
+  const full = 'x'.repeat(C.MAX_STRING_BYTES - 4) + '😺';
+  const first = Array(3).fill(string(full));
+  const unset = { prop_id: 1, kind: 'Unset' };
+  // Header, four override headers with u32 string lengths, and one Unset.
+  const rest = C.MAX_COMMIT_PAYLOAD_BYTES - 21 - 4 * 8 - 3 * C.MAX_STRING_BYTES - 4;
+  const last = 'z'.repeat(rest);
+  const encode = (...tail) => encodeCommitFrames({ ...base, ops: [setStyle([...first, ...tail])] });
+  const frames = encode(string(last), unset);
+  assert.equal(frames.length, C.MAX_CHUNKS_PER_COMMIT);
+  assert.deepEqual(reassemble(frames, 1, C.MAX_COMMIT_PAYLOAD_BYTES), [decodedStyle(setStyle([]), [
+    ...[full, full, full, last].map(value => ({ prop_id: 1, val_kind: C.STYLE_VAL_STRING, value })),
+    { prop_id: 1, val_kind: C.STYLE_VAL_UNSET },
+  ])]);
+  assert.throws(() => encodeCommitFrames({ ...base, ops: [setStyle([string(full + 'x')])] }), RangeError);
+  assert.throws(() => encode(string(last + '12345')), RangeError);
+  assert.throws(() => encode(string(last.slice(3)), { prop_id: 1, kind: 'Enum', value: 0 }), RangeError);
+  const overflow = [...first, string(last + 'x'), unset];
+  Object.defineProperty(overflow, 4, { get() { assert.fail('read override beyond payload capacity'); } });
+  assert.throws(() => encodeCommitFrames({ ...base, ops: [setStyle(overflow)] }), RangeError);
+  const prefix = setStyle([...first, string(last.slice(16))]); // Only 20 bytes left for the next header.
+  assert.throws(() => encodeCommitFrames({ ...base, ops: [prefix, setStyle([])] }), RangeError);
+});
+
+test('late SetStyle failure leaves prior frames intact and corrected inputs can be retried', () => {
+  const first = { prop_id: 2, kind: 'String', value: 'x'.repeat(C.MAX_CHUNK_PAYLOAD_BYTES) };
+  const last = { prop_id: 2, kind: 'ColorRGBA8', value: [0, 128, 254, 255] };
+  const overrides = [first, last];
+  const commit = { ...base, ops: [setProps([]), setStyle(overrides)] };
+  const frames = encodeCommitFrames(commit);
+  const saved = frames.map(frame => frame.slice());
+  for (const bad of [{ ...last, value: [0, 128, 254, 256] }, { ...last, prop_id: 61 }, { ...first, value: 'x\udfff' }]) {
+    overrides[1] = bad;
+    assert.throws(() => encodeCommitFrames(commit), RangeError);
+    assert.deepEqual(frames, saved);
+  }
+  overrides[1] = last;
   const retry = encodeCommitFrames(commit);
   for (const frame of frames) frame.fill(0);
   assert.deepEqual(retry, saved);
