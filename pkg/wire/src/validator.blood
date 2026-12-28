@@ -86,6 +86,11 @@ pub fn fnv1a_64(bytes: [u8]) -> u64 {
 pub fn is_valid_utf8(bytes: [u8]) -> bool {
     let i: u64 = 0u64
     let n: u64 = bytes.len()
+    // Skip leading ASCII eight bytes at a time. Stop trying at the first other byte,
+    // because in mixed text the failed checks cost more than they save.
+    while n - i >= 8u64 && (std.bytes.load_u64_le(bytes, i) & 0x8080808080808080u64) == 0u64 {
+        i = i + 8u64
+    }
     while i < n {
         let b0 = bytes[i]
         if b0 <= 0x7Fu8 {
@@ -295,8 +300,11 @@ priv fn take_utf8_str(bytes: [u8], pos: u64, end: u64, op_index: u32, require_no
 /// Validates a contiguous or reassembled Commit Batch op payload containing `op_count` ops.
 /// Strictly checks availability and validity field-by-field in ascending wire order.
 pub fn validate_commit_ops(payload: [u8], op_count: u32) -> OpsValidateResult {
-    let pos: u64 = 0u64
     let end: u64 = payload.len()
+    if op_count > MAX_OPS_PER_COMMIT || end > MAX_COMMIT_PAYLOAD_BYTES.to_u64() {
+        return fail_op(ERR_LIMIT_EXCEEDED, NO_OP_INDEX)
+    }
+    let pos: u64 = 0u64
     for i in 0u32..op_count {
         let (opcode, p0, e0) = take_u8(payload, pos, end, i)
         if e0 is .Some(err) { return .Err(err) }

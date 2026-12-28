@@ -215,6 +215,54 @@ function verifySchemaAndGeneratedConstants() {
   return checked;
 }
 
+function verifyReassembledLimits() {
+  // Each nine-byte group is a delete with a non-null index/generation pair.
+  const count = C.MAX_OPS_PER_COMMIT;
+  const deletes = new Uint8Array((count + 1) * 9).fill(C.OP_DELETE_SUBTREE);
+  const exceeded = { code: C.ERR_LIMIT_EXCEEDED, failedOpIndex: C.NO_OP_INDEX };
+  assert.equal(decodeCommitOps(deletes.subarray(0, count * 9), count).length, count);
+  assert.throws(() => decodeCommitOps(deletes, count + 1), exceeded);
+  const empty = new Uint8Array();
+  assert.throws(() => decodeCommitOps(empty, count + 1), exceeded);
+  assert.deepEqual(decodeCommitOps(empty, 0), []);
+  assert.throws(() => decodeCommitOps(deletes, 0), { code: C.ERR_TRAILING_BYTES, failedOpIndex: C.NO_OP_INDEX });
+  for (const invalid of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, undefined, null, '1', 1n]) {
+    assert.throws(() => decodeCommitOps(empty, invalid), { code: C.ERR_INVALID_HEADER_FIELD, failedOpIndex: C.NO_OP_INDEX });
+  }
+
+  const payload = new Uint8Array(C.MAX_COMMIT_PAYLOAD_BYTES + 1);
+  assert.throws(() => decodeCommitOps(payload.subarray(0, -1), 1), { code: C.ERR_UNKNOWN_OPCODE, failedOpIndex: 0 });
+  assert.throws(() => decodeCommitOps(payload, 1), exceeded);
+  assert.throws(() => decodeCommitOps(payload, 0), exceeded);
+
+  // Each SET_TEXT has a 25-byte prefix and spans 64 full chunks.
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
+  const text = 'x'.repeat(C.MAX_COMMIT_PAYLOAD_BYTES / 4 - 25);
+  const ops = Array.from({ length: 4 }, (_, i) => ({
+    opcode: C.OP_SET_TEXT, node_id: { index: i + 1, gen: 1 }, text,
+  }));
+  const frames = encodeCommitBatches(header, ops);
+  assert.equal(frames.length, C.MAX_CHUNKS_PER_COMMIT);
+  let offset = 0;
+  for (const [i, frame] of frames.entries()) {
+    const part = decodeFrame(frame, C.FRAME_KIND_COMMIT);
+    assert.equal(part.header.chunk_index, i);
+    assert.equal(part.header.chunk_count, frames.length);
+    assert.equal(part.header.op_count, ops.length);
+    payload.set(part.chunk_payload, offset);
+    offset += part.chunk_payload.length;
+  }
+  assert.equal(offset, C.MAX_COMMIT_PAYLOAD_BYTES);
+  const decoded = decodeCommitOps(payload.subarray(0, offset), ops.length);
+  assert.equal(decoded.length, ops.length);
+  for (const [i, op] of decoded.entries()) {
+    assert.deepEqual(op.node_id, ops[i].node_id);
+    assert.equal(op.text, text);
+  }
+  assert.throws(() => decodeCommitOps(payload, ops.length), exceeded);
+  console.log(`ok: standalone commit limits verified (${count} ops, ${offset} bytes across ${frames.length} chunks, +1 rejection before body errors)`);
+}
+
 function verifyCodecSafetyGuards() {
   // P2 #7: Reject unsafe JS Numbers (> MAX_SAFE_INTEGER, non-integer, negative for u64).
   assert.throws(() => coerceU64(Number.MAX_SAFE_INTEGER + 1), RangeError);
@@ -1145,6 +1193,7 @@ function verifyGeneratedFixtureDrift() {
 
 function main() {
   const constCount = verifySchemaAndGeneratedConstants();
+  verifyReassembledLimits();
   verifyCodecSafetyGuards();
   verifyEncoderConstraints();
   verifyEventAdmission();

@@ -162,6 +162,59 @@ test "strict RFC 3629 UTF-8 validator preserves leading U+FEFF and rejects overl
     assert !is_valid_utf8(trunc.view_of())
 }
 
+test "UTF-8 checks every byte position across ASCII blocks and short tails" {
+    for n in 0u64..17u64 {
+        let bytes = Vec.filled<u8>(n, 0x7Fu8)
+        assert is_valid_utf8(bytes.view_of())
+        if n > 0u64 {
+            bytes[n - 1u64] = 0x80u8
+            assert !is_valid_utf8(bytes.view_of())
+        }
+    }
+    for lane in 0u64..8u64 {
+        let bytes = Vec.filled<u8>(28u64, 0x41u8)
+        let at = 8u64 + lane
+        bytes[at] = 0x80u8
+        assert !is_valid_utf8(bytes.view_of())
+
+        // U+1F600 at each offset, including sequences split across two blocks.
+        bytes[at] = 0xF0u8
+        bytes[at + 1u64] = 0x9Fu8
+        bytes[at + 2u64] = 0x98u8
+        bytes[at + 3u64] = 0x80u8
+        assert is_valid_utf8(bytes.view_of())
+        assert !is_valid_utf8(bytes.view_of()[0u64..(at + 3u64)])
+        bytes[at + 3u64] = 0x41u8
+        assert !is_valid_utf8(bytes.view_of())
+    }
+}
+
+test "UTF-8 rules hold at every offset around an eight-byte ASCII block" {
+    let accepted: Vec<Vec<u8>> = [
+        b"\xC2\x80", b"\xDF\xBF", b"\xE0\xA0\x80", b"\xED\x9F\xBF", b"\xEE\x80\x80", b"\xEF\xBF\xBF"
+        b"\xF0\x90\x80\x80", b"\xF4\x8F\xBF\xBF"
+    ]
+    // Stray, overlong, surrogate, too large, and cut off by the ASCII that follows.
+    let refused: Vec<Vec<u8>> = [
+        b"\x80", b"\xC0\xAF", b"\xC1\xBF", b"\xE0\x9F\xBF", b"\xED\xA0\x80", b"\xED\xBF\xBF"
+        b"\xF0\x8F\xBF\xBF", b"\xF4\x90\x80\x80", b"\xF5\x80\x80\x80", b"\xFF"
+        b"\xC2", b"\xE1\x80", b"\xF1\x80\x80"
+    ]
+    for n in 4u64..21u64 {
+        for k in 0u64..(accepted.len() + refused.len()) {
+            let valid = k < accepted.len()
+            let seq: [u8] = if valid { accepted[k].view_of() } else { refused[k - accepted.len()].view_of() }
+            for at in 0u64..(n - seq.len() + 1u64) {
+                let bytes = Vec.filled<u8>(n, 0x41u8)
+                for j in 0u64..seq.len() {
+                    bytes[at + j] = seq[j]
+                }
+                assert is_valid_utf8(bytes.view_of()) == valid
+            }
+        }
+    }
+}
+
 test "all 29 compact golden valid Wire V1 vectors match FNV-1a-64 and validate cleanly" {
     let fixtures = valid_vector_fixtures()
     assert fixtures.len() == 29u64
@@ -229,6 +282,75 @@ test "oversized >64 KiB atomic multi-chunk commit pair validates, matches disk F
     }
     assert fnv1a_64(joined.view_of()) == MULTICHUNK_REASSEMBLED_FNV64
     assert validate_commit_ops(joined.view_of(), info0.op_count) == .Ok { op_count: 2u32 }
+}
+
+test "standalone commit streams enforce aggregate limits before reading any operations" {
+    // Nine identical nonzero bytes encode a delete and a valid index/generation pair.
+    let limit = MAX_OPS_PER_COMMIT.to_u64() * 9u64
+    let deletes = Vec.filled<u8>(limit + 9u64, OP_DELETE_SUBTREE)
+    assert validate_commit_ops(deletes.view_of()[0u64..limit], MAX_OPS_PER_COMMIT) == .Ok { op_count: MAX_OPS_PER_COMMIT }
+    let over = MAX_OPS_PER_COMMIT + 1u32
+    let exceeded = OpsValidateResult.Err(Error { code: ERR_LIMIT_EXCEEDED, failed_op_index: NO_OP_INDEX })
+    assert validate_commit_ops(deletes.view_of(), over) == exceeded
+    assert validate_commit_ops(deletes.view_of()[0u64..0u64], over) == exceeded
+    assert validate_commit_ops(deletes.view_of()[0u64..0u64], 0u32) == .Ok { op_count: 0u32 }
+    assert validate_commit_ops(deletes.view_of(), 0u32) == .Err(Error { code: ERR_TRAILING_BYTES, failed_op_index: NO_OP_INDEX })
+}
+
+test "standalone commit byte limit takes precedence over an invalid opcode" {
+    let exceeded = OpsValidateResult.Err(Error { code: ERR_LIMIT_EXCEEDED, failed_op_index: NO_OP_INDEX })
+    let max_bytes = MAX_COMMIT_PAYLOAD_BYTES.to_u64()
+    let payload = Vec.filled<u8>(max_bytes + 1u64, 0u8)
+    assert validate_commit_ops(payload.view_of()[0u64..max_bytes], 1u32) == .Err(Error { code: ERR_UNKNOWN_OPCODE, failed_op_index: 0u32 })
+    assert validate_commit_ops(payload.view_of(), 1u32) == exceeded
+    assert validate_commit_ops(payload.view_of(), 0u32) == exceeded
+}
+
+test "standalone commit accepts a valid stream at the exact aggregate byte limit" {
+    // Four equal SET_TEXT records fit exactly. The zero-filled text is valid UTF-8.
+    let max_bytes = MAX_COMMIT_PAYLOAD_BYTES.to_u64()
+    let payload = Vec.filled<u8>(max_bytes + 1u64, 0u8)
+    let stride = max_bytes / 4u64
+    let header = Vec.with_capacity<u8>(25u64)
+    header.push(OP_SET_TEXT)
+    push_u32_le(mut header, 1u32)
+    push_u32_le(mut header, 1u32)
+    push_u32_le(mut header, 0u32) // flags and reserved bytes
+    push_u64_le(mut header, 0u64)
+    push_u32_le(mut header, (stride - 25u64).to_u32())
+    for i in 0u64..4u64 {
+        for j in 0u64..header.len() {
+            payload[i * stride + j] = header[j]
+        }
+    }
+    assert validate_commit_ops(payload.view_of()[0u64..max_bytes], 4u32) == .Ok { op_count: 4u32 }
+    assert validate_commit_ops(payload.view_of(), 4u32) == .Err(Error { code: ERR_LIMIT_EXCEEDED, failed_op_index: NO_OP_INDEX })
+}
+
+test "repeated validation of long mixed text stays inside the VM step budget" {
+    // An ASCII shortcut that is retried after each character fails almost every time here.
+    let text_len: u64 = 1048576u64
+    let header = Vec.with_capacity<u8>(25u64)
+    header.push(OP_SET_TEXT)
+    push_u32_le(mut header, 1u32)
+    push_u32_le(mut header, 1u32)
+    push_u32_le(mut header, 0u32) // flags and reserved bytes
+    push_u64_le(mut header, 0u64)
+    push_u32_le(mut header, text_len.to_u32())
+    let op = Vec.filled<u8>(header.len() + text_len, 0x61u8)
+    for j in 0u64..header.len() {
+        op[j] = header[j]
+    }
+    // One two-byte character in every eight bytes.
+    let at = header.len()
+    while at < op.len() {
+        op[at] = 0xC3u8
+        op[at + 1u64] = 0xA9u8
+        at = at + 8u64
+    }
+    for _ in 0u64..5u64 {
+        assert validate_commit_ops(op.view_of(), 1u32) == .Ok { op_count: 1u32 }
+    }
 }
 
 test "all 34 adversarial malformed Wire V1 vectors fail with exact ErrorCode and failed_op_index" {

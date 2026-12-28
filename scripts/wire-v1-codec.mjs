@@ -1005,6 +1005,12 @@ export function encodeTextMeasureFrame(msg) {
 // --- Decoders implementing strict field-by-field sequential precedence (§2.4) ---
 
 export function decodeCommitOps(payloadBytes, opCount) {
+  if (!Number.isSafeInteger(opCount) || opCount < 0) {
+    throw new WireDecodeError(C.ERR_INVALID_HEADER_FIELD);
+  }
+  if (opCount > C.MAX_OPS_PER_COMMIT || payloadBytes.byteLength > C.MAX_COMMIT_PAYLOAD_BYTES) {
+    throw new WireDecodeError(C.ERR_LIMIT_EXCEEDED);
+  }
   const r = new WireReader(payloadBytes, 0, payloadBytes.length);
   const ops = [];
   for (let i = 0; i < opCount; i++) {
