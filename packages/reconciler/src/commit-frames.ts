@@ -56,7 +56,28 @@ export interface SetPropsOp {
   readonly entries: readonly PropEntry[];
 }
 
-export type CommitOp = StructuralOp | EventOp | SetPropsOp | SetTextOp | SetEditStateOp;
+export type StyleOverride = Readonly<{ prop_id: number } & (
+  | { kind: 'Unset'; value?: never }
+  | { kind: 'MilliPx'; value: number }
+  | { kind: 'PercentMilli'; value: number }
+  | { kind: 'Enum'; value: number }
+  | { kind: 'ColorRGBA8'; value: readonly [number, number, number, number] }
+  | { kind: 'Float64'; value: number }
+  | { kind: 'Int32'; value: number }
+  | { kind: 'String'; value: string }
+)>;
+
+export interface SetStyleOp {
+  readonly kind: 'SetStyle';
+  readonly node_id: NodeId;
+  /** Wire V1 §5.7. Both table fields must be zero unless STYLE_FLAG_APPLY_TABLE is set. */
+  readonly style_flags: number;
+  readonly style_table_version: number;
+  readonly style_table_id: number;
+  readonly overrides: readonly StyleOverride[];
+}
+
+export type CommitOp = StructuralOp | EventOp | SetPropsOp | SetStyleOp | SetTextOp | SetEditStateOp;
 
 export interface Commit extends CommitIdentity {
   tx_group_id?: 0n;
@@ -239,12 +260,74 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
     offset += 8;
   }
 
-  function selectionOffset(field: string, value: number): void {
+  function writeU32(field: string, value: number): void {
     if (!Number.isInteger(value) || value < 0 || value >= 2 ** 32) {
       throw new RangeError(`Invalid ${field}`);
     }
     view.setUint32(offset, value, true);
     offset += 4;
+  }
+
+  function styleHeader(propId: number, tag: number, valueBytes: number): void {
+    reserve(4 + valueBytes);
+    view.setUint16(offset, propId, true);
+    offset += 2;
+    byte(tag);
+    offset++; // Reserved byte.
+  }
+
+  function styleOverride(entry: StyleOverride | undefined): void {
+    if (entry == null) throw new RangeError('Missing style override');
+    const { prop_id, kind, value } = entry;
+    if (!Number.isInteger(prop_id) || prop_id < 1 || prop_id > wire.STYLE_PROP_MAX_V1) {
+      throw new RangeError('Invalid style prop_id');
+    }
+    switch (kind) {
+      case 'Unset':
+        if (value !== undefined) throw new RangeError('Unexpected Unset value');
+        styleHeader(prop_id, wire.STYLE_VAL_UNSET, 0);
+        break;
+      case 'MilliPx':
+      case 'PercentMilli':
+      case 'Int32': {
+        if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) {
+          throw new RangeError('Invalid signed style value');
+        }
+        const tag = kind === 'MilliPx' ? wire.STYLE_VAL_MILLI_PX :
+          kind === 'PercentMilli' ? wire.STYLE_VAL_PERCENT_MILLI : wire.STYLE_VAL_INT32;
+        styleHeader(prop_id, tag, 4);
+        view.setInt32(offset, value, true);
+        offset += 4;
+        break;
+      }
+      case 'Enum':
+        styleHeader(prop_id, wire.STYLE_VAL_ENUM, 4);
+        writeU32('style enum', value);
+        break;
+      case 'ColorRGBA8':
+        if (!Array.isArray(value) || value.length !== 4) throw new RangeError('Expected four RGBA channels');
+        styleHeader(prop_id, wire.STYLE_VAL_COLOR_RGBA8, 4);
+        for (let i = 0; i < 4; i++) {
+          const channel = value[i]!;
+          if (!Number.isInteger(channel) || channel < 0 || channel > 0xff) {
+            throw new RangeError('Invalid RGBA channel');
+          }
+          byte(channel);
+        }
+        break;
+      case 'Float64':
+        if (typeof value !== 'number') throw new RangeError('Invalid Float64 style value');
+        styleHeader(prop_id, wire.STYLE_VAL_FLOAT64, 8);
+        view.setFloat64(offset, value, true);
+        offset += 8;
+        break;
+      case 'String':
+        styleHeader(prop_id, wire.STYLE_VAL_STRING, 0);
+        stringField(value, true);
+        break;
+      default:
+        throw new RangeError('Invalid style kind');
+    }
   }
 
   for (let i = 0; i < count; i++) {
@@ -328,6 +411,36 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
         }
         break;
       }
+      case 'SetStyle': {
+        const { style_flags, style_table_version, style_table_id, overrides } = op;
+        if (!Number.isInteger(style_flags) || style_flags < 0 || style_flags > 0xff ||
+            (style_flags & wire.STYLE_FLAG_RESERVED_MASK) !== 0) {
+          throw new RangeError('Invalid style_flags');
+        }
+        if (!(style_flags & wire.STYLE_FLAG_APPLY_TABLE) && (style_table_version !== 0 || style_table_id !== 0)) {
+          throw new RangeError('Nonzero style table fields require STYLE_FLAG_APPLY_TABLE');
+        }
+        if (!Array.isArray(overrides)) throw new RangeError('Expected an array of style overrides');
+        const length = overrides.length;
+        if (!Number.isInteger(length) || length < 0 || length > wire.MAX_STYLE_OVERRIDES_PER_OP) {
+          throw new RangeError('Invalid style override count');
+        }
+        reserve(1 + wire.NODE_ID_BYTES + 1 + 1 + 2 + 4 + 4);
+        byte(wire.OP_SET_STYLE);
+        node(op.node_id);
+        byte(style_flags);
+        offset++; // Reserved byte.
+        view.setUint16(offset, length, true);
+        offset += 2;
+        writeU32('style_table_version', style_table_version);
+        writeU32('style_table_id', style_table_id);
+        for (let j = 0; j < length; j++) {
+          // Even Unset needs a property ID, tag and reserved byte.
+          if ((length - j) * 4 > remaining()) throw new RangeError('Commit payload too large');
+          styleOverride(overrides[j]);
+        }
+        break;
+      }
       case 'SetText': {
         bytes[offset++] = wire.OP_SET_TEXT;
         node(op.node_id);
@@ -350,10 +463,10 @@ function preparePayload(ops: readonly CommitOp[], count: number): Payload {
         node(op.node_id);
         const { ack_edit_rev, ime_behavior, edit_flags } = op;
         revision(ack_edit_rev);
-        selectionOffset('sel_start_utf8', op.sel_start_utf8);
-        selectionOffset('sel_end_utf8', op.sel_end_utf8);
-        selectionOffset('sel_start_utf16', op.sel_start_utf16);
-        selectionOffset('sel_end_utf16', op.sel_end_utf16);
+        writeU32('sel_start_utf8', op.sel_start_utf8);
+        writeU32('sel_end_utf8', op.sel_end_utf8);
+        writeU32('sel_start_utf16', op.sel_start_utf16);
+        writeU32('sel_end_utf16', op.sel_end_utf16);
         if (ime_behavior !== wire.IME_BEHAVIOR_PRESERVE &&
             ime_behavior !== wire.IME_BEHAVIOR_COMMIT_COMPOSITION &&
             ime_behavior !== wire.IME_BEHAVIOR_CANCEL_COMPOSITION) {
