@@ -43,7 +43,7 @@ The bridge only measures synchronously, so each JavaScript thread has at most on
 
 ## Rebuilding the tree
 
-Resync names the root, mount and epoch it is for. It works only while that root needs it, so a repeated or late resync does nothing. Resize epochs and event sequences continue across it. If a counter cannot increase, the root closes. The last event sequence is kept for the close event. Spec §3.4 lists when that happens for each one.
+Resync names the root, mount and epoch it is for. It works only while that root needs it, so a repeated or late resync does nothing. Resize epochs and event sequences continue across it. If a counter cannot increase, the root closes. Spec §3.4 lists when that happens for each one. The last event sequence is kept for the close event.
 
 - **Start.** Receiving the rejection schedules the rebuild, and it runs once no React commit is open. It cannot wait for React's next `resetAfterCommit`, because React 19 skips that callback when a commit has only passive effects.
 - **Source.** The bridge rebuilds from its own record of the host tree. React's current tree is private and is out of date while a commit is open. Each React callback updates the record completely or not at all.
