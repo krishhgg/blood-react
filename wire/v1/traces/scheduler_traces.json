@@ -425,7 +425,7 @@
     },
     {
       "id": "generation_exhaustion_survives_resync_until_close",
-      "description": "Slot 1 freed at gen=0xFFFFFFFF retires permanently; even AFTER structural resync within the same root_incarnation, OP_CREATE_NODE {1,1} STILL fails ERR_SLOT_RETIRED. Only EV_CLOSE + remount under root_incarnation=2 allows fresh {1,1}.",
+      "description": "Slot 1 freed at gen=0xFFFFFFFF retires permanently; even AFTER structural resync within the same root_incarnation, OP_CREATE_NODE {1,1} STILL fails ERR_SLOT_RETIRED. That failed rebuild closes the root. Only a remount under root_incarnation=2 allows fresh {1,1}.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
@@ -497,6 +497,11 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
             "status": "resynced",
             "structural_epoch": "2",
@@ -525,13 +530,14 @@
             "error_code": 63,
             "error_name": "ERR_SLOT_RETIRED",
             "requires_resync": 1,
-            "slot_1_state": 4
+            "root_closed": true
           }
         },
         {
           "action": "close",
           "expect": {
-            "status": "closed"
+            "status": "rejected",
+            "error_code": 49
           }
         },
         {
@@ -708,10 +714,14 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
             "status": "resynced",
-            "structural_epoch": "2",
-            "cancelled_requests": []
+            "structural_epoch": "2"
           }
         },
         {
@@ -898,6 +908,11 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
             "status": "resynced",
             "structural_epoch": "2"
@@ -983,15 +998,36 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
             "status": "resynced",
             "structural_epoch": "2"
           }
         },
         {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
           "action": "stage_chunk",
           "structural_epoch": "2",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
@@ -1004,7 +1040,7 @@
         {
           "action": "apply_commit",
           "structural_epoch": "2",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "ops": [
             {
               "opcode": 1,
@@ -1028,15 +1064,36 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
           "expect": {
             "status": "resynced",
             "structural_epoch": "3"
           }
         },
         {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
           "action": "stage_chunk",
           "structural_epoch": "3",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
@@ -1053,10 +1110,10 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "3",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "structural_epoch": "3",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "chunk_index": 1,
           "chunk_count": 2,
           "op_count": 1,
@@ -1066,7 +1123,7 @@
             "error_code": 50,
             "error_name": "ERR_ROOT_MISMATCH",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "staged_chunks_cleared": true,
             "tree_hash_equals": "se3_pre",
             "allocator_snapshot_equals": "se3_pre"
@@ -1074,6 +1131,11 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3"
+          },
           "expect": {
             "status": "resynced",
             "structural_epoch": "4"
@@ -1504,6 +1566,11 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
             "status": "resynced",
             "structural_epoch": "2",
@@ -1549,6 +1616,50 @@
           "expect": {
             "status": "accepted",
             "snapshot_label": "reused"
+          }
+        },
+        {
+          "action": "dispatch_queued",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45,
+            "tree_hash_equals": "reused"
+          }
+        },
+        {
+          "action": "dispatch",
+          "event": {
+            "event_kind": 3,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "9007199254740995",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 1,
+              "gen": 1
+            },
+            "edit_rev": "1",
+            "sel_start_utf8": 1,
+            "sel_end_utf8": 1,
+            "sel_start_utf16": 1,
+            "sel_end_utf16": 1,
+            "input_kind": 2,
+            "text": "a"
+          },
+          "expect": {
+            "status": "rejected",
+            "error_code": 45,
+            "pending_acks": 0,
+            "tree_hash_equals": "reused"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -2170,9 +2281,13 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
           }
         }
       ]
@@ -2304,9 +2419,13 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
           }
         },
         {
@@ -2737,7 +2856,7 @@
     },
     {
       "id": "first_rejection_ends_the_epoch",
-      "description": "The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and repeated resyncs close nothing again.",
+      "description": "The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and a repeated resync does nothing.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
@@ -2874,16 +2993,24 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
           }
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "ignored"
           }
         }
       ]
@@ -2927,9 +3054,13 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
           }
         },
         {
@@ -2950,6 +3081,14 @@
           }
         },
         {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
           "action": "apply_commit",
           "commit_seq": "1",
           "ops": [],
@@ -2964,9 +3103,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -2979,15 +3138,35 @@
             "error_code": 50,
             "error_name": "ERR_ROOT_MISMATCH",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": []
           }
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3000,15 +3179,35 @@
             "error_code": 46,
             "error_name": "ERR_STALE_INCARNATION",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": []
           }
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "4"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3017,7 +3216,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "5",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3026,7 +3225,7 @@
         {
           "action": "measure_req",
           "request_id": "80",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3048,7 +3247,7 @@
             "error_code": 47,
             "error_name": "ERR_STALE_STRUCTURAL_EPOCH",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "80"
             ]
@@ -3149,9 +3348,13 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
           }
         },
         {
@@ -3322,69 +3525,29 @@
         },
         {
           "action": "resync",
-          "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
-          }
-        },
-        {
-          "action": "bind_commit",
-          "binding": {
+          "target": {
             "root_id": 1,
             "root_incarnation": "1",
-            "structural_epoch": "2",
-            "commit_seq": "1"
+            "structural_epoch": "1"
           },
           "expect": {
-            "status": "bound"
-          }
-        },
-        {
-          "action": "bind_commit",
-          "binding": {
-            "root_id": 1,
-            "root_incarnation": "1",
-            "structural_epoch": "2",
-            "commit_seq": "2"
-          },
-          "expect": {
-            "status": "bound"
+            "status": "resynced"
           }
         },
         {
           "action": "apply_commit",
-          "binding": {
-            "root_id": 1,
-            "root_incarnation": "1",
-            "structural_epoch": "2",
-            "commit_seq": "2"
-          },
           "commit_seq": "1",
-          "ops": [
-            {
-              "opcode": 1,
-              "node_id": {
-                "index": 1,
-                "gen": 1
-              },
-              "node_kind": 1
-            }
-          ],
+          "ops": [],
           "expect": {
-            "status": "rejected",
-            "error_code": 44,
-            "error_name": "ERR_COMMIT_SEQ_GAP",
-            "requires_resync": 1,
-            "rejected_commit_seq": "2",
-            "cancelled_requests": [],
-            "live_node_indices": []
+            "status": "accepted"
           }
         },
         {
-          "action": "resync",
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "authorized"
           }
         },
         {
@@ -3392,8 +3555,8 @@
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
-            "structural_epoch": "3",
-            "commit_seq": "1"
+            "structural_epoch": "2",
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3404,8 +3567,8 @@
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
-            "structural_epoch": "3",
-            "commit_seq": "2"
+            "structural_epoch": "2",
+            "commit_seq": "3"
           },
           "expect": {
             "status": "bound"
@@ -3416,8 +3579,8 @@
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
-            "structural_epoch": "3",
-            "commit_seq": "2"
+            "structural_epoch": "2",
+            "commit_seq": "3"
           },
           "commit_seq": "2",
           "ops": [
@@ -3435,7 +3598,87 @@
             "error_code": 44,
             "error_name": "ERR_COMMIT_SEQ_GAP",
             "requires_resync": 1,
-            "rejected_commit_seq": "2",
+            "rejected_commit_seq": "3",
+            "cancelled_requests": [],
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "3"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "3"
+          },
+          "commit_seq": "3",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "rejected",
+            "error_code": 44,
+            "error_name": "ERR_COMMIT_SEQ_GAP",
+            "requires_resync": 1,
+            "rejected_commit_seq": "3",
             "cancelled_requests": [],
             "live_node_indices": []
           }
@@ -3444,19 +3687,35 @@
     },
     {
       "id": "a_bad_chunk_rejects_the_bound_sequence",
-      "description": "Whatever is wrong with a chunk, its attempt is rejected, a waiting measure closes and nothing stays staged. The chunks name commit 7, but the rejection names the bound commit 1. A bad operation is named by its index.",
+      "description": "Whatever is wrong with a chunk, its attempt is rejected, a waiting measure closes and nothing stays staged. The chunks name commit 7, but the rejection names the bound commit 2. A bad operation is named by its index.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
       "resize_epoch": "1",
       "steps": [
         {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
           "action": "bind_commit",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "1",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3465,7 +3724,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3484,7 +3743,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "1",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "frame_hex": "42525731010000000100000001000000000000000100000000000000070000000000000000000000000000000000000001000000020000001a00000001020000000100000001000000ff030000000100000001000000",
           "expect": {
@@ -3492,7 +3751,7 @@
             "error_code": 20,
             "error_name": "ERR_UNKNOWN_OPCODE",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -3503,9 +3762,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3514,7 +3793,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "2",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3523,7 +3802,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3542,7 +3821,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "2",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 2,
@@ -3566,7 +3845,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "2",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 2,
@@ -3576,7 +3855,7 @@
             "error_code": 20,
             "error_name": "ERR_UNKNOWN_OPCODE",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -3587,9 +3866,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3598,7 +3897,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "3",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3607,7 +3906,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3626,7 +3925,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "3",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -3636,7 +3935,7 @@
             "error_code": 41,
             "error_name": "ERR_CHUNK_OUT_OF_ORDER",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -3647,9 +3946,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3658,7 +3977,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "4",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3667,7 +3986,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3686,7 +4005,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "4",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -3710,7 +4029,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "4",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -3720,7 +4039,7 @@
             "error_code": 42,
             "error_name": "ERR_DUPLICATE_CHUNK",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -3731,9 +4050,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "4"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3742,7 +4081,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "5",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3751,7 +4090,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3770,7 +4109,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "5",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 3,
           "op_count": 1,
@@ -3794,7 +4133,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "5",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 3,
           "op_count": 1,
@@ -3804,7 +4143,7 @@
             "error_code": 41,
             "error_name": "ERR_CHUNK_OUT_OF_ORDER",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -3815,9 +4154,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "5"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3826,7 +4185,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3835,7 +4194,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3854,7 +4213,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 3,
           "op_count": 1,
@@ -3878,7 +4237,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 3,
           "op_count": 1,
@@ -3902,7 +4261,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 3,
           "op_count": 1,
@@ -3912,7 +4271,7 @@
             "error_code": 42,
             "error_name": "ERR_DUPLICATE_CHUNK",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -3923,9 +4282,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "6"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -3934,7 +4313,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "7",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -3943,7 +4322,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -3962,7 +4341,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "7",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -3986,7 +4365,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "7",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 3,
           "op_count": 1,
@@ -3996,7 +4375,7 @@
             "error_code": 40,
             "error_name": "ERR_CHUNK_HEADER_MISMATCH",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -4007,9 +4386,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "7"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -4018,7 +4417,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "8",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -4027,7 +4426,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -4046,7 +4445,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "8",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -4070,7 +4469,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "8",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 2,
@@ -4080,7 +4479,7 @@
             "error_code": 40,
             "error_name": "ERR_CHUNK_HEADER_MISMATCH",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -4091,9 +4490,29 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "8"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
           }
         },
         {
@@ -4102,7 +4521,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "9",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "expect": {
             "status": "bound"
@@ -4111,7 +4530,7 @@
         {
           "action": "measure_req",
           "request_id": "100",
-          "commit_seq": "1",
+          "commit_seq": "2",
           "resize_epoch": "1",
           "node_id": {
             "index": 1,
@@ -4130,7 +4549,7 @@
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "9",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -4149,12 +4568,12 @@
         {
           "action": "stage_chunk",
           "chunk_index": 1,
-          "commit_seq": "1",
+          "commit_seq": "2",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "9",
-            "commit_seq": "1"
+            "commit_seq": "2"
           },
           "chunk_count": 2,
           "op_count": 1,
@@ -4164,7 +4583,7 @@
             "error_code": 40,
             "error_name": "ERR_CHUNK_HEADER_MISMATCH",
             "requires_resync": 1,
-            "rejected_commit_seq": "1",
+            "rejected_commit_seq": "2",
             "cancelled_requests": [
               "100"
             ],
@@ -4175,9 +4594,13 @@
         },
         {
           "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "9"
+          },
           "expect": {
-            "status": "resynced",
-            "cancelled_requests": []
+            "status": "resynced"
           }
         }
       ]
@@ -4564,6 +4987,886 @@
             "root_incarnation": "1",
             "structural_epoch": "1",
             "commit_seq": "1"
+          },
+          "expect": {
+            "status": "ignored"
+          }
+        }
+      ]
+    },
+    {
+      "id": "resync_works_once_and_only_when_needed",
+      "description": "A resync does nothing on a healthy root, for another root, mount or epoch, or when repeated. A late one leaves the rebuilt tree alone.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "snapshot_label": "healthy"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "healthy",
+            "allocator_snapshot_equals": "healthy"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "root_closed": false
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 2,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "healthy",
+            "allocator_snapshot_equals": "healthy"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "2",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "healthy",
+            "allocator_snapshot_equals": "healthy"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "healthy",
+            "allocator_snapshot_equals": "healthy"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced",
+            "structural_epoch": "2",
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "ignored"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "snapshot_label": "rebuilt"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "rebuilt",
+            "allocator_snapshot_equals": "rebuilt"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "rebuilt",
+            "allocator_snapshot_equals": "rebuilt"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "ignored",
+            "tree_hash_equals": "rebuilt",
+            "allocator_snapshot_equals": "rebuilt"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "live_node_indices": [
+              1,
+              2
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "tree_events_wait_for_the_first_new_frame",
+      "description": "A fresh mount takes events before its first frame. After a rejection they are refused until the rebuilt tree is presented, while resizes still work. Refused events do not advance the sequence, which continues across the resync.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "delivered"
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "event_seq": "5",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "event_seq": "6",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "1",
+          "new_resize_epoch": "2",
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "6",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "6",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "2",
+          "new_resize_epoch": "3",
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "6",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 51
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "5",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "delivered"
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "6",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        }
+      ]
+    },
+    {
+      "id": "failed_rebuild_closes_the_root",
+      "description": "The first rejection of a fresh mount starts a recovery. After the first new frame, so does another. A rejection before that frame reports its own error, closes the waiting measure and closes the root.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [],
+            "root_closed": false
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "rejected",
+            "error_code": 60,
+            "error_name": "ERR_NODE_ALREADY_EXISTS",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "root_closed": false
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "bound"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "80",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "rejected",
+            "error_code": 60,
+            "error_name": "ERR_NODE_ALREADY_EXISTS",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [
+              "80"
+            ],
+            "root_closed": true,
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3"
+          },
+          "expect": {
+            "status": "ignored"
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "3",
+            "commit_seq": "3"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 49
+          }
+        },
+        {
+          "action": "close",
+          "expect": {
+            "status": "rejected",
+            "error_code": 49
+          }
+        }
+      ]
+    },
+    {
+      "id": "empty_tree_rebuild_presents",
+      "description": "A rebuild cannot present before its first commit. One empty commit is enough, even if a resize was waiting for a measure that no node can now answer.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "90",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "defer_until_resize": true,
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "1",
+          "new_resize_epoch": "2",
+          "expect": {
+            "status": "resized",
+            "cancelled_requests": [
+              "90"
+            ],
+            "measure_recovery_stage": "AwaitingLiveMeasure"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 82,
+            "presented_frames": []
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "delivered",
+            "live_node_indices": [],
+            "presented_frames": [
+              {
+                "structural_epoch": "2",
+                "resize_epoch": "2",
+                "commit_seq": "1"
+              }
+            ]
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "1",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        }
+      ]
+    },
+    {
+      "id": "exhausted_structural_epoch_closes_the_root",
+      "description": "The last structural epoch works until it fails. A resync that names the wrong root still does nothing. The right one closes the root.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "18446744073709551615",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "root_closed": false
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 2,
+            "root_incarnation": "1",
+            "structural_epoch": "18446744073709551615"
+          },
+          "expect": {
+            "status": "ignored"
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "18446744073709551615"
+          },
+          "expect": {
+            "status": "closed",
+            "error_code": 83,
+            "error_name": "ERR_COUNTER_EXHAUSTED",
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "18446744073709551615"
           },
           "expect": {
             "status": "ignored"
