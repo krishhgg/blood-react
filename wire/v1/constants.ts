@@ -738,7 +738,7 @@ export const CLOSE_REASON_SYSTEM_SHUTDOWN: number = 3;
 export const CTRL_COMMIT_ACCEPTED: number = 1;
 /** Host rejects commit with typed ErrorCode and requires_resync=1. */
 export const CTRL_COMMIT_REJECTED: number = 2;
-/** JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. */
+/** JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. Then reply MEASURE_STATUS_CLOSED if the root needs a resync or commit_seq was never submitted. */
 export const CTRL_MEASURE_REQ: number = 3;
 /** Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch. */
 export const CTRL_MEASURE_REPLY: number = 4;
@@ -901,7 +901,7 @@ export const ERR_DUPLICATE_CHUNK: number = 42;
 export const ERR_DUPLICATE_COMMIT_SEQ: number = 43;
 /** commit_seq > latest_applied_commit + 1. */
 export const ERR_COMMIT_SEQ_GAP: number = 44;
-/** Root is latched in requires_resync after prior CommitRejected. */
+/** Root is latched in requires_resync after prior CommitRejected. A later commit in that epoch fails locally and is not reported again. */
 export const ERR_RESYNC_REQUIRED: number = 45;
 /** root_incarnation did not match active mounted incarnation. */
 export const ERR_STALE_INCARNATION: number = 46;
@@ -941,7 +941,7 @@ export const ERR_NODE_KIND_MISMATCH: number = 69;
 export const ERR_STALE_PRESENT_AUTH: number = 80;
 /** Presentation suppressed while measuring root awaits live-epoch Measure Ok or corrective commit. */
 export const ERR_PRESENT_SUPPRESSED: number = 81;
-/** CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a future commit waits for application or cancellation. */
+/** CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a submitted commit waits until it applies or the request closes. */
 export const ERR_COMMIT_NOT_APPLIED: number = 82;
 /** Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap. */
 export const ERR_COUNTER_EXHAUSTED: number = 83;
