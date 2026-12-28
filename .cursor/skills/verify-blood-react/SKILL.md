@@ -11,7 +11,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
 
 - **Primary runnable surfaces:**
   - [React dependency isolation](./features/react-isolation.md) checks the React 18 and 19 installations together in development and production. Only Node 22 and Corepack are needed.
-  - [Commit encoding](./features/wire-v1.md) checks tree changes, event masks and acknowledgments, including operations that span frames.
+  - [Commit encoding](./features/wire-v1.md) checks TypeScript callers, tree changes, event masks, acknowledgments and edit state, including operations that span frames.
   - [Wire V1 conformance](./features/wire-v1.md) provides standalone Node, TypeScript and Blood checks for contributors, including outbound measurement and presentation frames, measurement replay and sparse allocator snapshots. Skip host setup when running only these checks.
   - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
   - `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), a short-lived native executable that boots QuickJS-ng `v0.19.0` on a dedicated 2 MiB stack OS thread, executes React 18.3.1 or 19.3.1 from source or `BRBC` precompiled bytecode, presents the first frame through Blood `ui`, and prints timing and QuickJS heap metrics.

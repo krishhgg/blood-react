@@ -15,6 +15,13 @@ const mask = (node_id, capture_mask, bubble_mask, passive_mask, prevent_default_
   ({ kind: 'SetEventMask', node_id, capture_mask, bubble_mask, passive_mask, prevent_default_mask });
 const ack = (node_id, event_seq, event_bit, prevented) =>
   ({ kind: 'EventAck', node_id, event_seq, event_bit, prevented });
+const edit = {
+  kind: 'SetEditState', node_id: id(4), ack_edit_rev: 9007199254745678n,
+  sel_start_utf8: 1, sel_end_utf8: 26, sel_start_utf16: 1, sel_end_utf16: 12,
+  ime_behavior: C.IME_BEHAVIOR_COMMIT_COMPOSITION, edit_flags: C.EDIT_FLAG_HAS_SELECTION,
+};
+const decodedEdit = ({ kind, ack_edit_rev, ...fields }) =>
+  ({ opcode: C.OP_SET_EDIT_STATE, ack_edit_rev: String(ack_edit_rev), ...fields });
 const move = { kind: 'MoveBefore', parent: id(1), child: id(2), before_sibling: id(3) };
 const remove = { kind: 'RemoveChild', parent: id(1), child: id(3) };
 const del = { kind: 'DeleteSubtree', node_id: id(5) };
@@ -287,4 +294,106 @@ test('a split event_seq reassembles exactly and late event errors leave prior bu
     assert.throws(() => encodeCommitFrames({ ...base, ops: [...ops, bad] }), RangeError);
     assert.deepEqual(frames, saved);
   }
+});
+
+test('SetEditState matches the final 37 bytes of commit_text_and_edit_state', () => {
+  const { relPath, expected } = valid.find(v => v.name === 'commit_text_and_edit_state');
+  const record = new Uint8Array(readFileSync(new URL(relPath, vectors))).slice(-37);
+  const [frame] = encodeCommitFrames({ ...base, ops: [edit] });
+  assert.deepEqual(frame.subarray(C.COMMIT_HEADER_BYTES), record);
+  assert.deepEqual(decodeFrame(frame).ops, [expected.ops.at(-1)]);
+});
+
+test('SetEditState preserves unsigned revisions, independent offsets, IME modes and flag combinations', () => {
+  const max = 0xffffffff;
+  const both = C.EDIT_FLAG_HAS_SELECTION | C.EDIT_FLAG_FORCE_OVERWRITE;
+  for (const ack_edit_rev of [0n, 2n ** 53n + 1n, 2n ** 64n - 1n]) {
+    for (const ime_behavior of [C.IME_BEHAVIOR_PRESERVE, C.IME_BEHAVIOR_COMMIT_COMPOSITION,
+      C.IME_BEHAVIOR_CANCEL_COMPOSITION]) {
+      for (const edit_flags of [0, C.EDIT_FLAG_HAS_SELECTION, C.EDIT_FLAG_FORCE_OVERWRITE, both]) {
+        const op = { ...edit, node_id: id(max, max), ack_edit_rev, ime_behavior, edit_flags };
+        const ops = [
+          { ...op, sel_start_utf8: max, sel_end_utf8: 0, sel_start_utf16: max, sel_end_utf16: 0 },
+          { ...op, sel_start_utf8: 0, sel_end_utf8: max, sel_start_utf16: 0, sel_end_utf16: max },
+          // The wire layer has no text against which to reconcile the two offset pairs.
+          { ...op, sel_start_utf8: 0, sel_end_utf8: 1, sel_start_utf16: max, sel_end_utf16: 2 },
+          { ...op, sel_start_utf8: 26, sel_end_utf8: 3, sel_start_utf16: 12, sel_end_utf16: 2 },
+        ];
+        const [frame] = encodeCommitFrames({ ...base, ops });
+        assert.deepEqual(decodeFrame(frame).ops, ops.map(decodedEdit));
+        assert.deepEqual(frame.slice(-4), Uint8Array.of(ime_behavior, edit_flags, 0, 0));
+      }
+    }
+  }
+});
+
+test('SetEditState rejects null or malformed IDs and invalid fields before conversion', () => {
+  function reject(field, values) {
+    for (const value of values) {
+      assert.throws(() => encodeCommitFrames({ ...base, ops: [{ ...edit, [field]: value }] }), RangeError);
+    }
+  }
+  reject('node_id', [null, undefined, id(0, 0), ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }])]);
+  reject('ack_edit_rev', [-1n, 2n ** 64n, 2n ** 64n + 1n, 0, 1, 2 ** 53, '1', true, null, undefined]);
+  const invalid = [-1, -(2 ** 32), 2 ** 32, 2 ** 32 + 1, 1.5, NaN, Infinity, '1', 1n, true, null, undefined];
+  for (const field of ['sel_start_utf8', 'sel_end_utf8', 'sel_start_utf16', 'sel_end_utf16']) {
+    reject(field, invalid);
+  }
+  reject('ime_behavior', [3, 255, 256, 257, ...invalid]);
+  reject('edit_flags', [4, 128, 255, 256, 257, ...invalid]);
+});
+
+test('mixed frames keep edits in order with structural and event operations', () => {
+  const { node_id } = edit;
+  const reset = { ...edit, ack_edit_rev: 0n, edit_flags: 0 };
+  const [frame] = encodeCommitFrames({ ...base, ops: [
+    create(node_id, C.NODE_KIND_INPUT), edit, mask(node_id, 1, 2, 4, 8),
+    ack(node_id, 7n, 8, true), reset, hidden(node_id, true),
+  ] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    { opcode: C.OP_CREATE_NODE, node_id, node_kind: C.NODE_KIND_INPUT, initial_flags: 0 },
+    decodedEdit(edit),
+    { opcode: C.OP_SET_EVENT_MASK, node_id, capture_mask: 1, bubble_mask: 2, passive_mask: 4, prevent_default_mask: 8 },
+    { opcode: C.OP_EVENT_ACK, node_id, event_seq: '7', event_bit: 8, prevented: true },
+    decodedEdit(reset),
+    { opcode: C.OP_SET_HIDDEN, node_id, hidden: true },
+  ]);
+});
+
+test('maximum-width edit batch reassembles split offsets and revisions in independent buffers', () => {
+  const ops = Array.from({ length: C.MAX_OPS_PER_COMMIT }, (_, i) => ({
+    ...edit, node_id: id(i + 1), ack_edit_rev: 0xfedcba9876543210n, sel_end_utf8: 0x87654321,
+  }));
+  const frames = encodeCommitFrames({ ...base, ops });
+  const limit = C.MAX_CHUNK_PAYLOAD_BYTES;
+  const payload = new Uint8Array(37 * ops.length);
+  assert.equal(frames.length, Math.ceil(payload.length / limit));
+  assert.equal(new Set(frames.map(f => f.buffer)).size, frames.length);
+  for (const [i, frame] of frames.entries()) {
+    const { header, chunk_payload } = decodeFrame(frame);
+    assert.equal(header.chunk_index, i);
+    assert.equal(header.chunk_count, frames.length);
+    assert.equal(header.op_count, ops.length);
+    assert.equal(chunk_payload.length, Math.min(limit, payload.length - i * limit));
+    payload.set(chunk_payload, i * limit);
+  }
+  // The first boundary bisects sel_end_utf8, the seventh bisects ack_edit_rev.
+  assert.deepEqual(payload.slice(limit - 2, limit + 2), Uint8Array.of(0x21, 0x43, 0x65, 0x87));
+  assert.deepEqual(payload.slice(7 * limit - 4, 7 * limit + 4),
+    Uint8Array.of(0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe));
+  assert.deepEqual(decodeCommitOps(payload, ops.length), ops.map(decodedEdit));
+});
+
+test('late edit failures leave earlier calls and their buffers intact', () => {
+  const ops = Array(Math.ceil(C.MAX_CHUNK_PAYLOAD_BYTES / 37)).fill(edit);
+  const frames = encodeCommitFrames({ ...base, ops });
+  const second = encodeCommitFrames({ ...base, ops });
+  const saved = frames.map(frame => frame.slice());
+  for (const bad of [{ ...edit, ack_edit_rev: -1n }, { ...edit, sel_end_utf16: 2 ** 32 },
+    { ...edit, ime_behavior: 3 }, { ...edit, edit_flags: 4 }]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [...ops, bad] }), RangeError);
+    assert.deepEqual(frames, saved);
+  }
+  for (const frame of frames) frame.fill(0);
+  assert.deepEqual(second, saved);
 });

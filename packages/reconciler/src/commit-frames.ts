@@ -19,7 +19,19 @@ export type EventOp =
     }
   | { kind: 'EventAck'; node_id: NodeId | null; event_seq: bigint; event_bit: number; prevented: boolean };
 
-export type CommitOp = StructuralOp | EventOp;
+export interface SetEditStateOp {
+  kind: 'SetEditState';
+  node_id: NodeId;
+  ack_edit_rev: bigint;
+  sel_start_utf8: number;
+  sel_end_utf8: number;
+  sel_start_utf16: number;
+  sel_end_utf16: number;
+  ime_behavior: number;
+  edit_flags: number;
+}
+
+export type CommitOp = StructuralOp | EventOp | SetEditStateOp;
 
 export interface Commit extends CommitIdentity {
   tx_group_id?: 0n;
@@ -31,9 +43,11 @@ export interface StructuralCommit extends Commit {
   ops: readonly StructuralOp[];
 }
 
-// Wire V1 §5.1–5.5, §5.9–5.10 and §5.13. Both event ops are as wide as InsertBefore.
+// Wire V1 §5.12 SetEditState is the widest supported operation (37 bytes).
+const maxOpBytes = 1 + wire.NODE_ID_BYTES + 8 + 4 * 4 + 1 + 1 + 2;
+
 function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
-  const bytes = new Uint8Array(count * (1 + 3 * wire.NODE_ID_BYTES));
+  const bytes = new Uint8Array(count * maxOpBytes);
   const view = new DataView(bytes.buffer);
   let offset = 0;
 
@@ -56,6 +70,14 @@ function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
   function eventMask(field: string, value: number): void {
     if (!Number.isInteger(value) || value < 0 || value >= 2 ** 32 ||
         (value & wire.EVENT_MASK_RESERVED_BITS) !== 0) {
+      throw new RangeError(`Invalid ${field}`);
+    }
+    view.setUint32(offset, value, true);
+    offset += 4;
+  }
+
+  function selectionOffset(field: string, value: number): void {
+    if (!Number.isInteger(value) || value < 0 || value >= 2 ** 32) {
       throw new RangeError(`Invalid ${field}`);
     }
     view.setUint32(offset, value, true);
@@ -117,6 +139,33 @@ function encodePayload(ops: readonly CommitOp[], count: number): Uint8Array {
         eventMask('passive_mask', op.passive_mask);
         eventMask('prevent_default_mask', op.prevent_default_mask);
         break;
+      case 'SetEditState': {
+        bytes[offset++] = wire.OP_SET_EDIT_STATE;
+        node(op.node_id);
+        const { ack_edit_rev, ime_behavior, edit_flags } = op;
+        if (typeof ack_edit_rev !== 'bigint' || ack_edit_rev < 0n || ack_edit_rev > wire.U64_MAX_SENTINEL) {
+          throw new RangeError('ack_edit_rev must be a u64 bigint');
+        }
+        view.setBigUint64(offset, ack_edit_rev, true);
+        offset += 8;
+        selectionOffset('sel_start_utf8', op.sel_start_utf8);
+        selectionOffset('sel_end_utf8', op.sel_end_utf8);
+        selectionOffset('sel_start_utf16', op.sel_start_utf16);
+        selectionOffset('sel_end_utf16', op.sel_end_utf16);
+        if (ime_behavior !== wire.IME_BEHAVIOR_PRESERVE &&
+            ime_behavior !== wire.IME_BEHAVIOR_COMMIT_COMPOSITION &&
+            ime_behavior !== wire.IME_BEHAVIOR_CANCEL_COMPOSITION) {
+          throw new RangeError('Invalid ime_behavior');
+        }
+        if (!Number.isInteger(edit_flags) || edit_flags < 0 || edit_flags > 0xff ||
+            (edit_flags & wire.EDIT_FLAG_RESERVED_MASK) !== 0) {
+          throw new RangeError('Invalid edit_flags');
+        }
+        bytes[offset++] = ime_behavior;
+        bytes[offset++] = edit_flags;
+        offset += 2; // Reserved u16.
+        break;
+      }
       case 'EventAck': {
         bytes[offset++] = wire.OP_EVENT_ACK;
         node(op.node_id, true);
