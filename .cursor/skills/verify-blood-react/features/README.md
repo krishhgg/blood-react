@@ -38,8 +38,10 @@ Keep internal implementation details out of the map. Name only user entry points
 
 ## Features
 
+- [React dependency isolation](./react-isolation.md) checks that each reconciler resolves its matching React and scheduler in development and production.
 - [Host Metal multi-plane render](./host-metal-render.md) covers headless multi-plane GPU rendering with PNG screenshot capture, quad-only baseline mode, cross-thread wakeup benchmarking, and interactive visible window lifecycles.
 - [QuickJS React runtime](./quickjs-react-runtime.md) covers dedicated-thread QuickJS-ng `v0.19.0` execution, `BRBC` bytecode compilation and verification, React 18.3.1 and 19.3.1 first-frame headless `ui.Window` presentation, startup timing, and ASan/TSan concurrency checks.
 - [Wasm text probe](./wasm-text-probe.md) covers zero-import `wasm32-unknown-unknown` text layout builds, Chromium batched measurement and rendering parity via `./spikes/wasm-text-probe/run.sh`, `--allow-missing-fonts` partial smoke mode, standalone JP OTF handling, and `font_validator_test.mjs` OpenType/TTC regressions.
+- [Commit encoding](./wire-v1.md) covers typed callers, six structural operations, typed properties, styles, accessibility fields and relations, event masks, acknowledgments, UTF-8 text, selection offsets, edit revisions, empty commits and chunk boundaries.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.

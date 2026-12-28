@@ -32,7 +32,7 @@ jobs:
         run: bash scripts/hygiene-check.sh
 
   reconciler-controls:
-    name: TypeScript control frames
+    name: TypeScript commits and control frames
     runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
@@ -47,8 +47,31 @@ jobs:
           node-version: '22'
       - name: Install locked compiler
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Compile and compare outbound controls with Wire V1
+      - name: Check TypeScript callers and compare encoded frames with Wire V1
         run: corepack pnpm test
+
+  reconciler-isolation:
+    name: React 18 and 19 dependency isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: packages/reconciler/adapters
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install each dependency tree from its own lockfile
+        run: |
+          (cd react18 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+          (cd react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+      - name: Check both reconcilers together in each mode
+        run: |
+          NODE_ENV=development node --test isolation.test.mjs
+          NODE_ENV=production node --test isolation.test.mjs
 
   blood-ci:
     name: Blood CI (${{ matrix.os }})

@@ -1,6 +1,12 @@
 # Third-party notices
 
-Blood React vendors or bundles the following third-party software components.
+Blood React vendors or bundles the components listed below. The private
+[React 18](packages/reconciler/adapters/react18/pnpm-lock.yaml) and
+[React 19](packages/reconciler/adapters/react19/pnpm-lock.yaml) test installations
+also use the same React, react-reconciler and scheduler versions as the spike
+fixtures. The React 18 lockfile additionally resolves `loose-envify@1.4.0`
+and `js-tokens@4.0.0` (both MIT). Contributors install these dependencies
+locally. Their source is not included in the adapter directories.
 
 ## QuickJS-ng (`v0.19.0`)
 
