@@ -305,11 +305,170 @@ for (const directory of ['react18', 'react19']) {
     }
   });
 
+  scenario('a controlled input accepts, rewrites and rejects typing', async ({ React, h, root, check, settle }) => {
+    for (const type of ['input', 'area']) {
+      const ref = React.createRef();
+      function Field() {
+        const [text, setText] = React.useState('');
+        const onChange = typed => { if (!typed.includes('!')) setText(typed.toUpperCase()); };
+        return h(type, { key: type, ref, value: text, onChange });
+      }
+      const enter = async text => {
+        root.handle(ref.current, root.type(ref.current, text));
+        await settle();
+        root.finish(ref.current);
+      };
+      root.renderSync(h(Field, { key: type }));
+      check(h(type, { value: '' }));
+      await enter('1😺');
+      check(h(type, { value: '1😺' }));
+      await enter('ß'); // Two letters in upper case.
+      check(h(type, { value: '1😺SS' }));
+      assert.deepEqual(root.shown(ref.current), ['1😺SS', 5, 5]);
+      await enter('!'); // React has nothing to render, so only `finish` takes this back.
+      check(h(type, { value: '1😺SS' }));
+      assert.deepEqual(root.shown(ref.current), ['1😺SS', 5, 5]);
+    }
+  });
+
+  scenario('a handler that renders again with the same value', async ({ React, h, root, check, settle }) => {
+    const ref = React.createRef();
+    function Field() {
+      const [tries, setTries] = React.useState(0);
+      return h('input', { ref, value: 'fixed', tries, onChange: () => setTries(tries + 1) });
+    }
+    root.renderSync(h(Field));
+    for (let tries = 1; tries < 4; tries++) {
+      root.handle(ref.current, root.type(ref.current, 'x'));
+      await settle();
+      root.finish(ref.current);
+      check(h('input', { value: 'fixed', tries }));
+    }
+  });
+
+  scenario('an input React does not control keeps what the user typed', async ({ React, h, root, expected }) => {
+    const ref = React.createRef();
+    const typed = new Map();
+    const view = tone => h('view', { tone }, h('input', { ref, id: 'field', tone, defaultValue: 'é' }));
+    const show = tone => {
+      root.renderSync(view(tone));
+      assert.deepEqual(root.tree({ hidden: false }), expected(view(tone), [], typed));
+    };
+    show('red');
+    for (const text of ['a', '😺', 'b']) {
+      root.handle(ref.current, root.type(ref.current, text));
+      typed.set('field', root.shown(ref.current)[0]);
+      const { length } = typed.get('field');
+      root.handle(ref.current, root.select(ref.current, length, 0)); // The next letter replaces it all.
+      show(text);
+      assert.deepEqual(root.shown(ref.current), [typed.get('field'), length, 0]);
+    }
+    assert.equal(typed.get('field'), 'b');
+  });
+
+  scenario('typing before, during and after a commit', async ({ React, h, root, settle }) => {
+    const ref = React.createRef();
+    const lane = [];
+    function Field() {
+      const [text, setText] = React.useState('');
+      return h('input', { ref, value: text, onChange: typed => setText(typed.toUpperCase()) });
+    }
+    root.renderSync(h(Field));
+    root.deliver = (_host, sealed) => lane.push(sealed);
+    const deliver = () => { while (lane.length > 0) root.send(lane.shift()); };
+    const events = [];
+    const type = text => events.push(root.type(ref.current, text));
+    const handle = () => { while (events.length > 0) root.handle(ref.current, events.shift()); };
+
+    type('a');
+    handle();
+    type('b'); // Before React commits its answer to the first letter.
+    await settle();
+    root.finish(ref.current);
+    type('c'); // While that commit is on its way.
+    deliver();
+    assert.equal(root.shown(ref.current)[0], 'abc');
+    type('d'); // After it was ignored.
+    handle();
+    await settle();
+    root.finish(ref.current);
+    deliver();
+    assert.deepEqual(root.shown(ref.current), ['ABCD', 4, 4]);
+    type('e');
+    handle();
+    await settle();
+    deliver();
+    assert.deepEqual(root.shown(ref.current), ['ABCDE', 5, 5]);
+  }, ['applied']);
+
+  scenario('an unrelated render before React answers an edit', async ({ React, h, root, settle, check }) => {
+    const ref = React.createRef();
+    function Field({ tone }) {
+      const [text, setText] = React.useState('');
+      return h('input', { ref, tone, value: text, onChange: typed => React.startTransition(() => setText(typed)) });
+    }
+    root.renderSync(h(Field, { tone: 'red' }));
+    root.handle(ref.current, root.type(ref.current, 'a'));
+    root.renderSync(h(Field, { tone: 'blue' }));
+    assert.deepEqual(opKinds(root.commits.at(-1)), ['SetProps']);
+    assert.equal(ref.current.fields.value, ''); // React has not answered yet.
+    root.handle(ref.current, root.type(ref.current, 'b'));
+    await settle();
+    root.finish(ref.current);
+    check(h('input', { tone: 'blue', value: 'ab' }));
+  }, ['applied']);
+
+  scenario('typing across two rebuilds', async ({ React, h, root, settle, check }) => {
+    const [controlled, free] = [React.createRef(), React.createRef()];
+    function Form() {
+      const [text, setText] = React.useState('');
+      return [
+        h('input', { key: 1, ref: controlled, value: text, onChange: typed => setText(typed.toUpperCase()) }),
+        h('area', { key: 2, ref: free, defaultValue: '-' }),
+      ];
+    }
+    const both = [controlled, free];
+    const type = text => both.map(({ current }) => [current, root.type(current, text)]);
+    const handle = events => { for (const event of events) root.handle(...event); };
+    const shown = () => both.map(({ current }) => root.shown(current)[0]);
+    root.renderSync(h(Form));
+    handle(type('a'));
+    for (const [before, after] of [['b', 'c'], ['d', 'e']]) {
+      await settle();
+      root.finish(controlled.current);
+      const [value, text] = shown();
+      handle(type(before)); // React answers this only after the rebuild.
+      const lost = type('?');
+      root.fail();
+      root.rebuild();
+      for (const event of lost) root.receive(...event); // Too late, so no handler runs.
+      assert.deepEqual(shown(), [value + before, text.slice(0, -1) + before + '-']);
+      const newer = type(after);
+      const typed = shown();
+      await settle();
+      root.finish(controlled.current);
+      assert.deepEqual(shown(), typed);
+      handle(newer);
+    }
+    await settle();
+    root.finish(controlled.current);
+    check([h('input', { value: 'ABCDE' }), h('area', { defaultValue: 'abcde-' })]);
+  }, ['applied']);
+
+  scenario('an input value that Wire V1 cannot carry', async ({ React, h, Boundary, root, check }) => {
+    const ref = React.createRef();
+    const view = value => h(Boundary, { fallback: 'refused' }, h('input', { ref, value }));
+    root.renderSync(view('fine'));
+    root.handle(ref.current, root.type(ref.current, 'x'));
+    root.renderSync(view(invalid));
+    check('refused');
+  });
+
   // Edits a random tree. Commits are applied, applied and then rebuilt, or lost
   // for a while. Deletes are acknowledged late, and slots start near retirement.
   scenario('random edits and rebuilds', async ({ React, major, h, createPortal, createRoot, Boundary, expected }) => {
     const seeds = process.env.TREE_SEED ? [Number(process.env.TREE_SEED)] : Array.from({ length: 12 }, (_, i) => i + 1);
-    const totals = { commits: 0, rebuilds: 0, lost: 0, refused: 0, retired: 0 };
+    const totals = { typed: 0, commits: 0, rebuilds: 0, lost: 0, refused: 0, retired: 0 };
     for (const seed of seeds) {
       try {
         randomRun(seed);
@@ -347,6 +506,9 @@ for (const directory of ['react18', 'react19']) {
       const portalOrder = () => root.sim.root_children.flatMap(({ index }) =>
         [...containers.values()].filter(container => root.record.nodeId(container)?.index === index));
 
+      const inputs = new Map(); // The mounted inputs, by key.
+      const typed = new Map(); // What the user typed where React has no say.
+
       let lastKey = 0;
       const name = () => `n${1 + random(lastKey + 3)}`;
       const someProps = () => ({
@@ -358,20 +520,25 @@ for (const directory of ['react18', 'react19']) {
         ...random(3) === 0 && { a11y: { role: random(3), ...random(2) && { controls: name() }, ...random(2) && { labelled_by: name() } } },
       });
       const make = depth => {
-        const type = pick(['view', 'view', 'view', 'text', 'text', 'fragment', 'suspense', 'portal']);
+        const type = pick(['view', 'view', 'view', 'text', 'text', 'input', 'fragment', 'suspense', 'portal']);
         const node = { key: ++lastKey, type, props: someProps(), text: `t${random(9)}`, ready: random(3) > 0, children: [] };
-        if (type !== 'text' && depth < 3) node.children = Array.from({ length: random(4) }, () => make(depth + 1));
+        if (type === 'input') node.controlled = random(2) === 0;
+        if (!['text', 'input'].includes(type) && depth < 3) node.children = Array.from({ length: random(4) }, () => make(depth + 1));
         return node;
       };
       const top = { type: 'fragment', children: [make(0), make(0)] };
       const all = (node = top) => [node, ...node.children.flatMap(all)];
-      const element = ({ key, type, props, text, ready, children }, inBoundary = false) => {
+      const element = ({ key, type, props, text, ready, controlled, children }, inBoundary = false) => {
         const inside = children.map(child => element(child, inBoundary || type === 'suspense'));
         if (type === 'text') return h(React.Fragment, { key }, text);
+        if (type === 'input') {
+          const ref = node => { if (node) inputs.set(key, node); else inputs.delete(key); };
+          return h('input', { key, id: `n${key}`, ref, ...props, [controlled ? 'value' : 'defaultValue']: text });
+        }
         // React 18 does not hide a portal inside a hidden host node.
         if (type === 'portal' && !(major === 18 && inBoundary)) {
           if (!containers.has(key)) containers.set(key, root.record.createPortalContainer());
-          return createPortal(inside, containers.get(key), String(key));
+          return createPortal(inside, containers.get(key), null, String(key));
         }
         if (type === 'suspense') {
           // The boundary reacts as one, so its content sits behind the part that waits.
@@ -383,7 +550,7 @@ for (const directory of ['react18', 'react19']) {
         const node = pick(all());
         switch (random(5)) {
           case 0:
-            if (node.type !== 'text' && all().length < 60) node.children.splice(random(node.children.length + 1), 0, make(1));
+            if (!['text', 'input'].includes(node.type) && all().length < 60) node.children.splice(random(node.children.length + 1), 0, make(1));
             break;
           case 1:
             if (node.children.length > 0) node.children.splice(random(node.children.length), 1);
@@ -395,25 +562,44 @@ for (const directory of ['react18', 'react19']) {
             break;
           }
           case 3:
-            Object.assign(node, { props: someProps(), text: `t${random(9)}` });
+            node.props = someProps();
+            if (node.controlled !== false) node.text = `t${random(9)}`; // A default never changes the text again.
             break;
           case 4:
             node.ready = !node.ready;
         }
       };
 
+      // The user types into some input, and React's answer comes with the next render.
+      // Returns the input that waits for it.
+      const typeSomewhere = () => {
+        const node = pick(all().filter(({ key }) => inputs.has(key)));
+        const input = node && inputs.get(node.key);
+        if (!input || root.sim.requires_resync || root.record.nodeId(input) === null) return null;
+        totals.typed++;
+        const { length } = root.shown(input)[0];
+        root.receive(input, root.select(input, pick([0, length]), pick([0, length])));
+        const { text } = root.receive(input, root.type(input, pick(['a', 'é', '😺'])));
+        if (!node.controlled) typed.set(`n${node.key}`, text);
+        else if (random(3) > 0) node.text = pick([text, text.toUpperCase(), '']);
+        return input;
+      };
+
       let attempt = 0;
       for (let step = 0; step < 120; step++) {
         for (let edits = random(4); edits >= 0; edits--) edit();
+        const edited = typeSomewhere();
         const views = all().filter(node => node.type === 'view');
         const victim = random(15) === 0 && all().every(node => node.type !== 'suspense' || node.ready) ? pick(views) : null;
         const good = victim?.props;
         if (victim) victim.props = { ...good, tone: invalid };
         root.renderSync(h(Boundary, { key: attempt, fallback: 'refused' }, element(top)));
+        if (edited) root.finish(edited);
         let shown = element(top);
         if (victim) {
           victim.props = good;
           attempt++;
+          typed.clear(); // The next tree has new inputs.
           shown = 'refused';
           totals.refused++;
         }
@@ -424,7 +610,7 @@ for (const directory of ['react18', 'react19']) {
           totals.rebuilds++;
         }
         if (!root.sim.requires_resync) {
-          assert.deepEqual(root.tree({ hidden: false }), expected(shown, portalOrder()), `after step ${step}`);
+          assert.deepEqual(root.tree({ hidden: false }), expected(shown, portalOrder(), typed), `after step ${step}`);
         }
       }
       if (root.sim.requires_resync) root.rebuild();

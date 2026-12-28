@@ -1,9 +1,25 @@
 // Sends what a TreeRecord seals to the Wire V1 reference model, as bytes.
 import assert from 'node:assert/strict';
-import { C, RootSim } from '../../../scripts/wire-v1-codec.mjs';
+import { C, RootSim, decodeFrame, encodeEventFrame } from '../../../scripts/wire-v1-codec.mjs';
 import { encodeCommitFrames } from '../dist/packages/reconciler/src/commit-frames.js';
 
-const sameId = (a, b) => a.index === b.index && a.gen === b.gen;
+export const sameId = (a, b) => a.index === b.index && a.gen === b.gen;
+export const isInput = node => node.kind === C.NODE_KIND_INPUT || node.kind === C.NODE_KIND_TEXT_AREA;
+
+/** Both forms of a selection in some text, as an event or operation carries them. */
+export function selectionIn(text, start, end = start) {
+  const bytes = offset => Buffer.byteLength(text.slice(0, offset));
+  return { sel_start_utf8: bytes(start), sel_end_utf8: bytes(end), sel_start_utf16: start, sel_end_utf16: end };
+}
+
+/** Checks that an input's selection is a real place in its text, the same one in both forms. */
+function checkSelection(node) {
+  const { text, sel_start_utf8, sel_end_utf8, sel_start_utf16, sel_end_utf16 } = node;
+  const selection = { sel_start_utf8, sel_end_utf8, sel_start_utf16, sel_end_utf16 };
+  assert.ok(sel_start_utf16 <= text.length && sel_end_utf16 <= text.length, 'a selection is past the end');
+  assert.ok(text.slice(0, sel_start_utf16).isWellFormed() && text.slice(0, sel_end_utf16).isWellFormed(), 'a selection splits a pair');
+  assert.deepEqual(selection, selectionIn(text, sel_start_utf16, sel_end_utf16));
+}
 
 /**
  * The tree in the reference model as plain data. A relation becomes the path of
@@ -52,6 +68,41 @@ export function readTree(sim, { hidden = true } = {}) {
   return tree;
 }
 
+/**
+ * An input's text or selection changes on the host. The reference model only admits input
+ * events. Applying the edit first is the host's part, so it is done here. Returns the event's bytes.
+ */
+export function editInput(sim, model, text, start, end, revisions) {
+  const { root_id, root_incarnation, structural_epoch } = sim;
+  const event_seq = sim.last_tree_event_seq + 1n;
+  const event = {
+    event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC, root_id, root_incarnation,
+    structural_epoch, event_seq, timestamp_us: event_seq,
+    target_node: { ...model.id }, edit_rev: model.edit_rev + revisions, text, ...selectionIn(text, start, end),
+  };
+  const frame = encodeEventFrame(event);
+  assert.deepEqual(sim.dispatchTreeEvent(event), { status: 'delivered', ack_required: false });
+  Object.assign(model, { text, edit_rev: event.edit_rev, ...selectionIn(text, start, end) });
+  return frame;
+}
+
+/** The user types over the selection. */
+export function typeInto(sim, model, typed) {
+  const { text, sel_start_utf16, sel_end_utf16 } = model;
+  const [start, end] = [sel_start_utf16, sel_end_utf16].sort((a, b) => a - b);
+  const caret = start + typed.length;
+  return editInput(sim, model, text.slice(0, start) + typed + text.slice(end), caret, caret, 1n);
+}
+
+/** The user moves the selection, which is not an edit and so has no revision of its own. */
+export const moveCaret = (sim, model, start, end = start) => editInput(sim, model, model.text, start, end, 0n);
+
+/** Reads the bytes of an input event as the bridge takes it. */
+export function readEdit(frame) {
+  const event = decodeFrame(frame);
+  return { ...event, structural_epoch: BigInt(event.structural_epoch), edit_rev: BigInt(event.edit_rev) };
+}
+
 /** Connects a record to its own reference root. */
 export function connect(record, root_id = 1) {
   const sim = new RootSim(root_id, 1n);
@@ -65,7 +116,22 @@ export function connect(record, root_id = 1) {
       }
       assert.equal(result.status, 'accepted', result.error_name);
       assert.equal(result.commit_seq, commit.commit_seq.toString());
+      for (const node of sim.nodes.values()) if (isInput(node)) checkSelection(node);
     }
+  }
+
+  const input = node => sim.nodes.get(record.nodeId(node).index);
+  const type = (node, typed) => typeInto(sim, input(node), typed);
+  const select = (node, start, end) => moveCaret(sim, input(node), start, end);
+  /** JavaScript hears of an edit. Returns the event as the bridge would read it. */
+  function receive(node, frame) {
+    const edit = readEdit(frame);
+    record.recordEdit(node, edit);
+    return edit;
+  }
+  function shown(node) {
+    const { text, sel_start_utf16, sel_end_utf16 } = input(node);
+    return [text, sel_start_utf16, sel_end_utf16];
   }
   const acknowledge = () => record.acknowledgeDeletes(sim.structural_epoch, sim.acked_delete_seq);
   // Whatever commit comes next does not arrive.
@@ -84,7 +150,15 @@ export function connect(record, root_id = 1) {
     assert.equal(sim.authorizePresent(frame).status, 'authorized');
     return commits;
   }
-  return { sim, send, acknowledge, fail, rebuild, tree: options => readTree(sim, options) };
+  /** The selection of every input, in tree order. */
+  function selections(ids = sim.root_children) {
+    return ids.map(id => sim.nodes.get(id.index)).flatMap(node => [
+      ...isInput(node) ? [[node.sel_start_utf16, node.sel_end_utf16]] : [], ...selections(node.children),
+    ]);
+  }
+  return {
+    sim, send, acknowledge, fail, rebuild, type, select, receive, shown, selections, tree: options => readTree(sim, options),
+  };
 }
 
 /** Starts slots 1 to `count` close to the last generation, in both the record and the model. */

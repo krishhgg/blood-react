@@ -4,12 +4,17 @@ import assert from 'node:assert/strict';
 import { C } from '../../../scripts/wire-v1-codec.mjs';
 import { RootBridge } from '../dist/packages/reconciler/src/root-bridge.js';
 import { BridgeLane, readModel, readRecord } from './bridge-lane.mjs';
+import { sameId } from './record-sim.mjs';
 
 const listens = { prevent_default_mask: C.EVENT_MASK_KEY_DOWN };
-const fields = props => ({
+const fields = ({ size, value }) => ({
   events: listens,
-  props: new Map(Object.entries(props).map(([key, value]) => [key, { kind: 'String', value: String(value) }])),
+  value,
+  props: new Map([['size', { kind: 'String', value: String(size) }]]),
 });
+
+/** What the handler of a controlled input can make of the text it gets. */
+export const answers = { accept: text => text, refuse: (_text, value) => value, change: text => text.toUpperCase() };
 
 export class BridgeApp {
   tasks = []; // Microtasks.
@@ -18,6 +23,8 @@ export class BridgeApp {
   open = false; // Inside a commit.
   update = false; // A synchronous state update waits for React.
   views = []; // The root's children, oldest first.
+  removed = []; // Its former children. An event can still be on its way to one.
+  heard = ''; // The epoch and revision of the last text a handler got.
   onClose = () => {};
 
   constructor(options) {
@@ -59,7 +66,7 @@ export class BridgeApp {
 
   applyUpdate() {
     this.update = false;
-    for (const { node, size } of this.views) this.record.update(node, fields({ size }));
+    for (const view of this.views) this.record.update(view.node, fields(view));
   }
 
   flushUpdate() {
@@ -77,17 +84,24 @@ export class BridgeApp {
 
   // ---- What an application does inside a commit.
 
-  add() {
-    const view = { node: this.record.createNode(C.NODE_KIND_VIEW, fields({ size: 'none' })), size: 'none' };
+  add(kind = C.NODE_KIND_VIEW, value) {
+    const view = { size: 'none', value };
+    view.node = this.record.createNode(kind, fields(view));
     this.record.insertBefore(this.record.root, view.node);
     this.views.push(view);
     return view;
   }
 
   remove(view = this.views.at(-1)) {
-    this.views.splice(this.views.indexOf(view), 1);
+    this.removed.push(...this.views.splice(this.views.indexOf(view), 1));
     view.unregister?.();
     this.record.removeChild(this.record.root, view.node);
+  }
+
+  /** Gives an input a value of React's own. */
+  set(view, value) {
+    view.value = value;
+    this.record.update(view.node, fields(view));
   }
 
   /** A component that measures itself, and draws again when it learns its size in this epoch. */
@@ -120,6 +134,30 @@ export class BridgeApp {
     return Boolean(ack);
   }
 
+  /**
+   * Hands over the oldest input event. The handler draws again only if the value is new to
+   * it, and never does for an input without one.
+   */
+  edit(answer = answers.accept) {
+    const edit = this.lane.edits.shift();
+    const view = [...this.views, ...this.removed].find(({ node }) => {
+      const id = this.record.nodeId(node);
+      return id && sameId(id, edit.target_node);
+    });
+    if (!view) return;
+    this.bridge.handleEdit(view.node, edit, () => {
+      assert.ok(this.views.includes(view), 'a handler ran for an input that was removed');
+      const revision = `${edit.structural_epoch}/${edit.edit_rev}`;
+      assert.notEqual(revision, this.heard, 'a handler heard of text twice');
+      assert.ok(edit.edit_rev > 0n, 'a handler heard of text that nobody typed');
+      this.heard = revision;
+      const value = answer(edit.text, view.value);
+      if (view.value === undefined || value === view.value) return;
+      view.value = value;
+      this.update = true;
+    });
+  }
+
   runTask() {
     try {
       this.tasks.shift()();
@@ -146,13 +184,14 @@ export class BridgeApp {
 
   /** Lets both sides finish everything. */
   drain() {
-    for (let rounds = 0; this.open || this.update || this.tasks.length + this.lane.queue.length + this.lane.inbox.length > 0; rounds++) {
+    for (let rounds = 0; this.open || this.update || this.tasks.length + this.lane.queue.length + this.lane.inbox.length + this.lane.edits.length > 0; rounds++) {
       assert.ok(rounds < 20, 'the bridge never comes to rest');
       if (this.open) this.end();
       this.flushUpdate();
       this.runTasks();
       this.lane.runHost();
       this.lane.deliverAll();
+      while (this.lane.edits.length > 0) this.edit();
     }
   }
 
@@ -173,8 +212,9 @@ export class BridgeApp {
     }
     assert.equal(sim.pending_event_acks.size, 0, 'an event was never acknowledged');
     assert.equal(record.slots.waiting.length, 0, 'a deleted slot was never freed');
-    for (const { unregister, size } of this.views) {
+    for (const { node, unregister, size, value } of this.views) {
       if (unregister) assert.equal(size, this.epoch, 'a component kept a size from an old epoch');
+      if (value !== undefined) assert.equal(node.input.text, value, 'an input shows text that React did not give it');
     }
   }
 }

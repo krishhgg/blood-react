@@ -64,6 +64,10 @@ An ID is stored with its epoch. Deleting a node clears the IDs of its whole subt
 
 The bridge keeps the latest text and selection from each input's events, including inputs React does not control, and the rebuild restores them. Rebuilt inputs start at edit revision 0, and the bridge stores the epoch with each revision. A text update that answers an older epoch is sent with `SET_TEXT_FLAG_HAS_ACK_EDIT_REV` and revision 0, so Blood ignores it if the user has typed since. Leaving the flag out would overwrite the new text.
 
+An input event with a new edit revision has new text. Without one only the selection is new, and its text can be older than what React has given the input since. The bridge remembers that selection but runs no handler, because the handler would take the old text for something the user typed. It also runs none for an input that React has removed, itself or with a node around it, even if the delete is not sent yet.
+
+React does not commit when a handler refuses an edit to a controlled input. So the bridge runs each input handler in `flushSync`, then puts back the text React last gave the input. If that differs from what the host shows, the bridge sends it in a commit of its own. This also happens when the handler throws.
+
 A rebuild loses:
 
 - Text and selection changes that JavaScript had not received.

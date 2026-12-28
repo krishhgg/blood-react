@@ -1,7 +1,8 @@
 import * as wire from '../../../wire/v1/constants.js';
 import type { CommitOp } from './commit-frames.js';
 import {
-  a11yOps, checkNode, fieldOps, hasRelations, maxBytes, noFields, resolveA11y, type NodeFields, type ResolvedA11y,
+  a11yOps, checkEdit, checkNode, fieldOps, hasRelations, inputOps, maxBytes, moveSelection, newInput, noFields,
+  resolveA11y, type InputEdit, type InputState, type NodeFields, type ResolvedA11y,
 } from './node-fields.js';
 import { NodeSlots } from './node-slots.js';
 import { checkU64, type NodeId } from './wire-fields.js';
@@ -14,6 +15,8 @@ interface Sealed {
   index: number;
   children: readonly HostNode[];
   fields: NodeFields;
+  /** What an input holds once every commit has applied, unless the user types again. */
+  input_text: string;
   hidden: boolean;
   a11y: ResolvedA11y | null;
 }
@@ -28,6 +31,7 @@ export class HostNode {
   hidden = false;
   removed = false;
   sealed: Sealed | null = null;
+  readonly input: InputState | null;
 
   constructor(
     readonly record: TreeRecord,
@@ -35,7 +39,9 @@ export class HostNode {
     readonly kind: number,
     readonly focusable: boolean,
     public fields: NodeFields,
-  ) {}
+  ) {
+    this.input = newInput(kind, fields);
+  }
 }
 
 export interface SealedCommit {
@@ -77,15 +83,20 @@ function link(parent: HostNode, child: HostNode, before: HostNode | null): void 
   else parent.last = child;
 }
 
-/** Operations apply in order, so a long list can be cut between any two of them. */
+/**
+ * Operations apply in order, so a long list can be cut between any two of them. The
+ * selection sent with an input's text stays with it, because the user can type in between.
+ */
 function splitOps(ops: readonly CommitOp[]): CommitOp[][] {
   let commit: CommitOp[] = [];
   let bytes = 0;
   const commits = [commit];
-  for (const op of ops) {
+  for (const [i, op] of ops.entries()) {
+    const next = ops[i + 1];
     const size = maxBytes(op);
-    if (commit.length === wire.MAX_OPS_PER_COMMIT ||
-        (commit.length > 0 && bytes + size > wire.MAX_COMMIT_PAYLOAD_BYTES)) {
+    const selection = next?.kind === 'SetEditState' ? maxBytes(next) : 0;
+    if (commit.length + (selection ? 2 : 1) > wire.MAX_OPS_PER_COMMIT ||
+        (commit.length > 0 && bytes + size + selection > wire.MAX_COMMIT_PAYLOAD_BYTES)) {
       commits.push(commit = []);
       bytes = 0;
     }
@@ -173,6 +184,9 @@ export class TreeRecord {
   update(node: HostNode, fields: NodeFields): void {
     this.checkOwn(node);
     checkNode(node.kind, node.focusable, fields);
+    const { value } = fields;
+    // The same value again says nothing about an edit that React may not have handled yet.
+    if (value !== undefined && value !== node.fields.value) this.setInputText(node, value);
     node.fields = fields;
     if (this.sealedOf(node)) this.updated.add(node);
   }
@@ -181,6 +195,44 @@ export class TreeRecord {
     this.checkOwn(node);
     node.hidden = hidden;
     if (this.sealedOf(node)) this.updated.add(node);
+  }
+
+  /**
+   * Records an edit the host has already made, or a selection it moved. Call this for each
+   * such input event, before React handles it. Returns whether React should hear of it: not
+   * if only the selection is new, nor if the event is out of date or its node was removed.
+   */
+  recordEdit(node: HostNode, edit: InputEdit): boolean {
+    this.checkOwn(node);
+    checkEdit(edit);
+    // First, because the ID in a late event can be that of another kind of node by now.
+    if (edit.structural_epoch !== this.structural_epoch) return false;
+    const input = this.inputOf(node);
+    const sealed = this.attachedSeal(node);
+    if (!sealed) return false;
+    const edit_rev = this.editRevision(input);
+    if (edit.edit_rev < edit_rev) return false;
+    // At the same revision only the selection is new. The text may be from before
+    // a commit that is on its way, and that commit will still apply.
+    const typed = edit.edit_rev > edit_rev;
+    if (typed) input.text = sealed.input_text = edit.text;
+    input.selection = moveSelection([edit.sel_start_utf16, edit.sel_end_utf16], edit.text, input.text);
+    input.structural_epoch = edit.structural_epoch;
+    input.edit_rev = edit.edit_rev;
+    return typed;
+  }
+
+  /**
+   * Puts the value React gave a controlled input back over what the user typed. Call this
+   * once React has handled an edit and committed. If it accepted the edit, nothing changes.
+   * Returns whether the host has to be told.
+   */
+  restoreValue(node: HostNode): boolean {
+    const input = this.inputOf(node);
+    const sealed = this.attachedSeal(node);
+    if (!sealed) return false;
+    if (node.fields.value !== undefined) this.setInputText(node, node.fields.value);
+    return input.text !== sealed.input_text;
   }
 
   /** Queues the answer to an event for the next commit. It is dropped if the target or epoch is gone. */
@@ -233,7 +285,7 @@ export class TreeRecord {
     this.root.sealed = {
       structural_epoch: this.structural_epoch,
       id: { index: wire.NULL_NODE_INDEX, gen: wire.NULL_NODE_GEN },
-      index: 0, children: [], fields: noFields, hidden: false, a11y: null,
+      index: 0, children: [], fields: noFields, input_text: '', hidden: false, a11y: null,
     };
   }
 
@@ -245,6 +297,34 @@ export class TreeRecord {
   /** The root is only a container. Wire V1 has no ID for it, so nothing can be said about it. */
   private checkOwn(node: HostNode): void {
     if (node.record !== this || node.role === 'root') throw new Error('Not a node of this root');
+  }
+
+  private inputOf(node: HostNode): InputState {
+    this.checkOwn(node);
+    if (!node.input) throw new TypeError('Only Input and TextArea nodes can be edited');
+    return node.input;
+  }
+
+  /**
+   * Null once React has removed the node or an ancestor. What was sealed for them stays until
+   * the delete is, which can be long after: nothing is sealed while an epoch has failed.
+   */
+  private attachedSeal(node: HostNode): Sealed | null {
+    let top = node;
+    while (top.parent) top = top.parent;
+    return top === this.root || this.portals.has(top) ? this.sealedOf(node) : null;
+  }
+
+  /** The last edit JavaScript heard of in this epoch. A rebuilt input starts again at zero. */
+  private editRevision({ structural_epoch, edit_rev }: InputState): bigint {
+    return structural_epoch === this.structural_epoch ? edit_rev : 0n;
+  }
+
+  private setInputText(node: HostNode, text: string): void {
+    const input = node.input!;
+    input.selection = moveSelection(input.selection, input.text, text);
+    input.text = text;
+    if (this.sealedOf(node)) this.updated.add(node);
   }
 
   private takeChanges(): CommitOp[] {
@@ -309,7 +389,9 @@ export class TreeRecord {
     const id = this.slots.allocate();
     const { structural_epoch } = this;
     const { hidden } = node;
-    node.sealed = { structural_epoch, id, index: -1, children: [], fields: noFields, hidden, a11y: null };
+    node.sealed = {
+      structural_epoch, id, index: -1, children: [], fields: noFields, input_text: '', hidden, a11y: null,
+    };
     return {
       kind: 'CreateNode', node_id: id, node_kind: node.kind,
       initial_flags: (hidden ? wire.NODE_FLAG_HIDDEN : 0) | (node.focusable ? wire.NODE_FLAG_FOCUSABLE : 0),
@@ -361,8 +443,12 @@ export class TreeRecord {
 
   private updateFields(node: HostNode, ops: CommitOp[]): void {
     const sealed = node.sealed!;
-    const { fields, hidden } = node;
+    const { fields, hidden, input } = node;
     for (const op of fieldOps(sealed.id, sealed.fields, fields)) ops.push(op);
+    if (input && input.text !== sealed.input_text) {
+      ops.push(...inputOps(sealed.id, input, this.editRevision(input)));
+      sealed.input_text = input.text;
+    }
     if (sealed.hidden !== hidden) ops.push({ kind: 'SetHidden', node_id: sealed.id, hidden });
     if (sealed.fields.name !== fields.name) this.names = null;
     if (hasRelations(fields)) this.related.add(node);

@@ -1,6 +1,7 @@
 import * as wire from '../../../wire/v1/constants.js';
 import { encodeCommitFrames } from './commit-frames.js';
 import { encodeMeasureRequest, encodePresentAuthorization } from './control-frames.js';
+import type { InputEdit } from './node-fields.js';
 import { TreeRecord, type EventAcknowledgment, type HostNode, type SealedCommit } from './tree-record.js';
 import { checkU32, checkU64, type CommitIdentity } from './wire-fields.js';
 
@@ -91,7 +92,7 @@ export class RootBridge {
   private epochFailed = false; // Nothing more can be sent until the rebuild.
   private rebuildDue = false; // The host has reported that failure, so a resync will work.
   private committing = false; // React is between prepareForCommit and resetAfterCommit.
-  private acknowledgmentsDue = false;
+  private changesDue = false; // The record holds some that no React commit will send.
   private presentDue = false;
   private scheduled = false;
   private undelivered: { commit_seq: bigint; error: unknown } | null = null;
@@ -120,8 +121,28 @@ export class RootBridge {
   acknowledgeEvent(node: HostNode, ack: EventAcknowledgment): void {
     if (this.closed) return;
     this.record.acknowledgeEvent(node, ack);
-    this.acknowledgmentsDue = true;
+    this.changesDue = true;
     this.schedule();
+  }
+
+  /**
+   * Call for each input event, outside a React commit. `handle` runs the application's
+   * handlers, whose updates React finishes at once. Text that a controlled input did not
+   * accept then goes back, also when a handler throws. Nothing runs if only the selection is new.
+   */
+  handleEdit(node: HostNode, edit: InputEdit, handle: () => void): void {
+    if (this.closed || !this.record.recordEdit(node, edit)) return;
+    try {
+      this.options.flushSync(handle);
+    } catch (error) {
+      this.flush(() => {}); // React 18 may not have come to this root yet.
+      throw error;
+    } finally {
+      if (this.record.restoreValue(node)) {
+        this.changesDue = true;
+        this.schedule();
+      }
+    }
   }
 
   /**
@@ -206,7 +227,7 @@ export class RootBridge {
     if (rebuilding) this.rebuild();
     if (!this.canSend()) return;
     this.finishReactWork(rebuilding);
-    if (this.acknowledgmentsDue) this.sendChanges();
+    if (this.changesDue) this.sendChanges();
     this.present();
   }
 
@@ -223,7 +244,7 @@ export class RootBridge {
     this.structural_epoch++;
     this.undelivered = null;
     this.epochFailed = false;
-    this.acknowledgmentsDue = false; // They belonged to the old epoch.
+    this.changesDue = false; // The rebuild has them.
     this.send(this.record.rebuild(this.structural_epoch));
   }
 
@@ -267,7 +288,7 @@ export class RootBridge {
 
   private sendChanges(): void {
     if (!this.canSend()) return; // The record keeps the changes for the rebuild.
-    this.acknowledgmentsDue = false;
+    this.changesDue = false;
     this.send(this.record.seal());
   }
 

@@ -8,7 +8,7 @@ import { openReact } from './react-host.mjs';
 
 const kinds = {
   view: C.NODE_KIND_VIEW, span: C.NODE_KIND_TEXT_SPAN, image: C.NODE_KIND_IMAGE,
-  input: C.NODE_KIND_INPUT, scroll: C.NODE_KIND_SCROLL_VIEW,
+  input: C.NODE_KIND_INPUT, area: C.NODE_KIND_TEXT_AREA, scroll: C.NODE_KIND_SCROLL_VIEW,
 };
 
 // ---- What the record is given for a React element's props.
@@ -30,8 +30,10 @@ function styleValue(value) {
 }
 
 function toFields(props) {
-  const { id, a11y, events, style = {}, table, focusable, children, ref, ...rest } = props;
+  const { id, a11y, events, style = {}, table, focusable, children, ref, value, defaultValue, onChange, ...rest } = props;
   return {
+    value,
+    default_value: defaultValue,
     name: id,
     a11y,
     events,
@@ -48,8 +50,9 @@ const isPromise = value => typeof value?.then === 'function';
 /**
  * The visible tree that React elements describe, in the form `readTree` returns.
  * Portals follow in the order of `containers`, or in the order they are found.
+ * `typed` has the text of inputs whose text is not React's, by `id`.
  */
-export function expectedTree(React, element, containers = []) {
+export function expectedTree(React, element, containers = [], typed = new Map()) {
   const portals = new Map(containers.map(container => [container, []]));
   const names = new Map();
 
@@ -66,7 +69,8 @@ export function expectedTree(React, element, containers = []) {
     }
     const { type, props } = element;
     if (typeof type === 'string') {
-      return [{ kind: kinds[type], text: '', hostProps: props, children: walk(props.children, portals) }];
+      const text = typed.get(props.id) ?? props.value ?? props.defaultValue ?? '';
+      return [{ kind: kinds[type], text, hostProps: props, children: walk(props.children, portals) }];
     }
     if (type === React.Fragment) return walk(props.children, portals);
     if (type === React.Suspense) {
@@ -98,7 +102,7 @@ export function expectedTree(React, element, containers = []) {
   })(roots, '');
 
   const finish = ({ kind, text, hostProps, children }) => {
-    const { id, a11y, events = {}, style = {}, table = [0, 0], focusable, children: _, ref, ...props } = hostProps;
+    const { id, a11y, events = {}, style = {}, table = [0, 0], focusable, children: _, ref, value, defaultValue, onChange, ...props } = hostProps;
     return {
       kind,
       flags: focusable ? C.NODE_FLAG_FOCUSABLE : 0,
@@ -131,10 +135,10 @@ export const deliveries = {
   /** Every commit arrives, and then the epoch fails. */
   rebuilt(host, sealed) {
     deliveries.applied(host, sealed);
-    const before = host.tree();
+    const before = [host.tree(), host.selections()];
     host.fail();
     host.rebuild();
-    assert.deepEqual(host.tree(), before);
+    assert.deepEqual([host.tree(), host.selections()], before);
   },
   /** No commit arrives, so only rebuilds build the tree. */
   lost(host) {
@@ -146,17 +150,23 @@ export const deliveries = {
 export function openRecordRenderer(directory) {
   let callbacks = 0;
   let committing = null; // The record whose commit React is in.
+  const handlers = new WeakMap(); // The `onChange` of each input.
   const errors = [];
 
   // React 18 passes a diff before the type. React 19 does not.
-  const updateNode = (node, props) => committing.update(node, toFields(props));
+  const updateNode = (node, props) => {
+    committing.update(node, toFields(props));
+    handlers.set(node, props.onChange);
+  };
   const place = (parent, node, before) => committing.insertBefore(parent, node, before);
   const hide = hidden => node => committing.setHidden(node, hidden);
 
   const { React, major, createPortal, ...react } = openReact(directory, version => ({
     createInstance(type, props, container) {
       callbacks++;
-      return container.record.createNode(kinds[type], toFields(props), props.focusable);
+      const node = container.record.createNode(kinds[type], toFields(props), props.focusable);
+      handlers.set(node, props.onChange);
+      return node;
     },
     createTextInstance: (text, container) => container.record.createNode(C.NODE_KIND_TEXT, { text }),
     appendInitialChild: (parent, node) => parent.record.insertBefore(parent, node),
@@ -201,8 +211,21 @@ export function openRecordRenderer(directory) {
       host.deliver(host, sealed);
       if (!host.sim.requires_resync) trees.push(host.tree({ hidden: false }));
     };
+    /** JavaScript hears of an edit, and React's handler runs. */
+    host.handle = (node, frame) => {
+      const { text } = host.receive(node, frame);
+      change(node, text);
+    };
+    /** React has nothing more to say about the edits it was given. */
+    host.finish = node => {
+      record.restoreValue(node);
+      host.commit();
+    };
     return attach(host);
   }
+
+  /** Runs the `onChange` of an input, if it has one. */
+  const change = (node, text) => handlers.get(node)?.(text);
 
   /** Mounts a React root on `host.record`. React's commits reach `host.begin` and `host.commit`. */
   function attach(host) {
@@ -212,9 +235,9 @@ export function openRecordRenderer(directory) {
   }
 
   return {
-    React, major, createPortal, createRoot, attach, errors,
+    React, major, createPortal, createRoot, attach, change, errors,
     flushSync: react.flushSync, discreteUpdates: react.discreteUpdates,
     settle: () => react.settle(() => callbacks),
-    expected: (element, containers) => expectedTree(React, element, containers),
+    expected: (element, containers, typed) => expectedTree(React, element, containers, typed),
   };
 }
