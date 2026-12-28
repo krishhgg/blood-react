@@ -8,6 +8,7 @@ Contributors can check a protocol change against the committed binary examples b
 - `wire-ts-commits` checks structural operations against five committed examples and reassembles batches split across frames.
 - `wire-ts-props` checks patch and replacement modes, all six property kinds, ordered duplicate keys and the entry limit.
 - `wire-ts-style` checks style table binding, clearing, all eight override kinds, property IDs and split override records.
+- `wire-ts-a11y` checks accessibility masks, role, state, three strings, four node relations and clearing all fields.
 - `wire-ts-events` checks the four event masks, acknowledgment target, sequence, event bits and prevention flag.
 - `wire-ts-text` checks Unicode text, conditional edit revisions, string and commit byte limits, and UTF-8 sequences split across frames.
 - `wire-ts-edits` checks revision counters, UTF-8 and UTF-16 selection offsets, composition modes and edit flags.
@@ -25,10 +26,11 @@ Run the protocol checks in the repository README from the checkout root. The [Wi
 Preconditions: Use Node 22 and Blood 0.0.23 with locked dependencies fetched. Set `EVIDENCE_DIR` as described in the verification map. These commands run without GPU setup.
 
 - **Constants** — Run `mkdir -p "$EVIDENCE_DIR/wire-v1"` then `node scripts/gen-wire-constants.mjs --check`. Expect a zero exit and 409 synchronized constants.
-- **TypeScript encoders** — With Node 22 and Corepack, run `(cd packages/reconciler && corepack pnpm install --frozen-lockfile --ignore-scripts && corepack pnpm test)`. Expect a strict build with `noUncheckedIndexedAccess`, a no-emit consumer check, 67 passing runtime tests and no skips. Check byte equality for `ctrl_measure_req.bin` and `ctrl_present_auth.bin`, independent buffers, exact 64-bit counters through reference decoding, and rejection of invalid IDs and flags. Save the output and exit code under `$EVIDENCE_DIR/wire-v1/`.
+- **TypeScript encoders** — With Node 22 and Corepack, run `(cd packages/reconciler && corepack pnpm install --frozen-lockfile --ignore-scripts && corepack pnpm test)`. Expect a strict build with `noUncheckedIndexedAccess`, a no-emit consumer check, 77 passing runtime tests and no skips. Check byte equality for `ctrl_measure_req.bin` and `ctrl_present_auth.bin`, independent buffers, exact 64-bit counters through reference decoding, and rejection of invalid IDs and flags. Save the output and exit code under `$EVIDENCE_DIR/wire-v1/`.
 - **Structural commits** — In the same test output, confirm exact bytes for `commit_empty`, `commit_create_insert`, `commit_insert_move_order`, `commit_suspense_hidden` and `commit_delete_subtree`. Verify that 65,476 payload bytes fit one frame and one extra byte starts another. The 65,536-operation case must reassemble a split node ID across frames. A bad final operation must fail the whole call.
 - **Properties** — Check exact bytes for `commit_props_all_modes` and `commit_utf8_leading_bom_ufeff`. Verify signed 64-bit endpoints, negative zero, duplicate keys and distinct null and removal tags. Expect 1,024 entries to pass and 1,025 to fail before any entry is read. Confirm that a split key, string value and integer survive reassembly and that oversized strings and commits fail.
 - **Styles** — Check exact bytes for `commit_style_table_and_overrides`. Verify that table fields must be zero without the apply flag. Confirm that the encoder preserves override order, accepts 512 entries and rejects 513. Check invalid property IDs, signed and unsigned integer limits, RGBA channels and split values across frames.
+- **Accessibility** — Compare the entire 203-byte `commit_a11y_relations_and_clear` fixture. Check that sparse updates preserve field order, relation IDs retain their generations and null relations use eight zero bytes. Confirm rejection of overlapping masks, reserved bits and nonzero fields on a clear-all operation. Verify reassembly across split strings and node IDs.
 - **Event operations** — In the same output, check byte equality for `commit_event_mask_and_ack`, mixed operation order and exact recovery of a 64-bit sequence split across two frames. Confirm rejection of reserved mask bits, a missing mask target, invalid sequences and non-boolean prevention flags.
 - **Text** — In the same output, check byte equality for the entire `commit_text_and_edit_state` example, both `commit_multichunk` parts and the full `commit_utf8_leading_bom_ufeff` frame. Confirm that a four-byte scalar split across frames reassembles correctly. Expect rejection of unpaired surrogates and nonzero revisions without the acknowledgment flag. Verify acceptance at exactly 4,194,304 bytes per string and 16,761,856 bytes per commit payload, and rejection one byte over each limit.
 - **Edit state** — Check the final 37 bytes of `commit_text_and_edit_state` independently. Confirm that backward selections and independent UTF-8 and UTF-16 offsets survive round trips. The 65,536-edit case must reassemble offsets and 64-bit revisions across frame boundaries.
@@ -38,6 +40,7 @@ Preconditions: Use Node 22 and Blood 0.0.23 with locked dependencies fetched. Se
 
 ## Gotchas
 
+- Accessibility encoding checks the bytes. Checking that a related node exists and exposing the result to assistive technology require a live host.
 - Style encoding validates wire fields. It does not load a style table, resolve a property or render a view.
 - A `Null` entry stores an explicit null. A `Remove` entry deletes the key. The encoder preserves both operations without applying them to a live property map.
 - Encoding a selection does not verify that its offsets match live text.
