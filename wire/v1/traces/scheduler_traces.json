@@ -579,7 +579,57 @@
             }
           ],
           "expect": {
-            "status": "accepted"
+            "status": "accepted",
+            "snapshot_label": "replacement"
+          }
+        },
+        {
+          "action": "close",
+          "root_incarnation": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 46,
+            "live_node_indices": [
+              1
+            ],
+            "tree_hash_equals": "replacement",
+            "allocator_snapshot_equals": "replacement"
+          }
+        },
+        {
+          "action": "close",
+          "root_id": 2,
+          "expect": {
+            "status": "rejected",
+            "error_code": 50,
+            "live_node_indices": [
+              1
+            ]
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [],
+          "expect": {
+            "status": "accepted",
+            "live_node_indices": [
+              1
+            ]
+          }
+        },
+        {
+          "action": "close",
+          "expect": {
+            "status": "closed",
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "close",
+          "expect": {
+            "status": "rejected",
+            "error_code": 49
           }
         }
       ]

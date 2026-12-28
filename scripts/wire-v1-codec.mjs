@@ -503,6 +503,10 @@ export function encodeOp(w, op) {
       }
       break;
     case C.OP_SET_STYLE:
+      if (!(op.style_flags & C.STYLE_FLAG_APPLY_TABLE) &&
+          ((op.style_table_version ?? 0) !== 0 || (op.style_table_id ?? 0) !== 0)) {
+        throw new RangeError('Style table fields require STYLE_FLAG_APPLY_TABLE');
+      }
       w.nodeId(op.node_id);
       w.u8(checkedFlags(op.style_flags ?? 0, C.STYLE_FLAG_RESERVED_MASK));
       w.u8(0);
@@ -534,6 +538,9 @@ export function encodeOp(w, op) {
       }
       break;
     case C.OP_SET_TEXT:
+      if (!(op.text_flags & C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV) && coerceU64(op.ack_edit_rev ?? 0n) !== 0n) {
+        throw new RangeError('Nonzero ack_edit_rev requires SET_TEXT_FLAG_HAS_ACK_EDIT_REV');
+      }
       w.nodeId(op.node_id);
       w.u8(checkedFlags(op.text_flags ?? 0, C.SET_TEXT_FLAG_RESERVED_MASK));
       w.zeros(3);
@@ -2927,7 +2934,12 @@ export class RootSim {
     };
   }
 
-  close() {
+  close(ev) {
+    if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED };
+    if (ev.root_id !== this.root_id) return { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH };
+    if (coerceU64(ev.root_incarnation) !== this.root_incarnation) {
+      return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION };
+    }
     this.alive = false;
     this.staged_chunks = null;
     const cancelled = Array.from(this.active_measures.keys()).map((k) => k.toString());

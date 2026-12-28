@@ -225,6 +225,18 @@ function verifyCodecSafetyGuards() {
   assert.equal(coerceU64({ lo: 3, hi: 2 }), (2n << 32n) | 3n);
   assert.equal(coerceU64(9007199254740995n), 9007199254740995n);
 
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
+  const node_id = { index: 1, gen: 1 };
+  for (const encode of [encodeCommitBatch, encodeCommitBatches]) {
+    for (const op of [
+      { opcode: C.OP_SET_STYLE, style_table_version: 1, overrides: [] },
+      { opcode: C.OP_SET_STYLE, style_table_id: 7, style_flags: C.STYLE_FLAG_CLEAR_OVERRIDES, overrides: [] },
+      { opcode: C.OP_SET_TEXT, ack_edit_rev: 42n, text: 'x' },
+    ]) {
+      assert.throws(() => encode(header, [{ ...op, node_id }]), RangeError);
+    }
+  }
+
   // P2 #5: Public encodeCommitBatch and encodeCommitBatches MUST reject non-zero tx_group_id (§4.2).
   assert.throws(
     () => encodeCommitBatch({ root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, tx_group_id: 9n }, []),
@@ -797,14 +809,13 @@ function verifySchedulerTraces() {
       } else if (step.action === 'close') {
         const frameBytes = encodeEventFrame({
           event_kind: C.EV_CLOSE,
-          root_id: sim.root_id,
-          root_incarnation: sim.root_incarnation,
+          root_id: step.root_id ?? sim.root_id,
+          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
           event_seq: eventSeqCounter++,
           timestamp_us: 1000n * eventSeqCounter,
           close_reason: C.CLOSE_REASON_USER,
         });
-        decodeFrame(frameBytes, C.FRAME_KIND_EVENT);
-        res = sim.close();
+        res = sim.close(decodeFrame(frameBytes, C.FRAME_KIND_EVENT));
       } else if (step.action === 'remount') {
         sim = new RootSim(trace.root_id, BigInt(step.root_incarnation), 1n, 1n);
         res = { status: 'remounted' };

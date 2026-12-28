@@ -1694,8 +1694,23 @@ export function buildAllArtifacts() {
             structural_epoch: '1',
             commit_seq: '1',
             ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 }],
-            expect: { status: 'accepted' },
+            expect: { status: 'accepted', snapshot_label: 'replacement' },
           },
+          {
+            action: 'close', root_incarnation: '1',
+            expect: { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, live_node_indices: [1],
+              tree_hash_equals: 'replacement', allocator_snapshot_equals: 'replacement' },
+          },
+          {
+            action: 'close', root_id: 2,
+            expect: { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH, live_node_indices: [1] },
+          },
+          {
+            action: 'apply_commit', commit_seq: '2', ops: [],
+            expect: { status: 'accepted', live_node_indices: [1] },
+          },
+          { action: 'close', expect: { status: 'closed', live_node_indices: [] } },
+          { action: 'close', expect: { status: 'rejected', error_code: C.ERR_ROOT_CLOSED } },
         ],
       },
       {
