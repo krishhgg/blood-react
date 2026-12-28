@@ -482,6 +482,7 @@ Incorporates all 6 Phase 0 contracts proven in [`docs/architecture/phase0-wasm-t
   2. Every item's `item.font_epoch == active_font_epoch` (mismatched per-item `font_epoch` rejects the entire response batch with `ERR_STALE_MEASURE_BATCH (84)` and zero cache mutation);
   3. Every `item.request_id` exists in the active unconsumed pending request set AND does NOT appear more than once within the same response batch (duplicate `request_id` within a batch, unknown `request_id`, or previously consumed `request_id` rejects the entire batch with `ERR_STALE_MEASURE_BATCH (84)` and zero cache mutation);
   4. `request_id` NEVER resets to `0` across batches and is permanently consumed upon batch acceptance.
+- A partial response leaves the batch active while requests remain. Once an accepted response leaves no pending requests, retire the batch ID. Any further response for that ID, including an empty response, fails with `ERR_STALE_MEASURE_BATCH`. An initially empty batch accepts one empty response.
 - **Exhaustion & Reset Contract:** Counters NEVER wrap from `0xFFFF_FFFF_FFFF_FFFF` back to `0` or `1`. If advancing `batch_id`, `request_id`, or `font_epoch` would exceed `U64_MAX_SENTINEL`, the call fails explicitly with `ERR_COUNTER_EXHAUSTED (83)` / `TEXT_STATUS_ERR`, requiring a clean instance reset (fresh state and empty cache).
 
 ### 8.3 Wire Layouts

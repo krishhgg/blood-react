@@ -1998,6 +1998,7 @@ export class TextMeasureSession {
         bbox_right_milli: item.bbox_right_milli,
       });
     }
+    if (this.pending_requests.size === 0) this.active_batch_id = 0n;
     return { status: 'accepted', accepted_count: resp.items.length };
   }
 }
@@ -2163,14 +2164,9 @@ export class RootSim {
   }
 
   allocatorSnapshot() {
-    const out = [];
-    for (let idx = 1; idx <= this.high_water_index; idx++) {
-      const s = this.slots.get(idx);
-      if (s) {
-        out.push(`${s.index}:${s.gen}:${s.state}:${s.delete_commit_seq}`);
-      }
-    }
-    return `hw=${this.high_water_index}|${out.join(',')}`;
+    const slots = Array.from(this.slots.values()).sort((a, b) => a.index - b.index);
+    const records = slots.map(s => `${s.index}:${s.gen}:${s.state}:${s.delete_commit_seq}`);
+    return `hw=${this.high_water_index}|${records.join(',')}`;
   }
 
   canonicalTreeBytes() {
