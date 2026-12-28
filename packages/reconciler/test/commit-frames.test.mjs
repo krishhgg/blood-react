@@ -15,6 +15,11 @@ const mask = (node_id, capture_mask, bubble_mask, passive_mask, prevent_default_
   ({ kind: 'SetEventMask', node_id, capture_mask, bubble_mask, passive_mask, prevent_default_mask });
 const ack = (node_id, event_seq, event_bit, prevented) =>
   ({ kind: 'EventAck', node_id, event_seq, event_bit, prevented });
+const setText = (node_id, text, text_flags = 0, ack_edit_rev = 0n) =>
+  ({ kind: 'SetText', node_id, text_flags, ack_edit_rev, text });
+const decodedText = ({ node_id, text_flags, ack_edit_rev, text }) =>
+  ({ opcode: C.OP_SET_TEXT, node_id, text_flags, ack_edit_rev: String(ack_edit_rev), text });
+const textPrefix = 25; // §5.8 includes the u32 UTF-8 byte length.
 const edit = {
   kind: 'SetEditState', node_id: id(4), ack_edit_rev: 9007199254745678n,
   sel_start_utf8: 1, sel_end_utf8: 26, sel_start_utf16: 1, sel_end_utf16: 12,
@@ -34,6 +39,10 @@ const cases = [
     create(id(1), C.NODE_KIND_VIEW), create(id(2), C.NODE_KIND_TEXT),
     create(id(3), C.NODE_KIND_TEXT_SPAN), insert(null, id(1)),
     insert(id(1), id(2)), insert(id(1), id(3), id(2)), move, remove,
+  ]],
+  ['commit_text_and_edit_state', { ...base, commit_seq: 5n }, [
+    setText(id(2), 'Cafe\u0301 日本語 مرحبا'),
+    setText(id(4), 'A👨‍👩‍👧‍👦B', C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, 9007199254745678n), edit,
   ]],
   ['commit_suspense_hidden', { ...base, commit_seq: 6n }, [hidden(id(1), true), hidden(id(2), false)]],
   ['commit_event_mask_and_ack', { ...base, commit_seq: 7n }, [
@@ -396,4 +405,160 @@ test('late edit failures leave earlier calls and their buffers intact', () => {
   }
   for (const frame of frames) frame.fill(0);
   assert.deepEqual(second, saved);
+});
+
+function reassemble(frames, count, total) {
+  const limit = C.MAX_CHUNK_PAYLOAD_BYTES;
+  assert.equal(frames.length, Math.ceil(total / limit));
+  assert.equal(new Set(frames.map(f => f.buffer)).size, frames.length);
+  const payload = new Uint8Array(total);
+  for (const [i, frame] of frames.entries()) {
+    const { header, chunk_payload } = decodeFrame(frame);
+    assert.equal(header.chunk_index, i);
+    assert.equal(header.chunk_count, frames.length);
+    assert.equal(header.op_count, count);
+    assert.equal(header.payload_len, Math.min(limit, total - i * limit));
+    assert.equal(frame.buffer.byteLength, C.COMMIT_HEADER_BYTES + header.payload_len);
+    payload.set(chunk_payload, i * limit);
+  }
+  return decodeCommitOps(payload, count);
+}
+
+test('SetText matches both commit_multichunk_part0 and commit_multichunk_part1', () => {
+  const text = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.repeat(Math.ceil(69500 / 26)).slice(0, 69500);
+  const op = setText(id(10), text);
+  const ops = [create(id(10), C.NODE_KIND_TEXT), op];
+  const frames = encodeCommitFrames({ ...base, commit_seq: 10n, ops });
+  const golden = ['commit_multichunk_part0', 'commit_multichunk_part1'].map(name => {
+    const { relPath } = valid.find(v => v.name === name);
+    return new Uint8Array(readFileSync(new URL(relPath, vectors)));
+  });
+  assert.deepEqual(frames, golden);
+  assert.deepEqual(reassemble(frames, 2, 13 + textPrefix + text.length), [
+    { opcode: C.OP_CREATE_NODE, node_id: id(10), node_kind: C.NODE_KIND_TEXT, initial_flags: 0 },
+    decodedText(op),
+  ]);
+});
+
+test('SetText matches the first record of commit_utf8_leading_bom_ufeff', () => {
+  const { relPath, expected } = valid.find(v => v.name === 'commit_utf8_leading_bom_ufeff');
+  const golden = new Uint8Array(readFileSync(new URL(relPath, vectors)));
+  const [frame] = encodeCommitFrames({ ...base, ops: [setText(id(2), '\ufeffA')] });
+  const start = C.COMMIT_HEADER_BYTES;
+  assert.deepEqual(frame.subarray(start), golden.subarray(start, start + textPrefix + 4));
+  assert.deepEqual(decodeFrame(frame).ops, [expected.ops[0]]);
+});
+
+test('SetText preserves NUL, scalar boundaries, combining marks and exact unsigned revisions', () => {
+  const text = '\0\x7f\x80\u07ff\u0800\ud7ff\ue000\uffff\u{10000}\u{10ffff}e\u0301é';
+  for (const revision of [0n, 2n ** 53n + 1n, 2n ** 64n - 1n]) {
+    const op = setText(id(0xffffffff, 0xffffffff), text, C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, revision);
+    const [frame] = encodeCommitFrames({ ...base, ops: [op] });
+    assert.deepEqual(decodeFrame(frame).ops, [decodedText(op)]);
+    assert.deepEqual(frame.subarray(C.COMMIT_HEADER_BYTES + textPrefix), Uint8Array.of(
+      0, 0x7f, 0xc2, 0x80, 0xdf, 0xbf, 0xe0, 0xa0, 0x80, 0xed, 0x9f, 0xbf, 0xee, 0x80, 0x80,
+      0xef, 0xbf, 0xbf, 0xf0, 0x90, 0x80, 0x80, 0xf4, 0x8f, 0xbf, 0xbf, 0x65, 0xcc, 0x81, 0xc3, 0xa9,
+    ));
+  }
+});
+
+test('SetText preserves empty writes in order among structural, event and edit operations', () => {
+  const empty = setText(id(4), '');
+  const update = setText(id(4), 'a\0b');
+  const [frame] = encodeCommitFrames({ ...base, ops: [
+    create(id(4), C.NODE_KIND_INPUT), empty, update, ack(null, 1n, 1, false), empty, edit, empty,
+  ] });
+  assert.deepEqual(decodeFrame(frame).ops, [
+    { opcode: C.OP_CREATE_NODE, node_id: id(4), node_kind: C.NODE_KIND_INPUT, initial_flags: 0 },
+    decodedText(empty), decodedText(update),
+    { opcode: C.OP_EVENT_ACK, node_id: id(0, 0), event_seq: '1', event_bit: 1, prevented: false },
+    decodedText(empty), decodedEdit(edit), decodedText(empty),
+  ]);
+});
+
+test('SetText rejects missing fields, malformed targets, coercion and invalid acknowledgments', () => {
+  const op = setText(id(1), 'x', C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV);
+  function reject(bad) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [bad] }), RangeError);
+  }
+  for (const field of Object.keys(op)) {
+    const bad = { ...op };
+    delete bad[field];
+    reject(bad);
+  }
+  for (const node_id of [null, undefined, id(0, 0), {}, ...invalidU32.flatMap(n => [id(n), { index: 1, gen: n }])]) {
+    reject({ ...op, node_id });
+  }
+  for (const text of [null, undefined, 0, 1n, true, ['x'], new String('x'), { toString: () => 'x' }]) {
+    reject({ ...op, text });
+  }
+  for (const text_flags of [2, 3, 128, 255, 256, 257, 2 ** 32, 2 ** 32 + 1,
+    -1, -256, 0.5, NaN, Infinity, '1', 1n, true, false, null, undefined]) {
+    reject({ ...op, text_flags });
+  }
+  for (const ack_edit_rev of [-1n, 2n ** 64n, 2n ** 64n + 1n, 0, 1, 2 ** 53, '1', true, null, undefined]) {
+    reject({ ...op, ack_edit_rev });
+  }
+  reject({ ...op, text_flags: 0, ack_edit_rev: 1n });
+});
+
+test('SetText reads caller-owned fields and array entries once', () => {
+  function once(target) {
+    const seen = new Set();
+    return new Proxy(target, {
+      get(obj, key) {
+        assert.ok(!seen.has(key), 'repeated read of ' + String(key));
+        seen.add(key);
+        return obj[key];
+      },
+    });
+  }
+  const op = setText(id(1), 'a😺', C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, 12n);
+  const wrapped = once({ ...op, node_id: once(op.node_id) });
+  const [frame] = encodeCommitFrames(once({ ...base, ops: once([wrapped]) }));
+  assert.deepEqual(decodeFrame(frame).ops, [decodedText(op)]);
+});
+
+test('SetText splits inside a scalar and rejects late unpaired surrogates atomically', () => {
+  const limit = C.MAX_CHUNK_PAYLOAD_BYTES;
+  const op = setText(id(1), 'x'.repeat(limit - textPrefix - 2) + '😺');
+  const ops = [op, edit];
+  const frames = encodeCommitFrames({ ...base, ops });
+  assert.deepEqual(frames[0].slice(-2), Uint8Array.of(0xf0, 0x9f));
+  assert.deepEqual(frames[1].slice(C.COMMIT_HEADER_BYTES, C.COMMIT_HEADER_BYTES + 2), Uint8Array.of(0x98, 0xba));
+  assert.deepEqual(reassemble(frames, ops.length, limit + 2 + 37), [decodedText(op), decodedEdit(edit)]);
+  const saved = frames.map(f => f.slice());
+  for (const bad of ['\ud800', '\udfff', '\ud800x', 'x\udc00', '\ud800\ud800', '\udc00\ud800', '😺\udbff']) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [...ops, setText(id(2), bad)] }), RangeError);
+    assert.deepEqual(frames, saved);
+  }
+  const second = encodeCommitFrames({ ...base, ops });
+  for (const frame of frames) frame.fill(0);
+  assert.deepEqual(second, saved);
+});
+
+test('SetText enforces the exact string limit in UTF-8 bytes', () => {
+  const text = 'x'.repeat(C.MAX_STRING_BYTES - 4) + '😺';
+  const op = setText(id(1), text);
+  const frames = encodeCommitFrames({ ...base, ops: [op] });
+  assert.deepEqual(reassemble(frames, 1, textPrefix + C.MAX_STRING_BYTES), [decodedText(op)]);
+  for (const over of [text + 'y', 'x'.repeat(C.MAX_STRING_BYTES + 1)]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [setText(id(1), over)] }), RangeError);
+  }
+});
+
+test('SetText counts fixed records and strings through the exact commit limit and one byte over', () => {
+  const full = setText(id(1), 'a'.repeat(C.MAX_STRING_BYTES));
+  const remainder = C.MAX_COMMIT_PAYLOAD_BYTES - 4 * textPrefix - 3 * C.MAX_STRING_BYTES - 9;
+  const last = setText(id(2), 'b'.repeat(remainder));
+  const ops = [full, full, full, last, del];
+  const frames = encodeCommitFrames({ ...base, ops });
+  assert.equal(frames.length, C.MAX_CHUNKS_PER_COMMIT);
+  assert.deepEqual(reassemble(frames, ops.length, C.MAX_COMMIT_PAYLOAD_BYTES), [
+    ...ops.slice(0, 4).map(decodedText), { opcode: C.OP_DELETE_SUBTREE, node_id: id(5) },
+  ]);
+  // The extra byte can overflow in the text itself or in the following fixed record.
+  for (const suffix of [[setText(id(2), last.text + 'b'.repeat(10))], [setText(id(2), last.text + 'b'), del]]) {
+    assert.throws(() => encodeCommitFrames({ ...base, ops: [full, full, full, ...suffix] }), RangeError);
+  }
 });
