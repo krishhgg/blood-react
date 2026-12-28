@@ -10,7 +10,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
 ## Surface and isolation
 
 - **Primary runnable surfaces:**
-  - [Wire V1 conformance](./features/wire-v1.md) provides standalone Node and Blood checks for contributors, including measurement request replay. Skip host setup when running only these checks.
+  - [Wire V1 conformance](./features/wire-v1.md) provides standalone Node and Blood checks for contributors, including measurement replay and sparse allocator snapshots. Skip host setup when running only these checks.
   - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
   - `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), a short-lived native executable that boots QuickJS-ng `v0.19.0` on a dedicated 2 MiB stack OS thread, executes React 18.3.1 or 19.3.1 from source or `BRBC` precompiled bytecode, presents the first frame through Blood `ui`, and prints timing and QuickJS heap metrics.
   - `spikes/wasm-text-probe/run.sh` (`pkg/web_text_probe`), a standalone Wasm build and headless Chromium test runner that compiles zero-import `wasm32-unknown-unknown` builds, runs multi-script batched text measurement and rendering parity checks (with full reference fonts, standalone JP OTF, or `--allow-missing-fonts` partial smoke mode), and executes `font_validator_test.mjs`.

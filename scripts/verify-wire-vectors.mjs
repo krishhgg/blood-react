@@ -458,6 +458,26 @@ function verifyStagingAndDeepTreeRegressions() {
   }
 }
 
+function verifySparseAllocatorSnapshot() {
+  const sim = new RootSim(1, 1n, 1n, 1n);
+  const frame = encodeCommitBatch(
+    { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n },
+    [10, 2, 1_000_000].map(index => ({
+      opcode: C.OP_CREATE_NODE, node_id: { index, gen: 1 }, node_kind: C.NODE_KIND_VIEW,
+    }))
+  );
+  assert.equal(sim.applyCommitFrameBytes(frame).status, 'accepted');
+  // Count lookups rather than setting a machine-dependent timing threshold.
+  const get = sim.slots.get.bind(sim.slots);
+  let lookups = 0;
+  sim.slots.get = index => {
+    lookups++;
+    return get(index);
+  };
+  assert.equal(sim.allocatorSnapshot(), 'hw=1000000|2:1:1:0,10:1:1:0,1000000:1:1:0');
+  assert.ok(lookups <= sim.slots.size, `Sparse snapshot performed ${lookups} lookups`);
+}
+
 function verifyTextMeasureReplayFencing() {
   const session = new TextMeasureSession(1n, 0n, 0n);
   const batch = session.emitBatch(['alpha', 'beta']);
@@ -503,8 +523,29 @@ function verifyTextMeasureReplayFencing() {
   assert.deepEqual(session.supplyResponse(okResp), { status: 'accepted', accepted_count: 2 });
   assert.equal(session.cache.size, 2);
 
-  // 4. Replaying same response fails because request_ids were consumed!
+  // 4. Completion retires the batch even for a replay with no request IDs.
   assert.equal(session.supplyResponse(okResp).error_code, C.ERR_STALE_MEASURE_BATCH);
+  const reply = (id, items) => encodeTextMeasureFrame({
+    measure_kind: C.TEXT_MEASURE_BATCH_RESP, batch_id: id, font_epoch: 1n, items,
+  });
+  const completedCache = structuredClone(session.cache);
+  assert.equal(session.supplyResponse(reply(batch.batch_id, [])).error_code, C.ERR_STALE_MEASURE_BATCH);
+  assert.deepEqual(session.cache, completedCache);
+
+  // A partial reply keeps the remaining requests active.
+  const next = session.emitBatch(['gamma', 'delta']);
+  const metrics = decodeFrame(okResp).items[0];
+  for (const { request_id } of next.items) {
+    const part = reply(next.batch_id, [{ ...metrics, request_id }]);
+    assert.deepEqual(session.supplyResponse(part), { status: 'accepted', accepted_count: 1 });
+    assert.equal(session.supplyResponse(part).error_code, C.ERR_STALE_MEASURE_BATCH);
+  }
+  assert.equal(session.supplyResponse(reply(next.batch_id, [])).error_code, C.ERR_STALE_MEASURE_BATCH);
+  assert.equal(session.cache.size, 4);
+
+  const empty = reply(session.emitBatch([]).batch_id, []);
+  assert.deepEqual(session.supplyResponse(empty), { status: 'accepted', accepted_count: 0 });
+  assert.equal(session.supplyResponse(empty).error_code, C.ERR_STALE_MEASURE_BATCH);
 
   // 5. Counter exhaustion fails explicitly with ERR_COUNTER_EXHAUSTED (no wraparound)
   const exhausted = new TextMeasureSession(C.U64_MAX_SENTINEL, C.U64_MAX_SENTINEL, 0n);
@@ -1108,6 +1149,7 @@ function main() {
   verifyEncoderConstraints();
   verifyEventAdmission();
   verifyStagingAndDeepTreeRegressions();
+  verifySparseAllocatorSnapshot();
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
   const traceCount = verifySchedulerTraces();

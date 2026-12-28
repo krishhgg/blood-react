@@ -5,7 +5,7 @@ Contributors can check a protocol change against the committed binary examples b
 ## Sub-features
 
 - `wire-constants` checks the generated Blood and TypeScript files against the schema.
-- `wire-vectors` checks the reference codec, valid and malformed frames, and scheduler traces.
+- `wire-vectors` checks the reference codec, valid and malformed frames, and scheduler traces. The same command checks that partial text responses can finish, completed batches reject empty replays, and sparse snapshots preserve numeric order without scanning unused indices.
 - `wire-blood` runs the Blood validator on native and VM targets.
 
 ## How to get to it (user POV)
