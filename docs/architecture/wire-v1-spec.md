@@ -161,13 +161,13 @@ When a slot at **`gen == MAX_NODE_GEN (0xFFFF_FFFF)`** is deleted and committed:
 | `structural_epoch` | `u64` (`>= 1`) | Structural tree snapshot epoch within one `root_incarnation` | Starts at `1`; increments ONLY on explicit full-tree resync after `CTRL_COMMIT_REJECTED (requires_resync = 1)` | Tree events (§6), `Apply` commit batches, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, and `CTRL_PRESENT_AUTH`; **survives viewport resizes untouched** while cleanly fencing restarted `commit_seq = 1` across resyncs. |
 | `resize_epoch` | `u64` (`>= 1`) | Monotonic viewport geometry epoch within one `root_incarnation` | Starts at `1`; increments by `+1` on every `EV_RESIZE` | `EV_RESIZE`, `CTRL_MEASURE_REQ`, `CTRL_MEASURE_REPLY`, `CTRL_PRESENT_AUTH`; **never drops structural `Apply` commits**. |
 
-**Last values.** A root's 64-bit counters never wrap. Each may use every value up to `U64_MAX_SENTINEL`. When the root needs the next one, it closes with `ERR_COUNTER_EXHAUSTED` and completes unfinished measures with `MEASURE_STATUS_CLOSED`. No frame can carry the missing value, so the host closes the root itself.
+**Last values.** A root's 64-bit counters never wrap. Each may use every value up to `U64_MAX_SENTINEL`, except that the last `event_seq` is kept for `EV_CLOSE`. When the root needs a value it does not have, it closes with `ERR_COUNTER_EXHAUSTED` and completes unfinished measures with `MEASURE_STATUS_CLOSED`. The host closes the root itself and sends `EV_CLOSE`.
 
 | Counter | Across a resync | The root closes when |
 | --- | --- | --- |
 | `structural_epoch` | Advances by one | A needed resync finds it at its last value |
 | `resize_epoch` | Continues | The size changes again |
-| `event_seq` | Continues | Another event would be delivered. Closing needs no sequence |
+| `event_seq` | Continues | Another event would be delivered and only the last value is left |
 | Bound and applied `commit_seq` | Restart at `0` | Another commit is to be bound |
 
 A tree event that would be refused anyway (§6.2) does not close the root. Node generations are different: they retire their slot (§3.3). Measure request IDs may be reused after they complete (§7), so they do not run out.
@@ -447,7 +447,7 @@ Decode the body in field order first. An absent or partial trailer within a corr
 
 Assign `event_seq` in increasing order per incarnation, without wrapping or resetting on resync. On exhaustion close and remount before issuing another event (§3.4). Capture the epoch and references together. At final dispatch, including after dequeue, serialize admission with resync. Check the live root, root ID, incarnation, recovery barrier, structural epoch, increasing tree event sequence, then the liveness and generation of each non-null target and related node. Reject a mismatch locally with the corresponding root error, `ERR_RESYNC_REQUIRED`, `ERR_STALE_STRUCTURAL_EPOCH`, `ERR_STALE_EVENT`, `ERR_NODE_NOT_FOUND` or `ERR_GENERATION_MISMATCH`. A rejected event cannot invoke handlers, mutate edits, advance the sequence watermark or issue an acknowledgment.
 
-The recovery barrier refuses every tree event with `ERR_RESYNC_REQUIRED` from a rejected commit until the first presented frame of the new epoch. It stays up after the resync, because the old frame is still on screen. A new mount that has not failed takes events before its first frame.
+The recovery barrier refuses every tree event with `ERR_RESYNC_REQUIRED` from a rejected commit until the first presented frame of the new epoch. It stays up after the resync, because the old frame is still on screen. The host captures the epoch of the frame an event was aimed at. If a new frame is authorized but not yet drawn, an event on the old one is therefore refused with `ERR_STALE_STRUCTURAL_EPOCH`. A new mount that has not failed takes events before its first frame.
 
 Admitted callbacks retain the original handler and epoch. Never rebase deferred edits or acknowledgments onto a later tree. A rejected commit raises the recovery barrier and then wakes every waiting measure (§9.2). Outstanding acknowledgments stay until resync, which cancels them before exposing replacement nodes. Do not hold the scheduler lock while calling JS. Resize and close remain independent of the tree epoch and use §9.2 even during recovery.
 
@@ -465,7 +465,7 @@ All Control frames use the 16-byte envelope (`magic="BRW1"`, `version=1`, `flags
    `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `commit_seq: u64` (`> 0`, 20..28), `acked_delete_seq: u64` (28..36), `released_node_count: u32` (36..40), `released_image_count: u32` (40..44).
 2. **`CTRL_COMMIT_REJECTED (2)` (36 B payload):**
    `root_id: u32` (0..4), `root_incarnation: u64` (4..12), `structural_epoch: u64` (12..20), `commit_seq: u64` (20..28), `error_code: u16` (`!= 0`, 28..30), `requires_resync: u8` (MUST be `1`, 30), `reserved: u8 = 0` (31), `failed_op_index: u32` (32..36).
-   The byte is also `1` when the rejection closes the root (§9.2). A resync for a closed root does nothing.
+   The byte is also `1` when the rejection closes the root. `EV_CLOSE` then follows (§9.2), and a resync does nothing.
 3. **`CTRL_MEASURE_REQ (3)` (52 B payload):**
    `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `resize_epoch: u64` (`> 0`, 20..28), `commit_seq: u64` (`> 0`, 28..36), `request_id: u64` (`> 0`, 36..44), `node_id: NodeId` (non-null, 44..52).
    The sender MUST reserve a unique `request_id` per live root until it consumes the reply or cancellation. After checking root identity and both epochs, the receiver MUST reject a still-pending ID locally with `ERR_INVALID_HEADER_FIELD`, even if the new request could complete immediately. Emit no reply for the duplicate, preserve the original waiter and leave recovery and resync state unchanged. Resolution or cancellation releases the receiver's reservation. This stateful check is independent of the text batch IDs in §8.
@@ -619,7 +619,7 @@ For a current attempt, check the decoded `root_id`, then any active staging lock
 
 **Rejection.** In one step, discard staged chunks, set `requires_resync`, and complete every unfinished measure once with `MEASURE_STATUS_CLOSED` and a zero rectangle. This ends the epoch: every other attempt bound in it now fails locally, so an epoch reports at most one rejection. Never replace a result that was already delivered, and ignore layout results that arrive later. Pending event acknowledgments stay until resync.
 
-If the root is `rebuilding`, the rejection also closes it. `CTRL_COMMIT_REJECTED` still carries the original error. The same values would fail again, so the host does not retry. A rejection on a new mount, or after the first frame of a rebuilt epoch, starts an ordinary recovery.
+If the root is `rebuilding`, the rejection also closes it. `CTRL_COMMIT_REJECTED` still carries the original error. The same values would fail again, so the host does not retry. It sends `EV_CLOSE` after the rejection, because the rejection frame alone does not say that the root closed. A rejection on a new mount, or after the first frame of a rebuilt epoch, starts an ordinary recovery.
 
 | Action | Required Preconditions | State Transition & Output | Rejection Behavior |
 | --- | --- | --- | --- |

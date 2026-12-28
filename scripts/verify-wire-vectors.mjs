@@ -983,17 +983,19 @@ function verifyEventAdmission() {
   assert.equal(recovering.pending_event_acks.size, 0);
 
   const last = setup();
-  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).status, 'delivered');
+  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL - 1n)).status, 'delivered');
   assert.equal(last.dispatchTreeEvent(key(2)).error_code, C.ERR_STALE_EVENT);
   recover(last);
-  assert.equal(last.last_tree_event_seq, C.U64_MAX_SENTINEL);
+  assert.equal(last.last_tree_event_seq, C.U64_MAX_SENTINEL - 1n);
   assert.equal(last.dispatchTreeEvent(key(2, { structural_epoch: 2n, target_node: nil })).error_code, C.ERR_STALE_EVENT);
-  // A resize is an event too, so it cannot go without a sequence. Closing needs none.
-  assert.equal(last.resize({ ...resize, event_seq: C.U64_MAX_SENTINEL + 1n }).error_code, C.ERR_COUNTER_EXHAUSTED);
+  // The last sequence is kept for the close. An event that would be refused anyway does not close the root.
+  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL, { structural_epoch: 2n })).error_code, C.ERR_NODE_NOT_FOUND);
+  assert.equal(last.alive, true);
+  assert.equal(last.resize({ ...resize, event_seq: C.U64_MAX_SENTINEL }).error_code, C.ERR_COUNTER_EXHAUSTED);
   assert.equal(last.alive, false);
-  const full64 = new RootSim(1, 1n);
-  assert.equal(full64.dispatchTreeEvent(key(C.U64_MAX_SENTINEL, { target_node: nil })).status, 'delivered');
-  assert.equal(full64.close(header).status, 'closed');
+  const crowded = saturated();
+  assert.equal(crowded.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
+  assert.equal(crowded.alive, true);
 }
 
 function verifySchedulerTraces() {
@@ -1486,7 +1488,7 @@ function verifyRecovery() {
       const res = sim.dispatchTreeEvent(event(want));
       const refusal = eventBarrier(want);
       if (refusal !== 0) assert.equal(res.error_code, refusal, 'tree events wait for the first new frame');
-      else if (want.event === LAST) expectExhausted(res, want);
+      else if (want.event === LAST - 1n) expectExhausted(res, want); // The last one is for the close.
       else {
         assert.equal(res.status, 'delivered');
         want.event += 1n;
@@ -1578,7 +1580,7 @@ function verifyRecovery() {
       staged: false, child: false, acks: 0, slot1: 'last_generation_left', frame: null }];
   };
   // Start once from a new root and once with one value left in every counter.
-  return [begin(1n, 1n, 0n, 0n), begin(LAST - 1n, LAST - 1n, LAST - 1n, LAST - 1n)]
+  return [begin(1n, 1n, 0n, 0n), begin(LAST - 1n, LAST - 1n, LAST - 1n, LAST - 2n)]
     .map((start) => countStates(start, Object.keys(inputs), step, MAX_INPUTS));
 }
 

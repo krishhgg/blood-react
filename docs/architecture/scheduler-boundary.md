@@ -49,8 +49,8 @@ Resync names the root, mount and epoch it is for. It works only while that root 
 - **Source.** The bridge rebuilds from its own record of the host tree. React's current tree is private and is out of date while a commit is open. Each React callback updates the record completely or not at all.
 - **Commits.** The bridge first sends the whole tree as one or more small commits, without letting React commit in between. An empty tree still sends one empty commit.
 - **Measuring.** In the same turn, the registered components then measure again. They may cause ordinary React commits. The bridge asks to present only when they have all finished.
-- **What the user sees.** From rejection until the first frame of the new epoch, the host keeps the last presented frame on screen and in the accessibility tree. It refuses tree events with `ERR_RESYNC_REQUIRED` for that whole time, not only until the resync.
-- **Failure.** If any commit is rejected before that first frame, the root closes and reports the error. It is not remounted automatically, because the same bad value would fail again.
+- **What the user sees.** From rejection until the first frame of the new epoch, the host keeps the last presented frame on screen and in the accessibility tree. It refuses tree events with `ERR_RESYNC_REQUIRED` for that whole time, not only until the resync. The host labels each tree event with the epoch of the frame it was aimed at, so an event on the old frame is still refused if drawing the new one is delayed.
+- **Failure.** If any commit is rejected before that first frame, the root closes and reports the error. The host sends the rejection, then a close event, so the bridge knows not to resync. The root is not remounted automatically, because the same bad value would fail again.
 
 ### Node IDs
 
@@ -143,6 +143,7 @@ A step's tests must fail if any of these happens.
    - A retired slot is reused, or a relation between rebuilt nodes is missing.
 3. **Resizing**
    - An old-size frame is presented after a resize, an unrelated commit or showing a hidden node.
+   - A rebuild never presents because a resize closed a measurement and the measured node was then deleted.
    - A root with `measured` set never presents after a resize that changes nothing, after its last component unmounts, or after showing a subtree with nothing registered.
    - A resize epoch is skipped, or a size is lost while an event is unread or held.
 4. **Capacity**

@@ -2100,6 +2100,8 @@ function eventBit(ev) {
 // One past U64_MAX_SENTINEL. No frame can carry it, so it only appears where the host needs the next value.
 const PAST_LAST_U64 = U64_MASK + 1n;
 const coerceNextU64 = (val) => (val === PAST_LAST_U64 ? val : coerceU64(val));
+// Kept for EV_CLOSE, so a root that runs out can still say it closed.
+const CLOSE_EVENT_SEQ = C.U64_MAX_SENTINEL;
 
 export class RootSim {
   constructor(root_id, root_incarnation, structural_epoch = 1n, resize_epoch = 1n) {
@@ -2140,9 +2142,8 @@ export class RootSim {
     // The last frame of the old epoch stays on screen until the rebuilt tree is presented.
     if (this.requires_resync || this.rebuilding) return reject(C.ERR_RESYNC_REQUIRED);
     if (coerceU64(ev.structural_epoch) !== this.structural_epoch) return reject(C.ERR_STALE_STRUCTURAL_EPOCH);
-    const seq = coerceNextU64(ev.event_seq);
+    const seq = coerceU64(ev.event_seq);
     if (seq <= this.last_tree_event_seq) return reject(C.ERR_STALE_EVENT);
-    if (seq === PAST_LAST_U64) return this.closeExhausted();
     const bit = eventBit(ev);
     // Only the original queue head may retry, even after an ACK frees space.
     const head = this.blocked_tree_event;
@@ -2161,13 +2162,12 @@ export class RootSim {
     }
     const target = this.nodes.get(ev.target_node.index);
     const pending = (target?.prevent_default_mask & bit) !== 0;
-    if (pending) {
-      if (this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) {
-        this.blocked_tree_event = head ?? structuredClone(ev);
-        return reject(C.ERR_LIMIT_EXCEEDED);
-      }
-      this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
+    if (pending && this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) {
+      this.blocked_tree_event = head ?? structuredClone(ev);
+      return reject(C.ERR_LIMIT_EXCEEDED);
     }
+    if (seq === CLOSE_EVENT_SEQ) return this.closeExhausted();
+    if (pending) this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
     this.last_tree_event_seq = seq;
     return { status: 'delivered', ack_required: pending };
   }
@@ -3007,7 +3007,7 @@ export class RootSim {
     if (oldEp !== this.resize_epoch || newEp !== oldEp + 1n) {
       return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
     }
-    if (newEp === PAST_LAST_U64 || ev.event_seq === PAST_LAST_U64) return this.closeExhausted();
+    if (newEp === PAST_LAST_U64 || ev.event_seq === CLOSE_EVENT_SEQ) return this.closeExhausted();
     this.resize_epoch = newEp;
     const cancelledRequests = [];
     for (const [reqId, info] of Array.from(this.active_measures.entries())) {
@@ -3155,7 +3155,7 @@ export class RootSim {
     return { status: 'closed', cancelled_requests: this.release() };
   }
 
-  // A counter would have to pass U64_MAX_SENTINEL. The host closes the root itself, since no frame can say so.
+  // A counter has no value left, so the host closes the root and sends EV_CLOSE.
   closeExhausted() {
     const code = C.ERR_COUNTER_EXHAUSTED;
     return { status: 'closed', error_code: code, error_name: C.ERROR_NAMES[code], cancelled_requests: this.release() };
