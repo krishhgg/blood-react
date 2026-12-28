@@ -86,12 +86,12 @@ pub fn fnv1a_64(bytes: [u8]) -> u64 {
 pub fn is_valid_utf8(bytes: [u8]) -> bool {
     let i: u64 = 0u64
     let n: u64 = bytes.len()
+    // Skip leading ASCII eight bytes at a time. Stop trying at the first other byte,
+    // because in mixed text the failed checks cost more than they save.
+    while n - i >= 8u64 && (std.bytes.load_u64_le(bytes, i) & 0x8080808080808080u64) == 0u64 {
+        i = i + 8u64
+    }
     while i < n {
-        // Skip a full ASCII block only when every byte has its high bit clear.
-        if n - i >= 8u64 && (std.bytes.load_u64_le(bytes, i) & 0x8080808080808080u64) == 0u64 {
-            i = i + 8u64
-            continue
-        }
         let b0 = bytes[i]
         if b0 <= 0x7Fu8 {
             i = i + 1u64
