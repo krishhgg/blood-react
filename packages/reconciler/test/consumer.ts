@@ -2,7 +2,7 @@ import {
   A11Y_FIELD_ACTIVE_DESCENDANT, A11Y_FIELD_CONTROLS, A11Y_FIELD_DESCRIPTION, A11Y_FIELD_DESCRIBED_BY,
   A11Y_FIELD_LABEL, A11Y_FIELD_LABELLED_BY, A11Y_FIELD_VALUE, A11Y_OP_CLEAR_ALL, A11Y_ROLE_COMBOBOX,
   A11Y_STATE_EXPANDED,
-  EDIT_FLAG_HAS_SELECTION, EVENT_MASK_KEY_DOWN, IME_BEHAVIOR_PRESERVE, NODE_KIND_INPUT,
+  EDIT_FLAG_HAS_SELECTION, EVENT_MASK_KEY_DOWN, FRAME_KIND_COMMIT, IME_BEHAVIOR_PRESERVE, NODE_KIND_INPUT,
   PRESENT_FLAG_NO_CORRECTION_NEEDED, PROPS_MODE_PATCH, PROPS_MODE_REPLACE_ALL, SET_TEXT_FLAG_HAS_ACK_EDIT_REV,
   STYLE_FLAG_APPLY_TABLE, STYLE_FLAG_CLEAR_OVERRIDES, STYLE_PROP_BACKGROUND_COLOR,
 } from '../../../wire/v1/constants.js';
@@ -24,6 +24,10 @@ const structuralOps: readonly StructuralOp[] = [
 ];
 const structural: StructuralCommit = { ...identity, ops: structuralOps };
 const frames: Uint8Array<ArrayBuffer>[] = encodeCommitFrames(structural);
+// Commit flags have one valid value, so callers can omit the field or write a literal 0.
+encodeCommitFrames({ ...identity, flags: 0, ops: structuralOps });
+const zeroFlags: Commit = { ...identity, flags: 0, ops: structuralOps };
+encodeCommitFrames(zeroFlags);
 
 const mask: EventOp = {
   kind: 'SetEventMask', node_id: node, capture_mask: 0, bubble_mask: EVENT_MASK_KEY_DOWN,
@@ -98,6 +102,10 @@ const auth: PresentAuthorization = { ...control, ctrl_flags: PRESENT_FLAG_NO_COR
 const measurement: Uint8Array<ArrayBuffer> = encodeMeasureRequest(request);
 const authorization: Uint8Array<ArrayBuffer> = encodePresentAuthorization(auth);
 
+// @ts-expect-error Commit flags cannot be nonzero.
+encodeCommitFrames({ ...identity, flags: 1, ops: structuralOps });
+// @ts-expect-error The generated constant is typed as number, which is wider than literal 0.
+encodeCommitFrames({ ...identity, flags: FRAME_KIND_COMMIT, ops: structuralOps });
 // @ts-expect-error Structural callers cannot include event operations.
 const invalidStructural: StructuralCommit = { ...identity, ops: [mask] };
 // @ts-expect-error A child is required even when removing from the root.

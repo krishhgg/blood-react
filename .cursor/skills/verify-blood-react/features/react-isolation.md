@@ -1,6 +1,6 @@
 # React dependency isolation
 
-Contributors can load both supported React versions in the same Node process and check which React and scheduler each reconciler sees.
+Contributors can load both pinned React versions in the same Node process and check which React and scheduler each reconciler sees.
 
 ## Sub-features
 
