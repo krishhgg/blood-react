@@ -38,7 +38,7 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 
 ## Architecture status
 
-- **React reconciler** — [TypeScript encoders](packages/reconciler/src/control-frames.ts) produce Wire V1 measurement requests and presentation authorizations. The React 18.3 and 19.3 adapters and the host connection are still planned. The separate QuickJS spike in `pkg/js/fixtures/` exercises both React versions.
+- **React reconciler** — [TypeScript encoders](packages/reconciler/src/control-frames.ts) produce Wire V1 measurement requests and presentation authorizations. [Separate dependency trees](packages/reconciler/adapters/) let contributors load React 18.3 and 19.3 with their matching reconcilers in one Node process. The adapter implementations and host connection are still planned. The separate QuickJS spike in `pkg/js/fixtures/` exercises both React versions.
 - **Tailwind & style pipeline (`packages/tailwind`, `pkg/style`, planned):** TypeScript build-time Tailwind compiler that lowers static utility classes into compact integer style tables, paired with a cached Blood runtime evaluator for dynamic classes and interactive/theme variants.
 - **Blood core (`pkg/core`, `pkg/web_text_probe`, in progress):** Retained UI tree, custom CSS Flexbox and CSS Grid layout engine (`pkg/layout`), O(1) arithmetic plus sparse/paged virtualization (avoiding dense Fenwick memory overhead on million-row tables), SVG/image pipeline (`pkg/svg`, `pkg/image`), spring animations, hit testing, and accessibility projection.
 - **Desktop runtime (`pkg/host`, `pkg/js`, `pkg/js/spike`, Phase 0 spikes landed; full runtime in progress):** Embedded QuickJS-ng (`v0.19.0`) on a dedicated 2 MiB stack JS worker thread communicating over a mutex-protected detach-safe 3-buffer ownership pool with C-to-Blood FFI payload copy to a native Blood UI/GPU thread (Metal on macOS, direct minimal Vulkan 1.1 target on Linux, Direct3D 12 on Windows with `BLOOD_UI_FORCE_WARP=1` CI support), plus multi-window management, native menus, dialogs, clipboard, and notifications. Runnable spike binaries (`breact.host.main` and `breact.js.spike.main`) already build and run today; WebView-free auditing ([scripts/audit-no-webview.sh](scripts/audit-no-webview.sh)), size auditing ([benchmarks/harness/run-size-audit.sh](benchmarks/harness/run-size-audit.sh)), and startup benchmarking ([benchmarks/harness/run-startup.mjs](benchmarks/harness/run-startup.mjs)) run their self-tests in CI on Ubuntu and macOS.
@@ -78,6 +78,19 @@ To compare the TypeScript control frames with the committed Wire V1 examples, us
   cd packages/reconciler &&
   corepack pnpm install --frozen-lockfile --ignore-scripts &&
   corepack pnpm test
+)
+```
+
+To check React dependency isolation with Node 22, install each version from its own lockfile. Each test loads both versions together.
+
+```sh
+(
+  set -e
+  cd packages/reconciler/adapters
+  (cd react18 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+  (cd react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+  NODE_ENV=development node --test isolation.test.mjs
+  NODE_ENV=production node --test isolation.test.mjs
 )
 ```
 

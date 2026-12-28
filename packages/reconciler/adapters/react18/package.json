@@ -1,0 +1,11 @@
+{
+  "name": "@blood-react/reconciler-react18",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.2",
+  "dependencies": {
+    "react": "18.3.1",
+    "react-reconciler": "0.29.2",
+    "scheduler": "0.23.2"
+  }
+}
