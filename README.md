@@ -95,7 +95,7 @@ For `SetText`, supply a node ID, a string, `text_flags` and `ack_edit_rev`. Use 
 
 For `SetEditState`, pass the acknowledged edit revision as an unsigned 64-bit `bigint` (zero is valid). Supply the selection anchor and focus in both UTF-8 bytes and UTF-16 code units. The encoder preserves their order, including backward selections. It checks field ranges and flags without consulting live text or applying the edit.
 
-To check React dependency isolation with Node 22, install each version from its own lockfile. Each test loads both versions together.
+To check React dependency isolation with Node 22, install each version from its own lockfile. The isolation test loads both versions together. The callback order test renders small trees with each version on an in-memory host and checks when React creates, places, updates and removes host nodes. It does not use the Blood React renderer.
 
 ```sh
 (
@@ -105,6 +105,8 @@ To check React dependency isolation with Node 22, install each version from its 
   (cd react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
   NODE_ENV=development node --test isolation.test.mjs
   NODE_ENV=production node --test isolation.test.mjs
+  NODE_ENV=development node --test callback-order.test.mjs
+  NODE_ENV=production node --test callback-order.test.mjs
 )
 ```
 
