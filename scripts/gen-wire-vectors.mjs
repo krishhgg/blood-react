@@ -2149,7 +2149,7 @@ export function buildAllArtifacts() {
       {
         id: 'future_commit_measure_waits_for_apply',
         description:
-          'CTRL_MEASURE_REQ targeting future commit_seq=2 while latest_applied_commit=1 queues in pending state and resolves with MEASURE_STATUS_OK when commit 2 applies.',
+          'For future commit 2, CTRL_PRESENT_AUTH returns ERR_COMMIT_NOT_APPLIED while CTRL_MEASURE_REQ stays pending and resolves with MEASURE_STATUS_OK when commit 2 applies.',
         root_id: 1,
         root_incarnation: '1',
         structural_epoch: '1',
@@ -2169,6 +2169,12 @@ export function buildAllArtifacts() {
             commit_seq: '2',
             node_id: { index: 2, gen: 1 },
             expect: { status: 'pending', waiting_for_commit: true },
+          },
+          {
+            action: 'present_auth',
+            resize_epoch: '1',
+            commit_seq: '2',
+            expect: { status: 'rejected', error_code: C.ERR_COMMIT_NOT_APPLIED, presented_frames: [] },
           },
           {
             action: 'apply_commit',

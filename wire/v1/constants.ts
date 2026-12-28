@@ -941,7 +941,7 @@ export const ERR_NODE_KIND_MISMATCH: number = 69;
 export const ERR_STALE_PRESENT_AUTH: number = 80;
 /** Presentation suppressed while measuring root awaits live-epoch Measure Ok or corrective commit. */
 export const ERR_PRESENT_SUPPRESSED: number = 81;
-/** PresentAuth or Measure referenced a commit_seq ahead of latest_applied_commit. */
+/** CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a future commit waits for application or cancellation. */
 export const ERR_COMMIT_NOT_APPLIED: number = 82;
 /** Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap. */
 export const ERR_COUNTER_EXHAUSTED: number = 83;
