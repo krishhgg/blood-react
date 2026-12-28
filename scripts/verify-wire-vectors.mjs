@@ -9,7 +9,7 @@
  * 3. Rejecting unsafe JS `Number` inputs for 64-bit fields and oversized single-chunk calls.
  * 4. Stateful `TextMeasureSession` replay fencing (duplicate request_id, mismatched
  *    per-item font_epoch, replayed consumed request_id, counter exhaustion).
- * 5. All 11 golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
+ * 5. All golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
  *    replayed through actual binary wire frames.
  * 6. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
  */
@@ -892,7 +892,7 @@ function verifySchedulerTraces() {
   const doc = JSON.parse(fs.readFileSync(TRACES_PATH, 'utf8'));
   assert.equal(doc.schema_version, 1);
   assert.equal(doc.wire_version, C.WIRE_VERSION);
-  assert.ok(doc.traces.length >= 11, `Expected >= 11 golden stateful scheduler traces, got ${doc.traces.length}`);
+  assert.ok(doc.traces.length >= 12, `Expected >= 12 golden stateful scheduler traces, got ${doc.traces.length}`);
 
   let eventSeqCounter = 1n;
 

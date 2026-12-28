@@ -1451,8 +1451,12 @@ export function buildAllArtifacts() {
     event_bit: C.EVENT_MASK_TEXT_INPUT, prevented: true };
   const freshInput = { ...inputEvent, structural_epoch: '2', event_seq: '9007199254740995' };
 
-  // 8. GOLDEN STATEFUL SCHEDULER TRACES (11 TRACES, ALL BINARY-WIRE REPLAYED)
+  // 8. GOLDEN STATEFUL SCHEDULER TRACES (ALL BINARY-WIRE REPLAYED)
   // =========================================================================
+  const measure = (request_id, commit_seq) => ({
+    action: 'measure_req', request_id, commit_seq, resize_epoch: '1', node_id: { index: 1, gen: 1 },
+  });
+  const duplicateMeasure = { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD, no_control_reply: true };
   const traces = {
     schema_version: 1,
     wire_version: C.WIRE_VERSION,
@@ -2114,6 +2118,32 @@ export function buildAllArtifacts() {
           { action: 'apply_commit', commit_seq: '2', ops: [{ ...oldAck, event_seq: freshInput.event_seq }, oldAck],
             expect: { status: 'rejected', error_code: C.ERR_UNMATCHED_EVENT_ACK, failed_op_index: 1,
               event_ack_count: 0, pending_acks: 1, tree_hash_equals: 'reused', allocator_snapshot_equals: 'reused' } },
+        ],
+      },
+      {
+        id: 'outstanding_measure_ids_are_unique',
+        description: 'A duplicate cannot replace or complete another waiter. Stale epochs close first. Completed and cancelled IDs become available again.',
+        root_id: 1,
+        root_incarnation: '1',
+        structural_epoch: '1',
+        resize_epoch: '1',
+        steps: [
+          { ...measure('7', '1'), expect: { status: 'pending', waiting_for_commit: true } },
+          { ...measure('7', '2'), expect: duplicateMeasure },
+          { ...measure('8', '2'), expect: { status: 'pending', waiting_for_commit: true } },
+          { action: 'apply_commit', commit_seq: '1',
+            ops: [{ opcode: C.OP_CREATE_NODE, node_id: { index: 1, gen: 1 }, node_kind: C.NODE_KIND_VIEW }],
+            expect: { status: 'accepted', resolved_measures: [{ request_id: '7', measure_status: C.MEASURE_STATUS_OK }] } },
+          { ...measure('8', '1'), expect: duplicateMeasure },
+          { ...measure('8', '1'), defer_until_resize: true, expect: duplicateMeasure },
+          { ...measure('8', '1'), resize_epoch: '2', expect: { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED } },
+          { ...measure('7', '1'), expect: { status: 'replied', measure_status: C.MEASURE_STATUS_OK } },
+          { action: 'apply_commit', commit_seq: '2', ops: [],
+            expect: { status: 'accepted', resolved_measures: [{ request_id: '8', measure_status: C.MEASURE_STATUS_OK }] } },
+          { ...measure('7', '3'), expect: { status: 'pending', waiting_for_commit: true } },
+          { action: 'resize', old_resize_epoch: '1', new_resize_epoch: '2',
+            expect: { status: 'resized', cancelled_requests: ['7'], measure_recovery_stage: 'AwaitingLiveMeasure' } },
+          { ...measure('7', '2'), resize_epoch: '2', expect: { status: 'replied', measure_status: C.MEASURE_STATUS_OK } },
         ],
       },
       {

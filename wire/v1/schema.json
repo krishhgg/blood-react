@@ -390,7 +390,7 @@
     "control_kinds": [
       { "name": "CTRL_COMMIT_ACCEPTED", "type": "u8", "value": 1, "payload_bytes": 44, "doc": "Host acknowledges atomic commit and deletion reuse watermark." },
       { "name": "CTRL_COMMIT_REJECTED", "type": "u8", "value": 2, "payload_bytes": 36, "doc": "Host rejects commit with typed ErrorCode and requires_resync=1." },
-      { "name": "CTRL_MEASURE_REQ", "type": "u8", "value": 3, "payload_bytes": 52, "doc": "JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id)." },
+      { "name": "CTRL_MEASURE_REQ", "type": "u8", "value": 3, "payload_bytes": 52, "doc": "JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD." },
       { "name": "CTRL_MEASURE_REPLY", "type": "u8", "value": 4, "payload_bytes": 72, "doc": "Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch." },
       { "name": "CTRL_PRESENT_AUTH", "type": "u8", "value": 5, "payload_bytes": 36, "doc": "JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq)." },
       { "name": "CTRL_FONT_EPOCH", "type": "u8", "value": 6, "payload_bytes": 16, "doc": "Host notifies font_epoch and dpi_scale_milli update." }

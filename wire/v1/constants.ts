@@ -738,7 +738,7 @@ export const CLOSE_REASON_SYSTEM_SHUTDOWN: number = 3;
 export const CTRL_COMMIT_ACCEPTED: number = 1;
 /** Host rejects commit with typed ErrorCode and requires_resync=1. */
 export const CTRL_COMMIT_REJECTED: number = 2;
-/** JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). */
+/** JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. */
 export const CTRL_MEASURE_REQ: number = 3;
 /** Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch. */
 export const CTRL_MEASURE_REPLY: number = 4;

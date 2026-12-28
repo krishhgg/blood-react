@@ -2874,6 +2874,10 @@ export class RootSim {
     ) {
       return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
     }
+    // A second reply under an outstanding ID could complete the wrong caller.
+    if (this.active_measures.has(reqId)) {
+      return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
+    }
     if (cseq > this.latest_applied_commit) {
       // Queue waiting for future commit_seq per §9.2!
       this.active_measures.set(reqId, {

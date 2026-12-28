@@ -1620,6 +1620,195 @@
       ]
     },
     {
+      "id": "outstanding_measure_ids_are_unique",
+      "description": "A duplicate cannot replace or complete another waiter. Stale epochs close first. Completed and cancelled IDs become available again.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "measure_req",
+          "request_id": "7",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "7",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "rejected",
+            "error_code": 9,
+            "no_control_reply": true
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "8",
+          "commit_seq": "2",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "resolved_measures": [
+              {
+                "request_id": "7",
+                "measure_status": 0
+              }
+            ]
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "8",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "rejected",
+            "error_code": 9,
+            "no_control_reply": true
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "8",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "defer_until_resize": true,
+          "expect": {
+            "status": "rejected",
+            "error_code": 9,
+            "no_control_reply": true
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "8",
+          "commit_seq": "1",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "7",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [],
+          "expect": {
+            "status": "accepted",
+            "resolved_measures": [
+              {
+                "request_id": "8",
+                "measure_status": 0
+              }
+            ]
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "7",
+          "commit_seq": "3",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "pending",
+            "waiting_for_commit": true
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "1",
+          "new_resize_epoch": "2",
+          "expect": {
+            "status": "resized",
+            "cancelled_requests": [
+              "7"
+            ],
+            "measure_recovery_stage": "AwaitingLiveMeasure"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "7",
+          "commit_seq": "2",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        }
+      ]
+    },
+    {
       "id": "future_commit_measure_waits_for_apply",
       "description": "CTRL_MEASURE_REQ targeting future commit_seq=2 while latest_applied_commit=1 queues in pending state and resolves with MEASURE_STATUS_OK when commit 2 applies.",
       "root_id": 1,
