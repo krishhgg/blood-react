@@ -38,7 +38,7 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 
 ## Architecture status
 
-- **React reconciler** — [TypeScript encoders](packages/reconciler/src/control-frames.ts) produce Wire V1 measurement requests and presentation authorizations. [Separate dependency trees](packages/reconciler/adapters/) let contributors load React 18.3 and 19.3 with their matching reconcilers in one Node process. The adapter implementations and host connection are still planned. The separate QuickJS spike in `pkg/js/fixtures/` exercises both React versions.
+- **React reconciler** — The TypeScript package encodes [structural commits](packages/reconciler/src/commit-frames.ts) and [measurement and presentation controls](packages/reconciler/src/control-frames.ts) for Wire V1. [Separate dependency trees](packages/reconciler/adapters/) let contributors load React 18.3 and 19.3 with their matching reconcilers in one Node process. The adapter implementations and host connection are still planned. The separate QuickJS spike in `pkg/js/fixtures/` exercises both React versions.
 - **Tailwind & style pipeline (`packages/tailwind`, `pkg/style`, planned):** TypeScript build-time Tailwind compiler that lowers static utility classes into compact integer style tables, paired with a cached Blood runtime evaluator for dynamic classes and interactive/theme variants.
 - **Blood core (`pkg/core`, `pkg/web_text_probe`, in progress):** Retained UI tree, custom CSS Flexbox and CSS Grid layout engine (`pkg/layout`), O(1) arithmetic plus sparse/paged virtualization (avoiding dense Fenwick memory overhead on million-row tables), SVG/image pipeline (`pkg/svg`, `pkg/image`), spring animations, hit testing, and accessibility projection.
 - **Desktop runtime (`pkg/host`, `pkg/js`, `pkg/js/spike`, Phase 0 spikes landed; full runtime in progress):** Embedded QuickJS-ng (`v0.19.0`) on a dedicated 2 MiB stack JS worker thread communicating over a mutex-protected detach-safe 3-buffer ownership pool with C-to-Blood FFI payload copy to a native Blood UI/GPU thread (Metal on macOS, direct minimal Vulkan 1.1 target on Linux, Direct3D 12 on Windows with `BLOOD_UI_FORCE_WARP=1` CI support), plus multi-window management, native menus, dialogs, clipboard, and notifications. Runnable spike binaries (`breact.host.main` and `breact.js.spike.main`) already build and run today; WebView-free auditing ([scripts/audit-no-webview.sh](scripts/audit-no-webview.sh)), size auditing ([benchmarks/harness/run-size-audit.sh](benchmarks/harness/run-size-audit.sh)), and startup benchmarking ([benchmarks/harness/run-startup.mjs](benchmarks/harness/run-startup.mjs)) run their self-tests in CI on Ubuntu and macOS.
@@ -71,7 +71,7 @@ node scripts/gen-wire-constants.mjs --check
 node scripts/verify-wire-vectors.mjs
 ```
 
-To compare the TypeScript control frames with the committed Wire V1 examples, use Node 22 with Corepack. The package pins pnpm and TypeScript.
+Use Node 22 with Corepack to compare TypeScript commits and control frames with the committed Wire V1 examples. The package pins pnpm and TypeScript.
 
 ```sh
 (
@@ -80,6 +80,8 @@ To compare the TypeScript control frames with the committed Wire V1 examples, us
   corepack pnpm test
 )
 ```
+
+`encodeCommitFrames` takes a commit identity and an ordered array of `CreateNode`, `InsertBefore`, `MoveBefore`, `RemoveChild`, `DeleteSubtree` or `SetHidden` operations. It returns independent byte buffers in transmission order, including one frame for an empty commit. An operation can span two frames. The receiver must reassemble the payload before interpreting it. Tree validation and transport are separate steps.
 
 To check React dependency isolation with Node 22, install each version from its own lockfile. Each test loads both versions together.
 
