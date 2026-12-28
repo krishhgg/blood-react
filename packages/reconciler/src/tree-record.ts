@@ -1,0 +1,385 @@
+import * as wire from '../../../wire/v1/constants.js';
+import type { CommitOp } from './commit-frames.js';
+import {
+  a11yOps, checkNode, fieldOps, hasRelations, noFields, resolveA11y, type NodeFields, type ResolvedA11y,
+} from './node-fields.js';
+import { NodeSlots } from './node-slots.js';
+import { checkU64, type NodeId } from './wire-fields.js';
+
+/** What the last sealed commit said about a node. It holds for one structural epoch. */
+interface Sealed {
+  readonly structural_epoch: bigint;
+  readonly id: NodeId;
+  /** Position among its siblings, or -1 before it is first placed. */
+  index: number;
+  children: readonly HostNode[];
+  fields: NodeFields;
+  hidden: boolean;
+  a11y: ResolvedA11y | null;
+}
+
+/** One host instance, text or container. Its fields belong to the record, so read them only for debugging. */
+export class HostNode {
+  parent: HostNode | null = null;
+  first: HostNode | null = null;
+  last: HostNode | null = null;
+  previous: HostNode | null = null;
+  next: HostNode | null = null;
+  hidden = false;
+  removed = false;
+  sealed: Sealed | null = null;
+
+  constructor(
+    readonly record: TreeRecord,
+    readonly role: 'root' | 'portal' | 'node',
+    readonly kind: number,
+    readonly focusable: boolean,
+    public fields: NodeFields,
+  ) {}
+}
+
+export interface SealedCommit {
+  readonly structural_epoch: bigint;
+  readonly commit_seq: bigint;
+  readonly ops: readonly CommitOp[];
+}
+
+export interface EventAcknowledgment {
+  readonly structural_epoch: bigint;
+  readonly event_seq: bigint;
+  readonly event_bit: number;
+  readonly prevented: boolean;
+}
+
+function* childrenOf(parent: HostNode): Iterable<HostNode> {
+  for (let child = parent.first; child; child = child.next) yield child;
+}
+
+function unlink(child: HostNode): void {
+  const { parent, previous, next } = child;
+  if (previous) previous.next = next;
+  else if (parent) parent.first = next;
+  if (next) next.previous = previous;
+  else if (parent) parent.last = previous;
+  child.parent = child.previous = child.next = null;
+}
+
+function link(parent: HostNode, child: HostNode, before: HostNode | null): void {
+  const previous = before ? before.previous : parent.last;
+  child.parent = parent;
+  child.previous = previous;
+  child.next = before;
+  if (previous) previous.next = child;
+  else parent.first = child;
+  if (before) before.previous = child;
+  else parent.last = child;
+}
+
+/** More bytes than the operation can take on the wire. A UTF-16 unit needs at most three in UTF-8. */
+function maxBytes(value: unknown): number {
+  if (typeof value === 'string') return 4 + 3 * value.length;
+  if (typeof value !== 'object' || value === null) return 8;
+  let bytes = 0;
+  for (const field of Object.values(value)) bytes += maxBytes(field);
+  return bytes;
+}
+
+/** Operations apply in order, so a long list can be cut between any two of them. */
+function splitOps(ops: readonly CommitOp[]): CommitOp[][] {
+  let commit: CommitOp[] = [];
+  let bytes = 0;
+  const commits = [commit];
+  for (const op of ops) {
+    const size = maxBytes(op);
+    if (commit.length === wire.MAX_OPS_PER_COMMIT ||
+        (commit.length > 0 && bytes + size > wire.MAX_COMMIT_PAYLOAD_BYTES)) {
+      commits.push(commit = []);
+      bytes = 0;
+    }
+    commit.push(op);
+    bytes += size;
+  }
+  return commits;
+}
+
+/**
+ * The bridge's own copy of one root's host tree. React's callbacks change it,
+ * and `seal` compares it with what the last commit sent. A callback that throws
+ * changes nothing. During a commit, call the record of the root React is committing,
+ * not the one a portal's container came from.
+ */
+export class TreeRecord {
+  readonly root: HostNode;
+  private commit_seq = 0n;
+  private readonly slots = new NodeSlots();
+  // Portal containers with content, in the order they first got some.
+  private readonly portals = new Set<HostNode>();
+  // Changes since the last seal. Only nodes that commit already knew appear here.
+  private readonly restructured = new Set<HostNode>();
+  private readonly updated = new Set<HostNode>();
+  private removed: HostNode[] = [];
+  private acknowledgments: { node: HostNode; ack: EventAcknowledgment }[] = [];
+  // Relations can change when some other node does, so each seal checks these nodes again.
+  private readonly related = new Set<HostNode>();
+  private names: Map<string, NodeId> | null = null;
+
+  constructor(private structural_epoch = 1n) {
+    checkU64('structural_epoch', structural_epoch);
+    this.root = new HostNode(this, 'root', wire.NODE_KIND_FRAGMENT_ROOT, false, noFields);
+    this.sealRoot();
+  }
+
+  /** React may drop the new node without a word, so the record keeps no reference to it. */
+  createNode(kind: number, fields: NodeFields, focusable = false): HostNode {
+    checkNode(kind, focusable, fields);
+    return new HostNode(this, 'node', kind, focusable, fields);
+  }
+
+  /** A container for `createPortal`. It is in the tree, after the root's own children, while it has content. */
+  createPortalContainer(fields: NodeFields = noFields): HostNode {
+    checkNode(wire.NODE_KIND_PORTAL, false, fields);
+    return new HostNode(this, 'portal', wire.NODE_KIND_PORTAL, false, fields);
+  }
+
+  /** Inserts a new node, or moves one already under this parent. A null `before` means the end. */
+  insertBefore(parent: HostNode, child: HostNode, before: HostNode | null = null): void {
+    // A commit covers one root, so content cannot go to a container of another.
+    if (parent.record !== this || child.record !== this) throw new Error('The node belongs to another root');
+    if (child.role !== 'node' || child.removed || (child.parent && child.parent !== parent)) {
+      throw new Error('Only a new node or a child of the same parent can be placed');
+    }
+    if (before && (before.parent !== parent || before === child)) throw new Error('The next sibling is not under this parent');
+    for (let ancestor: HostNode | null = parent; ancestor; ancestor = ancestor.parent) {
+      if (ancestor === child) throw new Error('A node cannot contain itself');
+    }
+    if (child.parent) unlink(child);
+    link(parent, child, before);
+    if (parent.role === 'portal' && !this.portals.has(parent)) {
+      this.portals.add(parent);
+      this.restructured.add(this.root);
+    }
+    if (this.sealedOf(parent)) this.restructured.add(parent);
+  }
+
+  removeChild(parent: HostNode, child: HostNode): void {
+    // React also removes a child whose placement threw. Throwing again here would
+    // make React skip the rest of the removal.
+    if (child.parent !== parent) return;
+    unlink(child);
+    child.removed = true;
+    if (this.sealedOf(parent)) this.restructured.add(parent);
+    if (this.sealedOf(child)) this.removed.push(child);
+  }
+
+  /** Removes the root's own children. React does this before it first fills an empty root. */
+  clear(): void {
+    while (this.root.first) this.removeChild(this.root, this.root.first);
+  }
+
+  update(node: HostNode, fields: NodeFields): void {
+    checkNode(node.kind, node.focusable, fields);
+    node.fields = fields;
+    if (this.sealedOf(node)) this.updated.add(node);
+  }
+
+  setHidden(node: HostNode, hidden: boolean): void {
+    node.hidden = hidden;
+    if (this.sealedOf(node)) this.updated.add(node);
+  }
+
+  /** Queues the answer to an event for the next commit. It is dropped if the target or epoch is gone. */
+  acknowledgeEvent(node: HostNode, ack: EventAcknowledgment): void {
+    this.acknowledgments.push({ node, ack });
+  }
+
+  /** Call for each accepted commit. Its deleted slots can then be used again. */
+  acknowledgeDeletes(structural_epoch: bigint, acked_delete_seq: bigint): void {
+    if (structural_epoch === this.structural_epoch) this.slots.acknowledge(acked_delete_seq);
+  }
+
+  /** Null until a commit that contains the node is sealed, and again once its delete is. */
+  nodeId(node: HostNode): NodeId | null {
+    return node === this.root ? null : this.sealedOf(node)?.id ?? null;
+  }
+
+  /**
+   * Describes the changes since the last seal, as one commit unless they are over the
+   * Wire V1 limits. Send every commit, in order, even one with no operations, and ask
+   * to present only the last.
+   */
+  seal(): SealedCommit[] {
+    const { structural_epoch } = this;
+    const commits = splitOps(this.takeChanges()).map(ops => ({ structural_epoch, commit_seq: ++this.commit_seq, ops }));
+    this.slots.holdUntil(this.commit_seq);
+    return commits;
+  }
+
+  /** Like `seal`, but describes the whole tree for a new, empty structural epoch. */
+  rebuild(structural_epoch: bigint): SealedCommit[] {
+    checkU64('structural_epoch', structural_epoch);
+    if (structural_epoch <= this.structural_epoch) throw new RangeError('structural_epoch must increase');
+    this.structural_epoch = structural_epoch;
+    this.commit_seq = 0n;
+    this.slots.reset();
+    this.restructured.clear();
+    this.updated.clear();
+    this.removed = [];
+    this.acknowledgments = [];
+    this.related.clear();
+    this.names = null;
+    this.sealRoot();
+    this.restructured.add(this.root);
+    return this.seal();
+  }
+
+  private sealRoot(): void {
+    this.root.sealed = {
+      structural_epoch: this.structural_epoch,
+      id: { index: wire.NULL_NODE_INDEX, gen: wire.NULL_NODE_GEN },
+      index: 0, children: [], fields: noFields, hidden: false, a11y: null,
+    };
+  }
+
+  /** Nothing said in an earlier epoch still holds. */
+  private sealedOf(node: HostNode): Sealed | null {
+    return node.sealed?.structural_epoch === this.structural_epoch ? node.sealed : null;
+  }
+
+  private takeChanges(): CommitOp[] {
+    const acks: CommitOp[] = [];
+    for (const { node, ack: { structural_epoch, ...ack } } of this.acknowledgments) {
+      const sealed = this.sealedOf(node);
+      if (sealed?.structural_epoch === structural_epoch) acks.push({ kind: 'EventAck', node_id: sealed.id, ...ack });
+    }
+    this.acknowledgments = [];
+
+    // Waiting until now lets a commit replace a portal's content without moving the portal.
+    for (const portal of this.portals) {
+      if (portal.first) continue;
+      this.portals.delete(portal);
+      this.removed.push(portal);
+      this.restructured.add(this.root);
+    }
+
+    // Deletes are sent last, but forgetting these nodes first keeps them out of everything below.
+    const deletes: CommitOp[] = [];
+    for (const node of this.removed) {
+      const sealed = this.sealedOf(node);
+      if (!sealed) continue; // Never sent, or an ancestor's delete covers it.
+      deletes.push({ kind: 'DeleteSubtree', node_id: sealed.id });
+      this.forget(node);
+    }
+    this.removed = [];
+
+    // First pass: every new node gets its ID.
+    const creates: CommitOp[] = [];
+    const parents = [...this.restructured].filter(node => this.sealedOf(node));
+    const updated = [...this.updated].filter(node => this.sealedOf(node));
+    this.restructured.clear();
+    this.updated.clear();
+    const placements: { parent: HostNode; children: HostNode[] }[] = [];
+    for (const parent of parents) {
+      const children = [...childrenOf(parent), ...(parent === this.root ? this.portals : [])];
+      placements.push({ parent, children });
+      for (const child of children) {
+        if (this.sealedOf(child)) continue;
+        creates.push(this.create(child));
+        updated.push(child);
+        if (child.first) parents.push(child); // The loop goes on to visit it.
+      }
+    }
+
+    // Second pass: every ID is known, so nodes can refer to each other.
+    const changes: CommitOp[] = [];
+    for (const { parent, children } of placements) this.placeChildren(parent, children, changes);
+    if (changes.length > 0) this.names = null; // A move can change which of two equal names comes first.
+    for (const node of updated) this.updateFields(node, changes);
+    const relations: CommitOp[] = [];
+    for (const node of new Set([...updated, ...this.related])) this.updateA11y(node, relations);
+    return [...acks, ...creates, ...changes, ...relations, ...deletes];
+  }
+
+  private create(node: HostNode): CommitOp {
+    const id = this.slots.allocate();
+    const { structural_epoch } = this;
+    const { hidden } = node;
+    node.sealed = { structural_epoch, id, index: -1, children: [], fields: noFields, hidden, a11y: null };
+    return {
+      kind: 'CreateNode', node_id: id, node_kind: node.kind,
+      initial_flags: (hidden ? wire.NODE_FLAG_HIDDEN : 0) | (node.focusable ? wire.NODE_FLAG_FOCUSABLE : 0),
+    };
+  }
+
+  /** Clears the IDs that a delete covers. Blood still has the children of the last commit, not of the record. */
+  private forget(top: HostNode): void {
+    const stack = [top];
+    for (let node = stack.pop(); node; node = stack.pop()) {
+      const sealed = this.sealedOf(node);
+      if (!sealed) continue;
+      this.slots.release(sealed.id);
+      if (sealed.fields.name !== undefined) this.names = null;
+      this.related.delete(node);
+      node.sealed = null;
+      for (const child of sealed.children) stack.push(child);
+    }
+  }
+
+  /** Children still in their old order stay. Each of the others goes before the next one that stays. */
+  private placeChildren(parent: HostNode, children: HostNode[], ops: CommitOp[]): void {
+    const { id } = parent.sealed!;
+    let moving: HostNode[] = [];
+    const place = (before: HostNode | null): void => {
+      for (const child of moving) {
+        const sealed = child.sealed!;
+        ops.push({
+          kind: sealed.index === -1 ? 'InsertBefore' : 'MoveBefore',
+          parent: id, child: sealed.id, before_sibling: before && before.sealed!.id,
+        });
+      }
+      moving = [];
+    };
+    let last = -1;
+    for (const child of children) {
+      const { index } = child.sealed!;
+      if (index > last) {
+        place(child);
+        last = index;
+      } else {
+        moving.push(child);
+      }
+    }
+    place(null);
+    children.forEach((child, index) => { child.sealed!.index = index; });
+    parent.sealed!.children = children;
+  }
+
+  private updateFields(node: HostNode, ops: CommitOp[]): void {
+    const sealed = node.sealed!;
+    const { fields, hidden } = node;
+    for (const op of fieldOps(sealed.id, sealed.fields, fields)) ops.push(op);
+    if (sealed.hidden !== hidden) ops.push({ kind: 'SetHidden', node_id: sealed.id, hidden });
+    if (sealed.fields.name !== fields.name) this.names = null;
+    if (hasRelations(fields)) this.related.add(node);
+    else this.related.delete(node);
+    sealed.fields = fields;
+    sealed.hidden = hidden;
+  }
+
+  private updateA11y(node: HostNode, ops: CommitOp[]): void {
+    const sealed = node.sealed!;
+    const a11y = resolveA11y(node.fields, name => (this.names ??= this.findNames()).get(name) ?? null);
+    for (const op of a11yOps(sealed.id, sealed.a11y, a11y)) ops.push(op);
+    sealed.a11y = a11y;
+  }
+
+  private findNames(): Map<string, NodeId> {
+    const names = new Map<string, NodeId>();
+    const stack = [this.root];
+    for (let node = stack.pop(); node; node = stack.pop()) {
+      const { id, fields: { name }, children } = node.sealed!;
+      if (name !== undefined && !names.has(name)) names.set(name, id);
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+    }
+    return names;
+  }
+}

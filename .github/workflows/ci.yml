@@ -32,7 +32,7 @@ jobs:
         run: bash scripts/hygiene-check.sh
 
   reconciler-controls:
-    name: TypeScript commits and control frames
+    name: TypeScript commits, control frames and tree record
     runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
@@ -47,7 +47,7 @@ jobs:
           node-version: '22'
       - name: Install locked compiler
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check TypeScript callers and compare encoded frames with Wire V1
+      - name: Check TypeScript callers, encoded frames and the host tree record against Wire V1
         run: corepack pnpm test
 
   reconciler-isolation:
@@ -76,6 +76,12 @@ jobs:
         run: |
           NODE_ENV=development node --test callback-order.test.mjs
           NODE_ENV=production node --test callback-order.test.mjs
+      - name: Install locked compiler
+        working-directory: packages/reconciler
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check the tree record against both React versions in each mode
+        working-directory: packages/reconciler
+        run: corepack pnpm test:react
 
   blood-ci:
     name: Blood CI (${{ matrix.os }})

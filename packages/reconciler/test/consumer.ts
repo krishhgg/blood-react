@@ -14,6 +14,8 @@ import {
 import {
   encodeMeasureRequest, encodePresentAuthorization, type MeasureRequest, type PresentAuthorization,
 } from '../src/control-frames.js';
+import type { NodeFields } from '../src/node-fields.js';
+import { TreeRecord } from '../src/tree-record.js';
 import type { CommitIdentity, NodeId } from '../src/wire-fields.js';
 
 const identity: CommitIdentity = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
@@ -215,3 +217,22 @@ encodeMeasureRequest({ ...control, node_id: node });
 encodeMeasureRequest({ ...request, request_id: 1 });
 // @ts-expect-error Presentation authorizations use a bigint resize epoch.
 encodePresentAuthorization({ ...auth, resize_epoch: 1 });
+
+// Whatever a tree record seals can be encoded as it is.
+const record = new TreeRecord();
+const fields: NodeFields = {
+  name: 'title',
+  props: new Map([['tone', { kind: 'String', value: 'plain' }]]),
+  style: new Map([[1, { kind: 'MilliPx', value: 1000 }]]),
+  a11y: { role: 7, labelled_by: 'title' },
+};
+record.insertBefore(record.root, record.createNode(1, fields));
+for (const commit of [...record.seal(), ...record.rebuild(2n)]) {
+  encodeCommitFrames({ root_id: 1, root_incarnation: 1n, ...commit });
+}
+// @ts-expect-error A property is removed by leaving it out.
+record.createNode(1, { props: new Map([['tone', { kind: 'Remove' }]]) });
+// @ts-expect-error Relations name a node. IDs are only known when a commit is sealed.
+record.createNode(1, { a11y: { controls: { index: 1, gen: 1 } } });
+// @ts-expect-error Wire V1 can set focusable only when it creates a node.
+record.update(record.root, { focusable: true });
