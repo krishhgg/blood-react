@@ -101,7 +101,7 @@ const alignOf = (box, parent) => [...parent.style.filter((declaration) => declar
 
 /**
  * Declarations that random pages never have, by the reason. Browsers disagree about most of them, and
- * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style }`, and its parent too.
+ * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style, isImage, isInGrid }`, and its parent too.
  */
 export const LEFT_OUT = {
   'a limit in px beside a height in percent, on a grid item': (declaration, box, parent) =>
@@ -110,6 +110,10 @@ export const LEFT_OUT = {
     /^margin-(left|right):-/.test(declaration) && has(box, /^display:inline/),
   'a smallest width of `fit-content` beside a width of `max-content`, on a grid item': (declaration, box, parent) =>
     declaration === 'min-width:fit-content' && isGridBox(parent) && has(box, /^width:max-content/),
+  'a height or a padding in percent on an image in a grid': (declaration, box) =>
+    /(height|padding-.*):\d+%/.test(declaration) && box.isImage && box.isInGrid,
+  'a `max-content` width beside a largest width in percent, on an image in a grid': (declaration, box, parent) =>
+    /^max-width:\d+%/.test(declaration) && box.isImage && isGridBox(parent) && has(box, /^width:max-content/),
   'a largest height on a grid with tracks for its rows': (declaration, box) =>
     declaration.startsWith('max-height') && has(box, /^grid-template-rows/),
   'a smallest height on a grid item that is aligned at a baseline': (declaration, box, parent) =>
@@ -154,8 +158,8 @@ export function randomPage(seed) {
   function box(depth, parent) {
     left--;
     const declarations = [];
-    const style = () => {
-      const own = { style: declarations };
+    const style = (isImage = false) => {
+      const own = { style: declarations, isImage, isInGrid: parent.isInGrid };
       const reasons = Object.values(LEFT_OUT);
       return declarations.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent))).join(';');
     };
@@ -180,8 +184,8 @@ export function randomPage(seed) {
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');
       return [style(), words];
     }
-    if (depth > 1 && !isFlex && !isGrid && !parent.isInGrid && random.chance(0.15)) {
-      return [style(), { image: random.pick(IMAGES) }];
+    if (depth > 1 && !isFlex && !isGrid && random.chance(0.15)) {
+      return [style(true), { image: random.pick(IMAGES) }];
     }
     const own = { style: declarations, isInGrid: isGrid || parent.isInGrid, hasItems: isGrid, hasRows: !isGrid && random.chance(0.4) };
     if (random.chance(0.1)) add(`text-align:${random.pick(['left', 'center', 'right'])}`);

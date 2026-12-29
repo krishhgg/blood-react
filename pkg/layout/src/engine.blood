@@ -187,7 +187,7 @@ priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32, hei
 priv fn box_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
     let style = source.style(at)
     if is_flex(style) { return flex_widths(mut layout, source, at, height) }
-    if is_grid(style) { return grid_widths(mut layout, source, at) }
+    if is_grid(style) { return grid_widths(mut layout, source, at, height) }
     block_widths(mut layout, source, at, height)
 }
 

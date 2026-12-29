@@ -44,6 +44,8 @@ function* withParents(boxes, parent = { style: [] }) {
   for (const box of boxes) {
     const own = {
       style: longhands(box[0]).split(';'),
+      isImage: box[1]?.image !== undefined,
+      isInGrid: parent.isInGrid || /display:(inline-)?grid/.test(parent.style.join(';')),
     };
     yield [own, parent];
     if (Array.isArray(box[1])) yield* withParents(box.slice(1), own);
