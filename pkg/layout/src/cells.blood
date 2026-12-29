@@ -1,0 +1,132 @@
+/// The answers that layout keeps for each node.
+///
+/// Only the parent of a node asks it questions. Each kept answer knows which kept answers of the parent
+/// rest on it. Nobody needs an answer that nothing rests on, so it makes room.
+namespace breact.layout
+
+/// How many answers a node keeps beside its widths: one for its height and one for its place.
+const KEPT: u64 = 2
+
+/// The width of the border box, and the width that percentages in the padding refer to. The second
+/// is 0 for a node without such a padding, so that it makes no difference.
+@derive(Copy, Eq)
+priv struct Across {
+    width: i32 = 0
+    containing: i32 = 0
+}
+
+/// The height of the border box.
+@derive(Copy, Eq)
+priv enum Height {
+    /// Is asked for. The children need no places yet.
+    Unknown
+    /// Comes from the content.
+    Content
+    /// Percentages of children refer to it.
+    Definite(i32)
+    /// Given, for example by `min-height`, but percentages of children still see an unknown height.
+    Loose(i32)
+}
+
+/// `content` is the height if none is given.
+priv fn height_of(height: Height, content: i64) -> i64 {
+    if height is .Definite(size) | .Loose(size) { size.to_i64() } else { content }
+}
+
+@derive(Copy, Eq)
+priv struct Given {
+    across: Across = Across {}
+    height: Height = .Unknown
+}
+
+@derive(Copy, Eq)
+priv enum Question {
+    /// The smallest and the largest useful width of the content, without padding and border.
+    Widths
+    /// The height at this size. Unless it is `Unknown`, also the places of the children.
+    Size(Given)
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    Missing
+    Fresh
+}
+
+@derive(Copy)
+priv struct Kept {
+    state: State = .Missing
+    /// The kept answers of the parent that rest on this one, as bits. A slot with none is free.
+    users: u8 = 0
+    given: Given = Given {}
+    height: i32 = 0
+}
+
+/// The smallest and the largest width of the content.
+@derive(Copy)
+priv struct KeptWidths {
+    state: State = .Missing
+    min: i32 = 0
+    max: i32 = 0
+}
+
+priv struct Cell {
+    widths: KeptWidths = KeptWidths {}
+    kept: [Kept; 2] = [Kept {}, Kept {}]
+
+    rect: Rect = Rect {}
+}
+
+/// A border box, relative to the border box of the parent.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+}
+
+priv fn slot_of(cell: Cell, given: Given) -> Option<u64> {
+    for slot in 0..KEPT {
+        if cell.kept[slot].users != 0 && cell.kept[slot].given == given { return .Some(slot) }
+    }
+    .None
+}
+
+/// The slot for this question. `user` is the answer of the parent that asks. It rests on one answer of
+/// a kind, so it lets go of another one.
+priv fn claim(mut cell: Cell, given: Given, user: u8) -> u64 {
+    let found = slot_of(cell, given)
+    if found is .Some(slot) && (cell.kept[slot].users & user) != 0 { return slot }
+    let free: Option<u64> = .None
+    for slot in 0..KEPT {
+        if found == .Some(slot) { continue }
+        cell.kept[slot].users = cell.kept[slot].users & (255 ^ user)
+        if cell.kept[slot].users == 0 {
+            cell.kept[slot].state = .Missing
+            if free is .None { free = .Some(slot) }
+        }
+    }
+    if found is .Some(slot) {
+        cell.kept[slot].users = cell.kept[slot].users | user
+        return slot
+    }
+    let slot = free ?? evict(mut cell, user)
+    cell.kept[slot] = Kept { given, users: user }
+    slot
+}
+
+/// Gives up an answer that the parent rests on. It must not be the other one that `user` needs, or the two
+/// would push each other out forever.
+priv fn evict(mut cell: Cell, user: u8) -> u64 {
+    let other = if (user & HEIGHT_USERS) != 0 { user << 1 } else { user >> 1 }
+    if (cell.kept[0].users & other) != 0 { 1 } else { 0 }
+}
+
+/// The parent's answers as users: the first of two bits stands for a height that it asks for, the second
+/// for a place.
+const HEIGHT_USERS: u8 = 0b0101
+
+priv fn height_user(asker: u64) -> u8 { [1u8, 4][asker] }
+
+priv fn place_user(asker: u64) -> u8 { height_user(asker) << 1 }

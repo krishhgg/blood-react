@@ -38,3 +38,44 @@ priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layo
     }
     at
 }
+
+priv fn lay_out(mut page: Page, mut layout: breact.layout.Layout) { layout.run(page, page.width, page.height) }
+
+/// The boxes of all nodes but the root in the order of the page. A node without a box is a dash.
+priv fn boxes_of(page: Page, layout: breact.layout.Layout) -> str {
+    let out = ""
+    let at = node_after(page, 0, true)
+    while at != breact.layout.NONE {
+        if !out.is_empty() { out.push(" ") }
+        let is_hidden = page.nodes[at.to_u64()].style.display == .None
+        if is_hidden {
+            for i in 0..count_below(page, at) + 1 { out.push(if i == 0 { "-" } else { " -" }) }
+        } else {
+            let rect = layout.rect(at)
+            out.push("${rect.x},${rect.y},${rect.width},${rect.height}")
+        }
+        at = node_after(page, at, !is_hidden)
+    }
+    out
+}
+
+priv fn count_below(page: Page, top: u32) -> u32 {
+    let count: u32 = 0
+    let end = node_after(page, top, false)
+    let at = node_after(page, top, true)
+    while at != end {
+        count += 1
+        at = node_after(page, at, true)
+    }
+    count
+}
+
+/// The next node in the order of the page, or the next one that is not below `at`.
+priv fn node_after(page: Page, at: u32, enters: bool) -> u32 {
+    if enters && page.nodes[at.to_u64()].first_child != breact.layout.NONE { return page.nodes[at.to_u64()].first_child }
+    let above = at
+    while above != breact.layout.NONE && page.nodes[above.to_u64()].next == breact.layout.NONE {
+        above = page.nodes[above.to_u64()].parent
+    }
+    if above == breact.layout.NONE { above } else { page.nodes[above.to_u64()].next }
+}
