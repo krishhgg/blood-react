@@ -284,7 +284,7 @@
       "id": 43, "css": "z-index", "inherits": false,
       "accepts": { "enum": { "auto": 1 }, "int32": {} },
       "initial": { "enum": "auto" },
-      "note": "auto and 0 paint at the same level, but only 0 starts a stacking context."
+      "note": "A number, also 0, starts a stacking context, and auto does not."
     },
     {
       "id": 44, "css": "font-family", "inherits": true,

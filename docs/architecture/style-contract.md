@@ -6,6 +6,8 @@
 
 [Wire V1](./wire-v1-spec.md#57-op_set_style-7--21--overrides-bytes) numbers 60 style properties and the kinds of their values. This contract says what the values mean, so that the layout engine and the Tailwind compiler agree. It follows CSS, and section 9 lists each place where it does not. "The compiler" below is whatever turns CSS or class names into wire values.
 
+Of CSS, this page repeats only rules that are easy to miss. What it does not say is as in the specifications, and where they leave a choice, as in Chromium 159: [CSS 2](https://drafts.csswg.org/css2/), [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/), [Position](https://drafts.csswg.org/css-position-3/), [Overflow](https://drafts.csswg.org/css-overflow-3/), [Backgrounds](https://drafts.csswg.org/css-backgrounds-3/), [Text](https://drafts.csswg.org/css-text-4/), [Fonts](https://drafts.csswg.org/css-fonts-4/), [Color](https://drafts.csswg.org/css-color-4/), [Values](https://drafts.csswg.org/css-values-4/) and [Cascade](https://drafts.csswg.org/css-cascade-5/).
+
 ## 1. Values
 
 A property accepts the value kinds in its row of section 8, within the given range.
@@ -65,9 +67,9 @@ What the conditions mean:
 - Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows.
   - Each has the size that CSS gives it. It does not grow or shrink, flex properties and gaps do nothing, and `auto` margins are 0.
   - A box that does not fit into the row starts a new one, unless the parent's `white-space` is `nowrap` or `pre`.
-  - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others. An `inline-block` without lines stands on its bottom margin edge, and so does one whose `overflow-y` is `hidden`, `scroll` or `auto`, also where `visible` becomes `auto`. An empty `inline-flex` or `inline-grid` does the same.
+  - The boxes of a row stand on their baselines. [CSS 2](https://drafts.csswg.org/css2/#leading), [Flexbox](https://drafts.csswg.org/css-flexbox-1/#flex-baselines) and [Grid](https://drafts.csswg.org/css-grid-2/#grid-baselines) say where those are. Of the two directions of `overflow`, only `overflow-y` counts here: an `inline-block` where it is `hidden`, `scroll` or `auto`, also where `visible` becomes `auto`, stands on its bottom margin edge.
   - `text-align` places each row. A row that is too wide starts at the left edge.
-  - Children that are `none`, hidden, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
+  - Children that are `none`, hidden by `OP_SET_HIDDEN`, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
 - A root lays out its children like a `block`.
 - A child of a flex or grid container and an `absolute` or `fixed` box become block-level: `inline-block`, `inline-flex` and `inline-grid` act as `block`, `flex` and `grid`.
 - `none` removes the box and its children from layout, drawing, input and accessibility. `OP_SET_HIDDEN` does the same without touching the style, and wins over any `display`.
@@ -86,16 +88,17 @@ The table of section 8 names the size that a percentage refers to. It is the sam
 - For `sticky`, `top` and `bottom` refer to the content box of the nearest ancestor whose `overflow-y` is `hidden`, `scroll` or `auto`, and `left` and `right` to that of the nearest one whose `overflow-x` is. Without such an ancestor they refer to the viewport. The box sticks at that distance from the edge of the same content box, so the padding of the ancestor counts as well.
 - The height that `absolute` and `fixed` boxes refer to is always known, also where it depends on the content, because they are placed after the box around them has its size. The same goes for `top` and `bottom` of `sticky`.
 - Margins and paddings refer to its **width**, also at the top and bottom.
-- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. CSS makes the height of some items known although they have none of their own:
+- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. A flex item whose `height` acts as `auto` this way does not stretch. CSS makes the height of some items known although they have none of their own:
   - A stretched item of a flex row or a grid, as soon as its row has a height. The container's height can be unknown.
   - A flex item in a column of known height.
   - A flex item in any column whose `flex-basis` is known, or its `height` if `flex-basis` is `auto`. The known height is the one after growing and shrinking.
+  - An `absolute` or `fixed` box with both a `top` and a `bottom`.
 - The height of a **grid area** is known as soon as its row has a height, also in a grid of unknown height and for items that are not stretched. Only while the height of the row is being found, percentages of the area act as the table says. The row does not change when they are resolved.
 - While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width`, as `content` for `flex-basis` and as `none` for `max-width`. They are resolved once the width is known.
 
 ## 6. Stacking
 
-`z-index` works on positioned boxes and on children of flex and grid containers. `auto` paints at level 0 but does not start a stacking context, so the children can go above or below boxes outside it. On those boxes a number, also 0, starts one. On other boxes `z-index` does nothing. A stacking context also starts with `fixed`, `sticky`, an `opacity` below 1 and a `transform`.
+`z-index` works on positioned boxes and on children of flex and grid containers. A number, also 0, starts a stacking context. `auto` does not, so the children can go above or below boxes outside it. A positioned box with `auto` is painted together with those at level 0. A child of a flex or grid container that is not positioned is painted like an ordinary box then, below them. On other boxes `z-index` does nothing. A stacking context also starts with `fixed`, `sticky`, an `opacity` below 1 and a `transform`.
 
 ## 7. Text
 
@@ -153,7 +156,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 40 | `right` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block width |  |
 | 41 | `bottom` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block height; if unknown, `auto` |  |
 | 42 | `left` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block width |  |
-| 43 | `z-index` | `auto` 1; INT32 | `auto` | no |  | auto and 0 paint at the same level, but only 0 starts a stacking context. |
+| 43 | `z-index` | `auto` 1; INT32 | `auto` | no |  | A number, also 0, starts a stacking context, and auto does not. |
 | 44 | `font-family` | STRING, a font family list | sans-serif | yes |  |  |
 | 45 | `font-size` | MILLI_PX >= 0; PERCENT_MILLI >= 0 | 16px | yes | parent font size | A percentage is inherited as the length it gives. 0 is valid. |
 | 46 | `font-weight` | INT32 1..1000 | 400 | yes |  |  |
