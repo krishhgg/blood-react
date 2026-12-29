@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   C, RootSim, decodeFrame, encodeControlFrame, encodeEventFrame,
 } from '../../../scripts/wire-v1-codec.mjs';
+import { isInput, moveCaret, readEdit, typeInto } from './record-sim.mjs';
 
 const lastU64 = 2n ** 64n - 1n;
 const closeReasons = [C.CLOSE_REASON_USER, C.CLOSE_REASON_PROGRAMMATIC, C.CLOSE_REASON_SYSTEM_SHUTDOWN];
@@ -29,6 +30,7 @@ export class BridgeLane {
   bridge = null; // Set by whoever makes the bridge.
   queue = []; // From JavaScript, not yet handled by the host.
   inbox = []; // From the host, not yet read by JavaScript.
+  edits = []; // Read by JavaScript, which has not run their handlers yet.
   log = []; // What JavaScript sent, by name.
   presents = []; // Every presentation request, decoded.
   refusals = []; // Those that Blood did not authorize.
@@ -140,7 +142,9 @@ export class BridgeLane {
   }
 
   deliver() {
-    const message = readMessage(this.inbox.shift());
+    const bytes = this.inbox.shift();
+    if (bytes.isInput) return void this.edits.push(readEdit(bytes));
+    const message = readMessage(bytes);
     if (message.kind === 'rejected') this.endedEpoch = message.structural_epoch;
     if (message.kind === 'closed') this.ended = true;
     this.bridge.receive(message);
@@ -210,6 +214,24 @@ export class BridgeLane {
     return { structural_epoch: sim.structural_epoch, node_id, event_seq, event_bit: C.EVENT_MASK_KEY_DOWN, prevented: false };
   }
 
+  /** The user types into the first input. Returns false if Blood takes no events now. */
+  type(typed) {
+    return this.inputEvent(input => typeInto(this.sim, input, typed));
+  }
+
+  /** The user moves the caret in the first input. */
+  select(offset) {
+    return this.inputEvent(input => moveCaret(this.sim, input, offset));
+  }
+
+  inputEvent(act) {
+    const { sim } = this;
+    const input = [...sim.nodes.values()].find(isInput);
+    if (!input || !sim.alive || sim.requires_resync || sim.rebuilding) return false;
+    this.inbox.push(Object.assign(act(input), { isInput: true }));
+    return true;
+  }
+
   /** The newest commit that Blood let the host draw. */
   get lastFrame() {
     const { structural_epoch, commit_seq } = this.sim.presented_frames.at(-1) ?? {};
@@ -224,7 +246,7 @@ export function readRecord({ root }) {
     for (let child = node.first; child; child = child.next) children.push(child);
     return children;
   };
-  const read = node => [node.kind, node.hidden, node.fields.text ?? '',
+  const read = node => [node.kind, node.hidden, node.input?.text ?? node.fields.text ?? '',
     Object.fromEntries([...node.fields.props ?? []].map(([key, { value }]) => [key, value])),
     childrenOf(node).map(read)];
   return childrenOf(root).map(read);

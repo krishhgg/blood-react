@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { C } from '../../../scripts/wire-v1-codec.mjs';
 import { RootBridge } from '../dist/packages/reconciler/src/root-bridge.js';
-import { BridgeApp } from './bridge-app.mjs';
+import { BridgeApp, answers } from './bridge-app.mjs';
+import { readModel } from './bridge-lane.mjs';
 import { ageSlots } from './record-sim.mjs';
 
 const pumps = ['queued', 'measuring', 'direct', 'late'];
@@ -444,6 +445,171 @@ test('acknowledgments of a failed epoch are dropped', () => {
   finish(app);
   assert.equal(app.lane.sim.event_ack_count, 0);
   assert.equal(app.lane.lastFrame, '2/1');
+});
+
+// ---- Typing into a controlled input.
+
+/** An app with an empty controlled input on screen, and an empty log. */
+function startInput(options) {
+  const app = new BridgeApp(options);
+  app.commit(() => app.add(C.NODE_KIND_INPUT, ''));
+  finish(app);
+  app.lane.log.length = 0;
+  return app;
+}
+/** The user types, and JavaScript hears of it. */
+function type(app, typed) {
+  assert.ok(app.lane.type(typed));
+  app.lane.deliverAll();
+}
+const shown = app => readModel(app.lane.sim)[0][2];
+
+test('text that a handler accepts needs only the React commit', () => {
+  const app = startInput();
+  type(app, 'a');
+  app.edit();
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  assert.equal(shown(app), 'a');
+});
+
+test('text that a handler refuses goes back without a React commit', () => {
+  const app = startInput();
+  type(app, 'a');
+  app.edit(answers.refuse);
+  assert.deepEqual(app.lane.log, []);
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  assert.equal(shown(app), '');
+});
+
+test('text that a handler changes goes back once, with the React commit', () => {
+  const app = startInput();
+  type(app, 'a');
+  app.edit(answers.change);
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  assert.equal(shown(app), 'A');
+});
+
+test('a handler that throws leaves the text as React has it', () => {
+  const app = startInput();
+  type(app, 'a');
+  assert.throws(() => app.edit(() => { throw new Error('handler'); }), /handler/);
+  finish(app);
+  assert.equal(shown(app), '');
+});
+
+test('a handler can remove its own input, also while commits stay local', () => {
+  for (const failed of [false, true]) {
+    const app = startInput();
+    if (failed) {
+      app.lane.lose = 1;
+      app.commit(() => app.add());
+    }
+    type(app, 'a');
+    app.edit((_text, value) => {
+      app.commit(() => app.remove(app.views[0]));
+      return value;
+    });
+    finish(app);
+    assert.equal(app.epoch, failed ? 2n : 1n);
+    assert.equal(readModel(app.lane.sim).length, failed ? 1 : 0);
+  }
+});
+
+test('no handler runs when only the caret moves', () => {
+  const app = startInput();
+  type(app, 'hello');
+  app.edit();
+  finish(app);
+  app.commit(() => app.set(app.views[0], '')); // As when a form is sent.
+  assert.ok(app.lane.select(2)); // The host still shows the old text.
+  finish(app);
+  assert.equal(app.views[0].value, '');
+  assert.equal(shown(app), '');
+
+  // It is remembered all the same, for a rebuild.
+  type(app, 'abc');
+  app.edit();
+  finish(app);
+  app.lane.select(1);
+  app.lane.deliverAll();
+  app.edit(() => assert.fail('a handler ran'));
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  finish(app);
+  assert.equal(app.epoch, 2n);
+  const [input] = app.lane.sim.nodes.values();
+  assert.deepEqual([input.text, input.sel_start_utf16], ['abc', 1]);
+});
+
+test('no handler runs for an input that is gone, also while commits stay local', () => {
+  for (const removeParent of [false, true]) {
+    const app = new BridgeApp();
+    const { record } = app;
+    let parent;
+    app.commit(() => {
+      parent = app.add();
+      const input = { node: record.createNode(C.NODE_KIND_INPUT, { value: '' }), value: '' };
+      record.insertBefore(parent.node, input.node);
+      app.inner = input.node;
+    });
+    finish(app);
+    app.lane.lose = 1;
+    type(app, 'a');
+    app.commit(() => app.add());
+    app.commit(() => (removeParent ? app.remove(parent) : record.removeChild(parent.node, app.inner)));
+    const [edit] = app.lane.edits.splice(0);
+    app.bridge.handleEdit(app.inner, edit, () => assert.fail('a handler ran'));
+    finish(app);
+    assert.equal(app.epoch, 2n);
+  }
+});
+
+test('refused text does not come back in the rebuilt tree', () => {
+  const app = startInput();
+  type(app, 'a');
+  app.lane.damage = 1;
+  app.edit(answers.refuse);
+  app.runTasks(); // The commit that takes the text back is lost.
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  finish(app);
+  assert.equal(app.epoch, 2n);
+  assert.equal(shown(app), '');
+});
+
+test('typing that JavaScript hears of before a rejection is in the rebuilt tree', () => {
+  const app = startInput();
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  type(app, 'a');
+  app.lane.runHost();
+  assert.equal(app.lane.type('b'), false); // Blood takes no events until the rebuild is on screen.
+  app.edit();
+  finish(app);
+  assert.equal(app.epoch, 2n);
+  assert.equal(shown(app), 'a');
+});
+
+test('no handler runs for an edit that is too late', () => {
+  const never = () => assert.fail('a handler ran');
+  const old = startInput();
+  old.lane.damage = 1;
+  old.commit(() => old.add());
+  type(old, 'a');
+  old.lane.runHost();
+  old.lane.deliverAll();
+  old.runTasks(); // The rebuild.
+  old.edit(never);
+  finish(old);
+  assert.equal(shown(old), '');
+
+  const closed = startInput();
+  type(closed, 'a');
+  closed.bridge.close();
+  closed.edit(never);
+  finish(closed);
 });
 
 test('measuring always returns a result', () => {

@@ -4,7 +4,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { C } from '../../../scripts/wire-v1-codec.mjs';
 import { TreeRecord } from '../dist/packages/reconciler/src/tree-record.js';
-import { ageSlots, connect } from './record-sim.mjs';
+import { ageSlots, connect, readEdit, selectionIn } from './record-sim.mjs';
 
 const text = value => ({ text: value });
 const props = entries => ({ props: new Map(Object.entries(entries).map(([key, value]) => [key, { kind: 'String', value }])) });
@@ -25,7 +25,12 @@ function setup() {
     host.acknowledge();
     return commits[0];
   };
-  return { record, view, commit, ...host };
+  const field = (fields, kind = C.NODE_KIND_INPUT, parent = record.root) => {
+    const node = record.createNode(kind, fields);
+    record.insertBefore(parent, node);
+    return node;
+  };
+  return { record, view, field, commit, ...host };
 }
 
 test('IDs are given out when a commit is sealed and cleared when its delete is', () => {
@@ -465,4 +470,460 @@ test('nodes React discards or removes can be collected', async () => {
   await new Promise(resolve => setImmediate(resolve)); // A WeakRef lives until its task ends.
   collect();
   assert.deepEqual(refs.map(ref => ref.deref()), [undefined, undefined]);
+});
+
+test('an accepted edit sends nothing, and a rewritten one goes back with its revision', () => {
+  for (const kind of [C.NODE_KIND_INPUT, C.NODE_KIND_TEXT_AREA]) {
+    const { record, field, commit, sim, type, receive, shown } = setup();
+    const node = field({ value: '' }, kind);
+    assert.deepEqual(kinds(commit()), ['CreateNode', 'InsertBefore']);
+    const { text } = receive(node, type(node, 'é😺'));
+    record.update(node, { value: text });
+    assert.deepEqual(commit().ops, []);
+
+    receive(node, type(node, 'x'));
+    record.update(node, { value: 'É😺, X' });
+    const node_id = record.nodeId(node);
+    assert.deepEqual(commit().ops, [
+      { kind: 'SetText', node_id, text_flags: C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, ack_edit_rev: 2n, text: 'É😺, X' },
+      {
+        kind: 'SetEditState', node_id, ack_edit_rev: 2n, ...selectionIn('É😺, X', 6),
+        ime_behavior: C.IME_BEHAVIOR_PRESERVE, edit_flags: C.EDIT_FLAG_HAS_SELECTION,
+      },
+    ]);
+    assert.deepEqual(shown(node), ['É😺, X', 6, 6]);
+    assert.equal(sim.nodes.get(node_id.index).synced_edit_rev, 2n);
+  }
+});
+
+test('an update never replaces typing that JavaScript has not heard of', () => {
+  const { record, field, commit, send, type, receive, shown } = setup();
+  const node = field({ value: 'a' });
+  commit();
+  // Before JavaScript has heard of any edit at all.
+  const first = type(node, 'b');
+  record.update(node, { value: 'A' });
+  commit();
+  assert.deepEqual(shown(node), ['ba', 1, 1]);
+  receive(node, first);
+  // While the answer is on its way.
+  record.update(node, { value: 'BA' });
+  const sealed = record.seal();
+  const second = type(node, 'c');
+  send(sealed);
+  assert.deepEqual(shown(node), ['bca', 2, 2]);
+  receive(node, second);
+  record.update(node, { value: 'BCA' });
+  commit();
+  assert.deepEqual(shown(node), ['BCA', 2, 2]);
+});
+
+test('a rejected edit is taken back, and an unrelated update leaves it alone', () => {
+  const { record, field, commit, type, receive, shown } = setup();
+  const node = field({ value: 'a' });
+  commit();
+  receive(node, type(node, 'b'));
+  // React has the event, but this render does not answer it yet.
+  record.update(node, { value: 'a', ...props({ tone: 'red' }) });
+  assert.deepEqual(kinds(commit()), ['SetProps']);
+  assert.deepEqual(shown(node), ['ba', 1, 1]);
+  record.restoreValue(node);
+  assert.deepEqual(kinds(commit()), ['SetText', 'SetEditState']);
+  assert.deepEqual(shown(node), ['a', 1, 1]);
+  record.restoreValue(node);
+  assert.deepEqual(commit().ops, []);
+
+  // The next one is typed before the correction arrives, and then rejected too.
+  receive(node, type(node, 'c'));
+  record.restoreValue(node);
+  const late = type(node, 'd');
+  commit();
+  assert.deepEqual(shown(node), ['acd', 3, 3]);
+  receive(node, late);
+  record.restoreValue(node);
+  commit();
+  assert.deepEqual(shown(node), ['a', 1, 1]);
+});
+
+test('an input React does not control keeps its text and selection through two rebuilds', () => {
+  const { record, field, commit, fail, rebuild, type, select, receive, shown, sim } = setup();
+  const node = field({ default_value: 'a😺b' });
+  commit();
+  assert.deepEqual(shown(node), ['a😺b', 0, 0]);
+  receive(node, select(node, 3));
+  receive(node, type(node, 'é'));
+  receive(node, select(node, 5, 1)); // Backwards.
+  record.update(node, { default_value: 'ignored', ...props({ tone: 'red' }) });
+  assert.deepEqual(kinds(commit()), ['SetProps']);
+  for (let i = 0; i < 2; i++) {
+    const old = type(node, 'lost');
+    fail();
+    rebuild();
+    receive(node, old);
+    assert.deepEqual(shown(node), ['a😺éb', 5, 1]);
+    assert.equal(sim.nodes.get(record.nodeId(node).index).edit_rev, 0n);
+  }
+  receive(node, type(node, '!'));
+  fail();
+  rebuild();
+  assert.deepEqual(shown(node), ['a!', 2, 2]);
+});
+
+test('an answer to an edit from an older epoch does not replace newer typing', () => {
+  for (const answer of ['value', 'restore']) {
+    for (const typed of [false, true]) {
+      const { record, field, commit, fail, rebuild, type, receive, shown } = setup();
+      const node = field({ value: '' });
+      commit();
+      for (const text of 'abc') receive(node, type(node, text));
+      fail();
+      rebuild();
+      assert.deepEqual(shown(node), ['abc', 3, 3]); // React has not answered, so the typing stands.
+      const newer = typed && type(node, 'd');
+      if (answer === 'value') record.update(node, { value: 'ABC' });
+      else record.restoreValue(node);
+      const [text] = commit().ops;
+      assert.deepEqual([text.text_flags, text.ack_edit_rev], [C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, 0n]);
+      const value = answer === 'value' ? 'ABC' : '';
+      assert.equal(shown(node)[0], typed ? 'abcd' : value);
+      if (!typed) continue;
+      receive(node, newer);
+      record.restoreValue(node);
+      commit();
+      assert.equal(shown(node)[0], value);
+    }
+  }
+});
+
+test('a rebuild sends an answer that was never sealed or never arrived', () => {
+  for (const seal of [false, true]) {
+    const { record, field, commit, fail, rebuild, type, receive, shown } = setup();
+    const node = field({ value: '' });
+    commit();
+    receive(node, type(node, 'a'));
+    fail();
+    record.update(node, { value: 'A' });
+    if (seal) record.seal();
+    rebuild();
+    assert.deepEqual(shown(node), ['A', 1, 1]);
+  }
+});
+
+test('edits that are out of date change nothing', () => {
+  const { record, field, commit, fail, rebuild, type, select, receive, shown } = setup();
+  const [node, leaving] = [field({}), field({})];
+  commit();
+  const first = type(node, 'a');
+  select(node, 0);
+  const second = type(node, 'b');
+  receive(node, second);
+  receive(node, first);
+  const last = type(leaving, 'x');
+  record.removeChild(record.root, leaving);
+  receive(leaving, last); // Removed, but its delete is not sealed.
+  assert.deepEqual(kinds(commit()), ['DeleteSubtree']);
+  receive(leaving, last);
+  assert.deepEqual(commit().ops, []);
+  fail();
+  rebuild();
+  receive(node, second);
+  fail();
+  rebuild();
+  assert.deepEqual(shown(node), ['ba', 1, 1]);
+  // A late event does not take the revision back either.
+  const [older, newer] = [type(node, 'c'), type(node, 'd')];
+  receive(node, newer);
+  assert.equal(record.recordEdit(node, readEdit(older)), false);
+  assert.equal(record.recordEdit(node, readEdit(select(node, 0))), false); // The selection is new, but not the text.
+  assert.equal(record.recordEdit(node, readEdit(type(node, 'e'))), true);
+  record.update(node, { value: 'set' });
+  commit();
+  assert.equal(shown(node)[0], 'set');
+  // A node that was never sent cannot have been edited.
+  const loose = record.createNode(C.NODE_KIND_INPUT, {});
+  record.recordEdit(loose, { structural_epoch: 3n, edit_rev: 1n, text: 'x', ...selectionIn('x', 1) });
+  record.insertBefore(record.root, loose);
+  commit();
+  assert.deepEqual(shown(loose), ['', 0, 0]);
+});
+
+test('an input can be edited until React removes it or a node around it', () => {
+  for (const [container, gone] of ['root', 'portal'].flatMap(name => [[name, 'outer'], [name, 'inner'], [name, 'field']])) {
+    const { record, view, field, commit, fail, type } = setup();
+    const outer = view({}, container === 'root' ? record.root : record.createPortalContainer());
+    const inner = view({}, outer);
+    const nodes = { outer, inner, field: field({ value: '' }, C.NODE_KIND_INPUT, inner) };
+    commit();
+    assert.equal(record.recordEdit(nodes.field, readEdit(type(nodes.field, 'a'))), true, container);
+    assert.equal(record.restoreValue(nodes.field), true);
+    const late = readEdit(type(nodes.field, 'b'));
+    fail(); // React removes nodes now, but nothing can be sealed.
+    record.removeChild(nodes[gone].parent, nodes[gone]);
+    assert.equal(record.recordEdit(nodes.field, late), false, `${gone} is gone`);
+    assert.equal(record.restoreValue(nodes.field), false);
+  }
+  // An event from an older epoch can name an ID that another kind of node has by now.
+  const { record, view, commit, rebuild, fail } = setup();
+  const node = view({}, record.root);
+  commit();
+  fail();
+  rebuild();
+  assert.equal(record.recordEdit(node, { structural_epoch: 1n, edit_rev: 1n, text: 'x', ...selectionIn('x', 1) }), false);
+});
+
+test('a selection event does not undo the text React sent for the same revision', () => {
+  const { record, field, commit, send, fail, rebuild, type, select, receive, shown } = setup();
+  const node = field({ value: '' });
+  commit();
+  receive(node, type(node, 'abc'));
+  record.update(node, { value: 'ABC' });
+  const sealed = record.seal();
+  const crossing = select(node, 1); // Its text is still "abc".
+  send(sealed);
+  assert.equal(shown(node)[0], 'ABC');
+  receive(node, crossing);
+  record.update(node, { value: 'abc' });
+  commit();
+  assert.deepEqual(shown(node), ['abc', 1, 1]);
+  record.update(node, { value: 'ABC' });
+  receive(node, select(node, 2)); // Before the answer is sealed.
+  fail();
+  rebuild();
+  assert.deepEqual(shown(node), ['ABC', 2, 2]);
+
+  // The text React sent can be too short for the selection in the event.
+  receive(node, select(node, 0, 3));
+  receive(node, type(node, 'abc'));
+  record.update(node, { value: '😺' });
+  receive(node, select(node, 1));
+  fail();
+  rebuild();
+  assert.deepEqual(shown(node), ['😺', 0, 0]);
+});
+
+test('a selection is always a place in the text it is sent with', () => {
+  const texts = ['', 'a', 'é', '😺', 'a😺', '😺a', 'x😺y', '😺😺', 'abcdef'];
+  const { record, field, commit, type, select, receive, shown } = setup();
+  const node = field({ value: '' });
+  commit();
+  // `send` checks both forms of the offsets after every commit.
+  for (const from of texts) {
+    const places = [...Array(from.length + 1).keys()].filter(offset => from.slice(0, offset).isWellFormed());
+    for (const to of texts) {
+      for (const start of places) {
+        for (const end of places) {
+          receive(node, select(node, 0, shown(node)[0].length));
+          receive(node, type(node, from));
+          receive(node, select(node, start, end));
+          record.update(node, { value: to });
+          record.restoreValue(node);
+          commit();
+          const [text, ...selection] = shown(node);
+          assert.equal(text, to);
+          for (const [i, offset] of [start, end].entries()) if (offset === from.length) assert.equal(selection[i], to.length);
+        }
+      }
+    }
+  }
+});
+
+test('an input can start or stop being controlled', () => {
+  const { record, field, commit, type, receive, shown } = setup();
+  const node = field({ value: 'one', default_value: 'unused' });
+  commit();
+  assert.equal(shown(node)[0], 'one');
+  record.update(node, {});
+  assert.deepEqual(commit().ops, []);
+  receive(node, type(node, 'x'));
+  record.restoreValue(node); // There is no value to go back to.
+  assert.deepEqual(commit().ops, []);
+  record.update(node, { value: 'two' });
+  commit();
+  assert.equal(shown(node)[0], 'two');
+});
+
+test('an edit or value that throws changes nothing', () => {
+  const { record, view, field, commit, fail, rebuild, type, receive, shown } = setup();
+  const node = field({ value: 'a' });
+  const other = view({}, record.root);
+  commit();
+  receive(node, type(node, '😺'));
+  const foreign = new TreeRecord().createNode(C.NODE_KIND_INPUT, { value: 'theirs' });
+  // One, two, three and four bytes, with some of three above the surrogates.
+  const text = '😺éa漢！\uffff';
+  const edit = { structural_epoch: 1n, edit_rev: 2n, text, ...selectionIn(text, text.length) };
+  const lone = '\ud800';
+  const long = 'a'.repeat(C.MAX_STRING_BYTES + 1);
+  for (const change of [
+    () => record.recordEdit(node, { ...edit, text: lone, ...selectionIn('', 0) }),
+    () => record.recordEdit(node, { ...edit, text: long }),
+    () => record.recordEdit(node, { ...edit, edit_rev: 2 }),
+    () => record.recordEdit(node, { ...edit, edit_rev: 0 }), // Checked even if it is out of date.
+    () => record.recordEdit(node, { ...edit, edit_rev: -1n }),
+    () => record.recordEdit(node, { ...edit, edit_rev: 1n << 64n }),
+    () => record.recordEdit(node, { ...edit, structural_epoch: 1 }),
+    // The byte offsets are what counting up to such a place gives.
+    () => record.recordEdit(node, { ...edit, sel_start_utf16: text.length + 1, sel_start_utf8: Buffer.byteLength(text) + 3 }),
+    () => record.recordEdit(node, { ...edit, sel_start_utf16: -1, sel_start_utf8: 0 }),
+    () => record.recordEdit(node, { ...edit, sel_end_utf16: 2.5, sel_end_utf8: 6 }),
+    () => record.recordEdit(node, { ...edit, sel_end_utf16: 1, sel_end_utf8: 2 }), // Inside the pair.
+    () => record.recordEdit(node, { ...edit, sel_start_utf8: 5 }),
+    () => record.recordEdit(other, edit),
+    () => record.recordEdit(foreign, edit),
+    () => record.restoreValue(foreign),
+    () => record.restoreValue(other),
+    () => record.update(node, { value: lone }),
+    () => record.update(node, { value: long }),
+    () => record.update(node, { value: null }),
+    () => record.update(node, { value: 'b', ...props({ tone: lone }) }),
+    () => record.update(node, { default_value: lone }),
+    () => record.update(other, { value: 'b' }),
+    () => record.createNode(C.NODE_KIND_INPUT, { value: lone }),
+    () => record.createNode(C.NODE_KIND_TEXT, { default_value: 'a' }),
+  ]) assert.throws(change, undefined, change.toString());
+  record.setHidden(node, false); // Make the next commit look at it again.
+  assert.deepEqual(commit().ops, []);
+  record.recordEdit(node, edit);
+  fail();
+  rebuild();
+  assert.deepEqual(shown(node), [text, text.length, text.length]);
+  record.restoreValue(node);
+  commit();
+  assert.deepEqual(shown(node), ['a', 1, 1]);
+});
+
+test('the longest text fits, and is never cut off from its selection', () => {
+  const { record, field, view, commit, fail, rebuild, type, receive, shown } = setup();
+  const long = '😺'.repeat(C.MAX_STRING_BYTES / 4);
+  const node = field({});
+  commit();
+  receive(node, type(node, long));
+  fail();
+  rebuild();
+  assert.deepEqual(shown(node), [long, long.length, long.length]);
+  // Updates go out in this order, so the text would be the last operation that fits.
+  const views = Array.from({ length: C.MAX_OPS_PER_COMMIT - 1 }, () => view({}, record.root));
+  for (const sealed of record.seal()) assert.ok(sealed.ops.length <= C.MAX_OPS_PER_COMMIT);
+  for (const other of views) record.setHidden(other, true);
+  record.update(node, { value: 'short' });
+  const [first, second] = record.seal();
+  assert.equal(first.ops.length, C.MAX_OPS_PER_COMMIT - 1);
+  assert.deepEqual(kinds(second), ['SetText', 'SetEditState']);
+});
+
+// Every order of typing, hearing of it, answering it, delivering commits and failing,
+// up to a fixed length. States reached before are not explored again.
+test('typing is safe in every short order of edits, answers, commits and failures', t => {
+  const letters = 'abc';
+  function start(controlled) {
+    const { record, field, send, commit, fail, rebuild, type, select, receive, shown, sim } = setup();
+    const node = field(controlled ? { value: '' } : { default_value: '' });
+    commit();
+    const events = [];
+    const lane = [];
+    let typed = 0; // Over the whole run.
+    let edits = 0; // In this epoch, and how many of them JavaScript has heard of.
+    let heard = 0;
+    let latest = ''; // The last text JavaScript heard of.
+    let wanted = ''; // That text, or React's answer to it.
+    let tone = 0;
+    const fields = value => ({ ...controlled && { value }, ...props({ tone: `${tone}` }) });
+    const seal = () => lane.push({ commits: record.seal(), heard });
+    const answer = value => {
+      record.update(node, fields(value));
+      record.restoreValue(node);
+      wanted = value;
+      seal();
+    };
+    const running = () => !sim.requires_resync;
+    const steps = {
+      type: [() => running() && typed < letters.length, () => {
+        const frame = type(node, letters[typed++]);
+        events.push({ frame, after: shown(node), edits: ++edits, epoch: sim.structural_epoch });
+      }],
+      select: [() => running() && shown(node)[1] > 0, () => {
+        const frame = select(node, 0);
+        events.push({ frame, after: shown(node), edits, epoch: sim.structural_epoch });
+      }],
+      hear: [() => events.length > 0, () => {
+        const event = events.shift();
+        const { text } = receive(node, event.frame);
+        if (event.epoch !== sim.structural_epoch || event.edits === heard) return;
+        heard = event.edits;
+        latest = wanted = text;
+      }],
+      accept: [() => controlled, () => answer(latest)],
+      rewrite: [() => controlled, () => answer(`😺${[...latest].at(-1) ?? ''}`)],
+      reject: [() => controlled, () => answer(node.fields.value)],
+      unrelated: [() => tone === 0, () => {
+        tone++;
+        record.update(node, fields(node.fields.value));
+        seal();
+      }],
+      deliver: [() => running() && lane.length > 0, () => {
+        const { commits, heard } = lane.shift();
+        const before = shown(node);
+        send(commits);
+        if (edits > heard) assert.deepEqual(shown(node), before, 'newer typing was overwritten');
+      }],
+      fail: [() => running() && sim.structural_epoch < 3n, () => { fail(); lane.length = 0; }],
+      rebuild: [() => !running(), () => {
+        lane.length = edits = heard = 0;
+        rebuild();
+        assert.equal(shown(node)[0], wanted, 'the rebuild lost text');
+      }],
+    };
+    const { input } = node;
+    // Leaves out the counters that only grow and decide nothing here.
+    const state = () => JSON.stringify([
+      shown(node), sim.nodes.get(1)?.edit_rev, sim.structural_epoch, running(), events, lane,
+      input, node.sealed.input_text, node.fields.value, typed, edits, heard, latest, wanted, tone,
+    ], (key, value) => {
+      if (key === 'frame' || key === 'commit_seq') return undefined;
+      return typeof value === 'bigint' ? `${value}` : value;
+    });
+    const run = name => steps[name][1]();
+    /** Lets everything arrive, with no more typing or answers. */
+    function finish() {
+      if (!running()) run('rebuild');
+      while (events.length > 0) run('hear');
+      while (lane.length > 0) run('deliver');
+      assert.equal(shown(node)[0], wanted, 'the text is neither the value nor the latest typing');
+      if (!controlled) return;
+      run('reject');
+      run('deliver');
+      assert.equal(shown(node)[0], node.fields.value);
+    }
+    return { run, state, finish, choices: () => Object.keys(steps).filter(name => steps[name][0]()) };
+  }
+
+  for (const [controlled, depth] of [[true, 8], [false, 9]]) {
+    const at = path => {
+      const run = start(controlled);
+      for (const name of path) run.run(name);
+      return run;
+    };
+    const seen = new Set();
+    let orders = 0;
+    let level = [[]];
+    for (let length = 0; length <= depth; length++) {
+      const next = [];
+      for (const path of level) {
+        try {
+          const run = at(path);
+          orders++;
+          const state = run.state();
+          if (seen.has(state)) continue;
+          seen.add(state);
+          if (length < depth) for (const name of run.choices()) next.push([...path, name]);
+          run.finish();
+        } catch (error) {
+          error.message = `after ${path.join(', ')}: ${error.message}`;
+          throw error;
+        }
+      }
+      level = next;
+    }
+    t.diagnostic(`${controlled ? 'controlled' : 'uncontrolled'}: ${seen.size} states from ${orders} orders of up to ${depth} steps`);
+  }
 });

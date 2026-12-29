@@ -2,8 +2,11 @@
 // drained, on a copy, and has to end well.
 import assert from 'node:assert/strict';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { BridgeApp } from './bridge-app.mjs';
+import { BridgeApp, answers } from './bridge-app.mjs';
 import { C } from '../../../scripts/wire-v1-codec.mjs';
+import { isInput } from './record-sim.mjs';
+
+const thrown = new Error('a handler threw');
 
 /** Whether each input can happen now, and what it does. */
 const inputs = {
@@ -21,6 +24,12 @@ const inputs = {
   host: [app => app.lane.queue.length > 0, app => app.lane.hostStep()],
   message: [app => app.lane.inbox.length > 0, app => app.lane.deliver()],
   shut: [app => app.lane.sim.alive, app => app.lane.closeHost()],
+  type: [app => app.views.some(({ node }) => node.input), app => app.lane.type('a')],
+  select: [app => app.views.some(({ node }) => node.input), app => app.lane.select(0)],
+  clear: [app => app.open && app.views[0]?.value, app => { app.set(app.views[0], ''); app.end(); }],
+  ...Object.fromEntries(Object.entries(answers).map(([name, answer]) =>
+    [name, [app => !app.open && app.lane.edits.length > 0, app => app.edit(answer)]])),
+  throw: [app => !app.open && app.lane.edits.length > 0, app => app.edit(() => { throw thrown; })],
   close: [app => app.closes.length === 0, app => app.bridge.close()],
 };
 const possible = app => Object.keys(inputs).filter(name => inputs[name][0](app));
@@ -35,19 +44,29 @@ const starts = {
     app.commit(() => app.add());
     app.lane.runHost();
   },
+  'an input on screen': app => { app.commit(() => app.add(C.NODE_KIND_INPUT, '')); app.drain(); },
+  'typing on its way when a commit is lost': app => {
+    starts['an input on screen'](app);
+    app.lane.type('a');
+    app.lane.lose = 1;
+    app.commit(() => app.add());
+    app.runTasks();
+  },
+  'an input without a value': app => { app.commit(() => app.add(C.NODE_KIND_INPUT)); app.drain(); },
 };
 
 /** Everything that can change what happens next. */
-function describe({ bridge, record, lane, tasks, open, update, views, closes }) {
+function describe({ bridge, record, lane, tasks, open, update, views, removed, closes }) {
   const { sim } = lane;
   return JSON.stringify([
     open, update, tasks.length, closes, lane.damage, lane.lose, lane.ended, lane.endedEpoch,
     [bridge.structural_epoch, bridge.commit_seq, bridge.request_id, bridge.closed, bridge.epochFailed, bridge.rebuildDue,
-      bridge.committing, bridge.acknowledgmentsDue, bridge.presentDue, bridge.scheduled, bridge.rejection, bridge.undelivered],
+      bridge.committing, bridge.changesDue, bridge.presentDue, bridge.scheduled, bridge.rejection, bridge.undelivered],
     [record.structural_epoch, record.commit_seq, record.slots, record.removed.length, record.acknowledgments.length,
       record.restructured.size, record.updated.size],
-    views.map(({ node, size, ranIn, unregister }) => [record.nodeId(node), node.sealed?.fields.props.get('size'), size, ranIn, !unregister]),
-    lane.queue.map(({ name, binding, damaged, frame }) => [name, binding, damaged, frame?.length]), lane.inbox.map(String),
+    removed.map(({ node }) => record.nodeId(node)).filter(Boolean), views.map(({ node, size, value, ranIn, unregister }) => [value, node.input, node.sealed?.input_text, record.nodeId(node), node.sealed?.fields.props.get('size'), size, ranIn, !unregister]),
+    lane.queue.map(({ name, binding, damaged, frame }) => [name, binding, damaged, frame?.length]), lane.inbox.map(String), lane.edits,
+    [...sim.nodes.values()].filter(isInput).map(node => [node.text, node.edit_rev, node.sel_start_utf16, node.sel_end_utf16]),
     [sim.canonicalTreeHashHex(), sim.allocatorSnapshot(), sim.alive, sim.requires_resync, sim.rebuilding, sim.last_bound_commit,
       sim.last_tree_event_seq, sim.pending_event_acks.size, lane.lastFrame],
   ], (_key, value) => (typeof value === 'bigint' ? `${value}n` : value));
@@ -56,7 +75,11 @@ function describe({ bridge, record, lane, tasks, open, update, views, closes }) 
 function step(app, name) {
   const { closed } = app.bridge;
   const sent = app.lane.log.length;
-  inputs[name][1](app);
+  try {
+    inputs[name][1](app);
+  } catch (error) {
+    if (error !== thrown) throw error;
+  }
   if (closed) assert.equal(app.lane.log.length, sent, 'a closed root sent something');
   assert.deepEqual(app.errors, []);
 }

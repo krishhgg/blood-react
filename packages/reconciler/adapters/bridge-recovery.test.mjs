@@ -14,7 +14,7 @@ const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development
 const count = (list, value) => list.filter(item => item === value).length;
 
 function setup(renderer, pump) {
-  const { React, attach, settle, flushSync, expected } = renderer;
+  const { React, attach, change, settle, flushSync, expected } = renderer;
   const h = React.createElement;
   const lane = new BridgeLane({ pump });
   const app = { lane, closes: [], thrown: [], commits: 0, open: false, inCommit() {} };
@@ -75,6 +75,18 @@ function setup(renderer, pump) {
   const drawnSized = (id, size, ...children) => h('view', { key: id, id, size: String(size) }, ...children);
 
   const deliver = () => { lane.runHost(); lane.deliverAll(); };
+  /** The user types into the input that is the root's first child, and its handler runs. */
+  function type(typed) {
+    deliver();
+    assert.ok(lane.type(typed));
+    hear();
+  }
+  /** The bridge gets what the host said of that input. */
+  function hear() {
+    lane.deliverAll();
+    const node = bridge.record.root.first;
+    for (const edit of lane.edits.splice(0)) bridge.handleEdit(node, edit, () => change(node, edit.text));
+  }
   async function finish() {
     do {
       await settle();
@@ -96,7 +108,20 @@ function setup(renderer, pump) {
     change();
     assert.equal(lane.damage, 0, 'React had nothing to commit');
   }
-  return Object.assign(app, { root, h, Sized, drawnSized, sized, deliver, finish, check, spoil, epoch, record: bridge.record });
+  return Object.assign(app, { root, h, Sized, drawnSized, sized, deliver, type, hear, finish, check, spoil, epoch, record: bridge.record });
+}
+
+/** Mounts another root of the same React, and returns what makes it fail to render. */
+function fragileRoot({ React, h, createRoot, flushSync }, name) {
+  let setBroken;
+  function Fragile() {
+    const [broken, set] = React.useState(false);
+    setBroken = set;
+    if (broken) throw new Error(`${name} failed`);
+    return h('view');
+  }
+  flushSync(() => createRoot().render(h(Fragile)));
+  return () => setBroken(true);
 }
 
 for (const directory of ['react18', 'react19']) {
@@ -338,25 +363,15 @@ for (const directory of ['react18', 'react19']) {
   });
 
   scenario('another root that fails while this one measures again', async context => {
-    const { React, app, major, h, root, createRoot, discreteUpdates, flushSync, deliver, check, spoil, Sized, drawnSized, errors } = context;
+    const { app, major, h, root, discreteUpdates, deliver, check, spoil, Sized, drawnSized, errors } = context;
     app.failsOnPurpose = true;
-    const others = ['b', 'c'].map(name => {
-      const other = {};
-      function Fragile() {
-        const [broken, setBroken] = React.useState(false);
-        other.fail = () => setBroken(true);
-        if (broken) throw new Error(`${name} failed`);
-        return h('view');
-      }
-      flushSync(() => createRoot().render(h(Fragile)));
-      return other;
-    });
+    const fails = ['b', 'c'].map(name => fragileRoot(context, name));
     root.renderSync(h(Sized, { id: 'a' }));
     await check(drawnSized('a', 1));
     spoil(() => root.renderSync([h(Sized, { key: 1, id: 'a' }), 'text']));
     deliver();
     // React has this work first. React 18 stops at each error and leaves the rest for later.
-    for (const other of others) discreteUpdates(other.fail);
+    for (const fail of fails) discreteUpdates(fail);
     // The driver checks that no frame is asked for before this root has drawn its new size.
     await check([drawnSized('a', 2), 'text']);
     const thrown = major === 18 ? app.thrown : errors.map(({ error }) => error);
@@ -398,6 +413,71 @@ for (const directory of ['react18', 'react19']) {
     // One commit carries both.
     assert.deepEqual(lane.log, ['bind', 'chunk', 'present']);
     await check(view('new'));
+  });
+
+  // ---- Typing into a controlled input.
+
+  const answers = { accepted: text => text, refused: (_text, value) => value, changed: text => text.toUpperCase() };
+  for (const [name, answer] of Object.entries(answers)) {
+    scenario(`typing that is ${name}, around a rejection`, async ({ React, h, root, lane, type, check, epoch }) => {
+      let value;
+      let setNote;
+      function Field() {
+        const [text, setText] = React.useState('');
+        const [note, set] = React.useState('old');
+        [value, setNote] = [text, set];
+        return h('input', { value: text, note, onChange: typed => setText(answer(typed, text)) });
+      }
+      root.renderSync(h(Field));
+      await check(h('input', { value: '', note: 'old' }));
+      let expected = '';
+      for (const [letter, note] of [['a', 'old'], ['b', 'new'], ['c', 'new']]) {
+        // The next commit is lost: the answer to the edit, or the note if the edit needs none.
+        lane.damage = note === 'new' && epoch() === 1n ? 1 : 0;
+        expected = answer(expected + letter, expected);
+        type(letter);
+        setNote(note);
+        assert.equal(value, expected);
+        await check(h('input', { value: expected, note }));
+      }
+      assert.equal(epoch(), 2n);
+    });
+  }
+
+  scenario('text that React clears stays cleared when the caret moves', async ({ React, h, root, lane, type, hear, check }) => {
+    let clear;
+    function Field() {
+      const [text, setText] = React.useState('');
+      clear = () => setText('');
+      return h('input', { value: text, onChange: setText });
+    }
+    root.renderSync(h(Field));
+    await check(h('input', { value: '' }));
+    type('a');
+    await check(h('input', { value: 'a' }));
+    clear();
+    assert.ok(lane.select(0)); // The host still shows the old text.
+    hear();
+    await check(h('input', { value: '' }));
+  });
+
+  scenario('typing while another root fails', async context => {
+    const { React, app, major, h, root, record, type, check, discreteUpdates } = context;
+    app.failsOnPurpose = true;
+    function Field() {
+      const [text, setText] = React.useState('');
+      return h('input', { value: text, onChange: setText });
+    }
+    const fails = ['b', 'c'].map(name => fragileRoot(context, name));
+    root.renderSync(h(Field));
+    await check(h('input', { value: '' }));
+    for (const fail of fails) discreteUpdates(fail);
+    // React 18 throws before it gets to this root.
+    if (major === 18) assert.throws(() => type('a'), /b failed/);
+    else type('a');
+    assert.equal(record.root.first.input.text, 'a', 'an accepted edit was taken back');
+    await check(h('input', { value: 'a' }));
+    assert.deepEqual(app.thrown.map(error => error.message), major === 18 ? ['c failed'] : []);
   });
 
   // ---- What the bridge relies on in React.

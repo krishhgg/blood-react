@@ -131,7 +131,8 @@ function checkA11yBits(field: string, value: number, max: number, reserved: numb
   }
 }
 
-function utf8Length(text: string, remaining: number): number {
+/** Counts the bytes of a string, and throws if Wire V1 cannot carry it. */
+export function utf8Length(text: string, remaining = wire.MAX_STRING_BYTES): number {
   if (typeof text !== 'string') throw new RangeError('Invalid text');
   const limit = Math.min(wire.MAX_STRING_BYTES, remaining);
   if (text.length > limit) throw new RangeError('Text exceeds payload limit');

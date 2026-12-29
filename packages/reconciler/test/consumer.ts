@@ -14,7 +14,7 @@ import {
 import {
   encodeMeasureRequest, encodePresentAuthorization, type MeasureRequest, type PresentAuthorization,
 } from '../src/control-frames.js';
-import type { NodeFields } from '../src/node-fields.js';
+import type { InputEdit, NodeFields } from '../src/node-fields.js';
 import {
   RootBridge, type BridgeTransport, type Measurement, type RootBridgeOptions,
 } from '../src/root-bridge.js';
@@ -255,3 +255,24 @@ bridge.receive({ kind: 'accepted', root_id: 1, root_incarnation: 1n, structural_
 bridge.receive({ kind: 'rejected', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n });
 // @ts-expect-error The owner has to hear that the root closed.
 new RootBridge({ root_id: 1, root_incarnation: 1n, transport, flushSync: options.flushSync, schedule: options.schedule });
+
+// Inputs. An edit holds everything the host said about the text and selection.
+const field = record.createNode(NODE_KIND_INPUT, { value: '', default_value: 'unused' });
+const typed: InputEdit = {
+  structural_epoch: 1n, edit_rev: 1n, text: 'a',
+  sel_start_utf8: 1, sel_end_utf8: 1, sel_start_utf16: 1, sel_end_utf16: 1,
+};
+const isNew: boolean = record.recordEdit(field, typed);
+const tellHost: boolean = record.restoreValue(field);
+bridge.handleEdit(field, typed, () => {});
+// @ts-expect-error A value is a string.
+record.createNode(NODE_KIND_INPUT, { value: 1 });
+// @ts-expect-error So is a default value, and null is not left out.
+record.createNode(NODE_KIND_INPUT, { default_value: null });
+// @ts-expect-error Edit revisions must retain all 64 bits.
+record.recordEdit(field, { ...typed, edit_rev: 1 });
+const { sel_end_utf16, ...halfSelected } = typed;
+// @ts-expect-error A selection has two ends, each in both forms.
+record.recordEdit(field, halfSelected);
+// @ts-expect-error Something has to handle the edit.
+bridge.handleEdit(field, typed);
