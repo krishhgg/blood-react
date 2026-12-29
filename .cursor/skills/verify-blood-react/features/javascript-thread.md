@@ -9,17 +9,19 @@ Contributors can check that JavaScript runs on a thread of its own, talks to the
 - `javascript-thread-bells` brings a ring and a sleep together in every order.
 - `javascript-thread-messages` checks the order of messages, a message that is longer than the buffer, that such a message goes with its root, that the receiver runs again until it asks for the next one, and that messages and timers take turns.
 - `javascript-thread-bytecode` compiles a script, runs it, and refuses bytecode that is damaged or from another build.
+- `javascript-thread-transport` checks the TypeScript side: what each call passes on, every field of every frame from the host, and that a message that could not be received comes again.
 
 ## How to get to it (user POV)
 
-From the checkout root, run `blood test pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood`.
+From the checkout root, run `blood test pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood`. The TypeScript side is part of `corepack pnpm test` in `packages/reconciler`.
 
 ## Driving it with Blood
 
-Preconditions: Use Blood 0.0.23 and Clang 16 or newer. Set `EVIDENCE_DIR` as in the verification map and save each output and exit code under `$EVIDENCE_DIR/javascript-thread/`. No window and no Node are needed.
+Preconditions: Use Blood 0.0.23 and Clang 16 or newer. Set `EVIDENCE_DIR` as in the verification map and save each output and exit code under `$EVIDENCE_DIR/javascript-thread/`. No window is needed, and Node 22 only for the TypeScript side.
 
 - **Tests** — Run the command above. Expect 34 passing tests.
 - **Sanitizers** — Run it again with `--asan` and then with `--tsan`. Expect the same 34 tests and no report. The two need separate `--slot` names to run at the same time.
+- **Transport** — Run `corepack pnpm test` in `packages/reconciler`, as described in [Bridge recovery](./bridge-recovery.md). 11 of its tests are in `test/native-transport.test.mjs`.
 
 ## Gotchas
 

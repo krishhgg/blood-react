@@ -214,12 +214,14 @@ export class RootBridge {
     if (message.kind === 'accepted') {
       this.rejection = null;
       this.record.acknowledgeDeletes(message.structural_epoch, message.acked_delete_seq);
-    } else if (!this.rebuildDue) {
-      const { commit_seq, error_code } = message;
-      const local = this.undelivered?.commit_seq === commit_seq ? this.undelivered : null;
-      this.rejection = local ? { error_code, cause: local.error } : { error_code };
-      this.epochFailed = true;
-      this.rebuildDue = true;
+    } else {
+      if (!this.rebuildDue) {
+        const { commit_seq, error_code } = message;
+        const local = this.undelivered?.commit_seq === commit_seq ? this.undelivered : null;
+        this.rejection = local ? { error_code, cause: local.error } : { error_code };
+        this.epochFailed = true;
+        this.rebuildDue = true;
+      }
       this.schedule();
     }
   }
@@ -246,11 +248,11 @@ export class RootBridge {
 
   private schedule(): void {
     if (this.closed || this.scheduled) return;
-    this.scheduled = true;
     this.options.schedule(() => {
       this.scheduled = false;
       this.settle();
     });
+    this.scheduled = true; // Not if there was no memory. Whoever asked can then ask again.
   }
 
   /** Brings the host up to date. Afterwards nothing waits for React to commit again. */

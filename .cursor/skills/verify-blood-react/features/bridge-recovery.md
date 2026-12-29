@@ -23,7 +23,7 @@ From the checkout root, run `corepack pnpm test` and `corepack pnpm test:react` 
 Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as in the verification map and save each output and exit code under `$EVIDENCE_DIR/bridge-recovery/`. Skip native builds and GPU setup.
 
 - **Install** — Run `cd packages/reconciler && corepack pnpm install --frozen-lockfile --ignore-scripts`, then install both adapters as described in [React dependency isolation](./react-isolation.md). No lockfile should change.
-- **Without React** — Run `corepack pnpm test`. Expect 229 passing tests with no skips. 72 of them are in `test/root-bridge.test.mjs` and 49 in `test/bridge-states.test.mjs`. The others belong to the [bridge tree record](./bridge-tree-record.md) and [Wire V1 conformance](./wire-v1.md).
+- **Without React** — Run `corepack pnpm test`. Expect 240 passing tests with no skips. 72 of them are in `test/root-bridge.test.mjs` and 49 in `test/bridge-states.test.mjs`. The others belong to the [bridge tree record](./bridge-tree-record.md) and [Wire V1 conformance](./wire-v1.md).
 - **Short sequences** — Run `node --test test/bridge-states.test.mjs`. It prints how many states it reached from each start, 655014 in all, and how often a chunk had to wait for a slot. It uses four threads and takes one to two minutes. The `late` mode goes one input less far than the others, except in the search of two rebuilds.
 - **With React** — Run `corepack pnpm test:react`. It builds the package and runs two files in a development and then a production process. Expect 416 passing tests in each, with no skips. 296 of them are in `adapters/bridge-recovery.test.mjs`, 148 per React version.
 
