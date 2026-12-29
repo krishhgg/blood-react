@@ -216,7 +216,7 @@
           "new_resize_epoch": "2",
           "expect": {
             "status": "resized",
-            "measure_recovery_stage": "None"
+            "settle_required": false
           }
         },
         {
@@ -244,7 +244,7 @@
     },
     {
       "id": "measuring_root_burst_resize_1_2_3",
-      "description": "Measuring root single & burst resize (1 -> 2 -> 3): initial Measure(epoch=1) cancelled (Closed), presentation stays suppressed across 1 -> 2 and 2 -> 3 until Measure(epoch=3) returns Ok and corrective commit 2 completes, authorizing exactly one Present on epoch 3.",
+      "description": "Blood alone, given two resizes of a measuring root (1 -> 2 -> 3): Measure(epoch=1) is cancelled (Closed). Neither a Measure on epoch 3 nor corrective commit 2 ends the suppression. Only a Present with PRESENT_FLAG_NO_CORRECTION_NEEDED does, authorizing exactly one frame on epoch 3. A host would hold the second size.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
@@ -307,7 +307,7 @@
             "cancelled_requests": [
               "1"
             ],
-            "measure_recovery_stage": "AwaitingLiveMeasure"
+            "settle_required": true
           }
         },
         {
@@ -339,7 +339,7 @@
           "expect": {
             "status": "resized",
             "cancelled_requests": [],
-            "measure_recovery_stage": "AwaitingLiveMeasure"
+            "settle_required": true
           }
         },
         {
@@ -410,6 +410,18 @@
           "structural_epoch": "1",
           "resize_epoch": "3",
           "commit_seq": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81,
+            "error_name": "ERR_PRESENT_SUPPRESSED"
+          }
+        },
+        {
+          "action": "present_auth",
+          "structural_epoch": "1",
+          "resize_epoch": "3",
+          "commit_seq": "2",
+          "ctrl_flags": 1,
           "expect": {
             "status": "authorized",
             "presented_frames": [
@@ -648,7 +660,7 @@
     },
     {
       "id": "resync_fences_present_and_cancels_pending_measures",
-      "description": "After presenting commit 1 and queueing a pending Measure on structural_epoch=1, rejection closes the pending Measure, resync advances structural_epoch -> 2 with nothing left to cancel, rejects pre-resync PresentAuth/Measure, preserves ordinary resize presentation, and cleanly authorizes restarted commit_seq=1 under structural_epoch=2.",
+      "description": "After presenting commit 1 and queueing a pending Measure on structural_epoch=1, rejection closes the pending Measure, resync advances structural_epoch -> 2 with nothing left to cancel, rejects pre-resync PresentAuth/Measure, and cleanly authorizes restarted commit_seq=1 under structural_epoch=2 once its measuring components have settled.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
@@ -746,7 +758,7 @@
           "expect": {
             "status": "resized",
             "cancelled_requests": [],
-            "measure_recovery_stage": "None"
+            "settle_required": true
           }
         },
         {
@@ -784,6 +796,7 @@
           "structural_epoch": "2",
           "resize_epoch": "2",
           "commit_seq": "1",
+          "ctrl_flags": 1,
           "expect": {
             "status": "authorized",
             "presented_frames": [
@@ -1897,7 +1910,8 @@
           },
           "expect": {
             "status": "replied",
-            "measure_status": 1
+            "measure_status": 1,
+            "settle_required": false
           }
         },
         {
@@ -1963,7 +1977,7 @@
             "cancelled_requests": [
               "7"
             ],
-            "measure_recovery_stage": "AwaitingLiveMeasure"
+            "settle_required": true
           }
         },
         {
@@ -3720,7 +3734,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -3796,7 +3811,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -3900,7 +3916,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -3980,7 +3997,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -4084,7 +4102,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -4188,7 +4207,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -4316,7 +4336,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -4420,7 +4441,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -4524,7 +4546,8 @@
           "commit_seq": "1",
           "expect": {
             "status": "authorized"
-          }
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "bind_commit",
@@ -5390,7 +5413,7 @@
         },
         {
           "action": "present_auth",
-          "resize_epoch": "2",
+          "resize_epoch": "4",
           "commit_seq": "1",
           "expect": {
             "status": "rejected",
@@ -5671,7 +5694,7 @@
     },
     {
       "id": "empty_tree_rebuild_presents",
-      "description": "A rebuild cannot present before its first commit. One empty commit is enough, even if a resize was waiting for a measure that no node can now answer.",
+      "description": "A rebuild cannot present before its first commit. One empty commit is enough, even after a resize closed a measure that no node can now answer. A refused presentation does not end the rebuild.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
@@ -5717,7 +5740,7 @@
             "cancelled_requests": [
               "90"
             ],
-            "measure_recovery_stage": "AwaitingLiveMeasure"
+            "settle_required": true
           }
         },
         {
@@ -5766,8 +5789,41 @@
           "resize_epoch": "2",
           "commit_seq": "1",
           "expect": {
-            "status": "authorized"
+            "status": "rejected",
+            "error_code": 81
           }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "1",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
         },
         {
           "action": "dispatch",
@@ -5881,6 +5937,3278 @@
           },
           "expect": {
             "status": "ignored"
+          }
+        }
+      ]
+    },
+    {
+      "id": "rebuild_presents_after_its_measured_node_is_deleted",
+      "description": "A resize during a rebuild closes a waiting measure, and the next commit deletes the measured node. The rebuilt tree can still be presented, with no further measure.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "100",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "defer_until_resize": true,
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "dequeue_measure",
+          "request_id": "100",
+          "expect": {
+            "status": "ignored",
+            "pending_measures": [],
+            "settle_required": true
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 5,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              }
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "live_node_indices": []
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized",
+            "presented_frames": [
+              {
+                "structural_epoch": "2",
+                "resize_epoch": "2",
+                "commit_seq": "2"
+              }
+            ],
+            "settle_required": false
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "measured_root_settles_after_a_resync",
+      "description": "A first measure that closes still marks the root as measured. The resync then keeps the rebuilt tree off screen until its components have settled. A measure or an unrelated commit does not end that.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "measured": false
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "110",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "measured": true,
+            "settle_required": false
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced",
+            "measured": true,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "111",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized",
+            "settle_required": false
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "3",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 3,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "3",
+          "expect": {
+            "status": "authorized"
+          }
+        }
+      ]
+    },
+    {
+      "id": "measure_at_an_old_size_must_settle",
+      "description": "A measure that still names the old resize epoch closes and makes the root settle, even if it is the first. Once the current epochs are on screen, a late one changes nothing.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "120",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "structural_epoch": "9",
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "measured": true,
+            "settle_required": false
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "121",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "measure_req",
+          "request_id": "122",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "settle_required": false
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          }
+        }
+      ]
+    },
+    {
+      "id": "showing_a_hidden_node_must_settle",
+      "description": "On a root that has measured, a commit that shows a hidden node must settle. Hiding a node, or showing one that is already visible, does not. A root that never measured needs nothing.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": true
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "3",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": false
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "settle_required": false
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "130",
+          "commit_seq": "3",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "4",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": true
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "settle_required": false
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "4",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "5",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": false
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "settle_required": true
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "5",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "5",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "6",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": false
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "settle_required": false
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "6",
+          "expect": {
+            "status": "authorized"
+          }
+        }
+      ]
+    },
+    {
+      "id": "resize_with_nothing_left_to_measure_presents",
+      "description": "The last measured node is gone, but the root stays marked as measured. A resize that changes nothing can still be presented.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "140",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 5,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              }
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81,
+            "measured": true
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "unread_resize_takes_the_newest_size",
+      "description": "Until JavaScript reads a resize event, a newer size replaces the one inside it at the same epoch. This also holds on a root that must settle. After the read, a root with nothing to settle takes the next size at once.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "replaced"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "150",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "replaced",
+            "resize_epochs": [
+              "2"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 700000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized",
+            "then": null
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 5,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              }
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 600000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 600000
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "settling_root_holds_only_the_latest_size",
+      "description": "A size that arrives after the event was read, while the root must settle, is held. Only the latest is kept. A refused presentation does not release it. The next frame does.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "160",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81,
+            "then": null,
+            "resize_epochs": [
+              "2"
+            ]
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "161",
+          "commit_seq": "1",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "then": null
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized",
+            "then": "resized",
+            "resize_epochs": [
+              "3"
+            ],
+            "settle_required": true
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 700000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized",
+            "then": null
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          }
+        }
+      ]
+    },
+    {
+      "id": "rejection_releases_a_held_size_and_a_failed_rebuild_drops_it",
+      "description": "A rejection releases the held size at once, and the root then takes another one before its resync. A size held during the rebuild is dropped when that rebuild fails, together with the root.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "170",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "then": "resized",
+            "resize_epochs": [
+              "3"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 750000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "3",
+              "new_resize_epoch": "4",
+              "width_milli": 750000
+            }
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced",
+            "then": null,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 720000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "root_closed": true,
+            "then": null,
+            "resize_epochs": [
+              "4"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 600000,
+          "expect": {
+            "status": "ignored"
+          }
+        }
+      ]
+    },
+    {
+      "id": "close_discards_held_and_unread_sizes",
+      "description": "Closing a root drops its held size and its unread event. The other root is unaffected.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "roots": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "180",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          },
+          "root": 2
+        },
+        {
+          "action": "close",
+          "expect": {
+            "status": "closed",
+            "then": null,
+            "resize_epochs": [
+              "2",
+              "2"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "resized"
+          },
+          "root": 2
+        },
+        {
+          "action": "close",
+          "root": 2,
+          "expect": {
+            "status": "closed"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          },
+          "root": 2
+        }
+      ]
+    },
+    {
+      "id": "font_waits_until_every_root_can_take_it",
+      "description": "One root must settle, so a new font and every new size wait. Its frame then lets the font change, and both roots get a new resize epoch in the same step. JavaScript reads the font notice before either resize event, whichever root it reads first.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "roots": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          },
+          "root": 2
+        },
+        {
+          "action": "measure_req",
+          "request_id": "190",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "held",
+            "font_epoch": "1"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "held"
+          },
+          "root": 2
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "held"
+          },
+          "root": 2
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized",
+            "then": null
+          },
+          "root": 2
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized",
+            "then": "font_changed",
+            "font_epoch": "2",
+            "resize_epochs": [
+              "3",
+              "2"
+            ],
+            "settle_required": true
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 1000
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 700000
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "root": 2
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "font_waits_for_unread_events_and_measures",
+      "description": "A font waits for an unread resize event, which still takes newer sizes, and for a measure in progress, which finishes with the old font. A newer font replaces the waiting one.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "replaced"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 800000
+            },
+            "then": "font_changed",
+            "font_epoch": "2"
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1500,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 1000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "3",
+              "dpi_scale_milli": 1500
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "3",
+              "new_resize_epoch": "4",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "200",
+          "commit_seq": "1",
+          "resize_epoch": "4",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "defer_until_resize": true,
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 2000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 2500,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "dequeue_measure",
+          "request_id": "200",
+          "expect": {
+            "status": "replied",
+            "measure_status": 0,
+            "then": "font_changed",
+            "font_epoch": "4",
+            "resize_epochs": [
+              "5"
+            ],
+            "settle_required": true
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "4",
+              "dpi_scale_milli": 2500
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "4",
+              "new_resize_epoch": "5",
+              "width_milli": 700000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "5",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "font_does_not_wait_for_a_failed_root",
+      "description": "A root that needs a resync can take a new font, and its rebuild then measures with it. A failed rebuild and a close also end the wait.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "roots": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          },
+          "root": 2
+        },
+        {
+          "action": "measure_req",
+          "request_id": "210",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "then": "font_changed",
+            "resize_epochs": [
+              "3",
+              "2"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 1000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 1000000
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced",
+            "then": null,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1500,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": [],
+            "root_closed": true,
+            "then": "font_changed",
+            "font_epoch": "3",
+            "resize_epochs": [
+              "3",
+              "3"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "3",
+              "dpi_scale_milli": 1500
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 1000000
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "measure_req",
+          "request_id": "211",
+          "commit_seq": "1",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "settle_required": true
+          },
+          "root": 2
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 2000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "close",
+          "root": 2,
+          "expect": {
+            "status": "closed",
+            "then": "font_changed",
+            "font_epoch": "4"
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 2500,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "4",
+              "dpi_scale_milli": 2000
+            },
+            "then": "font_changed",
+            "font_epoch": "5"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "5",
+              "dpi_scale_milli": 2500
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "font_needs_each_root_ready_once_not_together",
+      "description": "Two roots unsettle in turn, so they are never both settled. The font still changes once each has been able to take it, even if a newer font arrives in between. The root that is unsettled at that point loses its queued presentation, then measures and presents again.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "roots": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "220",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": true
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          },
+          "root": 2
+        },
+        {
+          "action": "measure_req",
+          "request_id": "220",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          },
+          "root": 2
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": true
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          },
+          "root": 2
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          },
+          "root": 2
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "3",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": false
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "settle_required": true
+          },
+          "root": 2
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "3",
+          "ops": [
+            {
+              "opcode": 9,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "hidden": false
+            }
+          ],
+          "expect": {
+            "status": "accepted",
+            "then": null,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1500,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "3",
+          "expect": {
+            "status": "authorized",
+            "then": "font_changed",
+            "font_epoch": "2",
+            "resize_epochs": [
+              "2",
+              "2"
+            ]
+          },
+          "ctrl_flags": 1,
+          "root": 2
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "3",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 1500
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 1000000
+            }
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "221",
+          "commit_seq": "3",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "3",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "root_mounted_while_a_font_waits",
+      "description": "A root mounted during the wait uses the old font at first and can take the new one at once. It gets a resize event with the others.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "roots": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "230",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "close",
+          "root": 2,
+          "expect": {
+            "status": "closed",
+            "then": null
+          }
+        },
+        {
+          "action": "remount",
+          "root_incarnation": "2",
+          "root": 2,
+          "expect": {
+            "status": "remounted",
+            "then": null
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized",
+            "then": "font_changed",
+            "resize_epochs": [
+              "3",
+              "2"
+            ]
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 1000
+            }
+          },
+          "root": 2
+        },
+        {
+          "root": 2,
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "root_incarnation": "2",
+              "new_resize_epoch": "2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "unmeasured_root_draws_through_a_drag",
+      "description": "A size arrives before every request, but nothing in this root depends on it, so each request draws the current size. The frame counts for the epoch the request names. An epoch that does not exist yet, or a repeated request, is refused.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "4",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "3",
+              "new_resize_epoch": "4",
+              "width_milli": 700000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "4",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "4",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80,
+            "presented_frames": [
+              {
+                "structural_epoch": "1",
+                "resize_epoch": "1",
+                "commit_seq": "1"
+              },
+              {
+                "structural_epoch": "1",
+                "resize_epoch": "2",
+                "commit_seq": "1"
+              },
+              {
+                "structural_epoch": "1",
+                "resize_epoch": "3",
+                "commit_seq": "1"
+              },
+              {
+                "structural_epoch": "1",
+                "resize_epoch": "4",
+                "commit_seq": "1"
+              }
+            ]
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "4",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          }
+        }
+      ]
+    },
+    {
+      "id": "older_request_ends_a_rebuild",
+      "description": "A resize arrives before the first request of a rebuilt root that never measured. That request still draws the first new frame, so tree events pass and the next rejection starts an ordinary recovery.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "1",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "2",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized",
+            "presented_frames": [
+              {
+                "structural_epoch": "2",
+                "resize_epoch": "1",
+                "commit_seq": "1"
+              }
+            ]
+          }
+        },
+        {
+          "action": "dispatch",
+          "expect": {
+            "status": "delivered"
+          },
+          "event": {
+            "event_kind": 2,
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "2",
+            "event_seq": "2",
+            "timestamp_us": "1000",
+            "target_node": {
+              "index": 0,
+              "gen": 0
+            },
+            "phase": 1,
+            "key_code": 13,
+            "key": "Enter",
+            "code": "Enter"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": [],
+            "root_closed": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "frame_before_a_resync_does_not_excuse_an_old_measure",
+      "description": "The current resize epoch was presented, but before the resync. A first measure that names an older one must still make the rebuilt tree settle.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced",
+            "settle_required": false
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "260",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "size_replaced_after_an_older_request_drew_it",
+      "description": "An older request draws the size in an unread event. Repeating it is refused. A newer size then replaces it at the same epoch and gets its own frame, because no request has named that epoch. If the root has measured since, that frame must settle.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "replaced"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "2",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 700000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "240",
+          "commit_seq": "2",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 600000,
+          "expect": {
+            "status": "replaced",
+            "settle_required": true
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "2",
+              "new_resize_epoch": "3",
+              "width_milli": 600000
+            }
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 81
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "3",
+          "commit_seq": "2",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "first_measure_fences_an_older_request",
+      "description": "The first measure arrives before a request that names an older resize epoch. The request is refused from then on.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1
+            }
+          ],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "250",
+          "commit_seq": "1",
+          "resize_epoch": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 1,
+            "measured": true,
+            "settle_required": true
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 80,
+            "presented_frames": []
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "measure_req",
+          "request_id": "251",
+          "commit_seq": "1",
+          "resize_epoch": "2",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "replied",
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        }
+      ]
+    },
+    {
+      "id": "exhausted_resize_epoch_closes_only_that_root",
+      "description": "A font needs a new resize epoch from every root. One without any left closes, and the font still changes for the others.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "18446744073709551614",
+      "roots": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "18446744073709551614",
+              "new_resize_epoch": "18446744073709551615",
+              "width_milli": 900000
+            }
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "font_changed",
+            "font_epoch": "2",
+            "resize_epochs": [
+              "18446744073709551615",
+              "18446744073709551615"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 1000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "18446744073709551614",
+              "new_resize_epoch": "18446744073709551615",
+              "width_milli": 1000000
+            }
+          },
+          "root": 2
+        },
+        {
+          "action": "size",
+          "width_milli": 800000,
+          "expect": {
+            "status": "closed"
+          },
+          "root": 2
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          },
+          "root": 2
+        }
+      ]
+    },
+    {
+      "id": "exhausted_font_epoch_keeps_the_font",
+      "description": "Without a font epoch left, the font stays as it is and every root goes on.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "font_epoch": "18446744073709551615",
+      "steps": [
+        {
+          "action": "font",
+          "dpi_scale_milli": 1000,
+          "expect": {
+            "status": "rejected",
+            "error_code": 83,
+            "font_epoch": "18446744073709551615",
+            "resize_epochs": [
+              "1"
+            ]
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "empty"
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "1",
+              "new_resize_epoch": "2",
+              "width_milli": 900000
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "resize_names_the_root_and_the_current_epoch",
+      "description": "A resize for another root or mount, or from another epoch, changes nothing.",
+      "root_id": 1,
+      "root_incarnation": "1",
+      "structural_epoch": "1",
+      "resize_epoch": "1",
+      "steps": [
+        {
+          "action": "resize",
+          "old_resize_epoch": "1",
+          "new_resize_epoch": "2",
+          "root_id": 2,
+          "expect": {
+            "status": "rejected",
+            "error_code": 50,
+            "resize_epochs": [
+              "1"
+            ]
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "1",
+          "new_resize_epoch": "2",
+          "root_incarnation": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 46,
+            "resize_epochs": [
+              "1"
+            ]
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "2",
+          "new_resize_epoch": "3",
+          "expect": {
+            "status": "rejected",
+            "error_code": 9,
+            "resize_epochs": [
+              "1"
+            ]
+          }
+        },
+        {
+          "action": "close",
+          "expect": {
+            "status": "closed"
+          }
+        },
+        {
+          "action": "resize",
+          "old_resize_epoch": "1",
+          "new_resize_epoch": "2",
+          "expect": {
+            "status": "rejected",
+            "error_code": 49
           }
         }
       ]

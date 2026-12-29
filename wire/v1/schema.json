@@ -317,7 +317,7 @@
       { "name": "EV_IME", "type": "u8", "value": 4, "doc": "IME preedit/commit/cancel event." },
       { "name": "EV_SCROLL", "type": "u8", "value": 5, "doc": "2D scroll event with 64-bit milli-px offsets." },
       { "name": "EV_FOCUS", "type": "u8", "value": 6, "doc": "Node or window focus transition event." },
-      { "name": "EV_RESIZE", "type": "u8", "value": 7, "doc": "Viewport resize advancing resize_epoch within root_incarnation." },
+      { "name": "EV_RESIZE", "type": "u8", "value": 7, "doc": "Viewport resize advancing resize_epoch within root_incarnation. A font change also sends one to every open root, with an unchanged size if no new one was held." },
       { "name": "EV_CLOSE", "type": "u8", "value": 8, "doc": "Root close terminating root_incarnation." }
     ],
     "pointer_phases": [
@@ -393,7 +393,7 @@
       { "name": "CTRL_MEASURE_REQ", "type": "u8", "value": 3, "payload_bytes": 52, "doc": "JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. Then reply MEASURE_STATUS_CLOSED if the root needs a resync or commit_seq was never submitted." },
       { "name": "CTRL_MEASURE_REPLY", "type": "u8", "value": 4, "payload_bytes": 72, "doc": "Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch." },
       { "name": "CTRL_PRESENT_AUTH", "type": "u8", "value": 5, "payload_bytes": 36, "doc": "JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq)." },
-      { "name": "CTRL_FONT_EPOCH", "type": "u8", "value": 6, "payload_bytes": 16, "doc": "Host notifies font_epoch and dpi_scale_milli update." }
+      { "name": "CTRL_FONT_EPOCH", "type": "u8", "value": 6, "payload_bytes": 16, "doc": "Host notifies a font_epoch update. Do not use its dpi_scale_milli for layout. Each root's EV_RESIZE carries the scale that applies to it. Sent once per JavaScript thread, before the EV_RESIZE that each open root gets in the same step." }
     ],
     "measure_statuses": [
       { "name": "MEASURE_STATUS_OK", "type": "u8", "value": 0, "doc": "Measurement succeeded with valid milli-px rect." },
@@ -402,7 +402,7 @@
       { "name": "MEASURE_STATUS_INVALID_NODE", "type": "u8", "value": 3, "doc": "Requested NodeId missing or generation mismatched." }
     ],
     "present_flags": [
-      { "name": "PRESENT_FLAG_NO_CORRECTION_NEEDED", "type": "u8", "value": 1, "hex": "0x01", "doc": "Valid only on CTRL_PRESENT_AUTH sub_flags after live-epoch Measure Ok when no corrective commit is needed." },
+      { "name": "PRESENT_FLAG_NO_CORRECTION_NEEDED", "type": "u8", "value": 1, "hex": "0x01", "doc": "Valid only on CTRL_PRESENT_AUTH sub_flags. Every visible registered component has run against the epochs in this request, and all synchronous React work is finished. Also true when no component is registered." },
       { "name": "PRESENT_FLAG_RESERVED_MASK", "type": "u8", "value": 254, "hex": "0xFE", "doc": "Reserved CTRL_PRESENT_AUTH sub_flags bits; MUST be 0." }
     ],
     "text_measure_kinds": [
@@ -495,8 +495,8 @@
       { "name": "ERR_INVALID_SIBLING", "type": "u16", "value": 67, "doc": "before_sibling was not a direct child of parent or equaled child." },
       { "name": "ERR_NOT_CHILD_OF_PARENT", "type": "u16", "value": 68, "doc": "OP_REMOVE_CHILD child was not a direct child of parent." },
       { "name": "ERR_NODE_KIND_MISMATCH", "type": "u16", "value": 69, "doc": "Operation targeted an incompatible NodeKind (e.g. OP_SET_TEXT on View)." },
-      { "name": "ERR_STALE_PRESENT_AUTH", "type": "u16", "value": 80, "doc": "PresentAuth targeted a stale resize_epoch, superseded commit_seq, or already-presented frame." },
-      { "name": "ERR_PRESENT_SUPPRESSED", "type": "u16", "value": 81, "doc": "Presentation suppressed while measuring root awaits live-epoch Measure Ok or corrective commit." },
+      { "name": "ERR_STALE_PRESENT_AUTH", "type": "u16", "value": 80, "doc": "PresentAuth targeted a superseded commit_seq, an already-presented frame, a resize_epoch that does not exist yet, or an old one on a root that has measured." },
+      { "name": "ERR_PRESENT_SUPPRESSED", "type": "u16", "value": 81, "doc": "The root must settle after a resize, a resync or showing a hidden node, and CTRL_PRESENT_AUTH lacks PRESENT_FLAG_NO_CORRECTION_NEEDED." },
       { "name": "ERR_COMMIT_NOT_APPLIED", "type": "u16", "value": 82, "doc": "CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a submitted commit waits until it applies or the request closes." },
       { "name": "ERR_COUNTER_EXHAUSTED", "type": "u16", "value": 83, "doc": "Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap. A root that needs the next value closes." },
       { "name": "ERR_STALE_MEASURE_BATCH", "type": "u16", "value": 84, "doc": "TEXT_MEASURE_BATCH_RESP batch_id, request_id, or font_epoch was stale or already consumed." },

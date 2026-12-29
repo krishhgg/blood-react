@@ -1,13 +1,13 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, with [steps 1 and 2](#build-order) in the reference model and a JavaScript bridge.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [steps 1 and 2](#build-order) built, and step 3 in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
 ## What exists today
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
-- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. It follows [When a commit fails](#when-a-commit-fails) and the host's side of [Rebuilding the tree](#rebuilding-the-tree): when a resync takes effect, when tree events are refused, and when a failed rebuild closes the root. [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) has the bridge's side of both, and is tested against the model. Resizing and capacity do not follow this page yet: one measurement plus any later commit ends resize recovery.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts. [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of the first two. For resizing, the verifier has a small model of it. Capacity does not follow this page yet.
 - The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
@@ -85,6 +85,8 @@ When a root changes size, components that measured the old size must measure aga
 
 While `settle_required` is set, Blood presents only the latest applied commit, for the current epochs, with `PRESENT_FLAG_NO_CORRECTION_NEEDED`. Presenting it clears the flag.
 
+A root without `measured` may also present with an older resize epoch of the current structural epoch. Nothing in it depends on a measured size, so refusing the request would only delay frames during a drag. Blood draws the current size and records the resize epoch that the request names. When JavaScript then reads the newer event, its next request is not a repeat, so a size that was replaced inside the event still gets its frame. The cost is at most one repeated frame per resize event read. A resize epoch above the current one is refused, and a root with `measured` always needs the current one.
+
 The wire flag gets a new meaning: every visible registered component has run against the epochs in this request, and all synchronous React work is finished. This is also true when no component is registered. Blood cannot check it, so the bridge must:
 
 - Set the flag on every request for which it is true, including after a corrective commit, and send no request while it is false.
@@ -99,12 +101,26 @@ Hidden subtrees need no list of their own. React cleans up layout effects when i
 
 Wire V1 requires each resize event to advance the epoch by exactly one, and each root has room for one unread event.
 
-- While JavaScript has not read the event, a newer size replaces the one inside it and the epoch stays the same. Nothing has been measured or authorized at that epoch yet.
-- Once it has been read, a new size is admitted at once unless `settle_required` is set. In that case the host keeps only the latest size, and admits it after the next presentation or rejection. Closing the root discards it.
+- While JavaScript has not read the event, a newer size replaces the one inside it and the epoch stays the same. No measurement or presentation has named that epoch yet.
+- Once it has been read, a new size is admitted at once unless `settle_required` is set. In that case the host keeps only the latest size, and admits it after the next presentation or rejection. A root that needs a resync takes a new size at once even with the flag set, because its rebuild measures again. After the resync, sizes are held as before. Closing the root discards it.
 
 There is no deadline: in simulated window drags, a fixed deadline kept restarting the work and presented no frames.
 
-A DPI change counts as a resize. Font changes are an **open question** for step 3. Wire V1 has one font epoch for the whole JavaScript thread, so roots cannot take up a new font at different times.
+A DPI change counts as a resize.
+
+### Font changes
+
+Wire V1 has one font epoch for the whole JavaScript thread, so its roots must take a new font together. A font or fallback change counts as a resize of every open root on the thread, at an unchanged size.
+
+- **Waiting.** The host holds the new font until every open root has been able to take a new layout once since the wait began. A root can when it has no unread resize event and either has nothing to settle or needs a resync. The roots need not be ready at the same moment. Otherwise two roots that keep showing hidden nodes in turn could delay the font without limit. A closed root no longer counts. A newer font replaces the one that waits, and roots that were ready still count.
+- **Sizes.** While a font waits, the host also holds new sizes, so a root that was ready gets no new event to read. An unread resize event still takes a newer size.
+- **The change.** In one step, before the lane's next entry, the host switches the font and gives every open root a new resize epoch with its latest size. It never does this in the middle of a measurement. Until then all layout and measuring uses the old font.
+- **What JavaScript sees.** One `CTRL_FONT_EPOCH` for the thread, then a resize event for each root. JavaScript reads the font notice first. The next font also waits until it has.
+- **Cost.** A root may have to settle again when the font changes. Its queued presentation then carries an old resize epoch and is refused, and it measures again. So a root that has measured loses at most one queued presentation per font change, and never shows a frame measured with the old font.
+
+In a browser, `measureText` uses a font as soon as the document has it. The host therefore loads a font without adding it to the document's font set (`document.fonts`), and adds it in the step that changes the font. It cannot hold back a fallback change made by the system. It treats one as a font change as soon as it notices, and layout in between may mix both fonts.
+
+[Spec §9.6](wire-v1-spec.md#96-sizes-and-fonts-on-one-javascript-thread) has the exact rules.
 
 ## Capacity
 
@@ -116,6 +132,7 @@ A DPI change counts as a resize. Font changes are an **open question** for step 
 - **Aborts.** An abort in a new epoch may wait for the host to free the last one.
 - **Closing.** Closing the root ends any wait for a slot or a record. If the owner closes it, the bridge stops at once and sends a close through the lane. The host handles everything before it, then closes the root and sends no close event back.
 - **Measurements.** Each JavaScript thread has one reserved result.
+- **Fonts.** Each JavaScript thread has one reserved font notice.
 - **Events.** Events to JavaScript use a separate pool. The host reserves space before it applies an event's local effect or records its acknowledgment, so a full pool refuses the whole event and leaves nothing half done. Commits and measurements still move.
 
 ### One thread in the browser
@@ -126,7 +143,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 
 1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
 2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. Done for the host in the spec, traces and reference model, and for the bridge in [`root-bridge.ts`](../../packages/reconciler/src/root-bridge.ts).
-3. The two resize flags, with the bridge's measuring rules on both versions, and a decision on fonts.
+3. The two resize flags and font changes, with the bridge's measuring rules on both versions. The flags, held sizes and fonts are done in the spec, traces and reference model. The bridge is not.
 4. Capacity with several roots.
 5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.
 6. The QuickJS host, then the native bridge.
@@ -152,6 +169,7 @@ A step's tests must fail if any of these happens.
    - A root with `measured` set never presents after a resize that changes nothing, after its last component unmounts, or after showing a subtree with nothing registered.
    - A rebuild never presents because a resize closed a measurement and the measured node was then deleted.
    - A resize epoch is skipped, or a size is lost while an event is unread or held.
+   - A frame measured with an old font is presented, a font changes in the middle of a measurement, or a font waits after every root has been able to take it.
 4. **Capacity**
    - Admitted work cannot finish with every pool full, or one root's failure blocks another.
    - A wait outlives its root, or a full event pool leaves a half-applied event.

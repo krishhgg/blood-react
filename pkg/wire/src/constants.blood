@@ -605,7 +605,7 @@ pub const EV_IME: u8 = 4u8
 pub const EV_SCROLL: u8 = 5u8
 /// Node or window focus transition event.
 pub const EV_FOCUS: u8 = 6u8
-/// Viewport resize advancing resize_epoch within root_incarnation.
+/// Viewport resize advancing resize_epoch within root_incarnation. A font change also sends one to every open root, with an unchanged size if no new one was held.
 pub const EV_RESIZE: u8 = 7u8
 /// Root close terminating root_incarnation.
 pub const EV_CLOSE: u8 = 8u8
@@ -745,7 +745,7 @@ pub const CTRL_MEASURE_REQ: u8 = 3u8
 pub const CTRL_MEASURE_REPLY: u8 = 4u8
 /// JS authorizes frame presentation for (root_incarnation, structural_epoch, resize_epoch, commit_seq).
 pub const CTRL_PRESENT_AUTH: u8 = 5u8
-/// Host notifies font_epoch and dpi_scale_milli update.
+/// Host notifies a font_epoch update. Do not use its dpi_scale_milli for layout. Each root's EV_RESIZE carries the scale that applies to it. Sent once per JavaScript thread, before the EV_RESIZE that each open root gets in the same step.
 pub const CTRL_FONT_EPOCH: u8 = 6u8
 
 // --- CTRL_MEASURE_REPLY status codes ---
@@ -761,7 +761,7 @@ pub const MEASURE_STATUS_INVALID_NODE: u8 = 3u8
 
 // --- CTRL_PRESENT_AUTH sub_flags bits ---
 
-/// Valid only on CTRL_PRESENT_AUTH sub_flags after live-epoch Measure Ok when no corrective commit is needed.
+/// Valid only on CTRL_PRESENT_AUTH sub_flags. Every visible registered component has run against the epochs in this request, and all synchronous React work is finished. Also true when no component is registered.
 pub const PRESENT_FLAG_NO_CORRECTION_NEEDED: u8 = 0x01u8
 /// Reserved CTRL_PRESENT_AUTH sub_flags bits; MUST be 0.
 pub const PRESENT_FLAG_RESERVED_MASK: u8 = 0xFEu8
@@ -938,9 +938,9 @@ pub const ERR_INVALID_SIBLING: u16 = 67u16
 pub const ERR_NOT_CHILD_OF_PARENT: u16 = 68u16
 /// Operation targeted an incompatible NodeKind (e.g. OP_SET_TEXT on View).
 pub const ERR_NODE_KIND_MISMATCH: u16 = 69u16
-/// PresentAuth targeted a stale resize_epoch, superseded commit_seq, or already-presented frame.
+/// PresentAuth targeted a superseded commit_seq, an already-presented frame, a resize_epoch that does not exist yet, or an old one on a root that has measured.
 pub const ERR_STALE_PRESENT_AUTH: u16 = 80u16
-/// Presentation suppressed while measuring root awaits live-epoch Measure Ok or corrective commit.
+/// The root must settle after a resize, a resync or showing a hidden node, and CTRL_PRESENT_AUTH lacks PRESENT_FLAG_NO_CORRECTION_NEEDED.
 pub const ERR_PRESENT_SUPPRESSED: u16 = 81u16
 /// CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a submitted commit waits until it applies or the request closes.
 pub const ERR_COMMIT_NOT_APPLIED: u16 = 82u16

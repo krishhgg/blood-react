@@ -2102,13 +2102,15 @@ const PAST_LAST_U64 = U64_MASK + 1n;
 const coerceNextU64 = (val) => (val === PAST_LAST_U64 ? val : coerceU64(val));
 // Kept for EV_CLOSE, so a root that runs out can still say it closed.
 const CLOSE_EVENT_SEQ = C.U64_MAX_SENTINEL;
+const sizeOf = ({ width_milli, height_milli, dpi_scale_milli }) => ({ width_milli, height_milli, dpi_scale_milli });
 
 export class RootSim {
-  constructor(root_id, root_incarnation, structural_epoch = 1n, resize_epoch = 1n) {
+  constructor(root_id, root_incarnation, structural_epoch = 1n, resize_epoch = 1n, viewport = {}) {
     this.root_id = root_id;
     this.root_incarnation = coerceU64(root_incarnation);
     this.structural_epoch = coerceU64(structural_epoch);
     this.resize_epoch = coerceU64(resize_epoch);
+    this.viewport = sizeOf(viewport);
     this.alive = true;
     this.requires_resync = false;
     this.rebuilding = false; // From a resync until the first frame of its epoch.
@@ -2118,7 +2120,8 @@ export class RootSim {
     this.latest_presented_structural_epoch = 0n;
     this.latest_presented_resize_epoch = 0n;
     this.latest_presented_commit = 0n;
-    this.measure_recovery = { stage: 'None', floor_commit: 0n };
+    this.measured = false; // From the first measure of this mount until it closes.
+    this.settle_required = false; // Measuring components must run again before the next frame.
     this.active_measures = new Map(); // BigInt(request_id) -> { structural_epoch, resize_epoch, commit_seq, node_id, waiting_for_commit }
     this.staged_chunks = null;
 
@@ -2516,6 +2519,7 @@ export class RootSim {
     let stagedHighWater = this.high_water_index;
     const deletedInCommit = [];
     let releasedImageCount = 0;
+    let showsHiddenNode = false;
 
     const getLive = (id, opIdx) => {
       const slot = stagedSlots.get(id.index);
@@ -2769,6 +2773,7 @@ export class RootSim {
             if (op.hidden) {
               n.flags |= C.NODE_FLAG_HIDDEN;
             } else {
+              if (n.flags & C.NODE_FLAG_HIDDEN) showsHiddenNode = true;
               n.flags &= ~C.NODE_FLAG_HIDDEN;
             }
             break;
@@ -2878,9 +2883,7 @@ export class RootSim {
     this.latest_applied_commit = cseq;
     this.acked_delete_seq = cseq;
 
-    if (this.measure_recovery.stage === 'AwaitingCorrectiveCommit' && cseq > this.measure_recovery.floor_commit) {
-      this.measure_recovery = { stage: 'None', floor_commit: 0n };
-    }
+    if (showsHiddenNode) this.requireSettle();
 
     // Resolve any pending future-commit Measure requests whose target commit_seq is now applied (§9.2).
     const resolvedMeasures = [];
@@ -2909,6 +2912,16 @@ export class RootSim {
     };
   }
 
+  // A root that never measured has no component to wait for.
+  requireSettle() {
+    if (this.measured) this.settle_required = true;
+  }
+
+  epochsPresented() {
+    return this.latest_presented_structural_epoch === this.structural_epoch &&
+      this.latest_presented_resize_epoch === this.resize_epoch;
+  }
+
   requestMeasure(req) {
     const inc = coerceU64(req.root_incarnation);
     const se = coerceU64(req.structural_epoch);
@@ -2916,23 +2929,22 @@ export class RootSim {
     const cseq = coerceU64(req.commit_seq);
     const reqId = coerceU64(req.request_id);
 
-    if (
-      !this.alive ||
-      (req.root_id !== undefined && req.root_id !== this.root_id) ||
-      inc !== this.root_incarnation ||
-      se !== this.structural_epoch ||
-      epoch !== this.resize_epoch
-    ) {
-      return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+    const closed = { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+    if (!this.alive || (req.root_id !== undefined && req.root_id !== this.root_id) || inc !== this.root_incarnation) {
+      return closed;
     }
+    this.measured = true; // Even if this one closes, a component is now waiting to measure.
+    if (se !== this.structural_epoch) return closed;
+    if (epoch < this.resize_epoch && !this.epochsPresented()) this.requireSettle();
+    if (epoch !== this.resize_epoch) return closed;
     // A second reply under an outstanding ID could complete the wrong caller.
     if (this.active_measures.has(reqId)) {
       return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
     }
     // Rejection closed the earlier waiters, and nothing before resync can satisfy a new one.
-    if (this.requires_resync) return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+    if (this.requires_resync) return closed;
     // No attempt exists for this sequence, so nothing would ever complete the wait.
-    if (cseq > this.last_bound_commit) return { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+    if (cseq > this.last_bound_commit) return closed;
     if (cseq > this.latest_applied_commit) {
       // Queue waiting for future commit_seq per §9.2!
       this.active_measures.set(reqId, {
@@ -2972,9 +2984,6 @@ export class RootSim {
     if (!slot || slot.state !== C.SLOT_STATE_LIVE || slot.gen !== node_id.gen) {
       return { status: 'replied', measure_status: C.MEASURE_STATUS_INVALID_NODE };
     }
-    if (this.measure_recovery.stage === 'AwaitingLiveMeasure') {
-      this.measure_recovery = { stage: 'AwaitingCorrectiveCommit', floor_commit: this.latest_applied_commit };
-    }
     return {
       status: 'replied',
       measure_status: C.MEASURE_STATUS_OK,
@@ -2997,22 +3006,14 @@ export class RootSim {
     }
     if (newEp === PAST_LAST_U64 || eventSeq === CLOSE_EVENT_SEQ) return this.closeExhausted();
     this.resize_epoch = newEp;
-    const cancelledRequests = [];
-    for (const [reqId, info] of Array.from(this.active_measures.entries())) {
-      if (info.resize_epoch <= oldEp) {
-        this.active_measures.delete(reqId);
-        cancelledRequests.push(reqId.toString());
-      }
-    }
-    if (cancelledRequests.length > 0 || this.measure_recovery.stage !== 'None') {
-      this.measure_recovery = { stage: 'AwaitingLiveMeasure', floor_commit: 0n };
-    }
-    return {
-      status: 'resized',
-      new_resize_epoch: newEp.toString(),
-      cancelled_requests: cancelledRequests,
-      measure_recovery_stage: this.measure_recovery.stage,
-    };
+    this.viewport = sizeOf(ev);
+    this.requireSettle();
+    return { status: 'resized', cancelled_requests: this.cancelMeasures() };
+  }
+
+  // JavaScript has not read the current resize epoch, so no measure or presentation has named it yet.
+  replaceUnreadSize(size) {
+    this.viewport = sizeOf(size);
   }
 
   authorizePresent(auth) {
@@ -3022,29 +3023,17 @@ export class RootSim {
     const cseq = coerceU64(auth.commit_seq);
     const flags = auth.ctrl_flags ?? 0;
 
-    if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
-    if (auth.root_id !== undefined && auth.root_id !== this.root_id) {
-      return { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH, error_name: 'ERR_ROOT_MISMATCH' };
-    }
-    if (inc !== this.root_incarnation) {
-      return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION, error_name: 'ERR_STALE_INCARNATION' };
-    }
-    if (this.requires_resync) {
-      return { status: 'rejected', error_code: C.ERR_RESYNC_REQUIRED, error_name: 'ERR_RESYNC_REQUIRED' };
-    }
-    if (se !== this.structural_epoch) {
-      return {
-        status: 'rejected',
-        error_code: C.ERR_STALE_STRUCTURAL_EPOCH,
-        error_name: 'ERR_STALE_STRUCTURAL_EPOCH',
-      };
-    }
-    if (cseq > this.latest_applied_commit) {
-      return { status: 'rejected', error_code: C.ERR_COMMIT_NOT_APPLIED, error_name: 'ERR_COMMIT_NOT_APPLIED' };
-    }
-    if (epoch !== this.resize_epoch || cseq !== this.latest_applied_commit || cseq === 0n) {
-      return { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' };
-    }
+    const reject = (error_code) => ({ status: 'rejected', error_code, error_name: C.ERROR_NAMES[error_code] });
+    if (!this.alive) return reject(C.ERR_ROOT_CLOSED);
+    if (auth.root_id !== undefined && auth.root_id !== this.root_id) return reject(C.ERR_ROOT_MISMATCH);
+    if (inc !== this.root_incarnation) return reject(C.ERR_STALE_INCARNATION);
+    if (this.requires_resync) return reject(C.ERR_RESYNC_REQUIRED);
+    if (se !== this.structural_epoch) return reject(C.ERR_STALE_STRUCTURAL_EPOCH);
+    if (cseq > this.latest_applied_commit) return reject(C.ERR_COMMIT_NOT_APPLIED);
+    // Nothing in a root that never measured depends on the size, so its older request still draws the current one.
+    // The frame counts for the epoch the request names. JavaScript asks again once it reads the newer event.
+    const staleSize = epoch > this.resize_epoch || (this.measured && epoch !== this.resize_epoch);
+    if (staleSize || cseq !== this.latest_applied_commit || cseq === 0n) return reject(C.ERR_STALE_PRESENT_AUTH);
     // Lexicographic monotonicity over (structural_epoch, resize_epoch, commit_seq)!
     const strictlyNewer =
       se > this.latest_presented_structural_epoch ||
@@ -3052,18 +3041,9 @@ export class RootSim {
       (se === this.latest_presented_structural_epoch &&
         epoch === this.latest_presented_resize_epoch &&
         cseq > this.latest_presented_commit);
-    if (!strictlyNewer) {
-      return { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH, error_name: 'ERR_STALE_PRESENT_AUTH' };
-    }
-    if (this.measure_recovery.stage === 'AwaitingLiveMeasure') {
-      return { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' };
-    }
-    if (this.measure_recovery.stage === 'AwaitingCorrectiveCommit') {
-      if ((flags & C.PRESENT_FLAG_NO_CORRECTION_NEEDED) === 0) {
-        return { status: 'rejected', error_code: C.ERR_PRESENT_SUPPRESSED, error_name: 'ERR_PRESENT_SUPPRESSED' };
-      }
-      this.measure_recovery = { stage: 'None', floor_commit: 0n };
-    }
+    if (!strictlyNewer) return reject(C.ERR_STALE_PRESENT_AUTH);
+    if (this.settle_required && (flags & C.PRESENT_FLAG_NO_CORRECTION_NEEDED) === 0) return reject(C.ERR_PRESENT_SUPPRESSED);
+    this.settle_required = false;
 
     this.latest_presented_structural_epoch = se;
     this.latest_presented_resize_epoch = epoch;
@@ -3074,20 +3054,15 @@ export class RootSim {
       resize_epoch: epoch.toString(),
       commit_seq: cseq.toString(),
     });
-    return {
-      status: 'authorized',
-      structural_epoch: se.toString(),
-      resize_epoch: epoch.toString(),
-      commit_seq: cseq.toString(),
-    };
+    return { status: 'authorized' };
   }
 
   /**
    * Host call that starts a rebuild (§9.2 / §9.3). It names the root, mount and epoch it is
    * for, and does nothing unless that epoch is current and ended in a rejection.
    * - Increments structural_epoch, or closes the root if it cannot increase.
-   * - Resets commit sequences, measure_recovery and tree state. The rejection already
-   *   discarded staged chunks and closed every measure.
+   * - Resets commit sequences and tree state. The rejection already discarded staged chunks
+   *   and closed every measure. A root that has measured must measure the rebuilt tree.
    * - Keeps the resize epoch, the event sequence and permanently retired slots.
    */
   resync(target) {
@@ -3107,7 +3082,7 @@ export class RootSim {
     this.latest_applied_commit = 0n;
     this.last_bound_commit = 0n;
     this.acked_delete_seq = 0n;
-    this.measure_recovery = { stage: 'None', floor_commit: 0n };
+    this.requireSettle();
 
     this.root_children = [];
     this.nodes.clear();
@@ -3168,5 +3143,107 @@ export class RootSim {
     this.event_ack_count = 0;
     this.high_water_index = 0;
     return this.cancelMeasures();
+  }
+}
+
+// The host's part of resizing for one JavaScript thread (§9.6). It decides when a size or a font
+// may reach Blood, and keeps what JavaScript has not read. RootSim takes each admitted size in one step.
+export class ThreadSim {
+  constructor(font_epoch = 1n) {
+    this.font_epoch = coerceU64(font_epoch);
+    this.waiting_font = null; // The latest font. It waits until every root has been able to take it once.
+    this.unread_font = null; // CTRL_FONT_EPOCH
+    this.roots = new Map(); // root_id -> { sim, last_event_seq, unread_resize, held_size, font_ready }
+  }
+
+  mount(sim) {
+    this.roots.set(sim.root_id, { sim, last_event_seq: 0n, unread_resize: null, held_size: null, font_ready: this.waiting_font !== null });
+  }
+
+  resize(root_id, size) {
+    const root = this.roots.get(root_id);
+    if (!root) return { status: 'ignored' };
+    if (root.unread_resize) {
+      Object.assign(root.unread_resize, sizeOf(size));
+      root.sim.replaceUnreadSize(size);
+      return { status: 'replaced' };
+    }
+    if (this.waiting_font || !this.canTakeLayout(root)) {
+      root.held_size = sizeOf(size);
+      return { status: 'held' };
+    }
+    return this.admitSize(root, size);
+  }
+
+  changeFont({ dpi_scale_milli }) {
+    if (this.font_epoch === C.U64_MAX_SENTINEL) return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED };
+    this.waiting_font = { dpi_scale_milli };
+    return this.switchFont() ?? { status: 'held' };
+  }
+
+  // The next message JavaScript reads for this root. The font notice is for the whole thread and comes first.
+  read(root_id) {
+    const root = this.roots.get(root_id);
+    const message = this.unread_font ?? root?.unread_resize ?? null;
+    if (this.unread_font) this.unread_font = null;
+    else if (root) root.unread_resize = null;
+    return { status: message ? 'read' : 'empty', message, admitted: this.switchFont() };
+  }
+
+  // Call after every lane entry, and after anything else that can close the root, before the next entry.
+  afterEntry(root_id) {
+    const root = this.roots.get(root_id);
+    if (root && !root.sim.alive) this.roots.delete(root_id);
+    else if (root?.held_size && !this.waiting_font && this.canTakeLayout(root)) return this.admitSize(root, root.held_size);
+    return this.switchFont();
+  }
+
+  // A blocked tree event keeps its sequence for the retry. The very last one closes the root, whoever takes it.
+  nextEventSeq({ sim, last_event_seq }) {
+    const tree = coerceU64(sim.blocked_tree_event?.event_seq ?? sim.last_tree_event_seq);
+    const last = last_event_seq > tree ? last_event_seq : tree;
+    return last === CLOSE_EVENT_SEQ ? last : last + 1n;
+  }
+
+  admitSize(root, size) {
+    const { sim } = root;
+    const event = {
+      event_kind: C.EV_RESIZE,
+      root_id: sim.root_id,
+      root_incarnation: sim.root_incarnation,
+      event_seq: this.nextEventSeq(root),
+      old_resize_epoch: sim.resize_epoch,
+      new_resize_epoch: sim.resize_epoch + 1n,
+      ...sizeOf(size),
+    };
+    const result = sim.resize(event);
+    if (result.status === 'resized') {
+      Object.assign(root, { last_event_seq: event.event_seq, unread_resize: event, held_size: null });
+    } else {
+      this.roots.delete(sim.root_id); // Out of epochs or event sequences.
+    }
+    return result;
+  }
+
+  // A resync makes every component measure again, so a root that needs one has nothing left to finish.
+  canTakeLayout({ sim, unread_resize }) {
+    return !unread_resize && (sim.requires_resync || !sim.settle_required);
+  }
+
+  // One step: the new font, then a new resize epoch for every root. Returns null while the font has to wait.
+  switchFont() {
+    if (!this.waiting_font) return null;
+    const roots = [...this.roots.values()];
+    // Roots need not be ready together, or two that unsettle in turn could delay a font without limit.
+    for (const root of roots) root.font_ready ||= this.canTakeLayout(root);
+    if (this.unread_font || !roots.every(({ sim, font_ready }) => font_ready && sim.active_measures.size === 0)) return null;
+    this.font_epoch += 1n;
+    this.unread_font = { ctrl_kind: C.CTRL_FONT_EPOCH, font_epoch: this.font_epoch, ...this.waiting_font };
+    this.waiting_font = null;
+    for (const root of roots) {
+      root.font_ready = false;
+      this.admitSize(root, root.held_size ?? root.sim.viewport);
+    }
+    return { status: 'font_changed' };
   }
 }

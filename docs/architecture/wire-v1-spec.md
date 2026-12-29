@@ -166,7 +166,7 @@ When a slot at **`gen == MAX_NODE_GEN (0xFFFF_FFFF)`** is deleted and committed:
 | Counter | Across a resync | The root closes when |
 | --- | --- | --- |
 | `structural_epoch` | Advances by one | A needed resync finds it at its last value |
-| `resize_epoch` | Continues | The size changes again |
+| `resize_epoch` | Continues | The size or the font changes again |
 | `event_seq` | Continues | Another event would be delivered and only the last value is left |
 | Bound and applied `commit_seq` | Restart at `0` | Another commit is to be bound |
 
@@ -473,8 +473,10 @@ All Control frames use the 16-byte envelope (`magic="BRW1"`, `version=1`, `flags
    `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `resize_epoch: u64` (`> 0`, 20..28), `commit_seq: u64` (`> 0`, 28..36), `request_id: u64` (`> 0`, 36..44), `node_id: NodeId` (non-null, 44..52), `status: u8` (`0=Ok, 1=Closed, 2=Cancelled, 3=InvalidNode`, 52), `reserved: [u8; 3] = 0` (53..56), `x_milli: i32` (56..60), `y_milli: i32` (60..64), `width_milli: i32` (64..68), `height_milli: i32` (68..72). When `status != MEASURE_STATUS_OK`, all four rect fields MUST be `0` (`ERR_INVALID_HEADER_FIELD`).
 5. **`CTRL_PRESENT_AUTH (5)` (36 B payload):**
    `root_id: u32` (`> 0`, 0..4), `root_incarnation: u64` (`> 0`, 4..12), `structural_epoch: u64` (`> 0`, 12..20), `resize_epoch: u64` (`> 0`, 20..28), `commit_seq: u64` (`> 0`, 28..36).
+   `PRESENT_FLAG_NO_CORRECTION_NEEDED` says that every visible registered component has run against the epochs in this request, and that all synchronous React work is finished. It is also true when no component is registered. The sender sets it on every request for which it is true, including after a corrective commit, and sends no request while it is false. Blood cannot check it.
 6. **`CTRL_FONT_EPOCH (6)` (16 B payload):**
    `font_epoch: u64` (`> 0`, 0..8), `dpi_scale_milli: u32` (`> 0`, 8..12), `reserved: u32 = 0` (12..16).
+   It is for the whole JavaScript thread. The `EV_RESIZE` of each open root follows it (§9.6). That event carries the `dpi_scale_milli` that applies to its root. Roots can have different scales, so the bridge MUST NOT use the value in this frame for layout.
 
 ---
 
@@ -590,10 +592,9 @@ RootSchedulerState {
     latest_presented_structural_epoch: u64
     latest_presented_resize_epoch: u64
     latest_presented_commit: u64
-    measure_recovery: MeasureRecoveryStage
-        // None
-        // AwaitingLiveMeasure
-        // AwaitingCorrectiveCommit { floor_commit: u64 }
+    viewport: (width_milli, height_milli, dpi_scale_milli)
+    measured: bool          // set by the first measure of this mount, until the root closes
+    settle_required: bool   // measuring components must run again before the next frame
     last_tree_event_seq: u64
     blocked_tree_event: Option<TreeEvent>
     pending_event_acks: Map<u64, (NodeId, u32)>
@@ -621,24 +622,36 @@ For a current attempt, check the decoded `root_id`, then any active staging lock
 
 If the root is `rebuilding`, the rejection also closes it. `CTRL_COMMIT_REJECTED` still carries the original error. The same values would fail again, so the host does not retry. It sends `EV_CLOSE` after the rejection, because the rejection frame alone does not say that the root closed. A rejection on a new mount, or after the first frame of a rebuilt epoch, starts an ordinary recovery.
 
+**Settling.** `measured` is set by the first `CTRL_MEASURE_REQ` that names the live root and mount, even one answered with `MEASURE_STATUS_CLOSED`. A root with `measured` gets `settle_required` from:
+
+- a resize;
+- a resync;
+- a commit in which `OP_SET_HIDDEN` changes a node from hidden to visible;
+- a measure that carries the current `structural_epoch` and an older `resize_epoch`, unless a frame for the current pair of epochs was already presented.
+
+While it is set, a presentation needs `PRESENT_FLAG_NO_CORRECTION_NEEDED`. Presenting clears it. A measure or a commit does not, because neither shows that every component has run.
+
+A root that never measured has nothing on screen that depends on the size. It may present with an older `resize_epoch` of the current structural epoch, and the frame is drawn at the current size. It counts for the epoch the request names, so JavaScript can still present the newer epoch once it has read that event, even if the size inside was replaced in between. Without this, a drag could make every request stale before it arrives. The first measure ends this. The later request may draw the same frame again, at most once per resize event read.
+
 | Action | Required Preconditions | State Transition & Output | Rejection Behavior |
 | --- | --- | --- | --- |
-| **`Apply`** (Commit Batch) | The attempt is current; `root_id` and `root_incarnation` match; `requires_resync == false`; `structural_epoch` matches; if staging is active, binding and header match staged `(root_id, root_incarnation, structural_epoch, commit_seq, chunk_count, op_count)` BEFORE branching on `chunk_count`; chunks sequential; `commit_seq == latest_applied_commit + 1` and equals the bound sequence; wire decode + atomic tree/allocator validation pass. *(Does NOT check `resize_epoch`.)* | Commit tree + allocator atomically; `latest_applied_commit = commit_seq`; wake & resolve any pending future-commit `Measure` requests waiting on `<= commit_seq`; if `measure_recovery == AwaitingCorrectiveCommit { floor_commit }` and `commit_seq > floor_commit`, clear `measure_recovery = None`; emit `CTRL_COMMIT_ACCEPTED(acked_delete_seq = commit_seq, released_node_count, released_image_count)`. | An attempt that is not current fails locally. Otherwise roll back tree + allocator state; discard `staged_chunks`; latch `requires_resync = true`; close every pending `Measure`; emit `CTRL_COMMIT_REJECTED(bound commit_seq, error_code, failed_op_index, requires_resync = 1)`; if `rebuilding`, close the root. |
-| **`Measure`** (`CTRL_MEASURE_REQ`) | `alive == true`; `root_id` and `root_incarnation` match; `structural_epoch == root.structural_epoch`; `resize_epoch == root.resize_epoch`; `commit_seq >= 1` and `request_id` absent from `active_measures` (§7); `requires_resync == false`; `commit_seq` at most the last bound sequence. Check in this order. | If `commit_seq > latest_applied_commit`, enqueue in `active_measures` waiting until `Apply(commit_seq)` completes (or until closed by a rejected commit, `Resize`, or `Close`). Once `commit_seq <= latest_applied_commit`, verify `node_id` is live with matching generation, compute layout rect, and reply `CTRL_MEASURE_REPLY(MEASURE_STATUS_OK, rect)`. If `measure_recovery == AwaitingLiveMeasure`, transition to `AwaitingCorrectiveCommit { floor_commit: latest_applied_commit }`. | Closed/incarnation/stale `structural_epoch`/stale `resize_epoch` -> `MEASURE_STATUS_CLOSED`; duplicate outstanding ID -> local `ERR_INVALID_HEADER_FIELD` with no reply or state change; `requires_resync` -> `MEASURE_STATUS_CLOSED`; `commit_seq` above the last bound sequence -> `MEASURE_STATUS_CLOSED`, because no submitted commit can satisfy it; missing/stale `node_id` once applied -> `MEASURE_STATUS_INVALID_NODE`. |
-| **`Present`** (`CTRL_PRESENT_AUTH`) | `alive == true`; `root_id` and `root_incarnation` match; `requires_resync == false`; `structural_epoch == root.structural_epoch`; `resize_epoch == root.resize_epoch`; `commit_seq == latest_applied_commit` (`> 0`); `(structural_epoch, resize_epoch, commit_seq) > (latest_presented_structural_epoch, latest_presented_resize_epoch, latest_presented_commit)` lexicographically; AND either `measure_recovery == None` OR (`measure_recovery == AwaitingCorrectiveCommit` AND `PRESENT_FLAG_NO_CORRECTION_NEEDED` is set). | Advance `(latest_presented_structural_epoch, latest_presented_resize_epoch, latest_presented_commit) = (structural_epoch, resize_epoch, commit_seq)`; clear `measure_recovery = None` and `rebuilding = false`; authorize frame presentation. | Stale `structural_epoch` -> `ERR_STALE_STRUCTURAL_EPOCH`; `commit_seq > latest_applied_commit` -> `ERR_COMMIT_NOT_APPLIED`; stale `resize_epoch` or `commit_seq < latest_applied_commit` or already presented -> `ERR_STALE_PRESENT_AUTH`; `measure_recovery` blocking -> `ERR_PRESENT_SUPPRESSED`. |
-| **`Resize`** (`EV_RESIZE`) | `alive == true`; `root_id` and `root_incarnation` match; `old_resize_epoch == root.resize_epoch`; `new_resize_epoch == old_resize_epoch + 1`. | `resize_epoch = new_resize_epoch`; update viewport geometry; cancel every active `Measure` on `old_resize_epoch` with `MEASURE_STATUS_CLOSED`. **Crucial:** If any active measure was cancelled OR `measure_recovery != None`, set `measure_recovery = AwaitingLiveMeasure`. If NO active measure was cancelled and `measure_recovery == None` (ordinary non-measuring root), keep `measure_recovery = None` so ordinary resize presentation stays unblocked! | Closed, wrong root ID or incarnation mismatch -> `ERR_ROOT_CLOSED` / `ERR_ROOT_MISMATCH` / `ERR_STALE_INCARNATION`; invalid epoch jump -> `ERR_INVALID_HEADER_FIELD`; no next epoch or event sequence -> close the root (§3.4). |
-| **`Resync`** (host call, no frame) | It names a `root_id`, `root_incarnation` and `structural_epoch`. `alive == true`; `requires_resync == true`; all three match the root. | Atomically: increment `structural_epoch += 1`; clear `requires_resync = false`; set `rebuilding = true`; reset `latest_applied_commit`, `acked_delete_seq` and the last bound sequence to `0`; clear `measure_recovery = None`; clear retained tree nodes/children/props/styles/a11y, the blocked event and pending acknowledgments; clear non-retired allocator slots while **strictly preserving every `SLOT_STATE_RETIRED` (`0xFFFF_FFFF`) slot record** for the remainder of `root_incarnation`. Keep `resize_epoch`, the event sequence and the last presented frame. The rejection already closed every measure and discarded staged chunks. | Any precondition fails -> local no-op that changes nothing. `structural_epoch == U64_MAX_SENTINEL` -> close the root with `ERR_COUNTER_EXHAUSTED` (§3.4). |
+| **`Apply`** (Commit Batch) | The attempt is current; `root_id` and `root_incarnation` match; `requires_resync == false`; `structural_epoch` matches; if staging is active, binding and header match staged `(root_id, root_incarnation, structural_epoch, commit_seq, chunk_count, op_count)` BEFORE branching on `chunk_count`; chunks sequential; `commit_seq == latest_applied_commit + 1` and equals the bound sequence; wire decode + atomic tree/allocator validation pass. *(Does NOT check `resize_epoch`.)* | Commit tree + allocator atomically; `latest_applied_commit = commit_seq`; wake & resolve any pending future-commit `Measure` requests waiting on `<= commit_seq`; if the commit shows a hidden node and `measured` is set, set `settle_required = true`; emit `CTRL_COMMIT_ACCEPTED(acked_delete_seq = commit_seq, released_node_count, released_image_count)`. | An attempt that is not current fails locally. Otherwise roll back tree + allocator state; discard `staged_chunks`; latch `requires_resync = true`; close every pending `Measure`; emit `CTRL_COMMIT_REJECTED(bound commit_seq, error_code, failed_op_index, requires_resync = 1)`; if `rebuilding`, close the root. |
+| **`Measure`** (`CTRL_MEASURE_REQ`) | `alive == true`; `root_id` and `root_incarnation` match; `structural_epoch == root.structural_epoch`; `resize_epoch == root.resize_epoch`; `commit_seq >= 1` and `request_id` absent from `active_measures` (§7); `requires_resync == false`; `commit_seq` at most the last bound sequence. Check in this order. | Set `measured = true` once the root and mount match. If `commit_seq > latest_applied_commit`, enqueue in `active_measures` waiting until `Apply(commit_seq)` completes (or until closed by a rejected commit, `Resize`, or `Close`). Once `commit_seq <= latest_applied_commit`, verify `node_id` is live with matching generation, compute layout rect, and reply `CTRL_MEASURE_REPLY(MEASURE_STATUS_OK, rect)`. | Closed/incarnation/stale `structural_epoch`/stale `resize_epoch` -> `MEASURE_STATUS_CLOSED`, and a stale `resize_epoch` may set `settle_required` as above; duplicate outstanding ID -> local `ERR_INVALID_HEADER_FIELD` with no reply or state change; `requires_resync` -> `MEASURE_STATUS_CLOSED`; `commit_seq` above the last bound sequence -> `MEASURE_STATUS_CLOSED`, because no submitted commit can satisfy it; missing/stale `node_id` once applied -> `MEASURE_STATUS_INVALID_NODE`. |
+| **`Present`** (`CTRL_PRESENT_AUTH`) | `alive == true`; `root_id` and `root_incarnation` match; `requires_resync == false`; `structural_epoch == root.structural_epoch`; `resize_epoch == root.resize_epoch`, or `resize_epoch < root.resize_epoch` if `measured == false`; `commit_seq == latest_applied_commit` (`> 0`); `(structural_epoch, resize_epoch, commit_seq) > (latest_presented_structural_epoch, latest_presented_resize_epoch, latest_presented_commit)` lexicographically; AND either `settle_required == false` OR `PRESENT_FLAG_NO_CORRECTION_NEEDED` is set. | Advance `(latest_presented_structural_epoch, latest_presented_resize_epoch, latest_presented_commit) = (structural_epoch, resize_epoch, commit_seq)`, as the request names them; clear `settle_required = false` and `rebuilding = false`; authorize frame presentation. | Stale `structural_epoch` -> `ERR_STALE_STRUCTURAL_EPOCH`; `commit_seq > latest_applied_commit` -> `ERR_COMMIT_NOT_APPLIED`; `resize_epoch` above the root's, or below it if `measured`, or `commit_seq < latest_applied_commit` or already presented -> `ERR_STALE_PRESENT_AUTH`; `settle_required` without the flag -> `ERR_PRESENT_SUPPRESSED`. |
+| **`Resize`** (`EV_RESIZE`) | `alive == true`; `root_id` and `root_incarnation` match; `old_resize_epoch == root.resize_epoch`; `new_resize_epoch == old_resize_epoch + 1`. | `resize_epoch = new_resize_epoch`; update viewport geometry; cancel every active `Measure` on `old_resize_epoch` with `MEASURE_STATUS_CLOSED`; if `measured`, set `settle_required = true`. A root that never measured can present at once. The host decides when to submit a resize (§9.6). | Closed, wrong root ID or incarnation mismatch -> `ERR_ROOT_CLOSED` / `ERR_ROOT_MISMATCH` / `ERR_STALE_INCARNATION`; invalid epoch jump -> `ERR_INVALID_HEADER_FIELD`; no next epoch or event sequence -> close the root (§3.4). |
+| **`Replace size`** (host call, no frame) | `alive == true`, and JavaScript has not read the event for the current `resize_epoch` (§9.6). | Update viewport geometry only. No measure or presentation has named this epoch yet. | The host does not call it otherwise. |
+| **`Resync`** (host call, no frame) | It names a `root_id`, `root_incarnation` and `structural_epoch`. `alive == true`; `requires_resync == true`; all three match the root. | Atomically: increment `structural_epoch += 1`; clear `requires_resync = false`; set `rebuilding = true`; reset `latest_applied_commit`, `acked_delete_seq` and the last bound sequence to `0`; if `measured`, set `settle_required = true`; clear retained tree nodes/children/props/styles/a11y, the blocked event and pending acknowledgments; clear non-retired allocator slots while **strictly preserving every `SLOT_STATE_RETIRED` (`0xFFFF_FFFF`) slot record** for the remainder of `root_incarnation`. Keep `measured`, `resize_epoch`, the event sequence and the last presented frame. The rejection already closed every measure and discarded staged chunks. | Any precondition fails -> local no-op that changes nothing. `structural_epoch == U64_MAX_SENTINEL` -> close the root with `ERR_COUNTER_EXHAUSTED` (§3.4). |
 | **`Close`** (`EV_CLOSE`) | Root is live and both `root_id` and `root_incarnation` match. | Set `alive = false`; discard `staged_chunks`; cancel all active `Measure` requests with `MEASURE_STATUS_CLOSED`; release retained tree, images, a11y nodes, and retired slot table for this `root_incarnation`. | Reject a closed root, wrong root ID or old incarnation with `ERR_ROOT_CLOSED`, `ERR_ROOT_MISMATCH` or `ERR_STALE_INCARNATION` respectively. Preserve all state on rejection. |
 
 ### 9.3 Resync Recovery Contract
 
 Once `CTRL_COMMIT_REJECTED (requires_resync = 1)` fires, `root.requires_resync` stays `true` and tree and allocator state stay unchanged. Every other attempt in the old `structural_epoch` fails locally with `ERR_RESYNC_REQUIRED (45)` and sends no control. New measures close at once. Recovery requires either:
-1. One resync that names the failed epoch (`structural_epoch += 1`), which resets `commit_seq` to restart at `1`, clears `measure_recovery`, clears tree state, **preserves permanently retired `0xFFFF_FFFF` slot indices**, and allows fresh `(structural_epoch, resize_epoch, commit_seq = 1)` presentation because presentation ordering is lexicographic over `(structural_epoch, resize_epoch, commit_seq)`, OR
+1. One resync that names the failed epoch (`structural_epoch += 1`), which resets `commit_seq` to restart at `1`, clears tree state, **preserves permanently retired `0xFFFF_FFFF` slot indices**, and allows fresh `(structural_epoch, resize_epoch, commit_seq = 1)` presentation because presentation ordering is lexicographic over `(structural_epoch, resize_epoch, commit_seq)`, OR
 2. Closing the root (`EV_CLOSE`) and remounting with a strictly greater `root_incarnation`.
 
 A repeated or late resync does nothing, so it cannot disturb a rebuilt tree. The rebuild sends the whole tree from `commit_seq = 1`. An empty tree sends one commit with no operations, which can then be presented. Until that first presentation, tree events are refused (§6.2) and another rejection closes the root.
 
-The resize recovery stages in §9.2 are not final. A later change will tighten them. A single successful measure followed by an unrelated commit currently clears resize recovery, so do not rely on that as proof that the layout was corrected.
+On a root that has measured, the first frame of the new epoch also needs `PRESENT_FLAG_NO_CORRECTION_NEEDED`, because the rebuilt tree may hold a layout measured at an older size.
 
 ### 9.4 Canonical Retained-Tree Serialization (`CANONICAL_TREE_VERSION = 1`) & 64-Bit Hash
 
@@ -668,6 +681,44 @@ To prove differential parity (native Blood vs Blood VM vs Wasm vs JS) and bit-ex
 Because the canonical tree hash serializes live tree semantics rather than free lists or retired slots, rollback verification MUST assert equality of BOTH:
 1. `canonical_tree_hash(tree)` (64-bit FNV-1a over §9.4), AND
 2. `allocator_snapshot(allocator)`: `(high_water_index: u32, slots[1..=high_water_index])` where each slot entry is `(index: u32, gen: u32, state: u8 { Live=1, PendingDeleteAck=2, Reusable=3, Retired=4 }, delete_commit_seq: u64)`.
+
+### 9.6 Sizes and Fonts on One JavaScript Thread
+
+The host decides when a new size or font reaches Blood, and holds what has to wait. Blood takes each one it is given in a single step and never waits. In the reference model, `RootSim` is Blood's part and `ThreadSim` is the host's.
+
+| Part | Keeps | Does |
+| --- | --- | --- |
+| Blood, per root | `resize_epoch`, `viewport`, `measured`, `settle_required` | `Resize`, `Replace size`, and the checks on measures and presentations (§9.2) |
+| Host, per root | One unread `EV_RESIZE`, and one held size | Admits, replaces, holds and discards sizes |
+| Host, per thread | `font_epoch`, one waiting font, and one unread `CTRL_FONT_EPOCH` | Changes the font for all roots at once |
+
+**Sizes.** A new size, including a DPI change, does one of these:
+
+1. If JavaScript has not read the root's last `EV_RESIZE`, the new size replaces the one inside it. The event keeps its epoch, `event_seq`, timestamp and place in the queue. The host also passes the size to Blood with `Replace size`.
+2. Otherwise, if a font is waiting or the root cannot take a new layout, the host holds it. It replaces a size that is already held.
+3. Otherwise the host admits it: Blood runs `Resize`, and the new `EV_RESIZE` is unread. Its `event_seq` is above every one the root has given out, including that of a tree event that still waits for space (§6.2). JavaScript may therefore read a retried tree event after a resize event with a higher sequence.
+
+A root **can take a new layout** when it has no unread `EV_RESIZE`, and either `settle_required` is clear or the root needs a resync. After a rejection nothing from the epoch can be presented, and the rebuild measures again. The resync then sets `settle_required` on a root that has measured, so it cannot take one again until it presents.
+
+The host admits a held size before the next lane entry once the root can take it. If a font is waiting, the size goes with the font instead. Closing the root discards the held size and the unread event. That includes a rebuild that fails.
+
+**Fonts.** A new font or a fallback change is a resize of every open root on the thread, at an unchanged size unless one is held. If the font cannot change at once, it waits. A newer font replaces it and keeps the notes below.
+
+When a font starts waiting, and then after every lane entry, read and close, the host notes each open root that can take a new layout. A noted root stays noted, even if it must settle again. The notes are cleared when the font changes. A root mounted during the wait can take a new layout at once, so it is noted too.
+
+The font changes at the first point between two lane entries where:
+
+- every open root is noted;
+- no root has an unfinished measure, so a measure always finishes with the font it started with;
+- JavaScript has read the last `CTRL_FONT_EPOCH`.
+
+The change is one step. The host advances `font_epoch` by one, sends `CTRL_FONT_EPOCH`, and then admits a size for every open root in the order they were mounted: the held one if there is one, or else the current one. Every root gets a new `resize_epoch`. A root without one left closes (§3.4), and the others still change. Until this step, all layout and measuring uses the old font.
+
+JavaScript reads `CTRL_FONT_EPOCH` before any `EV_RESIZE` from the same step. It may read the resize events of different roots in any order. A root whose event it has not read cannot measure with the new font, because its measures still name the old `resize_epoch`.
+
+Each root delays the font only until its first point without an unread event and without a need to settle. New sizes are held during the wait, so a noted root cannot get another unread event. A root that must settle again when the font changes has at most one queued presentation. It names the old `resize_epoch` and is refused. The root then reads its resize event, measures and presents again. No frame measured with the old font is presented after the change.
+
+If `font_epoch` is already `U64_MAX_SENTINEL`, the change fails with `ERR_COUNTER_EXHAUSTED` (§8.2) and the old font stays.
 
 ---
 
