@@ -1,0 +1,124 @@
+/// The readers and writers of commit, control and event frames on the golden vectors.
+namespace breact.wire
+
+priv fn whole(code: u16) -> Error {
+    Error { code, failed_op_index: NO_OP_INDEX }
+}
+
+priv fn sub_kind(frame: [u8]) -> u8 {
+    frame[ENV_OFF_KIND.to_u64()]
+}
+
+/// Writes a control frame that only the host sends again, from the fields it holds.
+priv fn write_reply_again(frame: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let pos: u64 = 16
+    let epoch = next_epoch(frame, mut pos)
+    if sub_kind(frame) == CTRL_MEASURE_REPLY {
+        let resize_epoch = next_u64(frame, mut pos)
+        let commit_seq = next_u64(frame, mut pos)
+        let request_id = next_u64(frame, mut pos)
+        let node_id = next_node_id(frame, mut pos)
+        let status = next_u32(frame, mut pos)
+        let x_milli = next_i32(frame, mut pos)
+        let y_milli = next_i32(frame, mut pos)
+        let width_milli = next_i32(frame, mut pos)
+        let rect = Rect { x_milli, y_milli, width_milli, height_milli: next_i32(frame, mut pos) }
+        let answer: MeasureAnswer = if status == MEASURE_STATUS_OK.to_u32() { .Ok(rect) } else { .Closed }
+        push_measure_reply(mut out, MeasureRequest { epoch, resize_epoch, commit_seq, request_id, node_id }, answer)
+        return out
+    }
+    let commit_seq = next_u64(frame, mut pos)
+    if sub_kind(frame) == CTRL_COMMIT_ACCEPTED {
+        pos += 8
+        let released_nodes = next_u32(frame, mut pos)
+        push_commit_accepted(mut out, CommitAccepted { epoch, commit_seq, released_nodes, released_images: next_u32(frame, mut pos) })
+    } else {
+        let code = (next_u32(frame, mut pos) & 0xFFFF).to_u16()
+        push_commit_rejected(mut out, CommitRejected { epoch, commit_seq, error: Error { code, failed_op_index: next_u32(frame, mut pos) } })
+    }
+    out
+}
+
+test "every golden event is written again byte for byte" {
+    let events: u32 = 0
+    for vector in valid_vector_fixtures() {
+        if vector.frame_kind != FRAME_KIND_EVENT { continue }
+        let frame = hex_to_bytes(vector.hex)
+        let out: Vec<u8> = []
+        match (try read_event(frame)) {
+            .Ok(event) => push_event(mut out, event),
+            .Err(_) => { assert false }
+        }
+        assert out == frame
+        events += 1
+    }
+    assert events == 9
+}
+
+test "every golden reply is written again byte for byte, and is no request" {
+    let replies: u32 = 0
+    for vector in valid_vector_fixtures() {
+        if vector.frame_kind != FRAME_KIND_CONTROL { continue }
+        let frame = hex_to_bytes(vector.hex)
+        let kind = sub_kind(frame)
+        if kind == CTRL_MEASURE_REQ || kind == CTRL_PRESENT_AUTH {
+            assert (try read_request(frame)).is_ok()
+            continue
+        }
+        assert (try read_request(frame)) is .Err(error) && error == whole(ERR_UNKNOWN_OPCODE)
+        if kind == CTRL_FONT_EPOCH { continue }
+        assert write_reply_again(frame) == frame
+        replies += 1
+    }
+    assert replies == 4
+}
+
+test "a node that is gone answers with a zero rectangle" {
+    let mount = Mount { root_id: 1, root_incarnation: 2 }
+    let request = MeasureRequest {
+        epoch: Epoch { mount, structural_epoch: 3 },
+        resize_epoch: 4,
+        commit_seq: 5,
+        request_id: 6,
+        node_id: NodeId { index: 7, gen: 8 },
+    }
+    let out: Vec<u8> = []
+    push_measure_reply(mut out, request, .InvalidNode)
+    assert validate_frame(out) is .Ok(_)
+    let status = out.view_of()[out.len() - 20..]
+    assert status[0] == MEASURE_STATUS_INVALID_NODE
+    for byte in status[1..] { assert byte == 0 }
+}
+
+/// The error of the reader for this kind of frame, or `.None` if it reads the frame.
+priv fn read_error(kind: u16, frame: [u8]) -> Option<Error> {
+    match kind {
+        FRAME_KIND_COMMIT => (try read_commit_frame(frame)).err(),
+        FRAME_KIND_CONTROL => (try read_request(frame)).err(),
+        _ => (try read_event(frame)).err(),
+    }
+}
+
+test "a reader reports the first error of a frame" {
+    for vector in malformed_vector_fixtures() {
+        let frame = hex_to_bytes(vector.hex)
+        let expected = Error { code: vector.expected_err, failed_op_index: vector.expected_op_index }
+        // Bytes that end before the kind, or have an unknown one, fail the same in every reader.
+        let kind = match (try read_frame_kind(frame)) { .Ok(kind) => kind, .Err(_) => FRAME_KIND_COMMIT }
+        if kind == FRAME_KIND_TEXT_MEASURE { continue }
+        assert read_error(kind, frame) == .Some(expected)
+    }
+}
+
+test "another kind of frame fails before its body" {
+    for vector in valid_vector_fixtures() {
+        let frame = hex_to_bytes(vector.hex)
+        // Cut short, so that a reader which looks at the body first would find an error there.
+        let part = frame.view_of()[..12]
+        for kind in [FRAME_KIND_COMMIT, FRAME_KIND_CONTROL, FRAME_KIND_EVENT] {
+            let expected = if kind == vector.frame_kind { ERR_TRUNCATED } else { ERR_UNKNOWN_FRAME_KIND }
+            assert read_error(kind, part) == .Some(whole(expected))
+        }
+    }
+}

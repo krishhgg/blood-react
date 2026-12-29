@@ -129,6 +129,7 @@ priv fn fixture_steps() -> Vec<Step> {
     // first_rejection_ends_the_epoch
     steps.push(root(1, 1, 1, 0))
     steps.push(resync(0x76f862c4a669e261, "hw=0|"))
+    steps.push(commit(1, 0, golden("commit_empty"), applied(0, 0, 0), 0x94cba6e27e326990, "hw=0|"))
     // binding_owns_failure_whatever_the_bytes_say
     steps.push(root(1, 1, 1, 0))
     steps.push(commit(1, 1, other(8), applied(0, 0, 0), 0xb8585caeb8fbf292, "hw=1|1:1:1:0"))
@@ -255,6 +256,9 @@ priv fn fixture_steps() -> Vec<Step> {
     // an_unfinished_commit_fails_at_the_next_entry
     steps.push(root(2, 1, 1, 0))
     steps.push(commit(1, 2, other(7), applied(0, 0, 0), 0x6c36a77ee75381e1, "hw=1|1:1:1:0"))
+    // an_unfinished_rebuild_closes_its_root_before_a_measure
+    steps.push(root(1, 1, 1, 0))
+    steps.push(resync(0x76f862c4a669e261, "hw=0|"))
     // a_commit_that_does_not_fit_is_rejected
     steps.push(root(1, 1, 1, 0))
     steps.push(resync(0x76f862c4a669e261, "hw=0|"))

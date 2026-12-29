@@ -1073,27 +1073,41 @@ priv fn validate_text_measure_body(kind: u8, body: [u8]) -> Option<Error> {
     .None
 }
 
+/// Steps 1 to 7 of the order: everything up to a known frame kind.
+priv fn read_frame_kind(bytes: [u8]) -> u16 fails { Error } {
+    let n = bytes.len()
+    // 1..2: magic
+    if n < 4u64 { fail header_error(ERR_TRUNCATED) }
+    if read_u32_le(bytes, 0u64) != WIRE_MAGIC_U32 { fail header_error(ERR_BAD_MAGIC) }
+
+    // 3..4: version
+    if n < 6u64 { fail header_error(ERR_TRUNCATED) }
+    if read_u16_le(bytes, 4u64) != WIRE_VERSION { fail header_error(ERR_UNSUPPORTED_VERSION) }
+
+    // 5..7: flags & frame_kind
+    if n < 8u64 { fail header_error(ERR_TRUNCATED) }
+    let flags = read_u16_le(bytes, 6u64)
+    if (flags & FRAME_FLAGS_RESERVED_MASK) != 0u16 {
+        fail header_error(ERR_RESERVED_BITS_NON_ZERO)
+    }
+    let frame_kind = flags & FRAME_KIND_MASK
+    if frame_kind > FRAME_KIND_TEXT_MEASURE {
+        fail header_error(ERR_UNKNOWN_FRAME_KIND)
+    }
+    frame_kind
+}
+
+priv fn header_error(code: u16) -> Error {
+    Error { code, failed_op_index: NO_OP_INDEX }
+}
+
 /// Validates any Wire V1 frame enforcing the exact deterministic error precedence ordering
 /// documented in `docs/architecture/wire-v1-spec.md` §2.4.
 pub fn validate_frame(bytes: [u8]) -> ValidateResult {
     let n = bytes.len()
-    // 1..2: magic
-    if n < 4u64 { return fail_frame(ERR_TRUNCATED) }
-    if read_u32_le(bytes, 0u64) != WIRE_MAGIC_U32 { return fail_frame(ERR_BAD_MAGIC) }
-
-    // 3..4: version
-    if n < 6u64 { return fail_frame(ERR_TRUNCATED) }
-    if read_u16_le(bytes, 4u64) != WIRE_VERSION { return fail_frame(ERR_UNSUPPORTED_VERSION) }
-
-    // 5..7: flags & frame_kind
-    if n < 8u64 { return fail_frame(ERR_TRUNCATED) }
-    let flags = read_u16_le(bytes, 6u64)
-    if (flags & FRAME_FLAGS_RESERVED_MASK) != 0u16 {
-        return fail_frame(ERR_RESERVED_BITS_NON_ZERO)
-    }
-    let frame_kind = flags & FRAME_KIND_MASK
-    if frame_kind > FRAME_KIND_TEXT_MEASURE {
-        return fail_frame(ERR_UNKNOWN_FRAME_KIND)
+    let frame_kind = match (try read_frame_kind(bytes)) {
+        .Ok(kind) => kind,
+        .Err(error) => return .Err(error),
     }
 
     if frame_kind == FRAME_KIND_COMMIT {

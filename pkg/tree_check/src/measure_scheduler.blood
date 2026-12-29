@@ -1,0 +1,136 @@
+/// Measures `bind_commit`, `deliver_commit` and `present` for a commit that sets the text of one node,
+/// and the largest commit that the spec allows. `scripts/compare-scheduler.mjs --measure` runs it.
+namespace breact.tree_check
+
+priv fn measure_scheduler() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("nodes\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
+    for nodes in [1_000u32, 100_000] {
+        let root = filled_root(nodes)
+        let times: [Vec<u64>; 3] = [[], [], []]
+        for i in 0..SAMPLES {
+            let payload: Vec<u8> = []
+            push_text(mut payload, 2 + i * 7919 % (nodes - 2))
+            let (bind, deliver, present) = commit_and_present(mut root, payload, 1)
+            times[0].push(bind)
+            times[1].push(deliver)
+            times[2].push(present)
+        }
+        write_times("$nodes\tbind", mut times[0])?
+        write_times("$nodes\tdeliver", mut times[1])?
+        write_times("$nodes\tpresent", mut times[2])?
+    }
+}
+
+/// Every part of the largest commit is full: 65,536 operations that set a text, in 256 chunks.
+/// Without samples only the tree is built, which gives the peak memory to compare with.
+priv fn measure_largest(samples: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let root = filled_root(1_000)
+    let staging: Vec<u64> = []
+    let last: Vec<u64> = []
+    let whole: Vec<u64> = []
+    for _ in 0..samples {
+        let binding = next_binding_of(root)
+        assert root.bind_commit(binding) is .Bound
+        let ops: Vec<u8> = []
+        let written: u32 = 0
+        let total: u64 = 0
+        for chunk_index in 0..breact.wire.MAX_CHUNKS_PER_COMMIT {
+            let len = breact.wire.MAX_CHUNK_PAYLOAD_BYTES.to_u64()
+            while ops.len() < len {
+                // An operation takes 25 bytes and its text, and this adds up to `MAX_COMMIT_PAYLOAD_BYTES`.
+                push_text_of(mut ops, 2 + written % 999, if written < 50_176 { 231 } else { 230 })
+                written += 1
+            }
+            let frame = commit_frame(root, chunk_index, breact.wire.MAX_CHUNKS_PER_COMMIT, breact.wire.MAX_OPS_PER_COMMIT, ops.view_of()[..len])
+            ops = ops.view_of()[len..].to_vec()
+            let start = std.perf.now_ns()
+            let result = root.deliver_commit(binding, frame)
+            let elapsed = std.perf.now_ns() - start
+            total += elapsed
+            if chunk_index + 1 < breact.wire.MAX_CHUNKS_PER_COMMIT {
+                assert result is .Staged { .. }
+                staging.push(elapsed)
+            } else {
+                assert result is .Accepted(_)
+                last.push(elapsed)
+            }
+        }
+        assert ops.is_empty() && written == breact.wire.MAX_OPS_PER_COMMIT && root.staged().is_none()
+        whole.push(total)
+    }
+    if samples == 0 { return }
+    write_times("largest\tstage one chunk", mut staging)?
+    write_times("largest\tlast chunk, applies", mut last)?
+    write_times("largest\tall 256 chunks", mut whole)?
+}
+
+priv fn write_times(name: str, mut times: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    times.sort()
+    let end = times.len() - 1
+    std.sys.Stdio.write_out("$name\t${times.len()}\t${times[0]}\t${times[end / 2]}\t${times[end * 99 / 100]}\t${times[end]}\n")?
+}
+
+/// Slot 1 is under the root and the other slots are its children.
+priv fn filled_root(nodes: u32) -> breact.core.Root {
+    let mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+    let root = breact.core.Root.new(mount, breact.wire.Size { width_milli: 1, height_milli: 1, dpi_scale_milli: 1000 })
+    for index in 1..=nodes {
+        let parent: u32 = if index == 1 { 0 } else { 1 }
+        let payload: Vec<u8> = []
+        push_create(mut payload, index, 1, if index == 1 { breact.wire.NODE_KIND_VIEW } else { breact.wire.NODE_KIND_TEXT })
+        push_op(mut payload, breact.wire.OP_INSERT_BEFORE, parent, parent)
+        push_id(mut payload, index, 1)
+        push_id(mut payload, 0, 0)
+        let _ = commit_and_present(mut root, payload, 2)
+    }
+    root
+}
+
+priv fn next_binding_of(root: breact.core.Root) -> breact.core.Binding {
+    let state = root.state()
+    let epoch = breact.wire.Epoch { mount: state.mount, structural_epoch: state.structural_epoch }
+    breact.core.Binding { epoch, commit_seq: .Some(state.bound_commit + 1) }
+}
+
+/// Nanoseconds for each of the three steps.
+priv fn commit_and_present(mut root: breact.core.Root, payload: [u8], op_count: u32) -> (u64, u64, u64) {
+    let binding = next_binding_of(root)
+    let commit_seq = root.state().bound_commit + 1
+    let request = breact.wire.PresentRequest { epoch: binding.epoch, resize_epoch: 1, commit_seq, settled: true }
+    let start = std.perf.now_ns()
+    let bound = root.bind_commit(binding)
+    let bound_at = std.perf.now_ns()
+    assert bound is .Bound
+    let frame = commit_frame(root, 0, 1, op_count, payload)
+    let sent_at = std.perf.now_ns()
+    let result = root.deliver_commit(binding, frame)
+    let applied_at = std.perf.now_ns()
+    assert result is .Accepted(_)
+    let asked_at = std.perf.now_ns()
+    let presented = root.present(request)
+    let shown_at = std.perf.now_ns()
+    assert presented is .Authorized
+    (bound_at - start, applied_at - sent_at, shown_at - asked_at)
+}
+
+/// A chunk of the last bound commit.
+priv fn commit_frame(root: breact.core.Root, chunk_index: u32, chunk_count: u32, op_count: u32, payload: [u8]) -> Vec<u8> {
+    let state = root.state()
+    let out: Vec<u8> = Vec.with_capacity(breact.wire.COMMIT_HEADER_BYTES.to_u64() + payload.len())
+    out.push_u32_le(breact.wire.WIRE_MAGIC_U32)
+    out.push_u16_le(breact.wire.WIRE_VERSION)
+    out.push_u16_le(breact.wire.FRAME_KIND_COMMIT)
+    out.push_u32_le(state.mount.root_id)
+    for counter in [state.mount.root_incarnation, state.structural_epoch, state.bound_commit, 0] { out.push_u64_le(counter) }
+    for field in [chunk_index, chunk_count, op_count, payload.len().to_u32()] { out.push_u32_le(field) }
+    out.push_bytes(payload)
+    out
+}
+
+priv fn push_text_of(mut out: Vec<u8>, index: u32, len: u32) {
+    push_op(mut out, breact.wire.OP_SET_TEXT, index, 1)
+    out.push_u32_le(0)
+    out.push_u64_le(0)
+    out.push_u32_le(len)
+    for _ in 0..len { out.push_byte(0x61) }
+}

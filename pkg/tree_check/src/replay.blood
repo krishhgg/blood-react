@@ -1,6 +1,7 @@
 /// Test program: applies the commands on standard input to a tree of `breact.core` and writes one
 /// line for each. `scripts/compare-tree.mjs` sends the commands and compares the lines with the
-/// reference model. Integers are little-endian.
+/// reference model. Integers are little-endian. The first byte can also ask for the scheduler
+/// (scheduler.blood) or for a measurement.
 namespace breact.tree_check
 
 const NEW_ROOT: u8 = 1
@@ -10,6 +11,11 @@ const LOCAL_EDIT: u8 = 4
 const RESYNC: u8 = 5
 const COMMIT: u8 = 6
 const MEASURE: u8 = 7
+const SCHEDULER: u8 = 8
+const SCHEDULER_SEARCH: u8 = 9
+const MEASURE_SCHEDULER: u8 = 10
+/// With the number of samples.
+const MEASURE_LARGEST: u8 = 11
 
 @derive(Copy)
 priv struct Input {
@@ -28,7 +34,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         measure()?
         return 0
     }
+    if bytes == [MEASURE_SCHEDULER] {
+        measure_scheduler()?
+        return 0
+    }
+    if bytes.len() == 2 && bytes.byte(0) == MEASURE_LARGEST {
+        measure_largest(bytes.byte(1).to_u32())?
+        return 0
+    }
     let input = Input { bytes }
+    if input.bytes[0] == SCHEDULER || input.bytes[0] == SCHEDULER_SEARCH {
+        input.pos = 1
+        run_all(mut input, input.bytes[0] == SCHEDULER)?
+        return 0
+    }
     let root = read_root(mut input)
     while input.pos < bytes.len() {
         let line = run(mut root, mut input)
@@ -108,26 +127,34 @@ priv fn describe_error(error: breact.wire.Error) -> str {
 }
 
 priv fn describe_applied(applied: breact.core.Applied) -> str {
-    let acks = std.text.join([
-        "${ack.event_seq}:${ack.node_id.index}:${ack.node_id.gen}:${ack.event_bit}:${ack.prevented}"
-        for ack in applied.event_acks
-    ], ",")
+    let acks = describe_acks(applied.event_acks)
     "applied ${applied.released_nodes} ${applied.released_images} ${applied.shows_hidden_node} acks=$acks"
+}
+
+priv fn describe_acks(acks: [breact.core.EventDisposition]) -> str {
+    std.text.join([
+        "${ack.event_seq}:${ack.node_id.index}:${ack.node_id.gen}:${ack.event_bit}:${ack.prevented}"
+        for ack in acks
+    ], ",")
 }
 
 /// The canonical hash, the allocator snapshot as the reference model prints it, and the pending
 /// acknowledgments.
 priv fn describe(root: Root) -> str {
-    let snapshot = root.tree.allocator_snapshot()
+    describe_tables(root.tree.canonical_hash(root.header), root.tree)
+}
+
+priv fn describe_tables(hash: u64, tree: breact.core.Tree) -> str {
+    let snapshot = tree.allocator_snapshot()
     let slots = std.text.join([
         "${slot.index}:${slot.gen}:${slot.state}:${slot.delete_commit_seq}"
         for slot in snapshot.slots
     ], ",")
     let pending = std.text.join([
         "${ack.event_seq}:${ack.node_id.index}:${ack.node_id.gen}:${ack.event_bit}"
-        for ack in root.tree.pending_acks()
+        for ack in tree.pending_acks()
     ], ",")
-    "${root.tree.canonical_hash(root.header)} hw=${snapshot.high_water_index}|$slots pending=$pending"
+    "$hash hw=${snapshot.high_water_index}|$slots pending=$pending"
 }
 
 priv fn next_u8(mut input: Input) -> u8 {

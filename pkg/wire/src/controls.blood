@@ -1,0 +1,215 @@
+/// Commit frames, and the control frames between JavaScript and the host (spec §4.1 and §7).
+///
+/// A reader validates the whole frame first, so it reports the first error in the order of §2.4.
+/// A writer appends to a buffer, so a host that reserved the room can report a failure without memory.
+namespace breact.wire
+
+/// One mount of a root.
+@derive(Copy, Eq, Show)
+pub struct Mount {
+    pub root_id: u32
+    pub root_incarnation: u64
+}
+
+/// One structural epoch of a mount.
+@derive(Copy, Eq, Show)
+pub struct Epoch {
+    pub mount: Mount
+    pub structural_epoch: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct CommitHeader {
+    pub epoch: Epoch
+    pub commit_seq: u64
+    pub chunk_index: u32
+    pub chunk_count: u32
+    pub op_count: u32
+}
+
+@derive(Copy)
+pub struct CommitFrame {
+    pub header: CommitHeader
+    /// The operations of a commit in one chunk are valid. Those of a longer one can only be checked together.
+    pub payload: [u8]
+}
+
+@derive(Copy, Eq, Show)
+pub struct MeasureRequest {
+    pub epoch: Epoch
+    pub resize_epoch: u64
+    pub commit_seq: u64
+    pub request_id: u64
+    pub node_id: NodeId
+}
+
+/// `read_request` only returns such requests. Its reply repeats all of these.
+pub fn MeasureRequest.fits_frame(request: MeasureRequest) -> bool {
+    let Epoch { mount, structural_epoch } = request.epoch
+    mount.root_id > 0 && mount.root_incarnation > 0 && structural_epoch > 0 && request.resize_epoch > 0
+        && request.commit_seq > 0 && request.request_id > 0 && request.node_id.is_valid_non_null()
+}
+
+@derive(Copy, Eq, Show)
+pub struct PresentRequest {
+    pub epoch: Epoch
+    pub resize_epoch: u64
+    pub commit_seq: u64
+    /// `PRESENT_FLAG_NO_CORRECTION_NEEDED`: every visible component measured for these epochs.
+    pub settled: bool
+}
+
+/// What JavaScript asks for in a control frame.
+@derive(Copy, Eq, Show)
+pub enum Request {
+    Measure(MeasureRequest)
+    Present(PresentRequest)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x_milli: i32
+    pub y_milli: i32
+    pub width_milli: i32
+    pub height_milli: i32
+}
+
+@derive(Copy, Eq, Show)
+pub enum MeasureAnswer {
+    Ok(Rect)
+    Closed
+    InvalidNode
+}
+
+/// Applying a commit also acknowledges its deletes, so `acked_delete_seq` is the same sequence.
+@derive(Copy, Eq, Show)
+pub struct CommitAccepted {
+    pub epoch: Epoch
+    pub commit_seq: u64
+    pub released_nodes: u32
+    pub released_images: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct CommitRejected {
+    pub epoch: Epoch
+    pub commit_seq: u64
+    pub error: Error
+}
+
+pub fn read_commit_frame(bytes: [u8]) -> CommitFrame fails { Error } {
+    let valid = validate_frame_of(bytes, FRAME_KIND_COMMIT)?
+    let pos = COMMIT_OFF_ROOT_ID.to_u64()
+    let epoch = next_epoch(bytes, mut pos)
+    let header = CommitHeader {
+        epoch,
+        commit_seq: next_u64(bytes, mut pos),
+        chunk_index: valid.chunk_index,
+        chunk_count: valid.chunk_count,
+        op_count: valid.op_count,
+    }
+    CommitFrame { header, payload: bytes[valid.payload_offset..] }
+}
+
+/// Reads a control frame that JavaScript may send. One that only the host sends is an unknown opcode here.
+pub fn read_request(bytes: [u8]) -> Request fails { Error } {
+    let valid = validate_frame_of(bytes, FRAME_KIND_CONTROL)?
+    if valid.sub_kind != CTRL_MEASURE_REQ && valid.sub_kind != CTRL_PRESENT_AUTH {
+        fail Error { code: ERR_UNKNOWN_OPCODE, failed_op_index: NO_OP_INDEX }
+    }
+    let pos = valid.payload_offset
+    let epoch = next_epoch(bytes, mut pos)
+    let resize_epoch = next_u64(bytes, mut pos)
+    let commit_seq = next_u64(bytes, mut pos)
+    if valid.sub_kind == CTRL_PRESENT_AUTH {
+        let settled = (bytes[ENV_OFF_SUB_FLAGS.to_u64()] & PRESENT_FLAG_NO_CORRECTION_NEEDED) != 0
+        return .Present(PresentRequest { epoch, resize_epoch, commit_seq, settled })
+    }
+    let request_id = next_u64(bytes, mut pos)
+    .Measure(MeasureRequest { epoch, resize_epoch, commit_seq, request_id, node_id: next_node_id(bytes, mut pos) })
+}
+
+pub fn push_commit_accepted(mut out: Vec<u8>, accepted: CommitAccepted) {
+    push_envelope(mut out, FRAME_KIND_CONTROL, CTRL_COMMIT_ACCEPTED, 44)
+    push_epoch(mut out, accepted.epoch)
+    out.push_u64_le(accepted.commit_seq)
+    out.push_u64_le(accepted.commit_seq)
+    out.push_u32_le(accepted.released_nodes)
+    out.push_u32_le(accepted.released_images)
+}
+
+pub fn push_commit_rejected(mut out: Vec<u8>, rejected: CommitRejected) {
+    push_envelope(mut out, FRAME_KIND_CONTROL, CTRL_COMMIT_REJECTED, 36)
+    push_epoch(mut out, rejected.epoch)
+    out.push_u64_le(rejected.commit_seq)
+    out.push_u16_le(rejected.error.code)
+    // `requires_resync`, which is 1 even when the root closes.
+    out.push_u16_le(1)
+    out.push_u32_le(rejected.error.failed_op_index)
+}
+
+/// The reply repeats what the request named, so it needs nothing from the root.
+pub fn push_measure_reply(mut out: Vec<u8>, request: MeasureRequest, answer: MeasureAnswer) {
+    push_envelope(mut out, FRAME_KIND_CONTROL, CTRL_MEASURE_REPLY, 72)
+    push_epoch(mut out, request.epoch)
+    out.push_u64_le(request.resize_epoch)
+    out.push_u64_le(request.commit_seq)
+    out.push_u64_le(request.request_id)
+    push_node_id(mut out, request.node_id)
+    let none = Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
+    let (status, rect) = match answer {
+        .Ok(rect) => (MEASURE_STATUS_OK, rect),
+        .Closed => (MEASURE_STATUS_CLOSED, none),
+        .InvalidNode => (MEASURE_STATUS_INVALID_NODE, none),
+    }
+    out.push_u32_le(status.to_u32())
+    out.push_u32_le(rect.x_milli.to_u32())
+    out.push_u32_le(rect.y_milli.to_u32())
+    out.push_u32_le(rect.width_milli.to_u32())
+    out.push_u32_le(rect.height_milli.to_u32())
+}
+
+/// Checks a frame whose kind the caller already expects. Any other kind fails at step 7 of §2.4.
+priv fn validate_frame_of(bytes: [u8], kind: u16) -> ValidatedFrame fails { Error } {
+    let found = read_frame_kind(bytes)?
+    if found != kind { fail Error { code: ERR_UNKNOWN_FRAME_KIND, failed_op_index: NO_OP_INDEX } }
+    match validate_frame(bytes) {
+        .Ok(valid) => valid,
+        .Err(error) => fail error,
+    }
+}
+
+priv fn push_envelope(mut out: Vec<u8>, frame_kind: u16, kind: u8, payload_len: u32) {
+    out.push_u32_le(WIRE_MAGIC_U32)
+    out.push_u16_le(WIRE_VERSION)
+    out.push_u16_le(frame_kind)
+    out.push_byte(kind)
+    out.push_byte(0)
+    out.push_u16_le(0)
+    out.push_u32_le(payload_len)
+}
+
+priv fn push_mount(mut out: Vec<u8>, mount: Mount) {
+    out.push_u32_le(mount.root_id)
+    out.push_u64_le(mount.root_incarnation)
+}
+
+priv fn push_epoch(mut out: Vec<u8>, epoch: Epoch) {
+    push_mount(mut out, epoch.mount)
+    out.push_u64_le(epoch.structural_epoch)
+}
+
+priv fn push_node_id(mut out: Vec<u8>, id: NodeId) {
+    out.push_u32_le(id.index)
+    out.push_u32_le(id.gen)
+}
+
+priv fn next_mount(bytes: [u8], mut pos: u64) -> Mount {
+    let root_id = next_u32(bytes, mut pos)
+    Mount { root_id, root_incarnation: next_u64(bytes, mut pos) }
+}
+
+priv fn next_epoch(bytes: [u8], mut pos: u64) -> Epoch {
+    let mount = next_mount(bytes, mut pos)
+    Epoch { mount, structural_epoch: next_u64(bytes, mut pos) }
+}

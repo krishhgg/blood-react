@@ -1,0 +1,57 @@
+/// Measures (spec §7 and §9.2). The root decides when a node can be measured, and the host lays it out.
+///
+/// A root sets no limit on open requests. The lane lets one through at a time, so the scans here are short.
+namespace breact.core
+
+@derive(Copy, Eq, Show)
+pub enum MeasureResult {
+    /// Its commit has applied: lay the node out and call `Root.finish_measure`. The node may not be
+    /// live, and then any rectangle will do.
+    Ready
+    /// `Accepted.ready_measures` names it once its commit has applied.
+    Waiting
+    /// Answer with `MeasureAnswer.Closed`.
+    Closed
+    /// An open request has the same ID, or no frame could carry the request. There is no reply, because
+    /// it would go to the wrong one.
+    Refused { code: u16 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum FinishedMeasure {
+    Answered { request: breact.wire.MeasureRequest, answer: breact.wire.MeasureAnswer }
+    /// Its commit has not applied yet.
+    Waiting
+    /// It has already been answered, perhaps because of a new size, so this layout is too late.
+    Ignored
+}
+
+pub fn Root.request_measure(mut root: Root, request: breact.wire.MeasureRequest) -> MeasureResult {
+    if !request.fits_frame() { return .Refused(breact.wire.ERR_INVALID_HEADER_FIELD) }
+    if (try check_mount(root, request.epoch.mount)).is_err() { return .Closed }
+    // Even if this one closes, a component is now waiting to measure.
+    root.state.measured = true
+    if request.epoch.structural_epoch != root.state.structural_epoch { return .Closed }
+    if request.resize_epoch < root.state.resize_epoch && !presented_current_epochs(root) { root.state.settle_required = true }
+    if request.resize_epoch != root.state.resize_epoch { return .Closed }
+    let is_open = root.measures.any { open => open.request_id == request.request_id }
+    if is_open { return .Refused(breact.wire.ERR_INVALID_HEADER_FIELD) }
+    // Nobody has submitted a later commit, so nothing would ever end the wait.
+    if root.state.phase is .Failed || request.commit_seq > root.state.bound_commit { return .Closed }
+    root.measures.push(request)
+    if request.commit_seq > root.state.applied_commit { .Waiting } else { .Ready }
+}
+
+/// Answers a request with the rectangle of its node, if the node is still live. JavaScript can use an ID
+/// again once it has its answer, so the ID alone would not show that a layout is too late.
+pub fn Root.finish_measure(mut root: Root, request: breact.wire.MeasureRequest, rect: breact.wire.Rect) -> FinishedMeasure {
+    let .Some(i) = root.measures.find_index { open => open == request } else { return .Ignored }
+    if request.commit_seq > root.state.applied_commit { return .Waiting }
+    let _ = root.measures.try_remove(i)
+    .Answered { request, answer: if is_live(root.tree, request.node_id) { .Ok(rect) } else { .InvalidNode } }
+}
+
+priv fn presented_current_epochs(root: Root) -> bool {
+    root.state.presented.structural_epoch == root.state.structural_epoch
+        && root.state.presented.resize_epoch == root.state.resize_epoch
+}

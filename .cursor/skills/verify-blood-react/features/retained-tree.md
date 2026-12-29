@@ -12,7 +12,7 @@ The native tree of one React root takes a whole commit or none of it. After ever
 
 ## How to get to it (user POV)
 
-Contributors run the commands below from the checkout root. No window or JavaScript bridge uses the tree yet. The [Wire V1 specification](../../../../docs/architecture/wire-v1-spec.md) defines the operations and the canonical bytes.
+Contributors run the commands below from the checkout root. No window or JavaScript bridge uses the tree yet, only the [scheduler of one root](./root-scheduler.md). The [Wire V1 specification](../../../../docs/architecture/wire-v1-spec.md) defines the operations and the canonical bytes.
 
 ## Driving it with Node and Blood
 
@@ -27,5 +27,5 @@ Preconditions: Use Node 22, Blood 0.0.23 and Clang, with locked dependencies fet
 
 - `blood test --asan` is refused when Clang has no sanitizer runtime. On Ubuntu, `libclang-rt-18-dev` holds the one for Clang 18.
 - The comparison follows the reference model. A rule that the model gets wrong would pass.
-- Chunks, aborts, wrong sequence numbers and wrong epochs never reach the tree. The [scheduler traces](./wire-v1.md) cover them in the model only.
+- Chunks, aborts, wrong sequence numbers and wrong epochs never reach the tree. The [scheduler of one root](./root-scheduler.md) covers them.
 - Running out of memory ends the process, as everywhere in Blood 0.0.23. These checks do not provoke it.
