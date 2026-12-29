@@ -1,0 +1,76 @@
+/// Which nodes changed since the host last looked, for layout and drawing.
+///
+/// A commit notes its changes once it has applied, from its undo journal, so one that is rolled back
+/// leaves no trace. Each position is in the list at most once, whatever happens to it. After a resync
+/// every position is new, and the host must drop what it kept.
+namespace breact.core
+
+/// The position belongs to a new node.
+pub const CHANGED_NODE: u8 = 1
+
+/// The node has other children, or the same ones in another order.
+pub const CHANGED_CHILDREN: u8 = 2
+
+/// Anything else about the node.
+pub const CHANGED_CONTENT: u8 = 4
+
+/// In no order. Some of the nodes may be gone.
+pub fn Tree.changed_positions(tree: Tree) -> [u32] { tree.changed.view_of() }
+
+/// The `CHANGED_*` bits of a position.
+pub fn Tree.change_at(tree: Tree, at: u32) -> u8 { tree.slots[at.to_u64()].change }
+
+/// The host has seen all changes.
+pub fn Tree.clear_changes(mut tree: Tree) {
+    for i in 0..tree.changed.len() { tree.slots[tree.changed[i].to_u64()].change = 0 }
+    tree.changed.clear()
+}
+
+/// Makes room for every slot, so that noting a change can't fail.
+priv fn reserve_changes(mut tree: Tree) {
+    tree.changed.reserve(tree.slots.len() - tree.changed.len())
+}
+
+/// For a resync, which has already moved the slots.
+priv fn forget_changes(mut tree: Tree) {
+    for each in mut tree.slots { each.change = 0 }
+    tree.changed.clear()
+}
+
+priv fn note_change(mut tree: Tree, at: u32, change: u8) {
+    let old = tree.slots[at.to_u64()].change
+    if old == 0 { tree.changed.push(at) }
+    tree.slots[at.to_u64()].change = old | change
+}
+
+/// Notes the change that this entry could have undone. The commit has applied and has freed nothing yet.
+priv fn note_undone(mut tree: Tree, entry: Undo) {
+    match entry {
+        .Added { at } => note_change(mut tree, at, CHANGED_NODE),
+        .Reused { at, .. } => note_change(mut tree, at, CHANGED_NODE),
+        .Placed { at, parent, .. } => {
+            if parent != NONE { note_change(mut tree, parent, CHANGED_CHILDREN) }
+            let now = tree.slots[at.to_u64()].parent
+            if now != NONE { note_change(mut tree, now, CHANGED_CHILDREN) }
+        }
+        .Deleted { .. } => {}
+        .AckSettled { .. } => {}
+        .PropAdded { at } => note_change(mut tree, at, CHANGED_CONTENT),
+        .PropReplaced { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .PropRemoved { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .PropsCleared { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .OverrideAdded { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .OverrideReplaced { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .OverrideRemoved { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .OverridesCleared { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .StyleBound { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .TextSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .EditSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .FlagsSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .MasksSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .A11yReplaced { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .A11yRoleSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .A11yTextSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+        .A11yRelationSet { at, .. } => note_change(mut tree, at, CHANGED_CONTENT),
+    }
+}

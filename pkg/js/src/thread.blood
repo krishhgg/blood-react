@@ -74,9 +74,22 @@ pub fn Runtime.close(move runtime: Runtime) {
 }
 
 /// Runs calls of lane_host.blood and `Lane.mount`. JavaScript has to stand still if it needs the lane
-/// meanwhile, so do no layout and no drawing in `work`. Use `Runtime.step` instead of `Lane.step`.
+/// meanwhile, so do no layout and no drawing in `work`, but in `Runtime.with_tree`. Use `Runtime.step` instead of `Lane.step`.
 pub fn Runtime.call<R: std.Storable>(runtime: Runtime, work: (mut breact.core.Lane) -> R) -> R {
     enter(runtime.line) { mut port => work(mut port.lane) }
+}
+
+/// Runs `work` with the tree of a root and without the lock, so JavaScript goes on meanwhile. `work` must
+/// not call the runtime. `.None` if the root is closed. It can also close while `work` runs.
+pub fn Runtime.with_tree<R>(runtime: Runtime, mount: breact.wire.Mount, work: (mut breact.core.Tree) -> R) -> Option<R> {
+    let .Some(tree) = enter(runtime.line) { mut port => port.lane.lend_tree(mount) } else { return .None }
+    let result = work(mut tree)
+    let waiting = Option<breact.core.Tree>.Some(move tree)
+    // The tree of a closed root is freed here, without the lock.
+    let _ = enter(runtime.line) { mut port =>
+        if waiting.take() is .Some(tree) { port.lane.return_tree(mount, move tree) } else { .None }
+    }
+    .Some(result)
 }
 
 /// Handles the first entry of the lane, unless there is a new font that the host has not heard of.
