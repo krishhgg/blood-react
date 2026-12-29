@@ -951,8 +951,16 @@ function verifyEventAdmission() {
     assert.equal(root.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
     return root;
   }
+  const crowd = filled();
+  assert.equal(crowd.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 1, { target_node: { index: 1, gen: 2 } })).error_code,
+    C.ERR_GENERATION_MISMATCH);
+  assert.equal(crowd.blocked_tree_event, null, 'an event on a stale node does not wait for space');
   const full = saturated();
   assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  // Only an event that could otherwise wait its turn is told to wait, and its nodes are not looked at yet.
+  assert.equal(full.dispatchTreeEvent(key(1)).error_code, C.ERR_STALE_EVENT);
+  assert.equal(full.dispatchTreeEvent({ ...later, structural_epoch: '2' }).error_code, C.ERR_STALE_STRUCTURAL_EPOCH);
+  assert.equal(full.dispatchTreeEvent({ ...later, target_node: { index: 9, gen: 1 } }).error_code, C.ERR_LIMIT_EXCEEDED);
   assert.equal(full.last_tree_event_seq, BigInt(C.MAX_PENDING_EVENT_ACKS));
   assert.equal(apply(full, 2, [ack]).status, 'accepted');
   assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
@@ -1009,6 +1017,10 @@ function verifyEventAdmission() {
     assert.equal(crowded.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
     assert.equal(crowded.alive, true);
     assert.ok(crowded.blocked_tree_event, 'the refused event waits for space');
+    const { event_seq } = crowded.blocked_tree_event;
+    assert.equal(apply(crowded, 2, [remove]).status, 'accepted');
+    assert.equal(crowded.dispatchTreeEvent(key(event_seq)).error_code, C.ERR_NODE_NOT_FOUND);
+    assert.equal(crowded.alive, true, 'a retry whose target is gone does not close the root');
   }
 }
 
@@ -1542,7 +1554,9 @@ function verifyRecovery() {
     }
   };
   const label = (want) => ({ ...root, structural_epoch: want.epoch });
-  const event = (want, extra) => ({ ...label(want), event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN,
+  // A decoded frame holds its 64-bit numbers as text.
+  const decoded = (frame) => Object.fromEntries(Object.entries(frame).map(([key, v]) => [key, typeof v === 'bigint' ? String(v) : v]));
+  const event = (want, extra) => decoded({ ...label(want), event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN,
     event_seq: want.event + 1n, target_node: want.child ? child : { index: 0, gen: 0 }, ...extra });
   const eventBarrier = (want) => isClosed(want) ? C.ERR_ROOT_CLOSED
     : want.phase === 'running' ? 0 : C.ERR_RESYNC_REQUIRED;
@@ -1578,7 +1592,7 @@ function verifyRecovery() {
       }
     },
     resize: (sim, want) => {
-      const res = sim.resize({ ...root, event_seq: want.event + 1n, old_resize_epoch: want.resize, new_resize_epoch: want.resize + 1n });
+      const res = sim.resize({ ...root, event_seq: String(want.event + 1n), old_resize_epoch: want.resize, new_resize_epoch: want.resize + 1n });
       if (isClosed(want)) assert.equal(res.error_code, C.ERR_ROOT_CLOSED);
       else if (want.resize === LAST || want.event === LAST - 1n) expectExhausted(res, want);
       else {
@@ -1631,42 +1645,64 @@ function verifyRecovery() {
 
   // Requests with a wrong or old label change nothing, whatever state the root is in.
   // Where the next commit, size or event would be past its last value, a refused one still leaves the root open.
+  const probed = new Set();
   function probe(sim, want) {
     const before = describe(sim);
-    const refused = (res, code, rule) => {
-      assert.deepEqual([res.status, res.error_code], ['rejected', isClosed(want) ? C.ERR_ROOT_CLOSED : code], rule);
-    };
+    const state = before + describe(want);
+    if (probed.has(state)) return;
+    probed.add(state);
+    // `wrongs` is in the order the root checks them. With two mistakes, the first one decides.
+    const refused = (send, wrongs, rule) => wrongs.forEach(([wrong, code], i) => {
+      for (const [later] of wrongs.slice(i)) {
+        const res = send({ ...later, ...wrong });
+        assert.deepEqual([res.status, res.error_code], ['rejected', isClosed(want) ? C.ERR_ROOT_CLOSED : code], rule);
+      }
+    });
     const failed = want.phase === 'failed';
+    const all = (code, wrongs) => wrongs.map((wrong) => [wrong, code]);
+    const unlessFailed = (wrongs) => failed ? all(C.ERR_RESYNC_REQUIRED, [{}, ...wrongs.map(([wrong]) => wrong)]) : wrongs;
+    const beforeLast = (value, wrongs) => value < LAST ? wrongs : [];
     const wrongMount = [[{ root_id: 2 }, C.ERR_ROOT_MISMATCH], [{ root_incarnation: 2n }, C.ERR_STALE_INCARNATION]];
-    const wrongEpoch = [{ structural_epoch: want.epoch - 1n }, ...(want.epoch < LAST ? [{ structural_epoch: want.epoch + 1n }] : [])]
-      .map((wrong) => [wrong, C.ERR_STALE_STRUCTURAL_EPOCH]);
+    const wrongEpoch = all(C.ERR_STALE_STRUCTURAL_EPOCH,
+      [{ structural_epoch: want.epoch - 1n }, ...beforeLast(want.epoch, [{ structural_epoch: want.epoch + 1n }])]);
 
-    for (const [wrong, code] of [...wrongMount, ...wrongEpoch]) {
+    for (const [wrong] of [...wrongMount, ...wrongEpoch]) {
       assert.equal(sim.resync({ ...label(want), ...wrong }).status, 'ignored', 'a resync must name the current root, mount and epoch');
-      refused(sim.authorizePresent({ ...label(want), ...wrong, resize_epoch: want.resize, commit_seq: want.applied }),
-        failed && 'structural_epoch' in wrong ? C.ERR_RESYNC_REQUIRED : code, 'a presentation must name the current root, mount and epoch');
     }
+    refused((wrong) => sim.close({ ...root, ...wrong }), wrongMount, 'a close must name the current root and mount');
+
+    refused((wrong) => sim.authorizePresent({ ...label(want), resize_epoch: want.resize, commit_seq: want.applied, ...wrong }),
+      [...wrongMount, ...unlessFailed([...wrongEpoch,
+        ...all(C.ERR_COMMIT_NOT_APPLIED, beforeLast(want.applied, [{ commit_seq: want.applied + 1n }])),
+        ...all(C.ERR_STALE_PRESENT_AUTH, [...beforeLast(want.resize, [{ resize_epoch: want.resize + 1n }]),
+          ...(want.applied > 0n ? [{ commit_seq: want.applied - 1n }] : [])])])],
+      'a presentation must name the current mount, epochs and commit');
 
     const nextCommit = want.bound + 1n;
-    const wrongCommits = [[want.applied, C.ERR_DUPLICATE_COMMIT_SEQ],
-      ...(nextCommit <= LAST ? [[nextCommit + 1n, C.ERR_COMMIT_SEQ_GAP], [LAST + 1n, C.ERR_COMMIT_SEQ_GAP]] : [])]
-      .map(([commit_seq, code]) => [{ commit_seq }, failed ? C.ERR_RESYNC_REQUIRED : code]);
-    if (failed) wrongCommits.push([{}, C.ERR_RESYNC_REQUIRED]);
-    for (const [wrong, code] of [...wrongMount, ...wrongEpoch, ...wrongCommits]) {
-      refused(sim.bindCommit({ ...label(want), commit_seq: nextCommit, ...wrong }), code, 'a commit must be the next one of the current epoch');
-    }
+    refused((wrong) => sim.bindCommit({ ...label(want), commit_seq: nextCommit, ...wrong }),
+      [...wrongMount, ...wrongEpoch, ...unlessFailed([[{ commit_seq: want.applied }, C.ERR_DUPLICATE_COMMIT_SEQ],
+        ...all(C.ERR_COMMIT_SEQ_GAP, nextCommit <= LAST ? [{ commit_seq: nextCommit + 1n }, { commit_seq: LAST + 1n }] : [])])],
+      'a commit must be the next one of the current epoch');
 
     const size = want.resize;
-    const wrongSizes = [[size, size], [size - 1n, size], [size - 1n, size + 1n],
-      ...(size < LAST ? [[size, size + 2n], [size, LAST + 1n], [LAST, LAST + 1n]] : [])]
-      .map(([old_resize_epoch, new_resize_epoch]) => [{ old_resize_epoch, new_resize_epoch }, C.ERR_INVALID_HEADER_FIELD]);
-    for (const [wrong, code] of [...wrongMount, ...wrongSizes]) {
-      refused(sim.resize({ ...root, event_seq: LAST, old_resize_epoch: size, new_resize_epoch: size + 1n, ...wrong }), code,
-        'a resize must continue from the current size of the current root');
-    }
+    refused((wrong) => sim.resize({ ...root, event_seq: String(LAST), old_resize_epoch: size, new_resize_epoch: size + 1n, ...wrong }),
+      [...wrongMount, ...all(C.ERR_INVALID_HEADER_FIELD, [[size, size], [size - 1n, size], [size - 1n, size + 1n],
+        ...beforeLast(size, [[size, size + 2n], [size, LAST + 1n], [LAST, LAST + 1n]])]
+        .map(([old_resize_epoch, new_resize_epoch]) => ({ old_resize_epoch, new_resize_epoch })))],
+      'a resize must continue from the current size of the current root');
 
-    refused(sim.dispatchTreeEvent(event(want, { structural_epoch: want.epoch - 1n })),
-      eventBarrier(want) || C.ERR_STALE_STRUCTURAL_EPOCH, 'a tree event must name the current epoch');
+    const barrier = eventBarrier(want);
+    const missing = { index: 3, gen: 1 };
+    const stale = want.child ? [{ ...child, gen: 2 }] : [];
+    const related = (related_node) => ({ event_kind: C.EV_FOCUS, focus_kind: C.FOCUS_GAINED, related_node });
+    const wrongEvents = [...wrongEpoch, [{ event_seq: want.event }, C.ERR_STALE_EVENT],
+      [{ target_node: missing }, C.ERR_NODE_NOT_FOUND], ...all(C.ERR_GENERATION_MISMATCH, stale.map((target_node) => ({ target_node }))),
+      [related(missing), C.ERR_NODE_NOT_FOUND], ...all(C.ERR_GENERATION_MISMATCH, stale.map(related))];
+    for (const event_seq of [want.event + 1n, LAST]) {
+      refused((wrong) => sim.dispatchTreeEvent(event(want, { event_seq, ...wrong })),
+        [...wrongMount, ...wrongEvents.map(([wrong, code]) => [wrong, barrier || code])],
+        'a tree event must name the current mount and epoch, a new sequence and live nodes');
+    }
     assert.equal(describe(sim), before, 'a request with an old or wrong label changed state');
   }
 
