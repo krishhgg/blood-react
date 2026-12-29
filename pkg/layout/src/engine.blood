@@ -197,7 +197,7 @@ priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, giv
     match source.measure(at, .Width(std.num.max(given.across.width.to_i64() - sides, 0))) {
         .Ready { height, baseline, last_baseline, .. } => Placed {
             height: height + ends,
-            baselines: moved(Baselines { first: stored(baseline), last: stored(last_baseline) }, top),
+            baselines: moved(Baselines { first: stored(baseline), last: stored(last_baseline), inline: stored(last_baseline) }, top),
         },
         .Pending => {
             layout.blocks = true
@@ -270,6 +270,7 @@ priv fn ask_as<S: Source>(mut layout: Layout, source: S, at: u32, asked: Given, 
         baselines = Baselines {
             first: std.num.clamp(baselines.first, 0, placed_height),
             last: std.num.clamp(baselines.last, 0, placed_height),
+            inline: std.num.clamp(baselines.inline, 0, placed_height),
         }
     }
     Placed { height: placed_height.to_i64(), baselines }

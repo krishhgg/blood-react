@@ -1,0 +1,103 @@
+/// Rows of `inline-block` and `inline-flex` boxes in a block. A row is a line of CSS with nothing else in it,
+/// so it has no height of its own. Its baseline always lies inside of it.
+namespace breact.layout
+
+/// What a block gives to its rows. `left` and `width` are of its content box.
+@derive(Copy)
+priv struct RowSpace {
+    left: i64
+    width: i64
+    /// The height that percentages refer to, if it is known.
+    height: Option<i64>
+}
+
+priv fn is_inline(style: Style) -> bool { style.display is .InlineBlock | .InlineFlex }
+
+/// Places the inline boxes from `first` on, up to the next other box. Returns that one and the height of all
+/// rows, with the baselines of the first and the last one.
+priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first: u32, space: RowSpace, y: i64) -> (u32, Placed) {
+    layout.items.clear()
+    let child = first
+    while child != NONE && is_inline(source.style(child)) {
+        layout.items.push(inline_item(mut layout, source, child, space))
+        child = displayed(source, source.next(child))
+    }
+    if is_missing(layout) { return (child, Placed {}) }
+    find_lines(mut layout, source, Breaks {
+        start: LEFT,
+        end: RIGHT,
+        containing: space.width,
+        gap: 0,
+        room: if block.rows_wrap { .Some(space.width) } else { .None },
+    })
+    let rows = Placed {}
+    for i in 0..layout.lines.len() {
+        let row = place_row(mut layout, source, block, layout.lines[i], space, y + rows.height)
+        rows.baselines = joined(rows.baselines, row.baselines)
+        rows.height += row.height
+    }
+    (child, rows)
+}
+
+/// `auto` margins are 0 here.
+priv fn inline_item<S: Source>(mut layout: Layout, source: S, at: u32, space: RowSpace) -> Item {
+    let style = source.style(at)
+    let containing = space.width
+    let width = width_in(mut layout, source, at, containing, false) ?? 0
+    Item {
+        at,
+        across: across_of(style, width, containing),
+        sides: 0,
+        main_margins: margins(style, LEFT, RIGHT, containing),
+        cross_margins: margins(style, TOP, BOTTOM, containing),
+        hypothetical: width,
+        grow: 0,
+        shrink: 0,
+        align: .Baseline,
+    }
+}
+
+priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: Line, space: RowSpace, y: i64) -> Placed {
+    let (above, below) = (0i64, 0i64)
+    let free = space.width
+    for i in line.from..line.to {
+        let item = layout.items[i]
+        let style = source.style(item.at)
+        let ends = edges(style, TOP, BOTTOM, space.width)
+        let height = own_height(mut layout, source, item.at, style, item.across, ends, space.height)
+        if height is .None { continue }
+        let placed = ask_place(mut layout, source, item.at, item.across, height ?? .Content)
+        item.cross = placed.height
+        let bottom = margin_of(style.margin[BOTTOM], space.width)
+        // A box without a line stands on its margin.
+        let baseline = line_of(inline_baseline(style, placed, bottom), stored(placed.height + bottom))
+        item.shared_baseline = margin_of(style.margin[TOP], space.width) + baseline.to_i64()
+        above = std.num.max(above, item.shared_baseline)
+        below = std.num.max(below, item.cross + item.cross_margins - item.shared_baseline)
+        free -= item.hypothetical + item.main_margins
+        layout.items[i] = item
+    }
+    if is_missing(layout) { return Placed {} }
+    let row = Placed { height: above + below, baselines: or_bottom(Baselines {}, y + above) }
+    // The places of an earlier answer still count when only the height is asked for.
+    if !layout.places { return row }
+    let x = space.left + (match block.text_align {
+        .Left => 0,
+        .Center => std.num.max(free, 0) / 2,
+        .Right => std.num.max(free, 0),
+    })
+    for i in line.from..line.to {
+        let item = layout.items[i]
+        let margin = source.style(item.at).margin
+        let top = y + above - item.shared_baseline + margin_of(margin[TOP], space.width)
+        x += margin_of(margin[LEFT], space.width)
+        layout.cells[item.at.to_u64()].rect = Rect { x: stored(x), y: stored(top), width: stored(item.hypothetical), height: stored(item.cross) }
+        x += item.hypothetical + margin_of(margin[RIGHT], space.width)
+    }
+    row
+}
+
+/// A block that scrolls has the bottom edge of its margin in place of its lines (CSS 2, 10.8.1).
+priv fn inline_baseline(style: Style, placed: Placed, bottom: i64) -> i32 {
+    if (style.scrolls_x || style.scrolls_y) && style.display is .Block | .InlineBlock { stored(placed.height + bottom) } else { placed.baselines.inline }
+}

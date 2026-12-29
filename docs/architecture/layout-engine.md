@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks and flex containers, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes and flex containers, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/) and [Sizing](https://drafts.csswg.org/css-sizing-3/). This page only says how the engine gets there.
 
@@ -33,11 +33,18 @@ A flex container follows the steps of Flexbox 9 in their order, in [`flex.blood`
 
 ### Baselines
 
-`Place` answers with two baselines:
+`Place` answers with three baselines, because CSS asks for them in three ways:
 
 - **The first and the last one** are for `baseline` and `last baseline` of a flex container around the box. A flex container takes them from the first and the last line that one sees. In a row, items that are aligned at a baseline come before the others there. In a column, a baseline is the left border edge of an item.
+- **The one of an inline box.** An `inline-block` stands on its last line of text. But if its last part is a flex container, it stands on the *first* baseline of that, and a block inside that scrolls counts with the bottom of its margin.
 
-A box without a baseline stands on its bottom border edge.
+A box without a baseline stands on its bottom edge: the border in a flex container, the margin in a row of inline boxes.
+
+### Rows of inline boxes
+
+A block puts `inline-block` and `inline-flex` boxes that follow each other in rows, in [`rows.blood`](../../pkg/layout/src/rows.blood). It breaks them with the function that breaks lines of a flex container with `wrap`, and aligns each row at the baselines. `text-align` moves the row, and `white-space` can forbid breaks. Any other box ends the row. In a flex container these boxes are ordinary items.
+
+A row has nothing in it but these boxes, so no font gives it a height. Text beside them is one text node with spans for the contract, and belongs to `measure`.
 
 ### Text with room
 
@@ -47,7 +54,7 @@ A box without a baseline stands on its bottom border edge.
 
 For a layout from nothing, each node computes `Widths` once, because they depend on no size from above. In most containers it also computes `Height` and `Place` once: the parent asks for the height only at the final width, and for the places only with the final height. Text is then measured three times: for the smallest width, the largest, and the lines at the final width. All of this together is linear.
 
-Two containers ask a child twice. A row that aligns baselines needs them before the final heights. A column with several lines needs heights before the final widths. This adds up or multiplies:
+Three containers ask a child twice. A row that aligns baselines needs them before the final heights. A block with rows of inline boxes needs them to know its own height. A column with several lines needs heights before the final widths. This adds up or multiplies:
 
 - If the height of the child does not depend on its container, one more answer is all. 60 rows with baselines inside each other stay linear.
 - If each one hands its height on, for example with `height: 100%`, the work can double with each such container inside another. A review measured this on the version with one kept answer: 14 wrapping columns and 14 rows with baselines, inside each other, took 26,100 places for 30 nodes and 9 ms.
@@ -163,11 +170,15 @@ Where Chromium and Firefox agree with each other but not with the drafts, we do 
 The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice. They also differ here:
 
 - **A line with both `baseline` and `last baseline` items in a container with `wrap-reverse`:** As the first baseline of the container, Chromium takes the one of the `last baseline` items, and Firefox the one of the others. The draft does not say which.
+- **An `inline-block` that ends with a flex container whose first baseline lies outside of the `inline-block`:** The two give the row another height. We do what Chromium does.
+- **The largest width of a row of inline boxes with negative margins:** It is the sum of the boxes, as in Firefox and the draft. Chromium counts from 0 again when the sum becomes negative, and gives no less than the smallest width. For the smallest width, Firefox gives less in some rows with such margins. There we do what the draft and Chromium do.
 
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
 - [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about:
+  - A negative margin on the left or right of an inline box.
 - For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change must not climb.
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
@@ -207,6 +218,6 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## What is missing
 
-In this order: rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
 
 **Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.

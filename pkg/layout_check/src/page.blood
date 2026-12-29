@@ -51,7 +51,7 @@ impl breact.layout.Source for Page {
         if source.delays && !was_asked(mut source, at, space) { return .Pending }
         source.nodes[at.to_u64()].measured += 1
         let text = source.nodes[at.to_u64()].text ?? ""
-        measure_text(text, space)
+        measure_text(text, if source.nodes[at.to_u64()].style.rows_wrap { space } else { .MaxContent })
     }
 }
 

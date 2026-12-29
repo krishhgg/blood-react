@@ -13,13 +13,16 @@ const NO_BASELINE: i32 = -2_147_483_648
 priv struct Baselines {
     first: i32 = NO_BASELINE
     last: i32 = NO_BASELINE
+    /// The one on which an `inline-block` around it stands: of the last line of text, the first one of a flex
+    /// container, or the bottom of a block that scrolls.
+    inline: i32 = NO_BASELINE
 }
 
 priv fn is_none(baselines: Baselines) -> bool { baselines.first == NO_BASELINE }
 
 /// The baselines seen from `by` further up.
 priv fn moved(baselines: Baselines, by: i64) -> Baselines {
-    Baselines { first: moved_line(baselines.first, by), last: moved_line(baselines.last, by) }
+    Baselines { first: moved_line(baselines.first, by), last: moved_line(baselines.last, by), inline: moved_line(baselines.inline, by) }
 }
 
 priv fn moved_line(line: i32, by: i64) -> i32 { if line == NO_BASELINE { line } else { stored(line.to_i64() + by) } }
@@ -27,7 +30,7 @@ priv fn moved_line(line: i32, by: i64) -> i32 { if line == NO_BASELINE { line } 
 /// For a box without one: its bottom edge.
 priv fn or_bottom(baselines: Baselines, height: i64) -> Baselines {
     let bottom = stored(height)
-    if is_none(baselines) { Baselines { first: bottom, last: bottom } } else { baselines }
+    if is_none(baselines) { Baselines { first: bottom, last: bottom, inline: bottom } } else { baselines }
 }
 
 /// How many answers a node keeps beside its widths: one for its height and one for its place, or two of a

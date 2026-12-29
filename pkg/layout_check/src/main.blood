@@ -77,12 +77,14 @@ priv fn widths_from(style: breact.layout.Style) -> u64 {
 priv fn heights_from(style: breact.layout.Style, child: breact.layout.Style, count: u64) -> u64 {
     let align = child.align_self ?? style.align_items
     let has_percent = child.height is .Percent(_) || child.min_height is .Percent(_) || child.max_height is .Percent(_)
-    let is_row = is_flex(style) && !is_column(style)
-    let follows = has_percent || (is_flex(style) && (!is_row || align == .Stretch))
-    let is_baseline = is_row && align is .Baseline | .LastBaseline
+    let is_block = style.display is .Block | .InlineBlock
+    let is_row = !is_block && !(is_flex(style) && is_column(style))
+    let follows = has_percent || (!is_block && (!is_row || align == .Stretch))
+    let is_inline = is_block && child.display is .InlineBlock | .InlineFlex
+    let is_baseline = is_inline || (is_row && align is .Baseline | .LastBaseline)
     (if follows { count } else { 1 }) * (if is_baseline { 2 } else { 1 })
 }
 
-priv fn is_flex(style: breact.layout.Style) -> bool { style.display == .Flex }
+priv fn is_flex(style: breact.layout.Style) -> bool { style.display is .Flex | .InlineFlex }
 
 priv fn is_column(style: breact.layout.Style) -> bool { style.direction is .Column | .ColumnReverse }

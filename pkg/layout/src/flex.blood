@@ -73,7 +73,7 @@ priv struct Line {
     last_shared: i64 = 0
 }
 
-priv fn is_flex(style: Style) -> bool { style.display == .Flex }
+priv fn is_flex(style: Style) -> bool { style.display is .Flex | .InlineFlex }
 
 priv fn axes_of(style: Style) -> Axes {
     let is_row = is_row(style)
@@ -459,7 +459,7 @@ priv fn stretch_width<S: Source>(mut layout: Layout, source: S, mut item: Item, 
 priv fn container_baselines(layout: Layout, axes: Axes) -> Baselines {
     let (top, bottom) = if axes.is_wrap_reversed { (layout.lines.len() - 1, 0u64) } else { (0u64, layout.lines.len() - 1) }
     let first = line_baseline(layout.items, layout.lines[top], axes, .Baseline)
-    Baselines { first, last: line_baseline(layout.items, layout.lines[bottom], axes, .LastBaseline) }
+    Baselines { first, last: line_baseline(layout.items, layout.lines[bottom], axes, .LastBaseline), inline: first }
 }
 
 /// In a row, items aligned at a baseline give that one. If a line has both kinds, those with `align` come
@@ -485,7 +485,7 @@ priv fn baseline_for(baselines: Baselines, align: Align) -> i32 {
 /// Flexbox 9.9.1 and 9.9.2, as browsers do it. For a column that wraps, both are the width of one line.
 priv fn flex_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
     let style = source.style(at)
-    if !is_row(style) { return block_widths(mut layout, source, at) }
+    if !is_row(style) { return column_widths(mut layout, source, at) }
     let min: i64 = 0
     let max: i64 = 0
     let gap = length_of(style.column_gap, 0)

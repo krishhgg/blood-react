@@ -19,7 +19,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
-import { boxesOf, encodePage, randomPage } from './layout-pages.mjs';
+import { LEFT_OUT, boxesOf, encodePage, randomPage } from './layout-pages.mjs';
 import { askChromium, loadRecord, recordedPages } from './layout-chromium.mjs';
 
 const FIXTURE_PATH = 'pkg/layout_check/src/pages_fixture.blood';
@@ -135,6 +135,7 @@ function compareLive(program, chromium, first, seeds) {
   console.log(`ok: ${pages.length} of ${seeds} random pages from seed ${first} agree with Chromium within ${EXACT} px, ` +
     `${rounded} of them only within ${LIVE} px`);
   for (const what of new Set(all.filter(isRefused))) console.log(`${all.filter((line) => line === what).length} ${what}`);
+  for (const what of Object.keys(LEFT_OUT)) console.log(`never made: ${what}`);
   return true;
 }
 

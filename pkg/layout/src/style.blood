@@ -24,7 +24,10 @@ pub const FACTOR_ONE: i64 = 1_048_576
 const LARGEST_FACTOR: i64 = 4_398_046_511_104
 
 @derive(Copy, Eq, Show)
-pub enum Display { None, Block, Flex }
+pub enum Display { None, Block, Flex, InlineBlock, InlineFlex }
+
+@derive(Copy, Eq, Show)
+pub enum TextAlign { Left, Center, Right }
 
 @derive(Copy, Eq, Show)
 pub enum Direction { Row, RowReverse, Column, ColumnReverse }
@@ -103,6 +106,9 @@ pub struct Style {
     /// Whether the computed `overflow-x` is `hidden`, `scroll` or `auto`.
     pub scrolls_x: bool = false
     pub scrolls_y: bool = false
+    /// How rows of inline boxes are aligned, and whether `white-space` lets them wrap. Both are inherited.
+    pub text_align: TextAlign = .Left
+    pub rows_wrap: bool = true
 }
 
 /// What a node is for layout.
