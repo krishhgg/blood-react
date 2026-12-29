@@ -1,0 +1,499 @@
+/// Tests of one JavaScript thread and its host, with small scripts. React and the bridge have their own.
+namespace breact.js
+
+const MOUNT: breact.wire.Mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+const OTHER: breact.wire.Mount = breact.wire.Mount { root_id: 2, root_incarnation: 1 }
+const SIZE: breact.wire.Size = breact.wire.Size { width_milli: 1000, height_milli: 1000, dpi_scale_milli: 1000 }
+
+/// Long enough for a loaded machine. Only a test that fails takes this long.
+const PATIENCE_NS: u64 = 20_000_000_000
+
+/// Functions for the scripts. `send` sends a chunk that Blood rejects. `next` reads one message and
+/// says what it is.
+const PRELUDE: str = r#"
+    const send = (seq, root = 1) => bloodLane.sendChunk(root, 1n, 1n, seq, new Uint8Array(3));
+    const measure = root => {
+        const request = new Uint8Array(68), view = new DataView(request.buffer), reply = new Uint8Array(88);
+        view.setUint32(0, 0x31575242, true);
+        view.setUint16(4, 1, true);
+        view.setUint16(6, 2, true);
+        view.setUint8(8, 3);
+        view.setUint32(12, 52, true);
+        view.setUint32(16, root, true);
+        [1n, 1n, 1n, 1n, 7n].forEach((value, i) => view.setBigUint64(20 + 8 * i, value, true));
+        view.setUint32(60, 1, true);
+        view.setUint32(64, 1, true);
+        const length = bloodLane.measure(request, reply);
+        const status = new DataView(reply.buffer).getUint32(16 + 52, true);
+        return `${length} bytes, ${['ok', 'closed', '', 'invalid node'][status]}`;
+    };
+    const inbox = new Uint8Array(200);
+    const next = (into = inbox) => {
+        const length = bloodLane.read(into);
+        if (length === 0 || length > into.length) return length;
+        const view = new DataView(into.buffer);
+        const isEvent = view.getUint16(6, true) === 1, kind = view.getUint8(8);
+        const name = (isEvent ? { 8: 'close', 7: 'resize' } : { 1: 'accepted', 2: 'rejected', 6: 'font' })[kind] ?? `${isEvent}/${kind}`;
+        return name === 'font' ? name : `${name} ${view.getUint32(16, true)}`;
+    };
+    const listen = receive => {
+        bloodLane.onMessages(receive);
+        bloodLane.listen(1, 1n);
+        bloodLane.listen(2, 1n);
+    };
+    const readAll = () => { for (let message; (message = next()) !== 0;) console.log(message); };
+"#
+
+priv fn start_with(move config: Config) -> Runtime needs { std.sys.Threads, Engine } fails { StartError } {
+    let runtime = Runtime.start(move config)?
+    assert runtime.call { mut lane => lane.mount(breact.core.Root.new(MOUNT, SIZE)) }
+    assert runtime.call { mut lane => lane.mount(breact.core.Root.new(OTHER, SIZE)) }
+    run(runtime, PRELUDE)
+    runtime
+}
+
+priv fn start(slots: u32) -> Runtime needs { std.sys.Threads, Engine } fails { StartError } {
+    start_with(Config { lane: breact.core.LaneConfig { slots, events: 4 } })?
+}
+
+priv fn run(runtime: Runtime, source: str) {
+    runtime.run_source("test.js", std.bytes.of_str(source))
+}
+
+/// All that JavaScript logs, up to a line that ends with `last`.
+priv fn log_until(runtime: Runtime, last: str) -> str needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + PATIENCE_NS
+    let lines: Vec<str> = []
+    while lines.is_empty() || !lines[lines.len() - 1].ends_with(last) {
+        if std.sys.Clock.now() > end { return "no ${last} after ${std.text.join(lines, "|")}" }
+        runtime.wait(100_000_000)
+        for log in runtime.take_logs() { lines.push(log.text.trim()) }
+    }
+    std.text.join(lines, "|")
+}
+
+/// Until JavaScript's thread stands still in one of its waits.
+priv fn until(runtime: Runtime, is_it: JsWait -> bool) -> bool needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < end {
+        if (enter(runtime.line) { mut port => is_it(port.js_wait) }) { return true }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    false
+}
+
+priv fn step_all(runtime: Runtime) -> u64 {
+    let steps: u64 = 0
+    while !(runtime.step() is .Lane(.Idle)) { steps += 1 }
+    steps
+}
+
+test "tasks run in the order of an event loop" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, r#"
+            const log = [];
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = ({ data }) => { log.push(data); queueMicrotask(() => log.push('after ' + data)); };
+            port2.postMessage('message 1');
+            port2.postMessage('message 2');
+            setTimeout(() => { log.push('late'); console.log(log.join()); }, 40);
+            setTimeout(word => log.push(word), 20, 'timer 2');
+            setTimeout(() => { log.push('timer 1'); Promise.resolve().then(() => log.push('microtask 2')); }, 0);
+            clearTimeout(setTimeout(() => log.push('never'), 1));
+            Promise.resolve().then(() => log.push('microtask 1'));
+            log.push('script');
+        "#)
+        assert log_until(runtime, "late") == "script,microtask 1,timer 1,microtask 2,message 1,after message 1,message 2,after message 2,timer 2,late"
+        runtime.close()
+    }
+}
+
+test "animation callbacks run once per frame of the host" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, r#"
+            const seen = [];
+            let cancelled;
+            requestAnimationFrame(() => { seen.push('first'); cancelAnimationFrame(cancelled); });
+            cancelled = requestAnimationFrame(() => seen.push('never'));
+            requestAnimationFrame(time => {
+                seen.push(time > 0 && time <= performance.now());
+                requestAnimationFrame(() => console.log(seen.join(), 'second'));
+                console.log('frame');
+            });
+            console.log('ready');
+        "#)
+        assert log_until(runtime, "ready") == "ready"
+        runtime.frame()
+        assert log_until(runtime, "frame") == "frame"
+        runtime.frame()
+        assert log_until(runtime, "first,true second") == "first,true second"
+        // The time is whatever the script makes of it, and closing still frees everything.
+        run(runtime, "globalThis.performance = { now: () => ({}) }; requestAnimationFrame(time => console.log(typeof time)); console.log('ready');")
+        assert log_until(runtime, "ready") == "ready"
+        runtime.frame()
+        assert log_until(runtime, "object") == "object"
+        runtime.close()
+    }
+}
+
+test "an error is logged with its stack, and JavaScript goes on" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, "const fails = () => { throw new TypeError('no'); }; setTimeout(() => console.log('on'), 0); fails();")
+        assert log_until(runtime, "on") == "TypeError: no|at fails (test.js:1:33)\n    at <eval> (test.js:1:92)|on"
+        run(runtime, r#"
+            const late = Promise.reject('handled');
+            queueMicrotask(() => late.catch(() => {}));
+            Promise.resolve().then(() => { throw 'not handled'; });
+            console.log(Symbol('x'), 1, null);
+        "#)
+        assert log_until(runtime, "handled") == "a symbol 1 null|not handled"
+        runtime.close()
+    }
+}
+
+test "microtasks that an error starts while it is logged still run" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, r#"
+            const later = (name, then) => ({ toString() { queueMicrotask(then); return name; } });
+            Promise.reject(later('first', () => Promise.reject(later('second', () => console.log('third')))));
+        "#)
+        assert log_until(runtime, "third") == "first|second|third"
+        runtime.close()
+    }
+}
+
+test "endless recursion is an error" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, r#"
+            const deep = depth => depth === 0 ? 0 : 1 + deep(depth - 1);
+            const endless = depth => 1 + endless(depth + 1);
+            let name;
+            try { endless(0); } catch (error) { name = error.name; }
+            console.log(deep(1000), name);
+        "#)
+        assert log_until(runtime, "1000 RangeError") == "1000 RangeError"
+        runtime.close()
+    }
+}
+
+test "bytecode runs, and damaged bytecode does not" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let code = compile("answer.js", std.bytes.of_str("console.log('the answer is ' + 6 * 7)"))?
+        let runtime = start(2)?
+        let damaged = code.clone()
+        damaged[code.len() - 1] ^= 1
+        let old = code.clone()
+        old[7] ^= 1
+        runtime.run_bytecode(move damaged)
+        assert log_until(runtime, "of QuickJS").starts_with("the bytecode is damaged")
+        runtime.run_bytecode(move old)
+        assert log_until(runtime, "of QuickJS").starts_with("the bytecode is damaged")
+        runtime.run_bytecode([1, 2, 3])
+        assert log_until(runtime, "of QuickJS").starts_with("the bytecode is damaged")
+        runtime.run_bytecode(move code)
+        assert log_until(runtime, "the answer is 42") == "the answer is 42"
+        runtime.close()
+        assert (try compile("bad.js", std.bytes.of_str("let 3;"))) is .Err(CompileError { text }) && text.starts_with("SyntaxError")
+    }
+}
+
+test "closing ends JavaScript wherever it is" {
+    let scripts = [
+        "console.log('here'); while (true) {}",
+        "console.log('here'); const again = () => { queueMicrotask(again); }; again();",
+        "console.log('here'); const again = () => { setTimeout(again); }; again();",
+        "console.log('here'); while (true) { try { while (true) {} } catch {} }",
+        "console.log('here'); send(1n); send(2n);",
+        "console.log('here'); measure(1);",
+        "console.log('here');",
+        "send(1n); console.log('here'); while (true) send(2n);",
+    ]
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        for script in scripts {
+            let runtime = start(1)?
+            run(runtime, script)
+            assert log_until(runtime, "here") == "here"
+            let begin = std.sys.Clock.now()
+            runtime.close()
+            assert std.sys.Clock.now() - begin < PATIENCE_NS / 4
+        }
+        start(1)?.close()
+    }
+}
+
+test "without memory for JavaScript the host hears of it" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start_with(Config { memory_limit: 1000 })?
+        while !runtime.is_stopped() { runtime.wait(1_000_000_000) }
+        run(runtime, "console.log('never')")
+        assert runtime.take_logs().is_empty()
+        runtime.close()
+    }
+}
+
+test "a full log says how much is lost" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, "for (let i = 0; i < 1500; i++) console.log(i);")
+        assert until(runtime) { wait => wait is .Work }
+        let logs = runtime.take_logs()
+        assert logs.len() == MOST_LOGS + 1
+        assert logs[MOST_LOGS] == Log { level: .Warning, text: "500 more lines are lost" }
+        runtime.close()
+    }
+}
+
+test "two runtimes share nothing" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let (first, second) = (start(1)?, start(1)?)
+        run(first, "globalThis.name = 'first'; send(1n); console.log('sent'); send(2n);")
+        run(second, "globalThis.name ??= 'second'; console.log(name, measure === undefined);")
+        assert log_until(second, "second false") == "second false"
+        assert log_until(first, "sent") == "sent"
+        assert until(first) { wait => wait is .Slot(_) }
+        first.close()
+        run(second, "console.log('still here')")
+        assert log_until(second, "still here") == "still here"
+        second.close()
+    }
+}
+
+test "a chunk waits for a slot, and nothing else ends the wait" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(1)?
+        run(runtime, "setTimeout(() => console.log('timer')); send(1n); send(2n); console.log('sent');")
+        assert until(runtime) { wait => wait is .Slot(_) }
+        // None of these is what it waits for.
+        assert runtime.call { mut lane => lane.close_root(OTHER, breact.wire.CLOSE_REASON_USER) }
+        assert runtime.call { mut lane => lane.change_font(2000, 0) is .Changed }
+        assert runtime.step() is .Font(2)
+        runtime.frame()
+        run(runtime, "console.log('script')")
+        assert until(runtime) { wait => wait is .Slot(_) }
+        assert runtime.take_logs().is_empty()
+        assert runtime.step() is .Lane(.Commit { .. })
+        assert log_until(runtime, "script") == "sent|timer|script"
+        runtime.close()
+    }
+}
+
+test "an id that does not fit reaches no other root" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(1)?
+        run(runtime, r#"
+            const attempt = (...ids) => { try { bloodLane.close(...ids); return 'closed'; } catch (error) { return error.name; } };
+            const wrong = [[2 ** 32 + 1, 1n], [1 - 2 ** 32, 1n], [1.5, 1n], ['1', 1n], [1, 2n ** 64n + 1n], [1, 1n - 2n ** 64n], [1, 1], []];
+            console.log(wrong.map(ids => attempt(...ids)).join());
+            send(1n); send(2n);
+        "#)
+        // The root still takes chunks.
+        assert until(runtime) { wait => wait is .Slot(_) }
+        assert log_until(runtime, "Error") == "RangeError,RangeError,RangeError,RangeError,RangeError,RangeError,TypeError,RangeError"
+        runtime.close()
+    }
+}
+
+test "a receiver can replace itself while it runs" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, r#"
+            {
+                const names = ['still', 'here'];
+                listen(() => {
+                    bloodLane.onMessages(() => { readAll(); console.log('the second'); });
+                    const others = Array.from({ length: 1000 }, (_, i) => () => i);
+                    readAll();
+                    console.log(names.join(' '), others.length);
+                });
+            }
+            send(1n);
+            console.log('ready');
+        "#)
+        assert log_until(runtime, "ready") == "ready"
+        let _ = step_all(runtime)
+        assert log_until(runtime, "1000") == "rejected 1|still here 1000"
+        assert runtime.call { mut lane => lane.resize(OTHER, SIZE, 0) is .Resized(_) }
+        assert log_until(runtime, "second") == "resize 2|the second"
+        runtime.close()
+    }
+}
+
+test "closing the root ends each of its waits" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(1)?
+        run(runtime, "send(1n, 2); send(2n); console.log('sent');")
+        assert until(runtime) { wait => wait is .Slot(_) }
+        assert runtime.call { mut lane => lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER) }
+        assert log_until(runtime, "sent") == "sent"
+        run(runtime, "console.log(measure(2));")
+        assert until(runtime) { wait => wait is .MeasureReply }
+        assert runtime.call { mut lane => lane.close_root(OTHER, breact.wire.CLOSE_REASON_USER) }
+        assert log_until(runtime, "88 bytes, closed") == "88 bytes, closed"
+        run(runtime, "console.log(measure(1), measure(3));")
+        assert log_until(runtime, "88 bytes, closed 88 bytes, closed") == "88 bytes, closed 88 bytes, closed"
+        runtime.close()
+    }
+}
+
+test "a measure waits for its answer" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(1)?
+        run(runtime, "console.log(measure(1));")
+        assert until(runtime) { wait => wait is .MeasureReply }
+        assert runtime.step() is .Lane(.Answered)
+        assert log_until(runtime, "88 bytes, closed") == "88 bytes, closed"
+        run(runtime, "try { bloodLane.measure(new Uint8Array(68), new Uint8Array(88)); } catch (error) { console.log(error.message); }")
+        assert log_until(runtime, "not a request to measure, or no room for the reply") == "not a request to measure, or no room for the reply"
+        runtime.close()
+    }
+}
+
+test "messages come in the order of the lane, and a long one stays until it fits" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, "send(1n); console.log('sent');")
+        assert log_until(runtime, "sent") == "sent"
+        assert step_all(runtime) == 1
+        assert runtime.call { mut lane => lane.resize(OTHER, SIZE, 0) is .Resized(_) }
+        assert runtime.call { mut lane => lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER) }
+        run(runtime, "const short = new Uint8Array(8); listen(() => { console.log(next(short), next(short)); readAll(); });")
+        assert log_until(runtime, "close 1") == "52 52|rejected 1|resize 2|close 1"
+        runtime.close()
+    }
+}
+
+test "the receiver runs again until it asks for the next message" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, r#"
+            let failures = 2, length = 0;
+            listen(() => {
+                length ||= bloodLane.read(inbox);
+                if (failures-- > 0) throw 'no memory';
+                // Kind 2 is a rejection. The root is 1.
+                console.log('decoded', length, inbox[8], inbox[16], 'then', next(new Uint8Array(200)));
+            });
+            send(1n);
+        "#)
+        while step_all(runtime) == 0 {}
+        assert log_until(runtime, "then 0") == "no memory|no memory|decoded 52 2 1 then 0"
+        runtime.close()
+    }
+}
+
+test "a burst of messages does not hold up timers" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        // It reads one message per turn, and each makes the host send another.
+        run(runtime, r#"
+            let messages = 0, ticks = 0;
+            listen(() => { messages++; next(); });
+            const tick = () => { if (++ticks < 50) setTimeout(tick); else console.log(messages >= 49 && messages < 200); };
+            setTimeout(tick);
+        "#)
+        let logs: Vec<Log> = []
+        let end = std.sys.Clock.now() + PATIENCE_NS
+        while logs.is_empty() && std.sys.Clock.now() < end {
+            let _ = runtime.call { mut lane => lane.resize(MOUNT, SIZE, 0) is .Resized(_) }
+            logs = runtime.take_logs()
+        }
+        assert logs == [Log { level: .Info, text: "true" }]
+        runtime.close()
+    }
+}
+
+test "a message that nobody takes does not hold up timers" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        assert runtime.call { mut lane => lane.resize(MOUNT, SIZE, 0) is .Resized(_) }
+        run(runtime, r#"
+            const short = new Uint8Array(1);
+            let ticks = 0;
+            const tick = () => { if (++ticks < 50) setTimeout(tick); else console.log('ticked'); };
+            listen(() => { next(short); });
+            setTimeout(tick);
+        "#)
+        assert log_until(runtime, "ticked") == "ticked"
+        runtime.close()
+    }
+}
+
+test "JavaScript hears nothing more of a root that it closed" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, "listen(() => {}); bloodLane.close(1, 1n); console.log('closed');")
+        assert log_until(runtime, "closed") == "closed"
+        assert enter(runtime.line) { mut port => port.listening == [OTHER] }
+        runtime.close()
+    }
+}
+
+test "a counter keeps all its bits, and zero is the sequence after the last" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, r#"
+            const last = 0xffff_ffff_ffff_ffffn, big = 0x8000_0000_0000_0001n;
+            bloodLane.sendChunk(1, 1n, last, big, new Uint8Array(3));
+            bloodLane.abortCommit(1, 1n, big, 0n);
+            bloodLane.resync(1, 1n, last - 1n);
+            for (const wrong of [1, last + 1n, -1n]) {
+                try { bloodLane.resync(1, 1n, wrong); } catch (error) { console.log(error.name); }
+            }
+            console.log('done');
+        "#)
+        assert log_until(runtime, "done") == "TypeError|RangeError|RangeError|done"
+        assert until(runtime) { wait => wait is .Work }
+        let is_exact = runtime.call { mut lane =>
+            let entries = lane.entries()
+            let last = breact.wire.U64_MAX_SENTINEL
+            let big: u64 = 0x8000_0000_0000_0001
+            entries.len() >= 3
+                && entries[0] is .Chunk { binding, .. } && binding.epoch.structural_epoch == last && binding.commit_seq == .Some(big)
+                && entries[1] is .Abort(binding) && binding.epoch.structural_epoch == big && binding.commit_seq.is_none()
+                && entries[2] is .Resync(epoch) && epoch.structural_epoch == last - 1
+        }
+        assert is_exact
+        runtime.close()
+    }
+}
+
+test "the same resync waits once, and a newer one goes through" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, r#"
+            for (let i = 0; i < 1000; i++) for (const root of [1, 2]) for (const epoch of [1n, 2n]) bloodLane.resync(root, 1n, epoch);
+            bloodLane.resync(1, 2n, 1n);
+            console.log('done');
+        "#)
+        assert log_until(runtime, "done") == "done"
+        assert runtime.call { mut lane => lane.entries().len() } == 4
+        assert step_all(runtime) == 4
+        run(runtime, "bloodLane.resync(1, 1n, 1n); console.log('done');")
+        assert log_until(runtime, "done") == "done"
+        assert runtime.call { mut lane => lane.entries().len() } == 1
+        runtime.close()
+    }
+}
+
+test "the host hears of a font before the next entry" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        run(runtime, "send(1n); send(2n); console.log('sent');")
+        assert log_until(runtime, "sent") == "sent"
+        assert runtime.step() is .Lane(.Commit { .. })
+        assert runtime.call { mut lane => lane.change_font(2000, 0) is .Changed }
+        assert runtime.call { mut lane => lane.change_font(3000, 0) is .Held }
+        assert runtime.step() is .Font(2)
+        // JavaScript reads the notice and the sizes, and so lets the next font in.
+        run(runtime, "listen(readAll);")
+        while (runtime.call { mut lane => lane.thread().font_epoch() }) == 2 {}
+        assert runtime.step() is .Font(3)
+        assert runtime.step() is .Lane(.Commit { .. })
+        runtime.close()
+    }
+}

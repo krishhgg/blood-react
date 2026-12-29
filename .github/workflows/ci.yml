@@ -209,6 +209,8 @@ jobs:
           node scripts/compare-tree.mjs --asan
           node scripts/compare-scheduler.mjs --asan --seeds 200
           node scripts/compare-lane.mjs --asan --seeds 420
+          blood test --asan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
+          blood test --tsan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
 
       - name: No-webview audit self-test
         shell: bash

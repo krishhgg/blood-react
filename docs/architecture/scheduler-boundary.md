@@ -8,9 +8,10 @@
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
 - The [scheduler of one root](../../pkg/core/src/root.blood) in `pkg/core` does decide it. It is `RootSim` in Blood, on top of the retained tree.
-- The [sizes and fonts](../../pkg/core/src/thread.blood) of several roots and the [lane](../../pkg/core/src/lane.blood) with its reserved space are `ThreadSim` and `LaneSim` in Blood. The calls of [JavaScript's thread](../../pkg/core/src/lane_requests.blood) and those of [the host's thread](../../pkg/core/src/lane_host.blood) are in separate files. Nothing calls them yet but tests.
+- The [sizes and fonts](../../pkg/core/src/thread.blood) of several roots and the [lane](../../pkg/core/src/lane.blood) with its reserved space are `ThreadSim` and `LaneSim` in Blood. The calls of [JavaScript's thread](../../pkg/core/src/lane_requests.blood) and those of [the host's thread](../../pkg/core/src/lane_host.blood) are in separate files.
+- The [port](../../pkg/js/src/port.blood) holds a lane for two threads, and the [runtime](../../pkg/js/src/thread.blood) runs QuickJS on one of them. [Two threads](#two-threads) describes both.
 - The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts, and `LaneSim` its part of [Capacity](#capacity). [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of all four. The verifier also has small models of it, to check both sides together.
-- The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
+- The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes that only the first-frame spike still uses. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
 
@@ -141,6 +142,29 @@ In a browser, `measureText` uses a font as soon as the document has it. The host
 
 [Spec §9.7](wire-v1-spec.md#97-the-lane-and-its-reserved-space) has the exact rules.
 
+### Two threads
+
+On a native host, JavaScript has a thread of its own. `Lane` has no lock, so a `Port` holds it in one, together with what else the threads tell each other: scripts, logs, and which roots JavaScript listens to. Each runtime has its own port and thread, and a process can have several.
+
+- **One way in.** Every call of either thread runs inside `enter`, which takes the lock, does the call, and then looks whether the wait of either thread is over. If so, it rings that thread's bell. No call has to remember to do this.
+- **Waiting.** A thread first says inside the lock what it waits for, and then sleeps on its bell. A bell counts, so a ring between the two is not lost. A ring can be out of date, so a thread always looks again after one. JavaScript's thread waits for a slot, for the answer to a measure, or in its event loop for anything to do. The first two waits are inside a call from JavaScript, so no other JavaScript runs. They end when the root or the runtime closes. The host's thread only waits if it asks to, with a time limit.
+- **Closing the runtime.** This also interrupts a script that never ends. Commits that wait in the lane are not handled any more.
+- **Messages.** They are tasks of the event loop. One round of the loop runs the receiver of messages once, one timer that is due and one message of a `MessageChannel`, with microtasks after each, so none can hold up the others. The receiver itself has to limit how many messages it reads per round: nothing in the runtime does. Roots take turns.
+- **Nothing is lost.** The lane keeps a message until JavaScript asks for it. The port then keeps its bytes until JavaScript asks for the next one. If JavaScript throws, for example because it has no memory to decode one, or needs a longer buffer, its receiver runs again in the next round. It must keep the bytes that it has read, and only ask for the next message when it is done with them.
+- **Fonts and sizes.** A message that JavaScript reads can let a font in that had to wait. `Runtime.step` therefore handles no entry while there is a font epoch that the host has not heard of. It reports the font instead.
+- **Repeated resyncs.** The lane has space for one resync per root. The port leaves out a resync that names the same root, mount and epoch as one that still waits. A resync for another epoch goes through. The lane itself and the reference model do not do this, because the bridge never sends one twice.
+- **Copies.** A chunk is copied once, from JavaScript's buffer into a transfer slot. If its commit has more than one chunk, it is copied a second time, into the lane's buffer for the whole commit. Blood reads operations from there, and copies only text and property values into the tree. A message to JavaScript is encoded in the port and copied once into JavaScript's buffer.
+
+**The lock.** Handling a chunk holds the lock until the whole commit is applied. JavaScript only notices if it calls the lane meanwhile. Layout and drawing must not run inside the lock, but both read the tree, and the tree is part of `Lane`. JavaScript's calls never use a tree, except that a used-up counter releases it, but they do change the state that is stored beside it: reading a size event admits the next size. So the host's thread cannot read a tree without the lock as things are. The native bridge has two ways out. `Lane` could lend a root's tree to the host between two steps and take it back before the next one, which needs a rule for a root that closes meanwhile. Or the host copies what layout needs while it holds the lock.
+
+**Memory.** In Blood 0.0.23, running out of memory ends the process. These places ask for memory while a runtime works:
+
+- a commit, for its nodes, texts and the buffer for its parts, and a tree event, for its text;
+- a script that the host sends, and a line that JavaScript logs, of which at most 1,000 wait;
+- the encoding of a tree event that is longer than 256 bytes. All other messages fit in space that is reserved.
+
+QuickJS has its own memory. Without any left it throws an error in JavaScript, and the process goes on. The host can set a limit for it. If a chunk cannot be made, the bridge aborts its commit and rebuilds later. An error inside React's own work can leave React unable to go on, and nothing here repairs that.
+
 ### One thread in the browser
 
 A Wasm host shares its thread with JavaScript, so it can never wait. Submission runs the host's step directly, which frees the slot or record. Text that needs JavaScript metrics returns to JavaScript and is retried, as in spec §8. The first try releases its request ID, so the retry is not refused as a duplicate. A native host must not call back into JavaScript to answer a synchronous measurement.
@@ -154,7 +178,7 @@ The module imports nothing. It has no clock, so the host passes every time in. A
 3. The two resize flags and font changes, with the bridge's measuring rules on both versions. Done for the host in the spec, traces and reference model, and for the bridge in `root-bridge.ts`.
 4. Capacity with several roots. Done for the host in the spec, traces and reference model. The bridge needed one rule: the owner hears that a root closed only when no commit is being sent. Its tests run on this model with several roots.
 5. The same behavior in Blood, compared with the reference model on native, VM and Wasm. The three parts in `pkg/core` are done: the [tree](../../pkg/core/src/apply.blood), with whole commits, rollback and clearing for a rebuild, the [scheduler of one root](../../pkg/core/src/root.blood), with bindings, chunks, measures, resizing, presenting, recovery, closing and tree events, and the [lane](../../pkg/core/src/lane.blood) of several roots, with their sizes and fonts. The golden traces run on native, the VM and [Wasm](../../scripts/check-wasm.mjs), and the random comparisons and searches on native and Wasm.
-6. The QuickJS host, then the native bridge.
+6. The QuickJS host, then the native bridge. Of the QuickJS host, the [thread and its port](#two-threads) are done.
 
 Steps 1 to 4 change the reference model, its traces and the matching spec text. Each adds an exhaustive check over short input sequences to the [verifier](../../scripts/verify-wire-vectors.mjs). The renderer uses this scheduler only after all six steps pass.
 

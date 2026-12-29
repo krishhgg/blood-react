@@ -78,7 +78,7 @@ priv fn ask(mut lane: breact.core.Lane, command: u8, mut input: Input) -> Reply 
             .Err(error) => refused(error.code),
         },
         LANE_CLOSE => queued(lane.close(next_mount(mut input))),
-        LANE_READ => Reply { outcome: "read", frames: message_frames(lane.read(next_mount(mut input))) },
+        LANE_READ => Reply { outcome: "read", frames: message_frames(read_lane(mut lane, next_mount(mut input))) },
         _ => {
             assert command == TAKE_REPLY && lane.take_measure_reply().is_some()
             Reply { outcome: "taken" }
@@ -110,6 +110,13 @@ priv fn host(mut lane: breact.core.Lane, command: u8, mut input: Input) -> Reply
             Reply { outcome: if lane.close_root(mount, next_u8(mut input)) { "closed" } else { "ignored" } }
         }
     }
+}
+
+priv fn read_lane(mut lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<breact.wire.Message> {
+    let is_expected = lane.has_message(mount)
+    let message = lane.read(mount)
+    assert message.is_some() == is_expected
+    message
 }
 
 /// What a browser does before a call returns.
