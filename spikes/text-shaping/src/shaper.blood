@@ -41,6 +41,7 @@ pub fn Shaper.span(shaper: Shaper) -> breact.text.Span needs { Harfbuzz } {
         space: shaper.width_of(" "),
         least_tab: shaper.width_of("0") / 2,
         hyphen: shaper.width_of("\u{2010}"),
+        ellipsis: shaper.width_of("\u{2026}"),
     }
 }
 

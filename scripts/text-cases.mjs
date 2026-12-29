@@ -11,7 +11,8 @@ export function loadCases() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'text/v1/cases.json'), 'utf8'));
 }
 
-const INITIAL = { 'white-space': 'normal', 'text-align': 'left', 'font-size': '16px', 'line-height': '20px', 'letter-spacing': '0px', 'font-family': 'Sans' };
+const INITIAL = { 'white-space': 'normal', 'text-align': 'left', 'font-size': '16px', 'line-height': '20px', 'letter-spacing': '0px', 'font-family': 'Sans',
+  'max-lines': 'none', 'text-overflow': 'clip' };
 
 const readStyle = (style) => Object.fromEntries(style.split(';').filter(Boolean).map((each) => each.split(':')));
 
@@ -31,6 +32,9 @@ export function spansOf(test) {
   visit(test.content, 0);
   return spans;
 }
+
+/** Whether a line can end in an ellipsis. */
+export const canBeCut = (test) => styleOf(test)['max-lines'] !== 'none' || styleOf(test)['text-overflow'] === 'ellipsis';
 
 /** Whether the text has parts from right to left. */
 export const isRightToLeft = (test) => textsOf(test).some(({ text }) => /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text));
@@ -70,11 +74,11 @@ const escapeText = (text) => text.replace(/\\/g, '\\s').replace(/\n/g, '\\n').re
 /** A case as pkg/text_check reads it, with what a browser or a shaper measured. */
 export function encodeCase(test, { fonts, advances }, answers) {
   const style = styleOf(test);
-  const lines = [[style['white-space'], style['text-align']]];
+  const lines = [[style['white-space'], style['text-align'], style['max-lines'] === 'none' ? 0 : style['max-lines'], style['text-overflow']]];
   spansOf(test).forEach(({ parent, style: own }, i) => {
     const lineHeight = own['line-height'] === 'normal' ? -1 : milli(own['line-height']);
-    const { ascent, descent, gap, space, least_tab, hyphen } = fonts[i];
-    lines.push(['span', parent, ascent, descent, gap, lineHeight, space, least_tab, hyphen]);
+    const { ascent, descent, gap, space, least_tab, hyphen, ellipsis } = fonts[i];
+    lines.push(['span', parent, ascent, descent, gap, lineHeight, space, least_tab, hyphen, ellipsis]);
   });
   textsOf(test).forEach(({ span, text }, i) => {
     lines.push(['text', span, escapeText(text), advances[i].map((pair) => pair.join()).join(' ')]);
@@ -127,7 +131,14 @@ export function randomCase(seed) {
     if (random.chance(0.2)) span.push([spanStyle(), words(1)]);
     content.push(span, words(1 + random.below(4)));
   }
-  const style = [`white-space:${whiteSpace}`, `text-align:${align}`, spanStyle()].filter(Boolean).join(';');
+  const own = spanStyle();
   const widths = Array.from({ length: 3 }, () => random.pick([20, 60, 100, 150, 220, 300]) + random.below(100) / 4 + 0.1);
-  return { style, content, widths };
+  const cuts = [
+    ...(random.chance(0.25) ? [`max-lines:${1 + random.below(4)}`] : []),
+    ...(random.chance(0.25) ? ['text-overflow:ellipsis'] : []),
+  ];
+  const style = [`white-space:${whiteSpace}`, `text-align:${align}`, own, ...cuts].filter(Boolean).join(';');
+  // Chromium does not say where the letters are beside a soft hyphen in a line that it cuts.
+  const kept = cuts.length === 0 ? content : JSON.parse(JSON.stringify(content).replaceAll('\u00ad', ''));
+  return { style, content: kept, widths };
 }

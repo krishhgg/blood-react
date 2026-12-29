@@ -24,6 +24,8 @@ pub struct Span {
     pub least_tab: i32
     /// The advance of the hyphen that a soft hyphen shows at the end of a line.
     pub hyphen: i32
+    /// The advance of the ellipsis where a line is cut. It is the one of the first span.
+    pub ellipsis: i32
 }
 
 /// What the shaper found: the text from `from` to the next cluster moves the pen by `advance`.
@@ -58,6 +60,8 @@ priv struct Stop {
     kind: StopKind
     level: u8
     can_break: bool = false
+    /// In a ligature with the stop before it.
+    is_joined: bool = false
 }
 
 @derive(Copy, Eq)
@@ -160,6 +164,7 @@ priv fn share(mut stops: Vec<Stop>, first: u64, end: u64, advance: i32) {
     for i in first..end {
         let upto = advance.to_i64() * ((i - first).to_i64() + 1) / count
         stops[i].advance += (upto - given).to_i32()
+        stops[i].is_joined = i > first
         given = upto
     }
 }

@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPO_ROOT } from './style-contract.mjs';
-import { htmlOf, isRightToLeft, loadCases, randomCase, spansOf, styleOf } from './text-cases.mjs';
+import { canBeCut, htmlOf, isRightToLeft, loadCases, randomCase, spansOf, styleOf } from './text-cases.mjs';
 
 const RECORD_PATH = 'text/v1/chromium.json';
 const DEJAVU = '/usr/share/fonts/truetype/dejavu';
@@ -59,23 +59,33 @@ const ENLARGED = 64;
  * The style of a span. Kerning and the spacing of CJK punctuation depend on both sides of a line break. They
  * are the shaper's part, so this record is without them.
  */
-const cssOf = (enlarged) => (style) => {
+const cssOf = (enlarged, hasLigatures = true) => (style) => {
   const px = (value) => `${parseFloat(value) * enlarged}px`;
   return `font-family:${style['font-family']},${FALLBACK.join()};font-size:${px(style['font-size'])};font-kerning:none;text-spacing-trim:space-all;` +
-    `text-rendering:geometricPrecision;font-variant-ligatures:${parseFloat(style['letter-spacing']) === 0 ? 'normal' : 'none'};` +
+    `text-rendering:geometricPrecision;font-variant-ligatures:${hasLigatures && parseFloat(style['letter-spacing']) === 0 ? 'normal' : 'none'};` +
     `letter-spacing:${px(style['letter-spacing'])};line-height:${enlarged === 1 ? style['line-height'] : 'normal'}`;
 };
 
+/** `max-lines` has another name in Chromium, and needs a `display` there. */
+const cutOf = ({ 'max-lines': most, 'text-overflow': overflow }) => `;text-overflow:${overflow}` +
+  (most === 'none' ? '' : `;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${most}`) +
+  (overflow === 'clip' ? '' : ';overflow:hidden');
+
 /** What the page is asked for a case. */
-const questionOf = (test) => ({
-  css: `${cssOf(1)(styleOf(test))};white-space:${styleOf(test)['white-space']};text-align:${styleOf(test)['text-align']}`,
-  html: htmlOf(test, cssOf(1)),
-  largeCss: `${cssOf(ENLARGED)(styleOf(test))};white-space:pre;width:max-content`,
-  largeHtml: htmlOf(test, cssOf(ENLARGED)),
-  spans: spansOf(test).map(({ style }) => [cssOf(1)(style), cssOf(ENLARGED)(style)]),
-  widths: test.widths,
-  isMixed: isRightToLeft(test),
-});
+const questionOf = (test) => {
+  // Chromium does not cut a ligature, but nobody can see where one is.
+  const [css, largeCss] = [1, ENLARGED].map((enlarged) => cssOf(enlarged, !canBeCut(test)));
+  return {
+    css: `${css(styleOf(test))};white-space:${styleOf(test)['white-space']};text-align:${styleOf(test)['text-align']}${cutOf(styleOf(test))}`,
+    html: htmlOf(test, css),
+    largeCss: `${largeCss(styleOf(test))};white-space:pre;width:max-content`,
+    largeHtml: htmlOf(test, largeCss),
+    spans: spansOf(test).map(({ style }) => [css(style), largeCss(style)]),
+    widths: test.widths,
+    isMixed: isRightToLeft(test),
+    canBeCut: canBeCut(test),
+  };
+};
 
 /** Runs in the page. All lengths are in 1/1000 px, but `width`, `left` and `points` are in px. */
 function ask(questions, enlarged) {
@@ -123,14 +133,14 @@ function ask(questions, enlarged) {
     const descent = milli(letter.bottom - baseline);
     const gap = milli(root.getBoundingClientRect().height) - ascent - descent;
     const plain = `${largeCss};letter-spacing:0`;
-    return { ascent, descent, gap, space: widthOf(largeCss, ' '), least_tab: leastTab(plain), hyphen: widthOf(plain, '\u2010') };
+    return { ascent, descent, gap, space: widthOf(largeCss, ' '), least_tab: leastTab(plain), hyphen: widthOf(plain, '\u2010'), ellipsis: widthOf(plain, '\u2026') };
   };
-  return questions.map(({ css, html, largeCss, largeHtml, spans, widths, isMixed }) => {
+  return questions.map(({ css, html, largeCss, largeHtml, spans, widths, isMixed, canBeCut }) => {
     const fonts = spans.map(fontOf);
     const advances = nodesOf(show(largeCss, largeHtml)).map(({ node, parts }) =>
       parts.map(([from, to]) => [to - from, milli(rangeOf(node, from, to).getBoundingClientRect().width / enlarged)]));
     const widest = ['min-content', 'max-content'].map((width) => milli(show(`${css};width:${width}`, html).getBoundingClientRect().width));
-    return { fonts, advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts, isMixed)) };
+    return { fonts, advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts, isMixed, canBeCut)) };
   });
 
   /** The offset at a point, or null. */
@@ -141,21 +151,32 @@ function ask(questions, enlarged) {
     return place?.parts.some((part) => part.includes(found.offset)) ? place.base + found.offset : null;
   }
 
-  function answer(root, width, fonts, isMixed) {
+  function answer(root, width, fonts, isMixed, canBeCut) {
     const elements = [root, ...root.querySelectorAll('span')];
+    const { height } = root.getBoundingClientRect();
+    // The first line below the last one that `max-lines` leaves. Those are still there, but don't count.
+    const { lineHeight, webkitLineClamp } = getComputedStyle(root);
+    const letters = fonts[0].ascent + fonts[0].descent;
+    const above = fonts[0].ascent + (lineHeight === 'normal' ? 0 : Math.floor((parseFloat(lineHeight) * 1000 - letters) / 2000) * 1000);
+    const end = webkitLineClamp === 'none' ? Infinity : milli(height) + above;
     const lines = [];
     const nodes = nodesOf(root);
     for (const { node, base, parts } of nodes) {
       const { ascent } = fonts[elements.indexOf(node.parentElement)];
       for (const [from, to] of parts) {
         if (node.data.slice(from, to) === '\u00ad') continue;
-        const box = [...rangeOf(node, from, to).getClientRects()].filter((each) => each.width > 0).at(-1);
-        if (!box) continue;
+        const boxes = [...rangeOf(node, from, to).getClientRects()].filter((each) => each.width > 0);
+        // Where Chromium cuts a part, what is left of it is there twice. It can cut a Devanagari syllable that is one
+        // character in UAX 29, and then only a part of it is.
+        const isAgain = boxes.length > 1 && ['left', 'top'].every((each) => Math.abs(boxes.at(-2)[each] - boxes.at(-1)[each]) < 0.1);
+        const box = isAgain ? boxes.at(-2) : boxes.at(-1);
+        if (!box || milli(box.top) + ascent > end - 40) continue;
         const baseline = milli(box.top) + ascent;
         if (lines.length === 0 || Math.abs(lines.at(-1).baseline - baseline) > 40) lines.push({ from: base + from, left: box.left, right: box.right, baseline });
         const line = lines.at(-1);
         line.left = Math.min(line.left, box.left);
         line.right = Math.max(line.right, box.right);
+        if (isAgain && Math.abs(boxes.at(-1).width - box.width) < 0.1) line.cut = Math.max(line.cut ?? 0, box.right);
       }
     }
     /** The left and the width of what is selected, line by line. Parts that touch are one. */
@@ -175,7 +196,6 @@ function ask(questions, enlarged) {
       }
       return parts.map(({ left, right }) => [milli(left), milli(right - left)]);
     };
-    const { height } = root.getBoundingClientRect();
     // Where the letters of a line reach into another one, Chromium takes the one that is drawn last.
     const isApart = elements.length === 1 && parseFloat(getComputedStyle(root).lineHeight) * 1000 >= fonts[0].ascent + fonts[0].descent;
     // Where white space sticks out of a line, Chromium does not look for the part from left to right.
@@ -184,7 +204,7 @@ function ask(questions, enlarged) {
     // The spaces of `break-spaces` at the end of a wrapped line have no fixed side in Chromium: it depends on what
     // the next line starts with.
     const isTurning = isMixed && whiteSpace === 'break-spaces' && lines.length > 1;
-    const points = !isApart || isTurning ? [] : lines.slice(0, 3).filter((_, i) => !isOdd || i + 1 === lines.length).flatMap(({ baseline }, i) => [0.13, 0.48, 0.91].map((part) => {
+    const points = !isApart || isTurning || canBeCut ? [] : lines.slice(0, 3).filter((_, i) => !isOdd || i + 1 === lines.length).flatMap(({ baseline }, i) => [0.13, 0.48, 0.91].map((part) => {
       const [x, y] = [Math.round((width * part + i) * 10) / 10, Math.round(baseline / 1000) - 2];
       // Not where the nearest place changes, because Chromium rounds the ends of parts to whole px.
       const [at, before, after] = [x, x - 0.7, x + 0.7].map((each) => placeAt(nodes, each, y));
@@ -198,10 +218,10 @@ function ask(questions, enlarged) {
     const isUnclear = ([from, to]) => isTurning || (isOdd && (isBetweenSpaces(from) || isBetweenSpaces(to))) ||
       // The box of a character near a soft hyphen can have the hyphen too.
       /\u00ad/.test(isMixed ? content : content.slice(Math.max(from - 1, 0), from + 1));
-    const wanted = [[0.2, 0.6], [0.35, 0.9]].map((ends) => ends.map((part) => all[Math.floor(part * all.length)]?.[0] ?? 0)).concat(isMixed ? all : [])
+    const wanted = [[0.2, 0.6], [0.35, 0.9]].map((ends) => ends.map((part) => all[Math.floor(part * all.length)]?.[0] ?? 0)).concat(isMixed ? all : []).slice(0, canBeCut ? 0 : undefined)
       .filter((ends) => !isUnclear(ends));
     const ranges = wanted.map(([from, to]) => [from, to, selectedIn(from, to)]).filter(([,, found]) => found.length > 0);
-    return { width, height: milli(height), ranges, lines: lines.map(({ from, left, right, baseline }) => [from, milli(left), milli(right - left), baseline]), points };
+    return { width, height: milli(height), ranges, lines: lines.map(({ from, left, right, baseline, cut }) => [from, milli(left), milli(right - left), baseline, ...(cut ? [milli(cut)] : [])]), points };
   }
 }
 

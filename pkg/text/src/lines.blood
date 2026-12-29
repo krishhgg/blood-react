@@ -15,6 +15,8 @@ pub struct Line {
     pub hyphen: i64
     /// What counts for `text-align` and for the width of the text.
     pub width: i64
+    /// The white space in `width` that may stick out.
+    priv hanging: i64
     pub top: i64
     pub height: i64
     /// From the top of the text.
@@ -26,6 +28,8 @@ pub struct Lines {
     pub lines: Vec<Line> = []
     pub width: i64 = 0
     pub height: i64 = 0
+    /// Whether there are more lines than were asked for. The last one ends in an ellipsis then.
+    pub is_cut: bool = false
 }
 
 /// The widest part that cannot be broken, and the width without other line ends than those in the text.
@@ -55,11 +59,15 @@ priv fn widths_at(paragraph: Paragraph, segment: Segment, x: i64) -> (i64, i64) 
     (width, width_between(paragraph, segment.spaces.to_u64(), segment.to.to_u64(), x + width))
 }
 
-/// The lines at a width. What cannot be broken sticks out of its line.
-pub fn Paragraph.lines(paragraph: Paragraph, width: i64) -> Lines {
+/// The lines at a width, up to `max_lines` of them. What cannot be broken sticks out of its line.
+pub fn Paragraph.lines(paragraph: Paragraph, width: i64, max_lines: Option<u32>) -> Lines {
     let found = Lines { width }
     let first: u64 = 0
     while first < paragraph.segments.len() {
+        if max_lines is .Some(most) && found.lines.len() >= most.to_u64() {
+            found.is_cut = true
+            break
+        }
         let end = line_end(paragraph, first, width)
         let line = line_of(paragraph, first, end)
         line.top = found.height
@@ -102,12 +110,14 @@ priv fn line_of(paragraph: Paragraph, first: u64, end: u64) -> Line {
     let counts_spaces = ends_line(last) && !collapses(paragraph.content.white_space)
     let from = paragraph.segments[first].from
     let (above, below) = height_of(paragraph, from, last.to)
+    let width = x + visible + last.hyphen.to_i64() + (if counts_spaces { spaces } else { 0 })
     Line {
         from,
         to: last.to,
         spaces: last.spaces,
         hyphen: last.hyphen.to_i64(),
-        width: x + visible + last.hyphen.to_i64() + (if counts_spaces { spaces } else { 0 }),
+        width,
+        hanging: if counts_spaces && wraps(paragraph.content.white_space) { spaces } else { 0 },
         top: 0,
         height: above + below,
         baseline: above,

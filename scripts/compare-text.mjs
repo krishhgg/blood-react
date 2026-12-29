@@ -58,7 +58,7 @@ function parseAnswer(line) {
       const [height, ...rest] = lines.split(';');
       const starting = (mark) => others.filter((other) => other[0] === mark).map((other) => other.slice(1));
       const ranges = starting('=').map((parts) => (parts === '' ? [] : parts.split('/').map((part) => numbers(part, ','))));
-      return { height: Number(height), lines: rest.map((fields) => numbers(fields, ',')), points: starting('@').map(Number), ranges };
+      return { height: Number(height), lines: rest.map((fields) => numbers(fields, ',')), points: starting('@').map(Number), ranges, cuts: starting('…').map((cut) => numbers(cut, ',')) };
     }),
   };
 }
@@ -75,9 +75,17 @@ function visibleFrom({ advances }, offset) {
 
 const isNear = (a, b, tolerance = TOLERANCE) => Math.abs(a - b) <= tolerance;
 
+const contentOf = (text) => textsOf(text).map((each) => each.text).join('');
+
+/** For a line of a text. The first six parts, cut where the span or the script changes, are in `TOLERANCE`. */
+function toleranceOfLine(text, width) {
+  const parts = textsOf(text).flatMap((each) => each.text.match(/[\p{Script=Arabic}\p{Script=Hebrew}]+|[^\p{Script=Arabic}\p{Script=Hebrew}]+/gu));
+  return toleranceOf(width) + Math.max(parts.length - 6, 0) * 1000 / 64;
+}
+
 /** White space that is dropped before a newline has the same place on both sides. */
 function isSamePlace(text, a, b) {
-  const all = textsOf(text).map((each) => each.text).join('');
+  const all = contentOf(text);
   const between = all.slice(Math.min(a, b), Math.max(a, b));
   const whiteSpace = styleOf(text)['white-space'];
   // And so has white space that is dropped after other white space.
@@ -92,8 +100,21 @@ function isSamePlace(text, a, b) {
 const hasHyphenAtBorder = (text) => textsOf(text).some((each) => each.text[0] === '-' || (isRightToLeft(text) && each.text.includes('-')));
 
 /** Whether the parts of a selection are the same, each with its left and its width. */
-const areNear = (found, expected) => found.length === expected.length
-  && expected.every(([left, width], i) => isNear(found[i][0], left, toleranceOf(left)) && isNear(found[i][1], width, toleranceOf(left + width)));
+const areNear = (text, found, expected) => found.length === expected.length
+  && expected.every(([left, width], i) => isNear(found[i][0], left, toleranceOfLine(text, left)) && isNear(found[i][1], width, toleranceOfLine(text, left + width)));
+
+/**
+ * Whether a line is cut where Chromium does it. That can only be seen inside of a part with one span, one
+ * direction and one script, between tabs and before the spaces at the end. If the last line of `max-lines` is not
+ * at the left, the ellipsis of Chromium sticks out at the right.
+ */
+function isSameCut(text, { cuts, lines }, line, expected) {
+  const cut = cuts.find(([at]) => at === line);
+  if (isRightToLeft(text) && styleOf(text)['white-space'] === 'break-spaces') return true;
+  if (text.style.includes('max-lines') && line + 1 === lines.length && lines[line][1] > 0) return true;
+  if (expected === undefined) return cut === undefined || !/^[ -~][!-~]$/.test(contentOf(text).slice(cut[2] - 1, cut[2] + 1));
+  return cut !== undefined && isNear(cut[1], expected, toleranceOf(expected));
+}
 
 /** What differs from the lines of Chromium, or null. */
 export function differenceOf(text, line) {
@@ -107,13 +128,15 @@ export function differenceOf(text, line) {
     const all = found.answers[i].lines.map(([from, ...rest]) => [visibleFrom(text, from), ...rest]);
     const seen = all.filter(([,, size]) => size > 0);
     const isSame = seen.length === lines.length && lines.every((expected, j) => seen[j][0] === expected[0]
-      && [1, 2].every((k) => isNear(seen[j][k], expected[k], toleranceOf(expected[2])))
+      && [1, 2].every((k) => isNear(seen[j][k], expected[k], toleranceOfLine(text, expected[2])))
       && isNear(seen[j][3], expected[3], TOLERANCE + j * TOLERANCE_OF_LINE));
     if (!isSame) return `at ${width} px: expected ${JSON.stringify(lines)}, found ${JSON.stringify(seen)}`;
     if (!isNear(found.answers[i].height, height, TOLERANCE + lines.length * TOLERANCE_OF_LINE)) return `height at ${width} px: expected ${height}, found ${found.answers[i].height}`;
+    const wrongCut = lines.findIndex(([,,,, cut], j) => !isSameCut(text, found.answers[i], all.indexOf(seen[j]), cut));
+    if (wrongCut >= 0) return `at ${width} px, line ${wrongCut}: expected a cut at ${lines[wrongCut][4]}, found ${JSON.stringify(found.answers[i].cuts)}`;
     const wrong = found.answers[i].points.findIndex((at, j) => !isSamePlace(text, at, points[j][2]));
     if (wrong >= 0) return `at ${width} px, point ${points[wrong].slice(0, 2)}: expected ${points[wrong][2]}, found ${found.answers[i].points[wrong]}`;
-    const wrongRange = ranges.findIndex(([,, parts], j) => !areNear(found.answers[i].ranges[j], parts));
+    const wrongRange = ranges.findIndex(([,, parts], j) => !areNear(text, found.answers[i].ranges[j], parts));
     if (wrongRange >= 0) return `at ${width} px, range ${JSON.stringify(ranges[wrongRange])}: found ${JSON.stringify(found.answers[i].ranges[wrongRange])}`;
   }
   return null;

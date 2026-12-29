@@ -34,7 +34,13 @@ pub struct Fragment {
     pub width: i64
     /// The width of a hyphen after its end, which is at its left if it runs from right to left. Or 0.
     pub hyphen: i64
+    /// Instead of a part of the text, an ellipsis in the font of the first span.
+    pub is_ellipsis: bool = false
 }
+
+/// What happens to a line that is too long.
+@derive(Copy, Eq, Show)
+pub enum Overflow { Clip, Ellipsis }
 
 /// A selected part of a line. It is as high as the line.
 @derive(Copy, Eq, Show)
@@ -147,11 +153,16 @@ priv fn x_in(paragraph: Paragraph, piece: Piece, stop: u64) -> i64 {
     if is_odd(piece.level) { piece.x + piece.hyphen + piece.width - before } else { piece.x + before }
 }
 
-/// What to draw, from left to right.
-pub fn Paragraph.fragments(paragraph: Paragraph, lines: Lines, align: Align) -> Vec<Fragment> {
+/// What to draw, from left to right. Carets and selections know nothing of an ellipsis: they are where the text
+/// would be without one, as in browsers.
+pub fn Paragraph.fragments(paragraph: Paragraph, lines: Lines, align: Align, overflow: Overflow) -> Vec<Fragment> {
     let found: Vec<Fragment> = []
     for number in 0..lines.lines.len() {
-        for piece in pieces_of(paragraph, lines, lines.lines[number], align) {
+        let line = lines.lines[number]
+        let pieces = pieces_of(paragraph, lines, line, align)
+        let is_cut = (lines.is_cut && number + 1 == lines.lines.len()) || (overflow is .Ellipsis && !fits(line.width - line.hanging, lines.width))
+        if is_cut { pieces = cut_pieces(paragraph, pieces, lines.width - paragraph.spans[0].ellipsis.to_i64()) }
+        for piece in pieces {
             let is_right_to_left = is_odd(piece.level)
             found.push(Fragment {
                 line: number.to_u32(),
@@ -164,8 +175,49 @@ pub fn Paragraph.fragments(paragraph: Paragraph, lines: Lines, align: Align) -> 
                 hyphen: piece.hyphen,
             })
         }
+        if is_cut {
+            let x = if pieces.is_empty() { line_left(paragraph, lines, line, align) } else { right_of(pieces[pieces.len() - 1]) }
+            let at = offset_of(paragraph, line.to.to_u64()).to_u32()
+            found.push(Fragment { line: number.to_u32(), span: 0, from: at, to: at, is_right_to_left: false, x, width: paragraph.spans[0].ellipsis.to_i64(), hyphen: 0, is_ellipsis: true })
+        }
     }
     found
+}
+
+priv fn right_of(piece: Piece) -> i64 { piece.x + piece.width + piece.hyphen }
+
+/// What is left of a line up to `right`. The first character stays, even if it is too wide.
+priv fn cut_pieces(paragraph: Paragraph, pieces: [Piece], right: i64) -> Vec<Piece> {
+    let kept: Vec<Piece> = []
+    for piece in pieces {
+        if right_of(piece) <= right {
+            kept.push(piece)
+            continue
+        }
+        let part = cut_piece(paragraph, piece, right, kept.is_empty())
+        if part.from < part.to { kept.push(part) }
+        break
+    }
+    kept
+}
+
+/// The left part of a piece. From right to left, that is the end of its text.
+priv fn cut_piece(paragraph: Paragraph, piece: Piece, right: i64, is_first: bool) -> Piece {
+    let is_left = is_odd(piece.level)
+    let part = Piece { width: 0, hyphen: if is_left { piece.hyphen } else { 0 }, ..piece }
+    if is_left { part.from = piece.to } else { part.to = piece.from }
+    // The next letters of a ligature go with the first one.
+    let (width, at) = (0i64, if is_left { piece.to } else { piece.from })
+    while at != (if is_left { piece.from } else { piece.to }) {
+        let stop = if is_left { at - 1 } else { at }
+        width += advance_at(paragraph, stop, piece.start + width)
+        at = if is_left { stop } else { stop + 1 }
+        if at < piece.to && paragraph.stops[at].is_joined { continue }
+        if part.x + part.hyphen + width > right && !(is_first && part.width == 0) { break }
+        part.width = width
+        if is_left { part.from = at } else { part.to = at }
+    }
+    part
 }
 
 /// Where a caret stands. Where the direction changes, it is beside the part from left to right, as in Chromium.

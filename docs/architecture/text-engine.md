@@ -78,6 +78,18 @@ White space at the end of a line follows the base direction, so it is at the rig
 
 **Checked against data:** For our base direction, all 256,747 cases of `BidiTest.txt` and all 45,866 of `BidiCharacterTest.txt` are right.
 
+## Ellipsis
+
+`lines(width, max_lines)` stops after that many lines and says if there were more. Then the last one ends in an ellipsis, whatever `text-overflow` says. With `text-overflow: ellipsis`, so does each line that is too long. Only `fragments` knows of that, so layout needs `max-lines` alone.
+
+- What does not fit beside the ellipsis goes, from the right, in either direction of the text. The ellipsis follows what is left.
+- The first character always stays. A ligature stays whole, and the hyphen of a soft hyphen goes first.
+- The ellipsis has the font of the text itself, without `letter-spacing`, and changes no height.
+- White space that hangs does not make a line too long.
+- Carets and selections stay where they are without an ellipsis, as in Chromium.
+
+Chromium and Firefox agree on nearly all of this, also that the line stays in its place in centered text. If a line to the right has room for the ellipsis, but only at its left, Chromium lets it stick out, where nobody sees it. Firefox cuts letters, and so do we. If there is no room at all, Firefox shows no ellipsis, and we follow Chromium.
+
 ## What is kept
 
 `measure(at, space)` in the `Source` of the layout engine is answered from a `Paragraph` that each text node keeps:
@@ -131,6 +143,8 @@ Advances are 1/1000 px in `i32`, sums are `i64`. Nothing is a float.
 1. The shaper rounds running totals of a word, not single glyphs. So a word is off by at most half a thousandth, however long it is.
 2. Widths and lines add the same whole numbers.
 3. A line fits if its length, rounded up to 1/64 px, is at most 1/64 px more than the space, rounded down. That is Chromium's rule: it gave the exact limit in 52 of 52 tries. What fits exactly always fits by this rule too.
+
+**This is a rule for layout too:** a box that measures itself with a text has to use it. `width + 1000/64` is the same for a space of whole 1/64 px. For others it lets a line be up to 1/64 px longer than Chromium does, because Chromium rounds the space down first.
 
 Chromium rounds each span of a line up, and we round the line once. So a line with several spans can end elsewhere if it is within a few 1/64 px of its space.
 
@@ -190,15 +204,24 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points and the boxes of selected parts. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 100 cases and 300 random texts with 4,498 lines. They agree within 0.1 px and 1/10,000 of the width, because Chromium rounds each part up to 1/64 px. 20,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 118 cases and 300 random texts with 3,895 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 20,000 more random texts agree with Chromium 159, and 4,000 with 161. CI uses the record.
 
-Not compared:
+**What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
 
-- Texts where up to 6/64 px more or less space gives Chromium's answer (10 of the 20,000), because a line or a tab exactly fits.
-- Places where Chromium is not consistent in text from right to left: points and single spaces where white space sticks out of a line, boxes beside a soft hyphen, and wrapped lines with `break-spaces`. There the side of the last space depends on what the next line starts with.
-- Points within 0.7 px of a change, because Chromium rounds the ends of parts to whole px.
+| Left out | Why |
+| --- | --- |
+| texts where up to 6/64 px more or less space gives Chromium's answer (16 of the 20,000) | a line or a tab exactly fits, and Chromium rounds each part |
+| the smallest width, if a hyphen starts a span or a part in another direction | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
+| offsets within 0.7 px of the next one | Chromium seems to round the ends of parts to whole px |
+| offsets in texts with spans, or with letters higher than the line | letters reach into other lines, and Chromium takes the one drawn last |
+| `break-spaces`, right to left, more than one line: offsets, selections, ellipses | the side of the last space seems to depend on what comes next. We keep its direction, as Firefox does |
+| `pre-wrap`, right to left: offsets but on the last line, selections that start or end between two spaces | Chromium has the order of spaces that stick out the other way around |
+| selections beside a soft hyphen; right to left, in all of the text | Chromium gives the box of the hyphen to characters near it |
+| soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
+| ellipses that are not inside of a part with one span, direction and script | a cut between two parts cannot be seen in the page |
+| the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
 
-**One known difference:** in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that break. It loses sight of the letter before the span. Ours counts it, as CSS asks. The oracle leaves out the smallest width of texts where a hyphen starts a span or a part in another direction. Where we follow the draft against Chromium 159, a test in Blood holds the rule.
+Offsets and selections are asked for only in texts without an ellipsis. Tests in Blood hold our rule in the rows that are choices.
 
 ## Rejected
 
@@ -210,13 +233,13 @@ Not compared:
 
 ## What is missing
 
-Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find words. `text-overflow` and `max-lines` have no parameter yet, so nobody can ask for them.
+Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find words.
 
 | Step, each a pull request | Check |
 | --- | --- |
 | 1. Unicode tables and break rules | `LineBreakTest`-like samples on native and VM |
 | 2. White space, lines, carets | unit tests on both |
-| 3. The oracle | 400 recorded texts, CI |
+| 3. The oracle | 418 recorded texts, CI |
 | 4. Kept words | unit tests |
 | 5. The experiment | `compare.mjs` |
 | 6. `text-overflow` and `max-lines` | more cases for the oracle, `-webkit-line-clamp` in Chromium |
@@ -227,7 +250,7 @@ Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find w
 | 11. The browser as shaper | the oracle's texts, in the page |
 | 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
 
-Steps 1 to 5 and 7 exist.
+Steps 1 to 7 exist.
 
 **Open questions:**
 

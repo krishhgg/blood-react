@@ -1,6 +1,6 @@
 namespace breact.text
 
-priv fn span() -> Span { Span { ascent: 8_000, descent: 2_000, space: 10_000, least_tab: 5_000, hyphen: 10_000 } }
+priv fn span() -> Span { Span { ascent: 8_000, descent: 2_000, space: 10_000, least_tab: 5_000, hyphen: 10_000, ellipsis: 10_000 } }
 
 /// Gives each letter 10 px.
 priv fn shape(mut words: Words, missing: Vec<Word>) {

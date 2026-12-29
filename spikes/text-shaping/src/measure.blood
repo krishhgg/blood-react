@@ -58,7 +58,7 @@ priv fn sample(shaper: Shaper, text: str, step: Step) -> Vec<u64> needs { Harfbu
             .Keystroke => { paragraph = paragraph_of(shaper, mut words, typed)? }
             _ => { paragraph = paragraph_of(shaper, mut words, text)? }
         }
-        let height = paragraph.lines(width).height
+        let height = paragraph.lines(width, .None).height
         times.push(std.perf.now_ns() - start)
         assert height > 0
     }
