@@ -1,5 +1,31 @@
 namespace breact.layout_check
 
+/// The VM gives each test 64 MB, so the pages are spread over several tests.
+priv fn differences(part: u64) -> str fails { Refused } {
+    let wrong = ""
+    let pages = recorded_pages()
+    let at = part
+    while at < pages.len() {
+        let (name, text, boxes) = pages[at]
+        let page = read_page(text)?
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        let found = boxes_of(page, layout)
+        if found != boxes { wrong.push("$name: expected $boxes, found $found\n") }
+        at += PARTS
+    }
+    wrong
+}
+
+const PARTS: u64 = 6
+
+test "recorded pages, part 1" { assert differences(0)? == "" }
+test "recorded pages, part 2" { assert differences(1)? == "" }
+test "recorded pages, part 3" { assert differences(2)? == "" }
+test "recorded pages, part 4" { assert differences(3)? == "" }
+test "recorded pages, part 5" { assert differences(4)? == "" }
+test "recorded pages, part 6" { assert differences(5)? == "" }
+
 test "what layout cannot do yet is refused" {
     for css in [
         "grid-template-columns:1fr 2fr", "grid-column:2", "position:absolute", "top:10px", "order:a", "flex-wrap:nowrap wrap",
@@ -24,7 +50,7 @@ priv fn is_refused(text: str) -> bool {
 priv fn boxes_in(text: str) -> str fails { Refused } {
     let page = read_page(text)?
     let layout = breact.layout.Layout.new()
-    lay_out(mut page, mut layout)
+    let _ = lay_out(mut page, mut layout)
     boxes_of(page, layout)
 }
 
@@ -35,10 +61,20 @@ test "percentages need a known height, and margins stay apart" {
         == "0,10000,80000,10000 0,0,50000,0 0,0,50000,0 - 0,0,80000,10000"
 }
 
+test "pending text ends a run, and the next one asks for its lines" {
+    let page = read_page("1 width:60px\n2 \tsome words\n1 width:fit-content\n2 \ta few\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    assert lay_out(mut page, mut layout) == 3
+    assert boxes_of(page, layout) == "0,0,60000,40000 0,0,60000,40000 0,40000,50000,20000 0,0,50000,20000"
+    // The smallest width, the largest one and the lines, but each only if it matters.
+    assert page.nodes[2].measured == 1 && page.nodes[4].measured == 3
+}
+
 test "deep trees need no stack" {
     let page = new_page(400_000, 300_000)
-    for i in 0u32..1_000 { let _ = add_node(mut page, i, breact.layout.NONE, breact.layout.Style { padding: [.Px(1), .Px(0), .Px(0), .Px(0)] }) }
+    for i in 0u32..1_000 { let _ = add_node(mut page, i, breact.layout.NONE, breact.layout.Style { padding: [.Px(1), .Px(0), .Px(0), .Px(0)] }, .None) }
     let layout = breact.layout.Layout.new()
-    lay_out(mut page, mut layout)
+    let _ = lay_out(mut page, mut layout)
     assert layout.rect(1).height == 1_000
 }

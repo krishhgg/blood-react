@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks without text. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/) and [Sizing](https://drafts.csswg.org/css-sizing-3/). This page only says how the engine gets there.
 
@@ -17,6 +17,7 @@ A node never decides its own size. Its parent asks it questions, and there are o
 An answer depends on nothing but the question, the style of the node and what is below it. Each node keeps its widths and two more answers. Everything else on this page follows from this:
 
 - **Speed:** An answer is looked up instead of computed again, so nesting does not multiply the work.
+- **Pending text:** Answers from a run that had to stop are good in the next one.
 - **No recursion:** Questions that wait for others are a list, not a call stack.
 
 The height in `Place` says how percentages of children see it: `Content` (from the content), `Definite` or `Loose`. `Loose` is a height that was set, for example by `min-height`, while percentages of children still see an unknown one. If a padding has a percentage, the width comes with the width that the percentage refers to.
@@ -29,11 +30,15 @@ Starting again sounds wasteful, but it is bounded. A container asks in at most t
 
 ## Numbers
 
-All lengths are thousandths of a CSS px. Lengths that are stored are `i32`, as the contract says. Arithmetic is `i64`. There are no floats. Wasm has not been tried yet.
+All lengths are thousandths of a CSS px. Lengths that are stored are `i32`, as the contract says. Arithmetic is `i64`. There are no floats. Tests check that native and VM give the same bits. Wasm has not been tried yet.
 
 CSS needs fractions in few places:
 
 - **Percentages** are cut toward zero, as the contract says.
+
+Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal.
+
+**Lines of text:** `measure` has to do what Chromium does: a line fits if its length, rounded up to 1/64 px, is at most 1/64 px longer than the width, cut to 1/64 px. Otherwise a text of 40px breaks in 30% of a third of 400px, which is 39.999px here.
 
 **The largest length** is 2,147,483 px, 15 times less than in Chromium, because the contract stores `i32`. A list that scrolls with one high spacer, as many libraries do, ends at 67,000 rows of 32px. Our own virtual list must not use such a spacer. It has to place its rows relative to the part that is visible.
 
@@ -46,15 +51,30 @@ Layout reads everything through one trait, [`Source`](../../pkg/layout/src/style
 ```text
 count, parent, first_child, next    the tree, by position
 style(at) -> view Style             the resolved style
+kind(at), measure(at, space)        text
 ```
 
 `Style` has the values that count, after layers, inheritance, `inherit` and `initial`. It has only what layout needs. It keeps `auto`, percentages and content sizes, because only layout can resolve those. A node hidden by `OP_SET_HIDDEN` has `display: none`. How style tables look and who resolves them can change without a change here. The step before can keep a `Style` for each node, or share one between all nodes with the same table entry, because `style` returns a view.
 
-The engine copies nothing from the tree and does not change it. Its own data is a list of cells beside it, one for each position. `pkg/core` has to add functions that read the links at a position.
+The engine copies nothing from the tree and does not change it. Its own data is a list of cells beside it, one for each position. `pkg/core` has to add functions that read the links, the kind, the flags and the text at a position.
+
+**What is in the tree.** A text node and its spans are one thing for layout. Fragments and portals have no box: `Source` shows the children of a fragment as children of the node above, and those of a portal as children of its target.
 
 **What `rect` means:** the border box, relative to the border box of the parent. It contains padding, border and later the offset of `position: relative`. It does not contain margins, scroll offsets, the shift of `sticky` or transforms. Whoever needs a place in the window, such as `measure()` in JavaScript, adds up the way to the root with those.
 
 **`vw` and `vh`** stay in `Style`, as the contract asks. They are not built yet, and the test driver refuses them.
+
+## Pending text
+
+`measure` returns `Ready` with a size, or `Pending`. In a browser JavaScript measures text, and the answer comes later.
+
+A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again.
+
+From nothing this takes at most three runs: for the widths, for the lines, and one that finishes.
+
+Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`) and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes.
+
+Until a run returns `Done`, the boxes are a mix of old and new. The owner keeps painting the last frame.
 
 ## Memory and the stack
 
@@ -71,14 +91,18 @@ All of them stay allocated between runs. If the host must not fail in the middle
 
 ## How it is checked
 
-- [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide. The engine will be compared with that.
-- What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name.
+- [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- For each page the program also lays out the page with delayed text. The boxes must be the same.
+- The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
+- What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
 
 ## Rejected
 
 - **Recursion**, as in Yoga and Taffy: a deep tree ends the process.
 - **Tasks that remember where they stopped** instead of starting again: saves at most three passes over the children, but each algorithm becomes a state machine, and grid has more steps than flex.
+- **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
 
 ## What is missing
 
-In this order: text, flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.

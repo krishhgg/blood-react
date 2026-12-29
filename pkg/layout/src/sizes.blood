@@ -54,8 +54,9 @@ priv fn given_height(height: Size, containing: Option<i64>) -> Option<i64> {
 }
 
 /// How high to make a box when its container leaves the height to it. `.None` while an answer is missing.
-priv fn own_height(
+priv fn own_height<S: Source>(
     mut layout: Layout,
+    source: S,
     at: u32,
     style: Style,
     across: Across,
@@ -66,18 +67,18 @@ priv fn own_height(
     let given = given_height(style.height, containing)
     if given is .Some(height) {
         let content: i64 = 0
-        if needs_content(limits) { content = ask_height(mut layout, at, across)? }
+        if needs_content(limits) { content = ask_height(mut layout, source, at, across)? }
         return .Some(.Definite(stored(std.num.max(clamp_height(limits, height, content), ends))))
     }
     if is_free(limits) { return .Some(.Content) }
-    let content = ask_height(mut layout, at, across)?
+    let content = ask_height(mut layout, source, at, across)?
     let height = std.num.max(clamp_height(limits, content, content), ends)
     if height == content { .Some(.Content) } else { .Some(.Loose(stored(height))) }
 }
 
 /// The height as a number, or 0 while it is missing.
-priv fn number_of(mut layout: Layout, at: u32, across: Across, height: Height) -> i64 {
-    if height is .Unknown | .Content { ask_height(mut layout, at, across) ?? 0 } else { height_of(height, 0) }
+priv fn number_of<S: Source>(mut layout: Layout, source: S, at: u32, across: Across, height: Height) -> i64 {
+    if height is .Unknown | .Content { ask_height(mut layout, source, at, across) ?? 0 } else { height_of(height, 0) }
 }
 
 priv fn asks_content(size: Size) -> bool {

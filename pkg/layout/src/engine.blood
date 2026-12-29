@@ -6,8 +6,10 @@ namespace breact.layout
 pub struct Layout {
     priv cells: Vec<Cell> = []
     priv work: Vec<Task> = []
+    priv run: u32 = 0
     /// What was missing since the last call of `answer`.
     priv waits: bool = false
+    priv blocks: bool = false
     /// The slot that is being answered.
     priv asker: u64 = 0
 }
@@ -18,18 +20,28 @@ priv struct Task {
     question: Question
 }
 
+@derive(Copy, Eq, Show)
+pub enum Progress {
+    Done
+    /// Text is still pending. The boxes are not consistent until a run is done.
+    Pending
+}
+
 pub fn Layout.new() -> Layout { Layout {} }
 
-/// The box of a node. It means nothing for a node that is not displayed.
+/// The box of a node after a run that is done. It means nothing for a node that is not displayed.
 pub fn Layout.rect(layout: Layout, at: u32) -> Rect { layout.cells[at.to_u64()].rect }
 
-/// Lays out the whole tree. For a tree that changed, make a new `Layout`.
-pub fn Layout.run<S: Source>(mut layout: Layout, source: S, width: i32, height: i32) {
+/// Lays out the whole tree, or goes on after the last run was `Pending`. For a tree that changed, make a new
+/// `Layout`.
+pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, height: i32) -> Progress {
+    layout.run += 1
     reserve_cells(mut layout, source.count())
     let given = Given { across: Across { width }, height: .Definite(height) }
     let _ = claim(mut layout.cells[0], given, 1)
-    solve(mut layout, source, Task { at: ROOT, question: .Size(given) })
+    if !solve(mut layout, mut source, Task { at: ROOT, question: .Size(given) }) { return .Pending }
     layout.cells[0].rect = Rect { width, height }
+    .Done
 }
 
 priv fn reserve_cells(mut layout: Layout, count: u64) {
@@ -38,8 +50,8 @@ priv fn reserve_cells(mut layout: Layout, count: u64) {
     while layout.cells.len() < count { layout.cells.push(Cell {}) }
 }
 
-/// Answers a question, and first all questions that it leads to.
-priv fn solve<S: Source>(mut layout: Layout, source: S, first: Task) {
+/// Answers a question, and first all questions that it leads to. Returns `false` if text is pending.
+priv fn solve<S: Source>(mut layout: Layout, mut source: S, first: Task) -> bool {
     layout.work.clear()
     layout.work.push(first)
     while !layout.work.is_empty() {
@@ -47,11 +59,14 @@ priv fn solve<S: Source>(mut layout: Layout, source: S, first: Task) {
         let task = layout.work[last]
         if !is_answered(layout.cells[task.at.to_u64()], task) {
             layout.waits = false
-            answer(mut layout, source, task.at, task.question)
+            layout.blocks = false
+            answer(mut layout, mut source, task.at, task.question)
             if layout.waits { continue }
+            if layout.blocks { block(mut layout, task) }
         }
         layout.work.truncate(last)
     }
+    is_answered(layout.cells[first.at.to_u64()], first)
 }
 
 priv fn is_answered(cell: Cell, task: Task) -> bool {
@@ -61,42 +76,94 @@ priv fn is_answered(cell: Cell, task: Task) -> bool {
     }
 }
 
+priv fn block(mut layout: Layout, task: Task) {
+    let i = task.at.to_u64()
+    if layout.cells[i].blocked_run != layout.run {
+        layout.cells[i].blocked_run = layout.run
+        layout.cells[i].blocked = 0
+    }
+    layout.cells[i].blocked = layout.cells[i].blocked | blocked_bit(layout.cells[i], task.question)
+}
+
+priv fn blocked_bit(cell: Cell, question: Question) -> u8 {
+    if question is .Size(given) && slot_of(cell, given) is .Some(slot) { slot_bit(slot) } else { WIDTHS_BIT }
+}
+
 /// Stores the answer, unless something is missing.
-priv fn answer<S: Source>(mut layout: Layout, source: S, at: u32, question: Question) {
+priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: Question) {
     let .Size(given) = question else {
-        answer_widths(mut layout, source, at)
+        answer_widths(mut layout, mut source, at)
         return
     }
     let i = at.to_u64()
     let slot = slot_of(layout.cells[i], given) ?? 0
     layout.asker = slot
-    let placed = block_layout(mut layout, source, at, given)
+    let placed = if source.kind(at) == .Text {
+        measured_size(mut layout, mut source, at, given)
+    } else {
+        block_layout(mut layout, source, at, given)
+    }
     if is_missing(layout) { return }
     layout.cells[i].kept[slot].state = .Fresh
     layout.cells[i].kept[slot].height = stored(placed.height)
 }
 
-priv fn answer_widths<S: Source>(mut layout: Layout, source: S, at: u32) {
-    let (min, max) = block_widths(mut layout, source, at)
+priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) {
+    let (min, max) = if source.kind(at) == .Text {
+        measured_widths(mut layout, mut source, at)
+    } else {
+        block_widths(mut layout, source, at)
+    }
     if is_missing(layout) { return }
     layout.cells[at.to_u64()].widths = KeptWidths { state: .Fresh, min: stored(min), max: stored(max) }
 }
 
-priv fn is_missing(layout: Layout) -> bool { layout.waits }
+priv fn measured_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) -> (i64, i64) {
+    let min = source.measure(at, .MinContent)
+    let max = source.measure(at, .MaxContent)
+    match (min, max) {
+        (.Ready { width: narrow, .. }, .Ready { width: wide, .. }) => (narrow, wide),
+        _ => {
+            layout.blocks = true
+            (0i64, 0i64)
+        }
+    }
+}
+
+priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, given: Given) -> Placed {
+    let containing = given.across.containing.to_i64()
+    let sides = edges(source.style(at), LEFT, RIGHT, containing)
+    let ends = edges(source.style(at), TOP, BOTTOM, containing)
+    match source.measure(at, .Width(std.num.max(given.across.width.to_i64() - sides, 0))) {
+        .Ready { height, .. } => Placed { height: height + ends },
+        .Pending => {
+            layout.blocks = true
+            Placed {}
+        }
+    }
+}
+
+priv fn is_missing(layout: Layout) -> bool { layout.waits || layout.blocks }
 
 /// The kept answer, or `.None` while it is missing.
 priv fn ask_widths(mut layout: Layout, at: u32) -> Option<(i64, i64)> {
     let kept = layout.cells[at.to_u64()].widths
     if kept.state != .Fresh {
-        wait_for(mut layout, Task { at, question: .Widths })
+        wait_for(mut layout, Task { at, question: .Widths }, WIDTHS_BIT)
         return .None
     }
     .Some((kept.min.to_i64(), kept.max.to_i64()))
 }
 
-priv fn wait_for(mut layout: Layout, task: Task) {
-    layout.work.push(task)
-    layout.waits = true
+/// Puts a question on the list, unless it already waits for text in this run.
+priv fn wait_for(mut layout: Layout, task: Task, bit: u8) {
+    let cell = layout.cells[task.at.to_u64()]
+    if cell.blocked_run == layout.run && (cell.blocked & bit) != 0 {
+        layout.blocks = true
+    } else {
+        layout.work.push(task)
+        layout.waits = true
+    }
 }
 
 @derive(Copy)
@@ -104,13 +171,16 @@ priv struct Placed {
     height: i64 = 0
 }
 
-priv fn ask_height(mut layout: Layout, at: u32, across: Across) -> Option<i64> {
-    let slot = ask_size(mut layout, at, Given { across, height: .Unknown }, height_user(layout.asker))?
+/// The height of the box of a text never changes its lines, so it gets the question that places it.
+priv fn ask_height<S: Source>(mut layout: Layout, source: S, at: u32, across: Across) -> Option<i64> {
+    let height = if source.kind(at) != .Box { Height.Content } else { Height.Unknown }
+    let slot = ask_size(mut layout, at, Given { across, height }, height_user(layout.asker))?
     .Some(layout.cells[at.to_u64()].kept[slot].height.to_i64())
 }
 
-priv fn ask_place(mut layout: Layout, at: u32, across: Across, height: Height) -> Placed {
-    let .Some(slot) = ask_size(mut layout, at, Given { across, height }, place_user(layout.asker)) else { return Placed {} }
+priv fn ask_place<S: Source>(mut layout: Layout, source: S, at: u32, across: Across, height: Height) -> Placed {
+    let given = Given { across, height: if source.kind(at) != .Box { .Content } else { height } }
+    let .Some(slot) = ask_size(mut layout, at, given, place_user(layout.asker)) else { return Placed {} }
     Placed { height: height_of(height, layout.cells[at.to_u64()].kept[slot].height.to_i64()) }
 }
 
@@ -119,7 +189,7 @@ priv fn ask_size(mut layout: Layout, at: u32, given: Given, user: u8) -> Option<
     let i = at.to_u64()
     let slot = claim(mut layout.cells[i], given, user)
     if layout.cells[i].kept[slot].state == .Fresh { return .Some(slot) }
-    wait_for(mut layout, Task { at, question: .Size(given) })
+    wait_for(mut layout, Task { at, question: .Size(given) }, slot_bit(slot))
     .None
 }
 

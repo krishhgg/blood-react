@@ -32,14 +32,14 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
         if width_in(mut layout, source, child, width, true) is .Some(child_width) {
             let child_across = across_of(child_style, child_width, width)
             let child_ends = edges(child_style, TOP, BOTTOM, width)
-            let own = own_height(mut layout, child, child_style, child_across, child_ends, known)
+            let own = own_height(mut layout, source, child, child_style, child_across, child_ends, known)
             if own is .Some(height) && !(given.height is .Unknown) {
-                let placed = ask_place(mut layout, child, child_across, height)
+                let placed = ask_place(mut layout, source, child, child_across, height)
                 let x = left + block_offset(child_style, width, child_width)
                 layout.cells[child.to_u64()].rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
                 y += placed.height
             } else if own is .Some(height) {
-                y += number_of(mut layout, child, child_across, height)
+                y += number_of(mut layout, source, child, child_across, height)
             }
         }
         y += margin_of(child_style.margin[BOTTOM], width)

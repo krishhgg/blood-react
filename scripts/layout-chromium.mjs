@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Asks Chromium where the boxes of the test pages are. The answers are kept in
- * `layout/v1/chromium.json`.
+ * `layout/v1/chromium.json`, and `scripts/compare-layout.mjs` compares them with `pkg/layout`.
  *
  * Usage:
  *   node scripts/layout-chromium.mjs CHROMIUM          # ask again and write the answers

@@ -1,11 +1,12 @@
 # Layout
 
-Contributors can record where a real browser puts the boxes of test pages. The layout engine is compared with that record.
+Contributors can check where `pkg/layout` puts boxes, and compare that with a real browser. No app uses the package yet.
 
 ## Sub-features
 
-- `layout-recorded` keeps the boxes of the pages in `layout/v1/chromium.json`: 24 cases and 300 random pages. They have blocks and text.
-- `layout-live` compares the record with a live Chromium.
+- `layout-recorded` compares the pages in `layout/v1/chromium.json` with `pkg/layout`: 24 cases and 300 random pages. They have blocks and text.
+- `layout-pending` lays out each page with delayed text and expects the same boxes.
+- `layout-live` compares more random pages with a live Chromium.
 - `layout-blood` checks exact boxes and refused styles on native and VM targets.
 
 ## How to get to it (user POV)
@@ -14,12 +15,15 @@ Run the checks in the repository README from the checkout root. [Layout engine](
 
 ## Driving it with Node, Blood and Chromium
 
-Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed.
+Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. Don't run two of the comparisons at once, because each builds the same program.
 
-- **Live Chromium:** Set `CHROMIUM` to a Chromium, Chrome or `chrome-headless-shell` executable. Run `node scripts/layout-chromium.mjs "$CHROMIUM" --check`. Expect `ok`.
-- **New cases:** Add them to `layout/v1/cases.json`. Run `node scripts/layout-chromium.mjs "$CHROMIUM"` and review the changed lines.
-- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 5 tests to pass on each, with zero skips and refusals.
+- **Recorded pages:** Run `node scripts/compare-layout.mjs`. Expect `ok` and 324 pages within 0.02 px.
+- **Live Chromium:** Set `CHROMIUM` to a Chromium, Chrome or `chrome-headless-shell` executable. Run `node scripts/layout-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-layout.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. The second one compares 2,000 pages in a few seconds. Use `--first` for other seeds.
+- **New cases:** Add them to `layout/v1/cases.json`. Run `node scripts/layout-chromium.mjs "$CHROMIUM"` and `node scripts/compare-layout.mjs --write`, and review the changed lines.
+- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 12 tests to pass on each, with zero skips and refusals.
 
 ## Gotchas
 
-- If you change the random pages, record them again.
+- If you change the random pages, record them again. Text can break elsewhere if Chromium cuts a width to less than the text needs.
+- A style that `pkg/layout` cannot do is refused with its name. Remove the refusal only together with the feature.
+- CI compares with the record and starts no browser.
