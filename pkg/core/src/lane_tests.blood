@@ -260,6 +260,17 @@ test "a lane without room for events refuses them" {
     assert lane.unread_events().is_empty() && lane.thread().roots()[0].root.state().last_event_seq == 0
 }
 
+test "an event that waits isn't sent once JavaScript has closed the root" {
+    let lane = lane_with([1])
+    let input: breact.wire.TreeInput = .Focus { related: breact.wire.NULL_NODE_ID, kind: breact.wire.FOCUS_WINDOW_GAINED }
+    let event = breact.wire.TreeEvent { epoch: epoch_of(1, 1), event_seq: 1, timestamp_us: 5, target: breact.wire.NULL_NODE_ID, input }
+    lane.thread.roots[0].root.blocked_event = .Some(event)
+    assert lane.close(mount_of(1))
+    // The host has not handled the close yet, so the root itself is still open.
+    assert lane.retry(mount_of(1)).is_none()
+    assert lane.unread_events().is_empty() && lane.thread().roots()[0].root.state().last_event_seq == 0
+}
+
 test "a late layout answers nothing" {
     let lane = lane_with([1])
     let request = first_measure(1)

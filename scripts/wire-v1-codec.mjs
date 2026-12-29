@@ -273,7 +273,12 @@ export class WireWriter {
     this.u32(hi);
   }
 
+  /** A BigInt gives the bits themselves, because JavaScript may change those of a NaN. */
   f64(v) {
+    if (typeof v === 'bigint') {
+      this.u64(v);
+      return;
+    }
     this.ensure(8);
     this.view.setFloat64(this.len, v, true);
     this.len += 8;
@@ -2070,6 +2075,8 @@ function sameId(a, b) {
   return a.index === b.index && a.gen === b.gen;
 }
 
+const takesEdits = (kind) => kind === C.NODE_KIND_INPUT || kind === C.NODE_KIND_TEXT_AREA;
+
 function isNullId(id) {
   return id.index === 0 && id.gen === 0;
 }
@@ -2170,9 +2177,29 @@ export class RootSim {
       return reject(C.ERR_LIMIT_EXCEEDED);
     }
     if (seq === CLOSE_EVENT_SEQ) return this.closeExhausted();
-    if (pending) this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
+    if (pending) this.recordPendingAck(seq, ev.target_node, bit);
     this.last_tree_event_seq = seq;
     return { status: 'delivered', ack_required: pending };
+  }
+
+  liveNode(id) {
+    const node = this.nodes.get(id.index);
+    return node && sameId(node.id, id) ? node : undefined;
+  }
+
+  /** Records an event that needs an answer. Returns false for a node that isn't live, or if the table is full (§6.2). */
+  recordPendingAck(event_seq, node_id, event_bit) {
+    if (!this.liveNode(node_id) || this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) return false;
+    this.pending_event_acks.set(event_seq, { node_id: { ...node_id }, event_bit });
+    return true;
+  }
+
+  /** Stores what the user typed or selected. Returns false if the node isn't live or takes no edits (§5.12). */
+  recordLocalEdit(node_id, { edit_rev, text, sel_start_utf8, sel_end_utf8, sel_start_utf16, sel_end_utf16 }) {
+    const node = this.liveNode(node_id);
+    if (!node || !takesEdits(node.kind)) return false;
+    Object.assign(node, { edit_rev, text, sel_start_utf8, sel_end_utf8, sel_start_utf16, sel_end_utf16 });
+    return true;
   }
 
   preAdvanceSlot(index, gen, state = C.SLOT_STATE_REUSABLE, delete_commit_seq = 0n) {
@@ -2818,7 +2845,7 @@ export class RootSim {
           }
           case C.OP_SET_EDIT_STATE: {
             const n = getLive(op.node_id, i);
-            if (n.kind !== C.NODE_KIND_INPUT && n.kind !== C.NODE_KIND_TEXT_AREA) {
+            if (!takesEdits(n.kind)) {
               throw new WireDecodeError(C.ERR_NODE_KIND_MISMATCH, i);
             }
             const ackRev = coerceU64(op.ack_edit_rev ?? 0n);

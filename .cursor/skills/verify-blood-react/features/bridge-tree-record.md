@@ -29,6 +29,6 @@ Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as in the verificat
 - Running the React file directly uses the last build in `dist`. Run `corepack pnpm build` after changing a source file.
 - The trees are built in the JavaScript reference model. Nothing is drawn, and no commit goes through a host.
 - The tests ask for each rebuild themselves. [Bridge recovery](./bridge-recovery.md) checks when one starts, and that rejected edits are taken back.
-- The reference model checks input events but does not change any text. `editInput` in `test/record-sim.mjs` makes the edit the way a host would, then encodes the event.
+- The reference model checks input events but does not change any text. `editInput` in `test/record-sim.mjs` makes the edit the way a host would, with `recordLocalEdit`, then encodes the event.
 - React does not render when a handler rejects an edit. The bridge must call `restoreValue` after React has handled each edit, or the rejected text stays. An ordinary update with the same value does not take the text back, because React may not have handled the edit yet.
 - React 18 leaves a portal visible when it hides a host node around it. React 19.3 hides the portal's content too. The test expects this difference.

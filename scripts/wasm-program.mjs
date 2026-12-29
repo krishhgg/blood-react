@@ -27,12 +27,16 @@ export class WasmProgram {
     this.call('__wasm_call_ctors');
   }
 
-  call(name, ...args) {
+  refuseAfterTrap() {
     if (this.trap) throw new Error(`the module can't be used after a trap: ${this.trap}`);
+  }
+
+  call(name, ...args) {
+    this.refuseAfterTrap();
     try {
       return this.exports[name](...args);
     } catch (error) {
-      this.trap = error.message; // Set first, in case reading the code fails as well.
+      this.trap = error.message || 'no message'; // Set first, in case reading the code fails as well.
       const { memory, __blood_last_trap_ptr: at } = this.exports;
       const code = new DataView(memory.buffer).getUint32(at() >>> 0, true);
       this.trap = `${error.message} (${TRAPS[code] ?? `code ${code}`})`;
@@ -42,6 +46,7 @@ export class WasmProgram {
 
   /** Any call can grow the memory, which detaches all older views. So a view is for one use. */
   view({ at, size }) {
+    this.refuseAfterTrap();
     return new Uint8Array(this.exports.memory.buffer, at, size);
   }
 

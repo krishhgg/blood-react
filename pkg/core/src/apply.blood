@@ -330,10 +330,6 @@ priv fn find_override(overrides: Vec<StyleOverride>, prop_id: u16) -> (u64, bool
     (i, i < overrides.len() && overrides[i].prop_id == prop_id)
 }
 
-priv fn takes_edits(kind: u8) -> bool {
-    kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA
-}
-
 /// Saves the edit state and records the newest edit that JavaScript has seen.
 priv fn sync_edit(mut tree: Tree, mut commit: Commit, at: u32, ack_edit_rev: u64) {
     let edit = tree.slots[at.to_u64()].content.edit

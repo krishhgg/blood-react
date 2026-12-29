@@ -82,8 +82,8 @@ export function typeOver(model, typed) {
 /** The user moves the selection, which is not an edit and so has no revision of its own. */
 export const moveCaret = (model, start, end = start) => editOf(model, model.text, start, end, 0n);
 
-/** The reference model only admits input events. Changing the input is the host's part. */
-export function applyEdit(model, edit) { Object.assign(model, edit); }
+/** Admitting an input event does not change the input. The host does that afterwards. */
+export function applyEdit(sim, model, edit) { assert.ok(sim.recordLocalEdit(model.id, edit)); }
 
 /** The host makes an edit and tells JavaScript. Returns the event's bytes. */
 function editInput(sim, model, edit) {
@@ -94,7 +94,7 @@ function editInput(sim, model, edit) {
     structural_epoch, event_seq, timestamp_us: event_seq, target_node: { ...model.id }, ...edit,
   };
   assert.deepEqual(sim.dispatchTreeEvent(event), { status: 'delivered', ack_required: false });
-  applyEdit(model, edit);
+  applyEdit(sim, model, edit);
   return encodeEventFrame(event);
 }
 

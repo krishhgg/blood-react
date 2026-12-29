@@ -3,6 +3,7 @@
 //
 // Commits that fail before their payload is complete and next in sequence belong to the scheduler, so they
 // are not recorded. A payload that is a golden vector is named and not copied.
+import assert from 'node:assert/strict';
 import { C, RootSim, encodeOpsPayload } from './wire-v1-codec.mjs';
 import { openLaneTrace, openSchedulerTrace } from './trace-player.mjs';
 
@@ -98,7 +99,7 @@ function playGolden(commits) {
     sim.start(setup.length > 0 ? seq - 2n : seq - 1n);
     if (setup.length > 0) sim.applyDecodedOps(seq - 1n, seq - 1n, setup);
     for (const [event_seq, ack] of pending) {
-      sim.pending_event_acks.set(event_seq, ack);
+      assert.ok(sim.recordPendingAck(event_seq, ack.node_id, ack.event_bit));
       sim.recordPending();
     }
     sim.applyDecodedOps(seq, seq, ops);
