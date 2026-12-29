@@ -20,7 +20,7 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let rest = line[std.num.min(space + 1, line.len())..line.len()]
         let tab = rest.find("\t") ?? rest.len()
         let parent = open[depth - 1]
-        let style = read_style(rest[0..tab])?
+        let style = read_style(rest[0..tab], page.nodes[parent.to_u64()].style)?
         let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
         refuse_missing(style)?
         let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
@@ -33,7 +33,7 @@ priv fn read_page(text: str) -> Page fails { Refused } {
 
 /// Combinations that need a part of layout that is not there.
 priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
-    let is_flex = style.display == .Flex
+    let is_flex = style.display is .Flex | .InlineFlex
     if is_flex && style.wrap != .No && style.direction is .Column | .ColumnReverse {
         let has_sizes = style.width is .Px(_) && style.height is .Px(_) && style.max_height == .Auto
             && style.basis == .Auto && style.grow == 0
@@ -41,8 +41,8 @@ priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
     }
 }
 
-priv fn read_style(css: str) -> breact.layout.Style fails { Refused } {
-    let style = breact.layout.Style {}
+priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style fails { Refused } {
+    let style = breact.layout.Style { text_align: parent.text_align, rows_wrap: parent.rows_wrap }
     for declaration in css.split(";") {
         if declaration.is_empty() { continue }
         let colon = declaration.find(":") ?? 0
@@ -53,7 +53,7 @@ priv fn read_style(css: str) -> breact.layout.Style fails { Refused } {
 
 priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
     if name == "display" {
-        style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else { fail refused(name, value) }
+        style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else if value == "inline-block" { .InlineBlock } else if value == "inline-flex" { .InlineFlex } else { fail refused(name, value) }
     } else if name == "flex-direction" {
         style.direction = if value == "row" { .Row } else if value == "row-reverse" { .RowReverse } else if value == "column" { .Column } else if value == "column-reverse" { .ColumnReverse } else { fail refused(name, value) }
     } else if name == "flex-wrap" {
@@ -81,6 +81,10 @@ priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refus
     } else if name == "overflow" {
         style.scrolls_x = if value == "hidden" || value == "auto" { true } else if value == "visible" || value == "clip" { false } else { fail refused(name, value) }
         style.scrolls_y = style.scrolls_x
+    } else if name == "text-align" {
+        style.text_align = if value == "center" { .Center } else if value == "right" || value == "end" { .Right } else { .Left }
+    } else if name == "white-space" {
+        style.rows_wrap = value != "nowrap" && value != "pre"
     } else if name.starts_with("margin-") {
         style.margin[side(name, name[7..name.len()])?] = size(name, value)?
     } else if name.starts_with("padding-") {

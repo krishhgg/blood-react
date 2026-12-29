@@ -1,8 +1,35 @@
-/// Blocks: children below each other. Margins do not collapse.
+/// Blocks: children below each other, and inline boxes in rows. Margins do not collapse.
 namespace breact.layout
 
-/// The smallest and the largest width of the widest child.
+/// Rows need the width of their largest box, or of all boxes next to each other. Negative margins at the end of
+/// a row make it narrower.
 priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+    let wraps = source.style(at).rows_wrap
+    let (min, max) = (0i64, 0i64)
+    let (row_min, row_max) = (0i64, 0i64)
+    let is_in_row = false
+    let child = displayed(source, source.first_child(at))
+    while child != NONE {
+        let (narrow, wide) = contributed_widths(mut layout, source, child)
+        let continues = is_in_row && is_inline(source.style(child))
+        if !continues || wraps {
+            min = std.num.max(min, row_min)
+            row_min = 0
+        }
+        if !continues {
+            max = std.num.max(max, row_max)
+            row_max = 0
+        }
+        row_min += narrow
+        row_max += wide
+        is_in_row = is_inline(source.style(child))
+        child = displayed(source, source.next(child))
+    }
+    (std.num.max(min, row_min), std.num.max(max, row_max))
+}
+
+/// The items of a column stand below each other, whatever their `display`.
+priv fn column_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
     let (min, max) = (0i64, 0i64)
     let child = displayed(source, source.first_child(at))
     while child != NONE {
@@ -28,6 +55,13 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
     let child = displayed(source, source.first_child(at))
     while child != NONE {
         let child_style = source.style(child)
+        if is_inline(child_style) {
+            let (next, rows) = place_rows(mut layout, source, style, child, RowSpace { left, width, height: known }, y)
+            baselines = joined(baselines, rows.baselines)
+            y += rows.height
+            child = next
+            continue
+        }
         y += margin_of(child_style.margin[TOP], width)
         // Without the width there is nothing to ask yet.
         if width_in(mut layout, source, child, width, true) is .Some(child_width) {
@@ -36,6 +70,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
             let own = own_height(mut layout, source, child, child_style, child_across, child_ends, known)
             if own is .Some(height) && !(given.height is .Unknown) {
                 let placed = ask_place(mut layout, source, child, child_across, height)
+                placed.baselines.inline = inline_baseline(child_style, placed, margin_of(child_style.margin[BOTTOM], width))
                 let x = left + block_offset(child_style, width, child_width)
                 layout.cells[child.to_u64()].rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
                 baselines = joined(baselines, moved(placed.baselines, y))
@@ -64,7 +99,7 @@ priv fn content_shift(style: Style, free: i64) -> i64 {
 
 /// `below` is of a box under the ones before.
 priv fn joined(above: Baselines, below: Baselines) -> Baselines {
-    Baselines { first: line_of(above.first, below.first), last: line_of(below.last, above.last) }
+    Baselines { first: line_of(above.first, below.first), last: line_of(below.last, above.last), inline: line_of(below.inline, above.inline) }
 }
 
 priv fn line_of(line: i32, other: i32) -> i32 { if line == NO_BASELINE { other } else { line } }

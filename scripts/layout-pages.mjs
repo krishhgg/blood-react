@@ -56,16 +56,22 @@ const SEPARATOR = '<span style="display:flow-root"></span>';
 
 const hasDisplay = (kinds) => ([style]) => new RegExp(`(^|;)display:(${kinds})(;|$)`).test(style);
 /** Whether the children are items. */
-const hasItems = hasDisplay('flex');
+const hasItems = hasDisplay('flex|inline-flex');
+const isInline = hasDisplay('inline-block|inline-flex');
 const isHidden = hasDisplay('none');
 
+/** In the contract a row of inline boxes has no text, no spaces and no height of its own. */
+const ROW = 'font-size:0;line-height:0;';
+
 export function htmlOf(page, areItems = false) {
-  let isFirst = true;
+  let last = null;
   return page.map((box) => {
-    const html = `<div style="${longhands(box[0])}">${isText(box) ? box[1] : htmlOf(box.slice(1), hasItems(box))}</div>`;
+    const content = isText(box) ? box[1] : htmlOf(box.slice(1), hasItems(box));
+    const hasRows = hasBoxes(box) && !hasItems(box) && box.slice(1).some(isInline);
+    const html = `<div style="${hasRows ? ROW : ''}${longhands(box[0])}">${content}</div>`;
     if (isHidden(box)) return html;
-    const isApart = !areItems && !isFirst;
-    isFirst = false;
+    const isApart = !areItems && last !== null && !(isInline(last) && isInline(box));
+    last = box;
     return isApart ? SEPARATOR + html : html;
   }).join('');
 }
@@ -79,7 +85,18 @@ const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe ce
   'space-between', 'space-around', 'space-evenly', 'stretch', 'normal'];
 const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end', 'baseline', 'last baseline'];
 
-/** A page made from a seed. It has no column that wraps. */
+const has = ({ style }, pattern) => style.some((declaration) => pattern.test(declaration));
+
+/**
+ * Declarations that random pages never have, by the reason. Browsers disagree about them, and
+ * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style }`.
+ */
+export const LEFT_OUT = {
+  'a negative margin on the left or right of an inline box': (declaration, box) =>
+    /^margin-(left|right):-/.test(declaration) && has(box, /^display:inline/),
+};
+
+/** A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. */
 export function randomPage(seed) {
   const random = randomFrom(seed);
   const px = () => `${random.pick(PX)}px`;
@@ -111,11 +128,16 @@ export function randomPage(seed) {
   function box(depth, parent) {
     left--;
     const declarations = [];
-    const style = () => declarations.join(';');
+    const style = () => {
+      const own = { style: declarations };
+      const reasons = Object.values(LEFT_OUT);
+      return declarations.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent))).join(';');
+    };
     const add = (declaration) => declarations.push(declaration);
     const isHidden = random.chance(0.04);
     if (isHidden) add('display:none');
     const isFlex = !isHidden && random.chance(0.6);
+    const isInline = !isHidden && random.chance(parent.hasRows ? 0.7 : 0.05);
     sizes(add);
     if (parent.hasItems) itemStyle(add);
     if (random.chance(0.2)) add(`padding-${random.pick(SIDES)}:${random.chance(0.8) ? px() : percent()}`);
@@ -124,19 +146,23 @@ export function randomPage(seed) {
       const side = random.pick(SIDES);
       add(`margin-${side}:${random.chance(0.7) ? px() : random.chance(0.5) ? '-10px' : percent()}`);
     }
+    if (isInline && !isFlex) add('display:inline-block');
+    if (isInline && random.chance(0.15)) add('overflow:hidden');
     if (depth > 1 && (left <= 0 || random.chance(0.3))) {
       if (random.chance(0.15)) add(`align-content:${random.pick(DISTRIBUTE)}`);
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');
       return [style(), words];
     }
-    const own = { hasItems: false };
+    const own = { style: declarations, hasItems: false, hasRows: random.chance(0.4) };
+    if (random.chance(0.1)) add(`text-align:${random.pick(['left', 'center', 'right'])}`);
+    if (random.chance(0.05)) add(`white-space:${random.pick(['nowrap', 'pre-wrap', 'normal'])}`);
     if (isFlex) {
       const direction = random.pick(['row', 'row', 'column', 'column', 'row-reverse', 'column-reverse']);
       const isRow = direction.startsWith('row');
       // pkg/layout_check refuses a wrapping column without its own width and height.
       const wrap = isRow && random.chance(0.4) ? random.pick(['wrap', 'wrap', 'wrap-reverse']) : 'nowrap';
-      own.hasItems = true;
-      add('display:flex');
+      Object.assign(own, { hasItems: true, hasRows: false });
+      add(`display:${isInline ? 'inline-flex' : 'flex'}`);
       add(`flex-direction:${direction}`);
       add(`flex-wrap:${wrap}`);
       if (random.chance(0.4)) add(`justify-content:${random.pick(DISTRIBUTE)}`);
@@ -149,6 +175,6 @@ export function randomPage(seed) {
     return [style(), ...children];
   }
 
-  const page = { hasItems: false };
+  const page = { style: [] };
   return [box(1, page), box(1, page)];
 }

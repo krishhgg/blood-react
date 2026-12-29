@@ -100,9 +100,11 @@ priv fn change_style(mut style: breact.layout.Style, kind: u64, mut random: Rand
         10 => { style.min_height = .Px(amount) }
         11 | 12 => { style.direction = [breact.layout.Direction.Row, .Column][random.below(2)] }
         13 => { style.wrap = [breact.layout.Wrap.No, .Yes, .Reverse][random.below(3)] }
+        14 => { style.text_align = [breact.layout.TextAlign.Left, .Center, .Right][random.below(3)] }
+        15 => { style.rows_wrap = !style.rows_wrap }
         18 => { style.order = random.below(3).to_i32() - 1 }
         19 => { style.align_content = [breact.layout.Distribute.Stretch, .Center, .End][random.below(3)] }
-        _ => { style.display = [breact.layout.Display.None, .Flex, .Block][random.below(3)] }
+        _ => { style.display = [breact.layout.Display.None, .Flex, .Block, .InlineBlock, .InlineFlex][random.below(5)] }
     }
 }
 

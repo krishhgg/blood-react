@@ -211,6 +211,9 @@ jobs:
       - name: Layout against the recorded boxes of Chromium
         run: node scripts/compare-layout.mjs
 
+      - name: What the random pages of layout have
+        run: node --test scripts/layout-pages.test.mjs
+
       - name: Layout with 100,000 levels
         run: node scripts/compare-layout.mjs --measure
 
