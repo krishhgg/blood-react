@@ -97,6 +97,13 @@ pub struct CommitRejected {
     pub error: Error
 }
 
+/// The new font of a JavaScript thread. It names no root.
+@derive(Copy, Eq, Show)
+pub struct FontEpoch {
+    pub font_epoch: u64
+    pub dpi_scale_milli: u32
+}
+
 pub fn read_commit_frame(bytes: [u8]) -> CommitFrame fails { Error } {
     let valid = validate_frame_of(bytes, FRAME_KIND_COMMIT)?
     let pos = COMMIT_OFF_ROOT_ID.to_u64()
@@ -167,6 +174,13 @@ pub fn push_measure_reply(mut out: Vec<u8>, request: MeasureRequest, answer: Mea
     out.push_u32_le(rect.y_milli.to_u32())
     out.push_u32_le(rect.width_milli.to_u32())
     out.push_u32_le(rect.height_milli.to_u32())
+}
+
+pub fn push_font_epoch(mut out: Vec<u8>, font: FontEpoch) {
+    push_envelope(mut out, FRAME_KIND_CONTROL, CTRL_FONT_EPOCH, 16)
+    out.push_u64_le(font.font_epoch)
+    out.push_u32_le(font.dpi_scale_milli)
+    out.push_u32_le(0)
 }
 
 /// Checks a frame whose kind the caller already expects. Any other kind fails at step 7 of §2.4.

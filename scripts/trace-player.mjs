@@ -23,16 +23,13 @@ export function overTheWire(message) {
 const newRoot = (...args) => new RootSim(...args);
 
 /** The roots of a scheduler trace, and `run`, which carries out a step and returns its result. */
-export function openSchedulerTrace(trace, makeRoot = newRoot) {
-  const thread = new ThreadSim(trace.font_epoch);
-  for (const root_id of trace.roots ?? [trace.root_id]) {
-    thread.mount(makeRoot(root_id, BigInt(trace.root_incarnation), BigInt(trace.structural_epoch),
-      BigInt(trace.resize_epoch), traceSize(1000000)));
-  }
-  const sims = new Map(Array.from(thread.roots, ([root_id, { sim }]) => [root_id, sim]));
+export function openSchedulerTrace(trace, makeRoot = newRoot, thread = new ThreadSim(trace.font_epoch)) {
+  const sims = new Map((trace.roots ?? [trace.root_id]).map((root_id) => [root_id, makeRoot(root_id,
+    BigInt(trace.root_incarnation), BigInt(trace.structural_epoch), BigInt(trace.resize_epoch), traceSize(1000000))]));
   for (const slot of trace.pre_advance_slots ?? []) {
     sims.get(trace.root_id).preAdvanceSlot(slot.index, slot.gen, slot.state, 0n);
   }
+  for (const sim of sims.values()) thread.mount(sim);
   let eventSeqCounter = 1n;
   let queued, dequeued;
 
@@ -155,8 +152,7 @@ export function openSchedulerTrace(trace, makeRoot = newRoot) {
 }
 
 /** The lane of a lane trace, and `run`, which carries out a step and returns its result. */
-export function openLaneTrace(trace, makeRoot = newRoot) {
-  const lane = new LaneSim(trace);
+export function openLaneTrace(trace, makeRoot = newRoot, lane = new LaneSim(trace)) {
   const actions = {
     mount: (key, _, label) => ({ status: 'mounted', key: lane.mount(makeRoot(label.root_id, label.root_incarnation, 1n, 1n, traceSize(1000000))) }),
     send_chunk: (key, { ops, chunk, commit_seq, frame_hex }, label) => {

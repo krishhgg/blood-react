@@ -131,25 +131,24 @@ priv fn add_container(mut tree: Tree) {
 }
 
 /// Empties the tree for a new structural epoch. Only retired slots stay (spec §3.3).
+///
+/// This allocates nothing. The table of positions keeps its room, and fewer slots need it than before.
 pub fn Tree.clear_for_resync(mut tree: Tree) {
     if tree.slots.is_empty() {
         tree.pending_acks.clear()
         return
     }
-    // Only this needs memory, so it comes before the tree changes.
-    let positions: Map<u32, u32> = Map.new()
-    let high_water_index: u32 = 0
-    for slot in tree.slots {
-        if slot.state != breact.wire.SLOT_STATE_RETIRED { continue }
-        positions.insert(slot.id.index, positions.len().to_u32() + 1)
-        high_water_index = std.num.max(high_water_index, slot.id.index)
-    }
     tree.slots.retain { slot => slot.state == breact.wire.SLOT_STATE_RETIRED || slot.id.is_null() }
     tree.slots[0].first_child = NONE
     tree.slots[0].last_child = NONE
     tree.slots[0].child_count = 0
-    tree.positions = positions
-    tree.high_water_index = high_water_index
+    tree.positions.clear()
+    tree.high_water_index = 0
+    for at in 1..tree.slots.len() {
+        let index = tree.slots[at].id.index
+        tree.positions.insert(index, at.to_u32())
+        tree.high_water_index = std.num.max(tree.high_water_index, index)
+    }
     tree.pending_acks.clear()
 }
 

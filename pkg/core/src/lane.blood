@@ -1,0 +1,198 @@
+/// The ordered lane between one JavaScript thread and its host, with all its reserved space (spec §9.7).
+///
+/// JavaScript's thread makes the calls in lane_requests.blood, and the host's thread those in
+/// lane_host.blood. The lane has no lock: a host with two threads lets one call in at a time. No call
+/// waits or calls out. Only `Lane.send_chunk` can say `Wait`, and handling any chunk frees a slot.
+///
+/// Mounts, requests, events, sizes, fonts and close reasons must hold what their frames can hold, as
+/// for `Root`.
+///
+/// `Lane.new` and `Lane.mount` take the memory. After that only the contents of commits, events and
+/// a commit in parts need more.
+namespace breact.core
+
+pub struct Lane {
+    priv thread: Thread
+    /// One for each root of `thread`, in the same order.
+    priv records: Vec<Records>
+    /// What JavaScript sent and the host has not finished, oldest first.
+    priv entries: Vec<Entry>
+    /// The empty buffers of the free transfer slots.
+    priv free_slots: Vec<Vec<u8>>
+    /// What JavaScript has not read, for all roots, oldest first.
+    priv events: Vec<breact.wire.TreeEvent>
+    /// JavaScript waits for one measure at a time.
+    priv measure_reply: Option<MeasureReply>
+    priv config: LaneConfig
+}
+
+const LARGEST_PART_COMMIT: u32 = breact.wire.MAX_COMMIT_PAYLOAD_BYTES + breact.wire.COMMIT_HEADER_BYTES
+
+@derive(Copy)
+pub struct LaneConfig {
+    /// Transfer slots, at least one. A browser needs no more.
+    pub slots: u32
+    /// Tree events that JavaScript has not read.
+    pub events: u32
+    /// The most that a commit in parts may take, with the whole frame that comes next.
+    pub part_commit_bytes: u32 = LARGEST_PART_COMMIT
+    pub font_epoch: u64 = 1
+}
+
+pub enum Entry {
+    /// `len` is the length of the frame that JavaScript sent, and `frame` the part that a slot keeps.
+    Chunk { binding: Binding, frame: Vec<u8>, len: u64 }
+    Abort(Binding)
+    Resync(breact.wire.Epoch)
+    Present(breact.wire.PresentRequest)
+    /// Once it has started, the host lays its node out.
+    Measure { request: breact.wire.MeasureRequest, started: bool }
+    Close(breact.wire.Mount)
+}
+
+/// What JavaScript has not read about one root, besides its events and sizes.
+@derive(Eq, Show)
+pub struct Records {
+    /// JavaScript reads nothing more from this root.
+    pub done: bool = false
+    /// The newest one, with the counts of those before it.
+    pub accepted: Option<breact.wire.CommitAccepted> = .None
+    pub rejected: Option<breact.wire.CommitRejected> = .None
+    pub closed: Option<breact.wire.CloseEvent> = .None
+}
+
+@derive(Eq, Show)
+pub struct MeasureReply {
+    pub request: breact.wire.MeasureRequest
+    pub answer: breact.wire.MeasureAnswer
+}
+
+/// The entries that one root can have: two presentations, an abort, a resync and a close.
+const ENTRIES_PER_ROOT: u64 = 5
+
+pub fn Lane.new(config: LaneConfig) -> Lane {
+    assert config.slots > 0
+    Lane {
+        thread: Thread.new(config.font_epoch),
+        records: [],
+        entries: [],
+        free_slots: [Vec.with_capacity<u8>(SLOT_BYTES) for _ in 0..config.slots],
+        events: Vec.with_capacity(config.events.to_u64()),
+        measure_reply: .None,
+        config,
+    }
+}
+
+/// Adds a root in which nothing waits yet, and reserves all it will need. Either thread can ask for it, before JavaScript names the root.
+/// Returns `false` if this mount already has its space. The same root can have a new mount while the
+/// lane still has entries of the last one.
+pub fn Lane.mount(mut lane: Lane, move root: Root) -> bool {
+    assert !is_closed(root) && root.measures.is_empty() && root.state.bound_commit == root.state.applied_commit
+    if find_root(lane.thread, root.state.mount).is_some() { return false }
+    lane.records.push(Records {})
+    let most = lane.config.slots.to_u64() + 1 + ENTRIES_PER_ROOT * lane.records.len()
+    lane.entries.reserve(most - std.num.min(most, lane.entries.len()))
+    root.measures.reserve(1)
+    lane.thread.mount(move root)
+    true
+}
+
+/// The sizes, fonts and roots.
+pub fn Lane.thread(lane: Lane) -> view Thread {
+    lane.thread
+}
+
+pub fn Lane.records(lane: Lane) -> [Records] {
+    lane.records.view_of()
+}
+
+pub fn Lane.entries(lane: Lane) -> [Entry] {
+    lane.entries.view_of()
+}
+
+pub fn Lane.unread_events(lane: Lane) -> [breact.wire.TreeEvent] {
+    lane.events.view_of()
+}
+
+pub fn Lane.free_slots(lane: Lane) -> u64 {
+    lane.free_slots.len()
+}
+
+pub fn Lane.measure_reply(lane: Lane) -> Option<view MeasureReply> {
+    match lane.measure_reply {
+        .Some(reply) => .Some(reply),
+        .None => .None,
+    }
+}
+
+pub fn Entry.mount(entry: Entry) -> breact.wire.Mount {
+    match entry {
+        .Chunk { binding, .. } | .Abort(binding) => binding.epoch.mount,
+        .Resync(epoch) => epoch.mount,
+        .Present(request) => request.epoch.mount,
+        .Measure { request, .. } => request.epoch.mount,
+        .Close(mount) => mount,
+    }
+}
+
+/// A root that both sides still use.
+priv fn find_active(lane: Lane, mount: breact.wire.Mount) -> Option<u64> {
+    let at = find_open_root(lane.thread, mount)
+    if at is .Some(i) && lane.records[i].done { .None } else { at }
+}
+
+/// Runs after every call. It admits sizes and fonts, tells JavaScript about roots that closed on their
+/// own, ends the waits of closed roots and frees what nothing names any more.
+priv fn settle(mut lane: Lane) {
+    settle_roots(mut lane.thread)
+    end_measure(mut lane)
+    let at: u64 = 0
+    while at < lane.records.len() {
+        if is_closed(lane.thread.roots[at].root) && !keep_closed_root(mut lane, at) {
+            let _ = lane.records.try_remove(at)
+            let _ = lane.thread.roots.try_remove(at)
+        } else {
+            at += 1
+        }
+    }
+}
+
+/// Ends JavaScript's wait if its root closed, or if a new size closed the measure that had started.
+priv fn end_measure(mut lane: Lane) {
+    for at in 0..lane.entries.len() {
+        if lane.entries[at] is .Measure { request, started } {
+            let .Some(i) = find_root(lane.thread, request.epoch.mount) else { return }
+            let root: view Root = lane.thread.roots[i].root
+            if !is_closed(root) && !(started && root.measures.is_empty()) { return }
+            let _ = lane.entries.try_remove(at)
+            lane.measure_reply = .Some(MeasureReply { request, answer: .Closed })
+            return
+        }
+    }
+}
+
+/// Whether JavaScript or the lane still needs a closed root.
+priv fn keep_closed_root(mut lane: Lane, at: u64) -> bool {
+    let mount = lane.thread.roots[at].root.state.mount
+    drop_events(mut lane, mount)
+    if lane.records[at].done { return lane.entries.any { entry => entry.mount() == mount } }
+    if lane.records[at].closed.is_none() {
+        lane.records[at].closed = .Some(close_event(mount, breact.wire.CLOSE_REASON_SYSTEM_SHUTDOWN))
+    }
+    true
+}
+
+/// JavaScript reads nothing more from this root.
+priv fn finish_root(mut lane: Lane, at: u64) {
+    lane.records[at].done = true
+    drop_events(mut lane, lane.thread.roots[at].root.state.mount)
+}
+
+priv fn drop_events(mut lane: Lane, mount: breact.wire.Mount) {
+    lane.events.retain { event => event.epoch.mount != mount }
+}
+
+/// Nobody measures when a root closes, so the event has no time.
+priv fn close_event(mount: breact.wire.Mount, reason: u8) -> breact.wire.CloseEvent {
+    breact.wire.CloseEvent { mount, event_seq: LAST, timestamp_us: 0, reason }
+}

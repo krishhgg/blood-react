@@ -1,0 +1,232 @@
+/// Sizes and fonts for the roots of one JavaScript thread (spec §9.6).
+///
+/// A root takes each size in one step. This decides when it may, and keeps what has to wait and what
+/// JavaScript has not read. A font reaches all roots at once. `Lane` runs it between lane entries.
+namespace breact.core
+
+pub struct Thread {
+    priv font_epoch: u64
+    /// The latest font, until every open root has been able to take it once.
+    priv waiting_font: Option<WaitingFont>
+    priv unread_font: Option<breact.wire.FontEpoch>
+    /// In the order they were mounted. A closed root stays until it is removed, and counts no more.
+    priv roots: Vec<ThreadRoot>
+}
+
+pub struct ThreadRoot {
+    pub root: Root
+    pub sizes: Sizes
+}
+
+/// What the host keeps for one root.
+@derive(Eq, Show)
+pub struct Sizes {
+    /// The sequence of the last resize event. The root itself counts only tree events.
+    pub last_event_seq: u64 = 0
+    pub unread: Option<breact.wire.ResizeEvent> = .None
+    pub held: Option<HeldSize> = .None
+    /// The root was able to take a new layout since the font began to wait.
+    pub font_ready: bool = false
+}
+
+/// The time is when the size or font came, and goes into the resize event it leads to.
+@derive(Copy, Eq, Show)
+pub struct HeldSize {
+    pub size: breact.wire.Size
+    pub timestamp_us: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WaitingFont {
+    pub dpi_scale_milli: u32
+    pub timestamp_us: u64
+}
+
+pub enum SizeResult {
+    /// No open root has this mount.
+    Ignored
+    /// JavaScript has not read the last event, which now has this size.
+    Replaced
+    /// It waits for the root or for a font. A newer size replaces it.
+    Held
+    Resized { closed_measures: Vec<breact.wire.MeasureRequest> }
+    /// A counter has no value left, so the root closed.
+    Exhausted { closed_measures: Vec<breact.wire.MeasureRequest> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum FontResult {
+    Changed
+    Held
+    /// `ERR_COUNTER_EXHAUSTED`. The old font stays.
+    Exhausted
+}
+
+pub fn Thread.new(font_epoch: u64) -> Thread {
+    Thread { font_epoch, waiting_font: .None, unread_font: .None, roots: [] }
+}
+
+/// The caller makes sure that no two roots have the same mount.
+pub fn Thread.mount(mut thread: Thread, move root: Root) {
+    // The root is empty, so a font never waits for it.
+    let font_ready = thread.waiting_font.is_some()
+    thread.roots.push(ThreadRoot { root, sizes: Sizes { font_ready } })
+}
+
+pub fn Thread.remove(mut thread: Thread, mount: breact.wire.Mount) {
+    if find_root(thread, mount) is .Some(at) { let _ = thread.roots.try_remove(at) }
+}
+
+/// All layout and measuring uses the font of this epoch.
+pub fn Thread.font_epoch(thread: Thread) -> u64 {
+    thread.font_epoch
+}
+
+pub fn Thread.waiting_font(thread: Thread) -> Option<WaitingFont> {
+    thread.waiting_font
+}
+
+pub fn Thread.unread_font(thread: Thread) -> Option<breact.wire.FontEpoch> {
+    thread.unread_font
+}
+
+pub fn Thread.roots(thread: Thread) -> [ThreadRoot] {
+    thread.roots.view_of()
+}
+
+/// Exchanges a root with another one. For tests, which make transitions that `Lane` never makes.
+pub fn Thread.swap_root(mut thread: Thread, at: u64, mut root: Root) {
+    std.mem.swap(mut thread.roots[at].root, mut root)
+}
+
+pub fn Thread.resize(mut thread: Thread, mount: breact.wire.Mount, size: breact.wire.Size, timestamp_us: u64) -> SizeResult {
+    let .Some(at) = find_open_root(thread, mount) else { return .Ignored }
+    if thread.roots[at].sizes.unread is .Some(unread) {
+        thread.roots[at].sizes.unread = .Some(breact.wire.ResizeEvent { size, ..unread })
+        thread.roots[at].root.replace_unread_size(size)
+        return .Replaced
+    }
+    let new = HeldSize { size, timestamp_us }
+    if thread.waiting_font.is_some() || !can_take_layout(thread.roots[at]) {
+        thread.roots[at].sizes.held = .Some(new)
+        return .Held
+    }
+    admit_size(mut thread.roots[at], new)
+}
+
+pub fn Thread.change_font(mut thread: Thread, dpi_scale_milli: u32, timestamp_us: u64) -> FontResult {
+    if thread.font_epoch == LAST { return .Exhausted }
+    thread.waiting_font = .Some(WaitingFont { dpi_scale_milli, timestamp_us })
+    if switch_font(mut thread) { .Changed } else { .Held }
+}
+
+/// The font notice, which any root may read, or else this root's resize event.
+pub fn Thread.read(mut thread: Thread, mount: breact.wire.Mount) -> Option<breact.wire.Message> {
+    if thread.unread_font is .Some(font) {
+        thread.unread_font = .None
+        let _ = switch_font(mut thread)
+        return .Some(.FontEpoch(font))
+    }
+    let .Some(at) = find_open_root(thread, mount) else { return .None }
+    let .Some(event) = thread.roots[at].sizes.unread else { return .None }
+    thread.roots[at].sizes.unread = .None
+    let _ = switch_font(mut thread)
+    .Some(.Event(.Resize(event)))
+}
+
+/// Admits what no longer has to wait. Call it after every transition of a root, before the next one.
+/// Returns the measures that a new size closed.
+pub fn Thread.after_entry(mut thread: Thread, mount: breact.wire.Mount) -> Vec<breact.wire.MeasureRequest> {
+    let .Some(at) = find_root(thread, mount) else { return [] }
+    let font_waits = thread.waiting_font.is_some()
+    let closed_measures = admit_held(mut thread.roots[at], font_waits)
+    let _ = switch_font(mut thread)
+    closed_measures
+}
+
+/// `after_entry` for all roots at once.
+priv fn settle_roots(mut thread: Thread) {
+    let font_waits = thread.waiting_font.is_some()
+    for each in mut thread.roots { let _ = admit_held(mut each, font_waits) }
+    let _ = switch_font(mut thread)
+}
+
+/// Gives a root the size that it holds, if it can take one now. A font that waits takes the size with it.
+priv fn admit_held(mut each: ThreadRoot, font_waits: bool) -> Vec<breact.wire.MeasureRequest> {
+    if is_closed(each.root) { each.sizes = Sizes {} }
+    let .Some(held) = each.sizes.held else { return [] }
+    if font_waits || !can_take_layout(each) { return [] }
+    match admit_size(mut each, held) {
+        .Resized(closed_measures) | .Exhausted(closed_measures) => closed_measures,
+        _ => [],
+    }
+}
+
+priv fn find_root(thread: Thread, mount: breact.wire.Mount) -> Option<u64> {
+    thread.roots.find_index { each => each.root.state.mount == mount }
+}
+
+priv fn find_open_root(thread: Thread, mount: breact.wire.Mount) -> Option<u64> {
+    let at = find_root(thread, mount)
+    if at is .Some(i) && is_closed(thread.roots[i].root) { .None } else { at }
+}
+
+priv fn is_closed(root: Root) -> bool {
+    root.state.phase is .Closed
+}
+
+/// After a resync every component measures again, so a failed root has nothing left to finish.
+priv fn can_take_layout(each: ThreadRoot) -> bool {
+    each.sizes.unread.is_none() && (each.root.state.phase is .Failed || !each.root.state.settle_required)
+}
+
+priv fn admit_size(mut each: ThreadRoot, new: HeldSize) -> SizeResult {
+    let event = breact.wire.ResizeEvent {
+        mount: each.root.state.mount,
+        event_seq: next_event_seq(each),
+        timestamp_us: new.timestamp_us,
+        old_resize_epoch: each.root.state.resize_epoch,
+        size: new.size,
+    }
+    match each.root.resize(event) {
+        .Resized(closed_measures) => {
+            each.sizes = Sizes { last_event_seq: event.event_seq, unread: .Some(event) }
+            .Resized(closed_measures)
+        }
+        .Exhausted(closed_measures) => {
+            each.sizes = Sizes {}
+            .Exhausted(closed_measures)
+        }
+        // The event names the root as it is, so only a closed one can refuse it.
+        .Refused(_) => .Ignored,
+    }
+}
+
+/// A blocked tree event keeps its sequence for the retry. The last sequence closes the root, whoever takes it.
+priv fn next_event_seq(each: ThreadRoot) -> u64 {
+    let tree = if each.root.blocked_event is .Some(event) { event.event_seq } else { each.root.state.last_event_seq }
+    let last = std.num.max(each.sizes.last_event_seq, tree)
+    if last == LAST { LAST } else { last + 1 }
+}
+
+/// Changes the font and gives every open root a new resize epoch in one step, if nothing has to wait.
+priv fn switch_font(mut thread: Thread) -> bool {
+    let .Some(font) = thread.waiting_font else { return false }
+    let is_ready = thread.unread_font.is_none()
+    for each in mut thread.roots {
+        if is_closed(each.root) { continue }
+        // Roots need not be ready together, or two that unsettle in turn could delay a font without limit.
+        if can_take_layout(each) { each.sizes.font_ready = true }
+        if !each.sizes.font_ready || !each.root.measures.is_empty() { is_ready = false }
+    }
+    if !is_ready { return false }
+    thread.font_epoch += 1
+    thread.unread_font = .Some(breact.wire.FontEpoch { font_epoch: thread.font_epoch, dpi_scale_milli: font.dpi_scale_milli })
+    thread.waiting_font = .None
+    for each in mut thread.roots {
+        if is_closed(each.root) { continue }
+        let same = HeldSize { size: each.root.state.size, timestamp_us: font.timestamp_us }
+        let _ = admit_size(mut each, each.sizes.held ?? same)
+    }
+    true
+}

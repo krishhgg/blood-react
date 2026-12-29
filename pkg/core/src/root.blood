@@ -2,9 +2,9 @@
 ///
 /// Each transition returns what happened and never calls out. It either happens or, if it is
 /// refused, changes nothing that the result doesn't name. The host turns results into frames with
-/// `breact.wire`, and decides when a size may reach the root (spec §9.6).
+/// `breact.wire`. `Thread` decides when a size may reach the root (spec §9.6).
 ///
-/// Requests, events and sizes must hold what their frames can hold (spec §6 and §7). `breact.wire`
+/// Mounts, requests, events and sizes must hold what their frames can hold (spec §6 and §7). `breact.wire`
 /// checks that when it reads them, so a caller without a frame has to see to it.
 namespace breact.core
 
@@ -213,6 +213,8 @@ priv fn release(mut root: Root) -> Vec<breact.wire.MeasureRequest> {
     take_measures(mut root)
 }
 
+/// Without a measure the room for one stays (see `Lane.mount`).
 priv fn take_measures(mut root: Root) -> Vec<breact.wire.MeasureRequest> {
+    if root.measures.is_empty() { return [] }
     std.mem.replace(mut root.measures, [])
 }

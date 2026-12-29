@@ -3165,6 +3165,7 @@ export class ThreadSim {
     this.roots.set(key, { key, sim, last_event_seq: 0n, unread_resize: null, held_size: null, font_ready: this.waiting_font !== null });
   }
 
+  // `timestamp_us` is when the size came. A held one keeps it.
   resize(key, size) {
     const root = this.roots.get(key);
     if (!root) return { status: 'ignored' };
@@ -3174,15 +3175,15 @@ export class ThreadSim {
       return { status: 'replaced' };
     }
     if (this.waiting_font || !this.canTakeLayout(root)) {
-      root.held_size = sizeOf(size);
+      root.held_size = { ...sizeOf(size), timestamp_us: size.timestamp_us };
       return { status: 'held' };
     }
     return this.admitSize(root, size);
   }
 
-  changeFont({ dpi_scale_milli }) {
+  changeFont({ dpi_scale_milli, timestamp_us }) {
     if (this.font_epoch === C.U64_MAX_SENTINEL) return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED };
-    this.waiting_font = { dpi_scale_milli };
+    this.waiting_font = { dpi_scale_milli, timestamp_us };
     return this.switchFont() ?? { status: 'held' };
   }
 
@@ -3217,6 +3218,7 @@ export class ThreadSim {
       root_id: sim.root_id,
       root_incarnation: sim.root_incarnation,
       event_seq: this.nextEventSeq(root),
+      timestamp_us: size.timestamp_us ?? 0n,
       old_resize_epoch: sim.resize_epoch,
       new_resize_epoch: sim.resize_epoch + 1n,
       ...sizeOf(size),
@@ -3243,11 +3245,12 @@ export class ThreadSim {
     for (const root of roots) root.font_ready ||= this.canTakeLayout(root);
     if (this.unread_font || !roots.every(({ sim, font_ready }) => font_ready && sim.active_measures.size === 0)) return null;
     this.font_epoch += 1n;
-    this.unread_font = { ctrl_kind: C.CTRL_FONT_EPOCH, font_epoch: this.font_epoch, ...this.waiting_font };
+    const { dpi_scale_milli, timestamp_us } = this.waiting_font;
+    this.unread_font = { ctrl_kind: C.CTRL_FONT_EPOCH, font_epoch: this.font_epoch, dpi_scale_milli };
     this.waiting_font = null;
     for (const root of roots) {
       root.font_ready = false;
-      this.admitSize(root, root.held_size ?? root.sim.viewport);
+      this.admitSize(root, root.held_size ?? { ...root.sim.viewport, timestamp_us });
     }
     return { status: 'font_changed' };
   }
@@ -3259,7 +3262,7 @@ const addU32 = (a, b) => Math.min(a + b, 0xffffffff);
 // The host's part of capacity for one JavaScript thread (§9.7). Everything JavaScript sends goes through one
 // ordered lane. All the room it needs is reserved: transfer slots and tree events for the thread, records for each root.
 export class LaneSim {
-  constructor({ slots, events, buffer_bytes = C.MAX_COMMIT_PAYLOAD_BYTES + C.MAX_CHUNK_FRAME_BYTES, direct = false, font_epoch }) {
+  constructor({ slots, events, buffer_bytes = C.MAX_COMMIT_PAYLOAD_BYTES + C.COMMIT_HEADER_BYTES, direct = false, font_epoch }) {
     this.thread = new ThreadSim(font_epoch);
     this.free_slots = slots;
     this.free_events = events;
@@ -3314,6 +3317,12 @@ export class LaneSim {
     return { status };
   }
 
+  takeMeasureReply() {
+    const reply = this.measure_reply;
+    this.measure_reply = null;
+    return reply;
+  }
+
   // The owner closes the root. JavaScript is done with it at once, and the host follows in the lane's order.
   close(key) {
     const result = this.push({ kind: 'close', key });
@@ -3343,7 +3352,10 @@ export class LaneSim {
     else {
       this.lane.shift();
       if (entry.kind === 'chunk') this.free_slots += 1;
-      if (entry.kind === 'measure') this.measure_reply = result;
+      // JavaScript waits, so it also hears about a measure that its root refused.
+      if (entry.kind === 'measure') {
+        this.measure_reply = result.status === 'rejected' ? { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED } : result;
+      }
     }
     this.settle(); // Also for a measure that goes on, because an unfinished commit may just have closed a root.
     return result;
@@ -3403,8 +3415,8 @@ export class LaneSim {
     for (const [partKey, root] of this.roots) {
       const part = root.sim.staged_chunks;
       if (!part) continue;
-      if (kind === 'chunk' && key === partKey && binding.commit_seq === part.bound_seq) continue;
       const { structural_epoch } = root.sim;
+      if (kind === 'chunk' && key === partKey && binding.structural_epoch === structural_epoch && binding.commit_seq === part.bound_seq) continue;
       this.report(root, root.sim.abortCommit({ ...labelOf(root.sim), structural_epoch, commit_seq: part.bound_seq }));
     }
   }

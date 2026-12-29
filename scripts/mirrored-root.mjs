@@ -16,9 +16,9 @@ import { count } from './tree-check.mjs';
 const [SCHEDULER, SCHEDULER_SEARCH] = [8, 9]; // What `pkg/tree_check` has to do.
 const LAST = C.U64_MAX_SENTINEL;
 
-const hex = (bytes) => Buffer.from(bytes).toString('hex');
+export const hex = (bytes) => Buffer.from(bytes).toString('hex');
 
-const command = (write) => {
+export const command = (write) => {
   const w = new WireWriter();
   write(w);
   return w.finish();
@@ -27,17 +27,28 @@ const command = (write) => {
 export const describePending = (sim) => Array.from(sim.pending_event_acks, ([seq, { node_id, event_bit }]) =>
   `${seq}:${node_id.index}:${node_id.gen}:${event_bit}`).join(',');
 
-export const describeTree = (sim, hash = BigInt(sim.canonicalTreeHashHex())) =>
-  `${hash} ${sim.allocatorSnapshot()} pending=${describePending(sim)}`;
+const lastHash = new WeakMap(); // Most steps leave most trees alone, and hashing one is slow.
+
+function treeHash(sim) {
+  const bytes = Buffer.from(sim.canonicalTreeBytes()).toString('latin1');
+  const last = lastHash.get(sim);
+  if (last?.bytes === bytes) return last.hash;
+  const hash = BigInt(sim.canonicalTreeHashHex());
+  lastHash.set(sim, { bytes, hash });
+  return hash;
+}
+
+export const describeTree = (sim) =>
+  `${treeHash(sim)} ${sim.allocatorSnapshot()} pending=${describePending(sim)}`;
 
 export const describeAcks = (acks) =>
   acks.map((a) => `${a.event_seq}:${a.node_id.index}:${a.node_id.gen}:${a.event_bit}:${a.prevented}`).join(',');
 
 // Some searches leave out what the root doesn't look at.
 const NO_SIZE = { width_milli: 0, height_milli: 0, dpi_scale_milli: 1000 };
-const eventFrame = (ev) => encodeEventFrame({ timestamp_us: 0n, key: '', code: '', ...ev });
+export const eventFrame = (ev) => encodeEventFrame({ timestamp_us: 0n, key: '', code: '', ...ev });
 
-const sizeOf = ({ width_milli, height_milli, dpi_scale_milli }) => `${width_milli}x${height_milli}@${dpi_scale_milli}`;
+export const describeSize = ({ width_milli, height_milli, dpi_scale_milli }) => `${width_milli}x${height_milli}@${dpi_scale_milli}`;
 
 function phaseOf(sim) {
   assert.ok(!sim.alive || !sim.requires_resync || !sim.rebuilding, 'a root fails and rebuilds at once');
@@ -60,7 +71,7 @@ export function describeRoot(sim) {
   }).join(',');
   const staged = sim.staged_chunks ? describeStaged(sim.staged_chunks) : '';
   const blocked = sim.blocked_tree_event ? hex(eventFrame(sim.blocked_tree_event)) : '';
-  return `${phase} ${sim.structural_epoch} ${sim.resize_epoch} ${sizeOf(sim.viewport)} ` +
+  return `${phase} ${sim.structural_epoch} ${sim.resize_epoch} ${describeSize(sim.viewport)} ` +
     `commit=${sim.latest_applied_commit}/${sim.last_bound_commit} presented=${presented} event=${sim.last_tree_event_seq} ` +
     `measured=${sim.measured} settle=${sim.settle_required} measures=${measures} staged=${staged} blocked=${blocked} ` +
     `tree=${describeTree(sim)}`;
@@ -71,7 +82,7 @@ export function describeRoot(sim) {
 const mountOf = (sim) => ({ root_id: sim.root_id, root_incarnation: sim.root_incarnation });
 const epochOf = (sim) => ({ ...mountOf(sim), structural_epoch: sim.structural_epoch });
 
-const measureReply = (request, { measure_status: status, rect }) =>
+export const measureReply = (request, { measure_status: status, rect }) =>
   encodeControlFrame({ ...request, ctrl_kind: C.CTRL_MEASURE_REPLY, ctrl_flags: 0, status, ...rect });
 
 const closeFrame = (sim) => encodeEventFrame({ ...mountOf(sim), event_kind: C.EV_CLOSE, event_seq: LAST, timestamp_us: 0n,
@@ -108,6 +119,7 @@ function caseOf(outcome, { error_code, root_closed, measure_status }) {
 export class Recorder {
   constructor() {
     this.steps = [];
+    this.nested = false; // A transition that belongs to a larger one is not a command of its own.
     this.opened = new Set();
     this.saved = 0;
     this.unframed = 0;
@@ -127,9 +139,7 @@ export class Recorder {
     Object.assign(sim, { slots: new Map(), high_water_index: 0 });
     this.add(`open ${sim.root_id}`, (w) => {
       w.u8(1);
-      writeEpoch(w, epochOf(sim));
-      writeSize(w, sim.viewport);
-      for (const value of [sim.resize_epoch, sim.latest_applied_commit, sim.last_bound_commit, sim.last_tree_event_seq]) w.u64(value);
+      writeStart(w, sim);
     }, `open ${describeRoot(sim)}`);
     for (const { index, gen, state, delete_commit_seq } of slots.values()) {
       sim.preAdvanceSlot(index, gen, state, delete_commit_seq);
@@ -143,6 +153,16 @@ export class Recorder {
       `${outcome} frames=${frames.map(hex).join(',')} ${describeRoot(sim)}`);
   }
 
+  /** Runs a transition of the thread or the lane. The ones it makes on roots belong to it. */
+  within(run) {
+    this.nested = true;
+    try {
+      return run();
+    } finally {
+      this.nested = false;
+    }
+  }
+
   /** Copies all roots in Blood. Returns the number that `load` takes. */
   save() {
     this.add('save', (w) => w.u8(14), 'saved');
@@ -154,20 +174,27 @@ export class Recorder {
   }
 }
 
-function writeEpoch(w, { root_id, root_incarnation, structural_epoch }) {
+/** The state of a root without nodes. */
+export function writeStart(w, sim) {
+  writeEpoch(w, epochOf(sim));
+  writeSize(w, sim.viewport);
+  for (const value of [sim.resize_epoch, sim.latest_applied_commit, sim.last_bound_commit, sim.last_tree_event_seq]) w.u64(value);
+}
+
+export function writeEpoch(w, { root_id, root_incarnation, structural_epoch }) {
   w.u32(root_id);
   w.u64(BigInt(root_incarnation));
   w.u64(BigInt(structural_epoch));
 }
 
-function writeBinding(w, binding) {
+export function writeBinding(w, binding) {
   const seq = BigInt(binding.commit_seq);
   writeEpoch(w, binding);
   w.u64(seq > LAST ? 0n : seq);
   w.u8(seq > LAST ? 1 : 0); // Only the sequence after the last value can be this large.
 }
 
-function writeSize(w, { width_milli, height_milli, dpi_scale_milli }) {
+export function writeSize(w, { width_milli, height_milli, dpi_scale_milli }) {
   w.i32(width_milli);
   w.i32(height_milli);
   w.u32(dpi_scale_milli);
@@ -217,7 +244,7 @@ export class SearchRecorder extends Recorder {
     this.chunks.push(command((w) => { writeHash(w, line); write(w); }));
   }
 
-  /** A root that has made no transition yet is not open in Blood. */
+  /** A root on its own that has made no transition yet is not open in Blood. */
   saveStart(model) {
     if (model instanceof RootSim) this.open(model);
     return this.save();
@@ -240,6 +267,7 @@ export class MirroredRoot extends RootSim {
   // Runs one transition of the model. `outcome` gives the word for it and the frames it sends.
   mirror(name, code, run, write, outcome) {
     const { recorder } = MirroredRoot;
+    if (recorder.nested) return run();
     if (!recorder.opened.has(this.root_id)) recorder.open(this);
     const open = new Map(this.active_measures);
     const blocked = this.blocked_tree_event;
@@ -261,6 +289,7 @@ export class MirroredRoot extends RootSim {
   // The same for a request that arrives in a frame. Searches also ask for what no frame can say.
   // That must not change the root, and Blood never sees it.
   mirrorFrame(name, code, run, encode, laidOutLater, outcome) {
+    if (MirroredRoot.recorder.nested) return run();
     let bytes;
     try {
       bytes = encode();

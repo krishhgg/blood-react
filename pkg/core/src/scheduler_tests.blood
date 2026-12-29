@@ -90,6 +90,11 @@ priv fn abort_without_allocating(mut root: Root, binding: Binding) -> CommitResu
 }
 
 @budget(max_heap_allocs: 0)
+priv fn resync_without_allocating(mut root: Root) -> ResyncResult {
+    root.resync(current_epoch(root))
+}
+
+@budget(max_heap_allocs: 0)
 priv fn close_without_allocating(mut root: Root) -> CloseResult {
     root.close(test_mount())
 }
@@ -240,6 +245,18 @@ test "rejecting and closing allocate nothing" {
     assert root.tree().allocator_snapshot().slots.is_empty()
 }
 
+test "a resync allocates nothing and keeps the retired slots" {
+    let root = test_root()
+    for index in 100u32..200 { root.preset_slot(breact.wire.NodeId { index, gen: 7 }, breact.wire.SLOT_STATE_RETIRED) }
+    build_node(mut root)
+    assert root.abort_commit(bind_next(mut root)) is .Rejected(_)
+    assert resync_without_allocating(mut root) is .Resynced
+    let kept = root.tree().allocator_snapshot()
+    assert kept.slots.len() == 100 && kept.high_water_index == 199
+    build_node(mut root)
+    assert root.tree().allocator_snapshot().slots.len() == 101
+}
+
 test "a failed rebuild closes the root and answers its measures" {
     let root = test_root()
     build_node(mut root)
@@ -305,6 +322,10 @@ test "one blocked event waits, and only it can go next" {
     assert root.admit_event(key_event(root, full + 2)) is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED }
     assert root.admit_event(head) is .Delivered { needs_ack: true }
     assert root.blocked_event().is_none()
+
+    // The table is full again. An event waits for room before its sequence can close the root.
+    assert root.admit_event(key_event(root, LAST_VALUE)) is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED }
+    assert root.state().phase is .Running
 }
 
 test "a blocked event whose node is gone lets the next one pass" {

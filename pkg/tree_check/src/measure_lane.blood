@@ -1,0 +1,50 @@
+/// Measures one round of a commit that sets the text of one node: JavaScript sends it, the host
+/// handles it, JavaScript reads the acceptance and asks to present, and the host decides that.
+/// `scripts/compare-lane.mjs --measure` runs it.
+namespace breact.tree_check
+
+const NODES_PER_ROOT: u32 = 1_000
+
+priv fn measure_lane() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("roots\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
+    for roots in [1u32, 32] {
+        let lane = filled_lane(roots)
+        let times: [Vec<u64>; 5] = [[], [], [], [], []]
+        for i in 0..SAMPLES {
+            let round = commit_round(mut lane, i % roots, 2 + i * 7919 % (NODES_PER_ROOT - 2))
+            for k in 0..round.len() { times[k].push(round[k]) }
+        }
+        let names = ["send the commit", "handle it", "read the reply", "present", "whole round"]
+        for k in 0..names.len() { write_times("$roots\t${names[k]}", mut times[k])? }
+    }
+}
+
+/// The roots take turns, so each round finds another tree.
+priv fn filled_lane(roots: u32) -> breact.core.Lane {
+    let lane = breact.core.Lane.new(breact.core.LaneConfig { slots: 2, events: 64 })
+    for root_id in 1..=roots { assert lane.mount(filled_root(root_id, NODES_PER_ROOT)) }
+    lane
+}
+
+/// Nanoseconds for each step, and for all of them.
+priv fn commit_round(mut lane: breact.core.Lane, at: u32, node: u32) -> [u64; 5] {
+    let payload: Vec<u8> = []
+    push_text(mut payload, node)
+    let binding = next_binding_of(lane.thread().roots()[at.to_u64()].root)
+    let commit_seq = binding.commit_seq ?? 0
+    let frame = commit_frame(binding.epoch, commit_seq, 0, 1, 1, payload)
+    let request = breact.wire.PresentRequest { epoch: binding.epoch, resize_epoch: 1, commit_seq, settled: true }
+    let start = std.perf.now_ns()
+    let sent = lane.send_chunk(binding, frame)
+    let sent_at = std.perf.now_ns()
+    let handled = lane.step()
+    let handled_at = std.perf.now_ns()
+    let message = lane.read(binding.epoch.mount)
+    let read_at = std.perf.now_ns()
+    let asked = lane.present(request)
+    let presented = lane.step()
+    let end = std.perf.now_ns()
+    assert sent is .Queued && handled is .Commit { result: .Accepted(_), .. } && message is .Some(.CommitAccepted(_))
+    assert asked && presented is .Present { result: .Authorized, .. }
+    [sent_at - start, handled_at - sent_at, read_at - handled_at, end - read_at, end - start]
+}

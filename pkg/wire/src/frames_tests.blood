@@ -13,6 +13,11 @@ priv fn sub_kind(frame: [u8]) -> u8 {
 priv fn write_reply_again(frame: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     let pos: u64 = 16
+    if sub_kind(frame) == CTRL_FONT_EPOCH {
+        let font_epoch = next_u64(frame, mut pos)
+        push_message(mut out, .FontEpoch(FontEpoch { font_epoch, dpi_scale_milli: next_u32(frame, mut pos) }))
+        return out
+    }
     let epoch = next_epoch(frame, mut pos)
     if sub_kind(frame) == CTRL_MEASURE_REPLY {
         let resize_epoch = next_u64(frame, mut pos)
@@ -67,11 +72,10 @@ test "every golden reply is written again byte for byte, and is no request" {
             continue
         }
         assert (try read_request(frame)) is .Err(error) && error == whole(ERR_UNKNOWN_OPCODE)
-        if kind == CTRL_FONT_EPOCH { continue }
         assert write_reply_again(frame) == frame
         replies += 1
     }
-    assert replies == 4
+    assert replies == 5
 }
 
 test "a node that is gone answers with a zero rectangle" {

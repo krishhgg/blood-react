@@ -22,13 +22,12 @@
  *
  *   node scripts/verify-wire-vectors.mjs [--blood]
  *
- * --blood runs only the searches of 6, 7 and 8, and has the scheduler of `pkg/core` make every
+ * --blood runs only the searches of 6, 7 and 8 and those for a full lane, and has the scheduler of `pkg/core` make every
  * transition of the model as well. It needs `blood` on PATH.
  */
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,9 +56,11 @@ import {
   loadSchema,
 } from './wire-v1-codec.mjs';
 import { buildAllArtifacts } from './gen-wire-vectors.mjs';
+import { MirroredLane } from './mirrored-lane.mjs';
 import { MirroredRoot, SearchRecorder } from './mirrored-root.mjs';
+import { MirroredThread } from './mirrored-thread.mjs';
 import { openLaneTrace, openSchedulerTrace, overTheWire, traceSize } from './trace-player.mjs';
-import { buildProgram } from './tree-check.mjs';
+import { buildProgram, spawnWithInput } from './tree-check.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
@@ -1066,7 +1067,6 @@ function verifyEventAdmission() {
   assert.equal(thread.read(1).message.event_seq, BigInt(later.event_seq) + 1n);
 }
 
-// Each way to run out of a counter also answers the measures still open. Resync has none left to answer.
 // Each field is 0, 1 or its last value.
 function verifyUnframedMeasures() {
   const values = [0n, 1n, C.U64_MAX_SENTINEL];
@@ -1088,9 +1088,15 @@ function verifyUnframedMeasures() {
     const res = sim.requestMeasure(request);
     assert.equal(res.status !== 'rejected', fits, `measure ${n}: only a request that fits a frame may be taken`);
     if (!fits) assert.deepEqual([sim.measured, sim.settle_required, sim.active_measures.size], [false, false, 0]);
+    // JavaScript waits for the lane's answer, so there always is one.
+    const lane = new LaneSim({ slots: 1, events: 0 });
+    lane.measure(lane.mount(new RootSim(1, 1n, 1n, 1n)), request);
+    lane.step();
+    assert.deepEqual(lane.takeMeasureReply(), { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED });
   }
 }
 
+// Each way to run out of a counter also answers the measures still open. Resync has none left to answer.
 function verifyExhaustionClosesMeasures() {
   const LAST = C.U64_MAX_SENTINEL;
   const root = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
@@ -1283,8 +1289,8 @@ const describe = (value) => JSON.stringify(value, (_, v) => {
   return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
 });
 
-// With --blood, the searches use a model that also records what Blood has to do.
-let Root = RootSim;
+// With --blood, the searches use models that also record what Blood has to do.
+let [Root, Thread, Lane] = [RootSim, ThreadSim, LaneSim];
 let recorder = null;
 
 const reviveRoot = (state) => Object.assign(Object.create(Root.prototype), state);
@@ -2096,7 +2102,7 @@ function resizingModel(rootIds, mistake) {
 
   // Every root shows an empty box. `inputs` then run one at a time, each to its end.
   function start(inputs, left) {
-    const thread = new ThreadSim();
+    const thread = new Thread();
     const log = { left: 0, lane: [], waiting: null, font_waits: false, js_font: 1n, font: 1, newest_font: 1, roots: {} };
     const drain = () => {
       while (['host', ...rootIds.flatMap((id) => [`read ${id}`, `recover ${id}`])].some((name) => step(name, thread, log)));
@@ -2126,7 +2132,7 @@ function resizingModel(rootIds, mistake) {
 
 function reviveThread(state) {
   for (const root of state.roots.values()) Object.setPrototypeOf(root.sim, Root.prototype);
-  return Object.setPrototypeOf(state, ThreadSim.prototype);
+  return Object.setPrototypeOf(state, Thread.prototype);
 }
 
 // JavaScript stays so far ahead of the host that two tabbed roots are never settled together.
@@ -2372,7 +2378,8 @@ function capacityModel({ ids, slots, events, buffer_bytes, direct = false }) {
     const epoch = root && root.sim.resize_epoch - (lane.thread.font_epoch - fontBefore);
     const canAnswer = root?.sim.alive && !root.sim.requires_resync && epoch === js.resize;
     assert.equal(lane.measure_reply.measure_status, canAnswer ? C.MEASURE_STATUS_OK : C.MEASURE_STATUS_CLOSED);
-    lane.measure_reply = log.waiting = null;
+    lane.takeMeasureReply();
+    log.waiting = null;
   }
   function checkRoom(lane, log) {
     const count = (kind, key) => lane.lane.filter((entry) => entry.kind === kind && (key ?? entry.key) === entry.key).length;
@@ -2474,7 +2481,7 @@ function capacityModel({ ids, slots, events, buffer_bytes, direct = false }) {
   }
 
   function start(left) {
-    const lane = new LaneSim({ slots, events, buffer_bytes, direct });
+    const lane = new Lane({ slots, events, buffer_bytes, direct });
     const log = { left: 0, todo: [], waiting: null, font_epoch: 1n, closed_by_host: [], roots: {}, unread: {}, newest_width: {} };
     for (const id of ids) mount(lane, log, id, 1n);
     while (['host', 'call', ...ids.map((id) => `read ${id}`)].some((name) => step(name, lane, log)));
@@ -2485,9 +2492,9 @@ function capacityModel({ ids, slots, events, buffer_bytes, direct = false }) {
 }
 
 function reviveLane(state) {
-  reviveThread(state.thread);
+  Object.setPrototypeOf(state.thread, ThreadSim.prototype);
   for (const root of state.roots.values()) Object.setPrototypeOf(root.sim, RootSim.prototype);
-  return Object.setPrototypeOf(state, LaneSim.prototype);
+  return Object.setPrototypeOf(state, Lane.prototype);
 }
 
 // What the golden traces and the search are too small to reach.
@@ -2706,19 +2713,18 @@ function verifyCapacity() {
 // The slow searches share nothing, so each has its own thread.
 const SEARCHES = { measure: verifyMeasureCompletion, recovery: verifyRecovery, ...verifyResizing(), ...verifyCapacity() };
 
-// What a search says about one root can be asked of Blood as well. Lanes come later.
-const BLOOD_SEARCHES = ['measure', 'recovery', 'one', 'two'];
+const BLOOD_SEARCHES = Object.keys(SEARCHES).filter((name) => name !== 'mistakes'); // Those are the bridge's.
 
 /** Runs a search with the program of `pkg/tree_check`, which makes every transition as well. */
 function searchWithBlood(name, program) {
-  Root = MirroredRoot;
+  [Root, Thread, Lane] = [MirroredRoot, MirroredThread, MirroredLane];
   const record = (stopAt) => {
     recorder = MirroredRoot.recorder = new SearchRecorder(stopAt);
     return SEARCHES[name]();
   };
   const states = record();
   const { total, unframed, chunks } = recorder;
-  const run = spawnSync(program, { input: Buffer.concat(chunks), encoding: 'utf8' });
+  const run = spawnWithInput(program, [], Buffer.concat(chunks));
   if (Number(run.stdout) !== total) {
     if (run.status === 0) record(Number(run.stdout));
     throw new Error(`the program ended with ${run.status ?? run.signal}\n${run.stderr}`);
