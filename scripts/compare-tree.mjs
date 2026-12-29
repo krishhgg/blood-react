@@ -27,7 +27,7 @@ import {
   decodeCommitOps,
 } from './wire-v1-codec.mjs';
 import { describeAcks, describePending, describeTree } from './mirrored-root.mjs';
-import { EVENT_BITS, PRESET, TEXTS, randomCommit, randomFrom } from './random-commits.mjs';
+import { EVENT_BITS, NULL_ID, PRESET, TEXTS, randomCommit, randomFrom } from './random-commits.mjs';
 import { buildProgram, count, reportFailure, runMeasurement, runProgram } from './tree-check.mjs';
 
 // Every error the apply step can return.
@@ -44,6 +44,33 @@ const REPLACES_STYLE = 'styles replaced';
 const REPLACES_PROPS = 'props replaced';
 const ROLLED_BACK = ', then rolled back';
 const REPLACEMENTS = [REPLACES_STYLE, REPLACES_STYLE + ROLLED_BACK, REPLACES_PROPS, REPLACES_PROPS + ROLLED_BACK];
+
+// What a commit that applied has to hold at least once.
+const isNan = (kind) => ({ val_kind, value }) => val_kind === kind && typeof value === 'bigint';
+const createsKind = (kind) => ({ opcode, node_kind }) => opcode === C.OP_CREATE_NODE && node_kind === kind;
+const bindsTable = (test) => ({ style_flags, style_table_version, style_table_id }) =>
+  (style_flags & C.STYLE_FLAG_APPLY_TABLE) !== 0 && test(style_table_version, style_table_id);
+const setsSignedStyle = (test) => ({ overrides }) => overrides?.some(({ val_kind, value }) =>
+  [C.STYLE_VAL_MILLI_PX, C.STYLE_VAL_PERCENT_MILLI, C.STYLE_VAL_INT32].includes(val_kind) && test(value));
+const VALUES = new Map([
+  ['another NaN in a prop', ({ entries }) => entries?.some(isNan(C.PROP_VAL_SET_FLOAT64))],
+  ['another NaN in a style', ({ overrides }) => overrides?.some(isNan(C.STYLE_VAL_FLOAT64))],
+  ['SVG node', createsKind(C.NODE_KIND_SVG)],
+  ['canvas node', createsKind(C.NODE_KIND_CANVAS)],
+  ['portal node', createsKind(C.NODE_KIND_PORTAL)],
+  ['last style property', ({ overrides }) => overrides?.some(({ prop_id }) => prop_id === C.STYLE_PROP_MAX_V1)],
+  ['table ID 0', bindsTable((version, id) => version !== 0 && id === 0)],
+  ['table version 0', bindsTable((version, id) => version === 0 && id !== 0)],
+  ['positive style integer', setsSignedStyle((value) => value > 0)],
+  ['negative style integer', setsSignedStyle((value) => value < 0)],
+]);
+
+const NO_ACK_FOR_NULL = 'no answer due from the null node';
+const NO_ACK_FOR_DEAD = 'no answer due from a dead node';
+const NO_EDIT_OF_DEAD = 'edit of a dead node refused';
+const NO_EDIT_OF_KIND = 'edit of another kind refused';
+const REFUSALS = [NO_ACK_FOR_NULL, NO_ACK_FOR_DEAD, NO_EDIT_OF_DEAD, NO_EDIT_OF_KIND];
+const isNull = ({ index }) => index === NULL_ID.index;
 
 /**
  * Finds the operations that replace all overrides or props of a node that had some. Looks only at
@@ -124,33 +151,43 @@ function sequence(seed, commits, seen) {
     add(`preset ${index}`, (w) => { w.u8(2); w.nodeId({ index, gen }); w.u8(state); }, `preset ${describeTree(sim)}`);
   }
   let eventSeq = 0n;
+  // The null node, a node that was never there, or a slot whose node is gone or has another generation.
+  const deadId = () => {
+    const { index, gen } = random.pick([...sim.slots.values()]);
+    const other = { index, gen: !sim.nodes.has(index) ? gen : gen === 1 ? 2 : gen - 1 };
+    return random.pick([NULL_ID, { index: 2000, gen: 1 }, other]);
+  };
   const outside = {
-    // Mostly events for nodes that can take one. The model limits the table before it records an event.
+    // Mostly events for nodes that can take one.
     pending() {
-      const target = random.pick([...sim.nodes.values()]);
-      if (!target) return;
+      const node_id = random.chance(0.05) ? deadId() : random.pick([...sim.nodes.values()])?.id;
+      if (!node_id) return;
       eventSeq += 1n + BigInt(random.below(3));
       const event_bit = random.pick(EVENT_BITS);
-      const node_id = { ...target.id };
-      const room = sim.pending_event_acks.size < C.MAX_PENDING_EVENT_ACKS;
-      if (room) sim.pending_event_acks.set(eventSeq, { node_id, event_bit });
+      const isFull = sim.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS;
+      const isRecorded = sim.recordPendingAck(eventSeq, node_id, event_bit);
+      if (!isRecorded && !isFull) count(seen, isNull(node_id) ? NO_ACK_FOR_NULL : NO_ACK_FOR_DEAD);
       add(`pending ${eventSeq}`, (w) => { w.u8(3); w.u64(eventSeq); w.nodeId(node_id); w.u32(event_bit); },
-        `pending ${room} ${describeTree(sim)}`);
+        `pending ${isRecorded} ${describeTree(sim)}`);
     },
     edit() {
-      const target = random.pick([...sim.nodes.values()].filter(({ kind }) => kind === C.NODE_KIND_INPUT || kind === C.NODE_KIND_TEXT_AREA));
-      if (!target) return;
-      target.edit_rev += 1n;
-      target.text = random.pick(TEXTS);
-      target.sel_start_utf8 = target.sel_end_utf8 = target.sel_start_utf16 = target.sel_end_utf16 = random.below(5);
-      const selection = target.sel_start_utf8;
-      add(`edit ${target.id.index}`, (w) => {
+      const nodes = [...sim.nodes.values()];
+      const editable = nodes.filter(({ kind }) => kind === C.NODE_KIND_INPUT || kind === C.NODE_KIND_TEXT_AREA);
+      const target = random.pick(random.chance(0.8) ? editable : nodes);
+      const node_id = random.chance(0.1) ? deadId() : target?.id;
+      if (!node_id) return;
+      const at = random.below(5);
+      const selection = { sel_start_utf8: at, sel_end_utf8: at + 1, sel_start_utf16: at + 2, sel_end_utf16: at + 3 };
+      const edit = { edit_rev: (target?.edit_rev ?? 0n) + 1n, text: random.pick(TEXTS), ...selection };
+      const isRecorded = sim.recordLocalEdit(node_id, edit);
+      if (!isRecorded) count(seen, node_id === target?.id ? NO_EDIT_OF_KIND : NO_EDIT_OF_DEAD);
+      add(`edit ${node_id.index}`, (w) => {
         w.u8(4);
-        w.nodeId(target.id);
-        w.u64(target.edit_rev);
-        for (let i = 0; i < 4; i++) w.u32(selection);
-        w.utf8Str(target.text);
-      }, `edit true ${describeTree(sim)}`);
+        w.nodeId(node_id);
+        w.u64(edit.edit_rev);
+        for (const offset of Object.values(selection)) w.u32(offset);
+        w.utf8Str(edit.text);
+      }, `edit ${isRecorded} ${describeTree(sim)}`);
     },
     resync() {
       rebuildModel(sim);
@@ -162,6 +199,7 @@ function sequence(seed, commits, seen) {
     const commit = randomCommit(random, sim, shape);
     const { code, line } = applyToModel(sim, seq, commit, seen);
     count(seen, code);
+    if (code === 0) for (const [name, occurs] of VALUES) if (commit.ops.some(occurs)) count(seen, name);
     add(`commit ${seq}`, (w) => {
       w.u8(6);
       w.u64(seq);
@@ -214,7 +252,7 @@ function main() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const names = new Map([...APPLY_ERRORS.map((code) => [code, C.ERROR_NAMES[code]]), ...REPLACEMENTS.map((name) => [name, name])]);
+  const names = new Map([...APPLY_ERRORS.map((code) => [code, C.ERROR_NAMES[code]]), ...[...REPLACEMENTS, ...VALUES.keys(), ...REFUSALS].map((name) => [name, name])]);
   const missing = [...names.keys()].filter((what) => !seen.has(what)).map((what) => names.get(what));
   if (seeds * commits >= 10000) assert.deepEqual(missing, [], 'some cases never happened');
   const total = seeds * commits;

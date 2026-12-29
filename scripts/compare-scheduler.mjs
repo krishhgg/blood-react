@@ -454,7 +454,12 @@ const [MEASURE_SCHEDULER, MEASURE_LARGEST, LARGEST_SAMPLES] = [10, 11, 20];
 function measure(program) {
   runMeasurement(program, Buffer.of(MEASURE_SCHEDULER));
   runMeasurement(program, Buffer.of(MEASURE_LARGEST, LARGEST_SAMPLES));
-  const peak = (samples) => Number(spawnWithInput('/usr/bin/time', ['-f', '%M', program], Buffer.of(MEASURE_LARGEST, samples)).stderr);
+  const peak = (samples) => {
+    const run = spawnWithInput('/usr/bin/time', ['-f', '%M', program], Buffer.of(MEASURE_LARGEST, samples));
+    if (run.error) throw run.error;
+    if (run.status !== 0) throw new Error(`the memory measurement ended with ${run.status ?? run.signal}\n${run.stderr}`);
+    return Number(run.stderr);
+  };
   console.log(`peak memory: ${peak(0)} KiB with the tree alone, ${peak(1)} KiB with one of the largest commits`);
 }
 

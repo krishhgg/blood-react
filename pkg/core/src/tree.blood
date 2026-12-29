@@ -168,9 +168,10 @@ priv fn prevents_default(tree: Tree, target: breact.wire.NodeId, event_bit: u32)
     }
 }
 
-/// Records an event that needs an answer. Returns `false` when the table is full (spec §6.2).
+/// Records an event that needs an answer. Returns `false` if the node isn't live, as the null node
+/// never is, or if the table is full (spec §6.2).
 pub fn Tree.add_pending_ack(mut tree: Tree, event_seq: u64, node_id: breact.wire.NodeId, event_bit: u32) -> bool {
-    if tree.pending_acks.len() >= breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() { return false }
+    if !is_live(tree, node_id) || tree.pending_acks.len() >= breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() { return false }
     tree.pending_acks.push(PendingAck { event_seq, node_id, event_bit })
     true
 }
@@ -180,7 +181,8 @@ pub fn Tree.pending_acks(tree: Tree) -> [PendingAck] {
 }
 
 /// Stores what the user typed before JavaScript knows of it. Commits that answer an older
-/// `edit_rev` then leave the text and selection alone. Returns `false` if the node isn't live.
+/// `edit_rev` then leave the text and selection alone. Returns `false` if the node isn't live or is
+/// of a kind that takes no edits (spec §5.12).
 pub fn Tree.record_local_edit(
     mut tree: Tree,
     node_id: breact.wire.NodeId,
@@ -189,6 +191,7 @@ pub fn Tree.record_local_edit(
     selection: breact.wire.Selection,
 ) -> bool {
     let at = live_position(tree, node_id) catch { Refused { .. } => return false }
+    if !takes_edits(tree.slots[at.to_u64()].content.kind) { return false }
     tree.slots[at.to_u64()].content.text = text.clone()
     tree.slots[at.to_u64()].content.edit.rev = edit_rev
     tree.slots[at.to_u64()].content.edit.selection = selection
@@ -228,6 +231,10 @@ priv fn live_position(tree: Tree, id: breact.wire.NodeId) -> u32 fails { Refused
     }
     if tree.slots[at.to_u64()].id.gen != id.gen { fail Refused { code: breact.wire.ERR_GENERATION_MISMATCH } }
     at
+}
+
+priv fn takes_edits(kind: u8) -> bool {
+    kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA
 }
 
 priv fn is_live(tree: Tree, id: breact.wire.NodeId) -> bool {

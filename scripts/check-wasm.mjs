@@ -26,7 +26,7 @@ import { WasmProgram } from './wasm-program.mjs';
 const WIRE = path.join(REPO_ROOT, 'wire', 'v1');
 const readJson = (...names) => JSON.parse(fs.readFileSync(path.join(WIRE, ...names), 'utf8'));
 const GIB = 2 ** 30;
-const [DEEP_TREE, SAVE, COPIES] = [13, 14, 4];
+const [DEEP_TREE, SAVE, COPIES, ROUNDS] = [13, 14, 4, 100];
 
 const golden = goldenSteps(readJson('traces', 'scheduler_traces.json'), readJson('traces', 'lane_traces.json'));
 const inputOf = (steps) => Buffer.concat(steps.map(({ bytes }) => bytes));
@@ -124,9 +124,25 @@ function checkGrowth(program) {
   return { chunks: chunk_count, grown };
 }
 
+/** The rounds that `compare-lane.mjs --measure --wasm` measures. */
+function checkRounds(program) {
+  for (const roots of [1, 32]) {
+    const module = new WasmProgram(program);
+    const rounds = module.call('rounds_open', roots);
+    for (let i = 0; i < ROUNDS; i++) {
+      module.call('rounds_prepare', rounds);
+      for (const step of [0, 1, 2, 3]) assert.equal(module.call('rounds_step', rounds, step), 1, `round ${i}, step ${step}`);
+      assert.equal(module.call('rounds_step', rounds, 4), 1); // Does nothing.
+    }
+    module.call('rounds_prepare', rounds);
+    assert.equal(module.call('rounds_step', rounds, 1), 0, 'a step without a commit went as expected');
+  }
+}
+
 function checkTraps(program) {
   const isRefusedAfterwards = (module) => {
     for (const name of ['check_next', 'blood_alloc', 'rounds_open']) assert.throws(() => module.call(name, 0), /can't be used after a trap/);
+    assert.throws(() => module.view({ at: 0, size: 1 }), /can't be used after a trap/);
   };
   const [{ steps }] = golden;
   const broken = Buffer.concat([inputOf(steps), Buffer.of(31, 1, 0, 0, 0)]); // No command has the number 31.
@@ -137,6 +153,8 @@ function checkTraps(program) {
   const module = new WasmProgram(program);
   assert.throws(() => [...module.lines(broken)], (error) => error.cause instanceof WebAssembly.RuntimeError);
   isRefusedAfterwards(module);
+
+  assert.throws(() => [...new WasmProgram(program).lines(Buffer.of(99))], /assertion failed/); // Nor is it a mode.
 
   const full = new WasmProgram(program);
   for (let size = GIB; size >= 1024; size /= 2) {
@@ -154,6 +172,8 @@ await withProgram({ wasm: true }, async (program) => {
   console.log(`ok: the golden traces match at addresses above 2 GiB, in a memory of ${checkHighAddresses(program)} bytes`);
   const { chunks, grown } = checkGrowth(program);
   console.log(`ok: a commit of the largest text in ${chunks} parts matches, and the memory grew ${grown} times between two lines`);
+  checkRounds(program);
+  console.log(`ok: ${ROUNDS} rounds with 1 and with 32 roots went as expected`);
   checkTraps(program);
   console.log('ok: a trap and the end of the memory reach JavaScript, and neither instance is used again');
   const depth = [...new WasmProgram(program).lines(Buffer.of(DEEP_TREE))];

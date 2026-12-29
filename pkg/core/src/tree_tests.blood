@@ -316,6 +316,69 @@ test "rolling back every kind of change allocates nothing, and the journal had r
     assert tree.pending_acks().len() == 1 && !tree.pending_acks()[0].settled
 }
 
+/// Removes the accessibility record of a node.
+priv fn push_clear_a11y(mut out: Vec<u8>, index: u32) {
+    push_op(mut out, breact.wire.OP_SET_A11Y, index)
+    out.push_byte(breact.wire.A11Y_OP_CLEAR_ALL)
+    out.push_byte(0)
+    for _ in 0u8..5 { out.push_u16_le(0) }
+}
+
+/// Creates the second node of slot 2 under node 1.
+priv fn push_reuse(mut out: Vec<u8>) {
+    let id = breact.wire.NodeId { index: 2, gen: 2 }
+    out.push_byte(breact.wire.OP_CREATE_NODE)
+    push_node_id(mut out, id)
+    out.push_byte(breact.wire.NODE_KIND_INPUT)
+    out.push_byte(0)
+    out.push_u16_le(0)
+    push_op(mut out, breact.wire.OP_INSERT_BEFORE, 1)
+    push_node_id(mut out, id)
+    out.push_u64_le(0)
+}
+
+test "rolling back a reused slot and a cleared accessibility record allocates nothing" {
+    let setup: Vec<u8> = []
+    push_create(mut setup, 1, breact.wire.NODE_KIND_INPUT)
+    push_append(mut setup, 0, 1)
+    push_every_change(mut setup, 1)
+    push_create(mut setup, 2, breact.wire.NODE_KIND_IMAGE)
+    let delete: Vec<u8> = []
+    push_op(mut delete, breact.wire.OP_DELETE_SUBTREE, 2)
+    let tree = Tree.new()
+    assert run(mut tree, setup, EVERY_CHANGE_OPS + 3, 1) is .Applied(_)
+    assert run(mut tree, delete, 1, 2) is .Applied(_)
+    let bytes = tree.canonical_bytes(first_header(2))
+    let slots = tree.allocator_snapshot()
+    assert slots.slots[1] == SlotRecord { index: 2, gen: 1, state: breact.wire.SLOT_STATE_REUSABLE, delete_commit_seq: 2 }
+
+    let payload: Vec<u8> = []
+    push_clear_a11y(mut payload, 1)
+    push_reuse(mut payload)
+    payload.push_byte(breact.wire.OP_SET_TEXT)
+    push_node_id(mut payload, breact.wire.NodeId { index: 2, gen: 2 })
+    payload.push_u32_le(0)
+    payload.push_u64_le(0)
+    push_long_text(mut payload)
+    assert breact.wire.validate_commit_ops(payload, 4) is .Ok(_)
+    let state = begin(payload, 4, 3)
+    let ops = breact.wire.read_commit_ops(payload, 4)
+    while ops.next() is .Some(op) { assert (try apply_op(mut tree, mut state, op)).is_ok() }
+    assert state.journal[0] is .A11yReplaced { a11y, .. } && a11y.len() == 1
+    assert state.journal[1] is .Reused { .. }
+    assert tree.slots[1].content.a11y.is_empty() && tree.slots[2].state == breact.wire.SLOT_STATE_LIVE
+    roll_back_without_allocating(mut tree, move state.journal, 2)
+    assert tree.canonical_bytes(first_header(2)) == bytes
+    assert tree.allocator_snapshot() == slots
+    // A free slot keeps nothing of a node.
+    assert tree.slots[2].content.kind == 0 && tree.slots[2].content.text.is_empty()
+
+    let reuse: Vec<u8> = []
+    push_reuse(mut reuse)
+    assert run(mut tree, reuse, 2, 3) is .Applied(_)
+    assert tree.slots[2].content.text.is_empty()
+}
+
 test "a deep chain is built, hashed, rolled back and deleted without recursion" {
     let depth: u32 = 1_500
     let payload: Vec<u8> = []
@@ -346,11 +409,49 @@ test "a deep chain is built, hashed, rolled back and deleted without recursion" 
 }
 
 test "the table of pending acknowledgments has a limit and never grows" {
-    let tree = Tree.new()
+    let (tree, _) = tree_of_kinds()
+    let node_id = breact.wire.NodeId { index: 1, gen: 1 }
     let room = tree.pending_acks.cap()
-    for seq in 1..=breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() {
-        assert tree.add_pending_ack(seq, breact.wire.NULL_NODE_ID, 1)
-    }
-    assert !tree.add_pending_ack(1000, breact.wire.NULL_NODE_ID, 1)
+    for seq in 1..=breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() { assert tree.add_pending_ack(seq, node_id, 1) }
+    assert !tree.add_pending_ack(1000, node_id, 1)
     assert tree.pending_acks.cap() == room || !engine_reserves_room()
+}
+
+/// One node of each kind, where the index is the kind, and the bytes of the tree.
+priv fn tree_of_kinds() -> (Tree, Vec<u8>) {
+    let payload: Vec<u8> = []
+    for kind in breact.wire.NODE_KIND_VIEW..=breact.wire.NODE_KIND_FRAGMENT_ROOT { push_create(mut payload, kind.to_u32(), kind) }
+    let tree = Tree.new()
+    assert run(mut tree, payload, breact.wire.NODE_KIND_FRAGMENT_ROOT.to_u32(), 1) is .Applied(_)
+    let bytes = tree.canonical_bytes(first_header(1))
+    (tree, bytes)
+}
+
+/// The null node, one that was never there, and one of the wrong generation.
+priv fn dead_nodes() -> [breact.wire.NodeId; 3] {
+    let input = breact.wire.NODE_KIND_INPUT.to_u32()
+    [breact.wire.NULL_NODE_ID, breact.wire.NodeId { index: 100, gen: 1 }, breact.wire.NodeId { index: input, gen: 2 }]
+}
+
+test "only a live node owes an answer to an event" {
+    let (tree, _) = tree_of_kinds()
+    for id in dead_nodes() { assert !tree.add_pending_ack(1, id, 1) }
+    assert tree.pending_acks().is_empty()
+    assert tree.add_pending_ack(1, breact.wire.NodeId { index: 1, gen: 1 }, 1)
+}
+
+test "only a live input or text area takes a local edit" {
+    let (tree, bytes) = tree_of_kinds()
+    let selection = breact.wire.Selection { start_utf8: 1, end_utf8: 2, start_utf16: 3, end_utf16: 4 }
+    for id in dead_nodes() { assert !tree.record_local_edit(id, 1, "typed", selection) }
+    for kind in breact.wire.NODE_KIND_VIEW..=breact.wire.NODE_KIND_FRAGMENT_ROOT {
+        if kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA { continue }
+        assert !tree.record_local_edit(breact.wire.NodeId { index: kind.to_u32(), gen: 1 }, 1, "typed", selection)
+    }
+    assert tree.canonical_bytes(first_header(1)) == bytes
+    for kind in [breact.wire.NODE_KIND_INPUT, breact.wire.NODE_KIND_TEXT_AREA] {
+        assert tree.record_local_edit(breact.wire.NodeId { index: kind.to_u32(), gen: 1 }, 1, "typed", selection)
+        assert tree.slots[kind.to_u64()].content.text == "typed"
+        assert tree.slots[kind.to_u64()].content.edit.selection == selection
+    }
 }

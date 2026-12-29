@@ -365,7 +365,7 @@ export class BridgeLane {
     const { status } = this.host.dispatch(this.key, {
       event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC, structural_epoch: sim.structural_epoch, target_node: { ...input.id }, ...edit,
     });
-    if (status === 'delivered') applyEdit(input, edit);
+    if (status === 'delivered') applyEdit(sim, input, edit);
     return status === 'delivered';
   }
 

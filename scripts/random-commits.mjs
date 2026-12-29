@@ -12,11 +12,14 @@ export const PRESET = [
   { index: 904, gen: C.MAX_NODE_GEN - 1, state: C.SLOT_STATE_RETIRED },
 ];
 const KINDS = [C.NODE_KIND_VIEW, C.NODE_KIND_VIEW, C.NODE_KIND_TEXT, C.NODE_KIND_TEXT_SPAN, C.NODE_KIND_IMAGE,
-  C.NODE_KIND_INPUT, C.NODE_KIND_INPUT, C.NODE_KIND_TEXT_AREA, C.NODE_KIND_SCROLL_VIEW, C.NODE_KIND_FRAGMENT_ROOT];
+  C.NODE_KIND_INPUT, C.NODE_KIND_INPUT, C.NODE_KIND_TEXT_AREA, C.NODE_KIND_SCROLL_VIEW, C.NODE_KIND_FRAGMENT_ROOT,
+  C.NODE_KIND_SVG, C.NODE_KIND_CANVAS, C.NODE_KIND_PORTAL];
 export const TEXTS = ['', 'a', '\ufeffstarts with a mark', 'exactly twenty-three b.', 'more than twenty-three bytes of text',
   'é漢字🙂', '\u0000', 'x'.repeat(300)];
 const KEYS = ['a', 'ab', 'b', 'Z', 'é', '漢', '🙂', '\uffee', 'a key that is longer than twenty-three bytes', 'title', 'id'];
-const FLOATS = [0, -0, 1.5, -1e300, 5e-324, Infinity, -Infinity, NaN];
+// The last three are the bits of a NaN that is not the canonical one.
+const FLOATS = [0, -0, 1.5, -1e300, 5e-324, Infinity, -Infinity, NaN, 0x7ff8000000000001n, 0xfff8000000000000n, 0x7ff0000000000001n];
+const INT32S = [0, 1, -1, 1000, -1000, 2 ** 31 - 1, -(2 ** 31)];
 const INTS = [0n, -1n, 9007199254740993n, -(1n << 63n), (1n << 63n) - 1n];
 export const EVENT_BITS = [C.EVENT_MASK_POINTER_DOWN, C.EVENT_MASK_KEY_DOWN, C.EVENT_MASK_SCROLL];
 
@@ -114,8 +117,10 @@ const changeProps = (random) => Array.from({ length: random.below(5) }, () => {
 const changeStyle = (random) => Array.from({ length: random.below(5) }, () => {
   const val_kind = random.below(8);
   const value = { [C.STYLE_VAL_COLOR_RGBA8]: [1, 2, 3, random.below(256)], [C.STYLE_VAL_FLOAT64]: random.pick(FLOATS),
-    [C.STYLE_VAL_STRING]: random.pick(TEXTS), [C.STYLE_VAL_ENUM]: 0xffffffff }[val_kind] ?? -random.below(1000);
-  return { prop_id: 1 + random.below(12), val_kind, value };
+    [C.STYLE_VAL_STRING]: random.pick(TEXTS), [C.STYLE_VAL_ENUM]: 0xffffffff }[val_kind] ?? random.pick(INT32S);
+  // Mostly a few IDs, so that many overrides replace or remove one.
+  const prop_id = 1 + random.below(random.chance(0.6) ? 12 : C.STYLE_PROP_MAX_V1);
+  return { prop_id, val_kind, value };
 });
 
 function changeA11y(random, node_id, anyId) {
@@ -171,8 +176,8 @@ function validOp(random, draft, shape) {
   if (roll < 74) return { opcode: C.OP_SET_PROPS, node_id, mode_flags: random.below(4) === 0 ? 1 : 0, entries: changeProps(random) };
   if (roll < 80) {
     const style_flags = random.below(4);
-    const table = style_flags & C.STYLE_FLAG_APPLY_TABLE ? 1 + random.below(9) : 0;
-    return { opcode: C.OP_SET_STYLE, node_id, style_flags, style_table_version: table, style_table_id: table, overrides: changeStyle(random) };
+    const tableField = () => (style_flags & C.STYLE_FLAG_APPLY_TABLE ? random.below(5) : 0);
+    return { opcode: C.OP_SET_STYLE, node_id, style_flags, style_table_version: tableField(), style_table_id: tableField(), overrides: changeStyle(random) };
   }
   if (roll < 84) return changeA11y(random, node_id, anyId);
   if (roll < 87) return { opcode: C.OP_SET_HIDDEN, node_id, hidden: random.chance(0.5) };

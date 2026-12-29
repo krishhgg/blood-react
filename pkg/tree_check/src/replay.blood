@@ -69,6 +69,7 @@ priv fn open_program(bytes: [u8]) -> Program {
         program.root = read_root(mut input)
         program.pos = input.pos
     } else {
+        assert program.mode == SCHEDULER || program.mode == SCHEDULER_SEARCH || program.mode == DEEP_TREE
         program.pos = 1
     }
     program
