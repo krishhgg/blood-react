@@ -19,6 +19,9 @@ const LANE_FONT: u8 = 43
 const DISPATCH: u8 = 44
 const RETRY: u8 = 45
 const CLOSE_ROOT: u8 = 46
+/// Nothing but the state.
+const DESCRIBE: u8 = 47
+const RECORD_EDIT: u8 = 48
 
 priv fn run_lane(mut session: Session, command: u8, mut input: Input) -> str {
     if command == NEW_LANE {
@@ -34,16 +37,33 @@ priv fn run_lane(mut session: Session, command: u8, mut input: Input) -> str {
         assert false
         return ""
     }
-    let reply = if command <= TAKE_REPLY {
+    let line = run_command(mut lane, command, mut input, session.is_direct)
+    session.lane = .Some(move lane)
+    line
+}
+
+/// Runs any of these commands but the first on a lane of the caller, and returns a line for each.
+pub fn run_on_lane(mut lane: breact.core.Lane, commands: [u8]) -> Vec<str> {
+    let input = Input { bytes: commands }
+    let lines: Vec<str> = []
+    while input.pos < commands.len() {
+        let command = next_u8(mut input)
+        lines.push(run_command(mut lane, command, mut input, false))
+    }
+    lines
+}
+
+priv fn run_command(mut lane: breact.core.Lane, command: u8, mut input: Input, is_direct: bool) -> str {
+    let reply = if command == DESCRIBE {
+        Reply { outcome: "state" }
+    } else if command <= TAKE_REPLY {
         let from_javascript = ask(mut lane, command, mut input)
-        if session.is_direct { from_javascript.outcome.push(run_entries(mut lane)) }
+        if is_direct { from_javascript.outcome.push(run_entries(mut lane)) }
         from_javascript
     } else {
         host(mut lane, command, mut input)
     }
-    let line = "${reply.outcome} frames=${describe_frames(reply.frames)} ${describe_lane(lane)}"
-    session.lane = .Some(move lane)
-    line
+    "${reply.outcome} frames=${describe_frames(reply.frames)} ${describe_lane(lane)}"
 }
 
 priv fn queued(is_queued: bool) -> Reply {
@@ -104,6 +124,14 @@ priv fn host(mut lane: breact.core.Lane, command: u8, mut input: Input) -> Reply
             .Some(result) => event_reply(result),
             .None => Reply { outcome: "ignored" },
         },
+        RECORD_EDIT => {
+            let mount = next_mount(mut input)
+            let id = next_node_id(mut input)
+            let rev = next_u64(mut input)
+            let selection = next_selection(mut input)
+            let text = std.text.from_utf8_lossy(next_bytes(mut input))
+            Reply { outcome: if lane.record_local_edit(mount, id, rev, text, selection) { "recorded" } else { "ignored" } }
+        }
         _ => {
             assert command == CLOSE_ROOT
             let mount = next_mount(mut input)

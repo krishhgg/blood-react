@@ -92,6 +92,11 @@ pub fn Runtime.step(runtime: Runtime) -> HostStep {
     }
 }
 
+/// JavaScript stands still until the host makes room for a chunk or answers a measure.
+pub fn Runtime.is_blocked(runtime: Runtime) -> bool {
+    enter(runtime.line) { mut port => port.js_wait is .Slot(_) || port.js_wait is .MeasureReply }
+}
+
 /// Sleeps until there is something to step, a log or the end of the thread, but not longer than `most_ns`.
 /// For a host without an event loop of its own.
 pub fn Runtime.wait(runtime: Runtime, most_ns: u64) {

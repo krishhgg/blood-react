@@ -82,6 +82,20 @@ pub fn Lane.retry(mut lane: Lane, mount: breact.wire.Mount) -> Option<EventResul
     .Some(deliver(mut lane, at, move event))
 }
 
+/// Stores what the user typed, right after `dispatch` delivered it as an optimistic input event. See
+/// `Tree.record_local_edit`. Returns `false` if the root is closed or the tree refuses the edit.
+pub fn Lane.record_local_edit(
+    mut lane: Lane,
+    mount: breact.wire.Mount,
+    node_id: breact.wire.NodeId,
+    edit_rev: u64,
+    text: str,
+    selection: breact.wire.Selection,
+) -> bool {
+    let .Some(at) = find_active(lane, mount) else { return false }
+    lane.thread.roots[at].root.tree.record_local_edit(node_id, edit_rev, text, selection)
+}
+
 /// Closes a root at once and tells JavaScript why. Returns `false` if it is already closed.
 pub fn Lane.close_root(mut lane: Lane, mount: breact.wire.Mount, reason: u8) -> bool {
     let .Some(at) = find_active(lane, mount) else { return false }

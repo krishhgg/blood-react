@@ -9,6 +9,7 @@ Contributors can check that JavaScript runs on a thread of its own, talks to the
 - `javascript-thread-bells` brings a ring and a sleep together in every order.
 - `javascript-thread-messages` checks the order of messages, a message that is longer than the buffer, that such a message goes with its root, that the receiver runs again until it asks for the next one, and that messages and timers take turns.
 - `javascript-thread-bytecode` compiles a script, runs it, and refuses bytecode that is damaged or from another build.
+- `javascript-thread-react` runs React and the bridge on the thread. It is part of [Bridge recovery](./bridge-recovery.md).
 - `javascript-thread-transport` checks the TypeScript side: what each call passes on, every field of every frame from the host, and that a message that could not be received comes again.
 
 ## How to get to it (user POV)

@@ -1,0 +1,91 @@
+/// Runs the scenarios of `packages/reconciler/adapters/bridge-recovery.scenarios.mjs` in QuickJS on
+/// the lane of `breact.core`. Each has a JavaScript thread and a lane of its own. This thread is the
+/// host, and does what the script tells it, so that it can compare every step with the reference model.
+///
+/// Standard input says how many scenarios to run, then the number and the room of each, and then has
+/// the script. The first
+/// line says what the locale has for a decimal point, because no number in a script may depend on it.
+namespace breact.js_check
+
+/// What the script asks for. c/channel.h has the same numbers.
+const RUN: i32 = 1
+const LATER: i32 = 2
+const DONE: i32 = 3
+
+/// Longer than any scenario takes on a loaded machine.
+const PATIENCE_SECONDS: u32 = 60
+
+shareable extern service Channel {
+    fn setup() -> u64 = "js_check_setup"
+    fn use_locale() -> u32 = "js_check_use_locale"
+    fn wait(most_seconds: u32) -> i32 = "js_check_wait"
+    fn len() -> u64 = "js_check_len"
+    fn take(mut out: [u8]) = "js_check_take"
+    fn answer(text: [u8]) = "js_check_answer"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock }
+fails { std.sys.IoError, breact.js.StartError, breact.js.CompileError } {
+    provide { breact.js.Engine, Channel } { run_all()? }
+    0
+}
+
+priv fn run_all() needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine, Channel }
+fails { std.sys.IoError, breact.js.StartError, breact.js.CompileError } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    std.sys.Stdio.write_out("decimal point ${Channel.use_locale()}\n")?
+    let count = std.bytes.load_u32_le(input, 0)
+    let start = 4 + 16 * count.to_u64()
+    let script = breact.js.compile("scenarios.js", input.view_of()[start..])?
+    for i in 0..count {
+        let at = 4 + 16 * i.to_u64()
+        let lane = breact.core.LaneConfig {
+            slots: std.bytes.load_u32_le(input, at + 4),
+            events: std.bytes.load_u32_le(input, at + 8),
+            part_commit_bytes: std.bytes.load_u32_le(input, at + 12),
+        }
+        let .Some(report) = run_scenario(std.bytes.load_u32_le(input, at), lane, script)? else {
+            std.sys.Stdio.write_out("this scenario never ended\n")?
+            return
+        }
+        std.sys.Stdio.write_out("$report\n")?
+    }
+}
+
+/// Returns everything that the script wrote to the console, and then what it says of itself.
+priv fn run_scenario(number: u32, lane: breact.core.LaneConfig, script: Vec<u8>) -> Option<str>
+needs { std.sys.Threads, std.sys.Clock, breact.js.Engine, Channel } fails { breact.js.StartError } {
+    let runtime = breact.js.Runtime.start(breact.js.Config { lane, setup: Channel.setup() })?
+    runtime.run_source("number.js", std.bytes.of_str("globalThis.scenarioNumber = $number"))
+    runtime.run_bytecode(script.clone())
+    let report: Option<str> = .None
+    while true {
+        let kind = Channel.wait(PATIENCE_SECONDS)
+        if kind == 0 { break }
+        let commands = Vec.filled(Channel.len(), 0u8)
+        Channel.take(mut commands)
+        if kind == DONE {
+            report = .Some(std.text.from_utf8_lossy(commands))
+            break
+        }
+        let is_time = kind == RUN || waits_soon(runtime)
+        let answer = if is_time {
+            std.text.join(runtime.call { mut lane => breact.tree_check.run_on_lane(mut lane, commands) }, "\n")
+        } else {
+            "JavaScript did not wait"
+        }
+        Channel.answer(std.bytes.of_str(answer))
+    }
+    let output = std.text.join([log.text.clone() for log in runtime.take_logs()], "\n")
+    runtime.close()
+    let .Some(report) = report else { return .None }
+    .Some(if output.is_empty() { report } else { "$output\n$report" })
+}
+
+priv fn waits_soon(runtime: breact.js.Runtime) -> bool needs { std.sys.Clock } {
+    for _ in 0..200_000 {
+        if runtime.is_blocked() { return true }
+        std.sys.Clock.sleep(std.time.nanos(50_000))
+    }
+    false
+}
