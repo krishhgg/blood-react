@@ -1,0 +1,37 @@
+# Tailwind classes to style values
+
+Turns Tailwind v4 class names into values of the [style contract](../../docs/architecture/style-contract.md) at build time. Nothing here ships in an app.
+
+```js
+import { loadTranslator } from '@blood-react/tailwind';
+
+const { translate } = await loadTranslator('@theme { --color-brand: #123456 }');
+const classes = translate(['p-4', 'md:hover:bg-brand', 'w-screen']);
+```
+
+For each name, `translate` gives:
+
+- `isKnown`: false when Tailwind makes no CSS for the name. This is so for `group` too, which only marks an element.
+- `rules`: for each rule its `conditions`, its `entries` (property number, kind and value) and its `order`. Of the rules that apply, the one with more states wins, then the one with the higher `order`. The numbers only compare within one call.
+- `gaps`: each CSS declaration that V1 cannot carry, with the reason. It gives no entry.
+
+A few classes change what another class gives, through a CSS variable or the style of a border. In `leading-6 md:text-lg` the line height stays that of `leading-6`. The rules of a single class cannot say this yet.
+
+The theme is CSS for Tailwind: `@theme`, and also `@utility` and `@custom-variant`. Tailwind's `@import` and `@plugin` are not loaded and give an error. Tailwind ignores other rules, and so does this package.
+
+## How it works
+
+Tailwind 4.3.5 reads the class names and the theme and gives its CSS as a tree. The version is pinned, because the function that does this, `__unstable__loadDesignSystem`, can change in any release. This package then translates the selectors, media queries and declarations.
+
+For the values it uses four packages of [CSSTools](https://github.com/csstools/postcss-plugins): `css-tokenizer`, `css-parser-algorithms`, `css-calc` and `css-color-parser`. With `color-helpers`, which they need, they take 364 KB. They are under the MIT and MIT-0 licenses. They follow the CSS specifications and also compute `calc()` and convert colors. The alternatives were:
+
+- `css-tree` (MIT, 3.2 MB with what it needs) parses all of CSS, but computes no `calc()` and no colors. Tailwind already gives the rules as a tree.
+- `postcss-value-parser` (MIT, 60 KB) only splits values.
+- `lightningcss` (MPL-2.0) is a native binary for each platform. Its license has more duties than the others.
+
+## Checks
+
+```sh
+corepack pnpm install --frozen-lockfile --ignore-scripts
+corepack pnpm test
+```
