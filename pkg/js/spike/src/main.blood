@@ -47,7 +47,7 @@ needs { std.sys.Threads, breact.js.Engine, ui.WindowHost } fails { FrameError, b
 priv fn wait_for_frame(runtime: breact.js.Runtime, started: u64) fails { FrameError } {
     while std.perf.now_ns() - started < PATIENCE_NS {
         match runtime.step() {
-            .Lane(.Present { result: .Authorized, .. }) => return,
+            .Lane(.Present { result: .Authorized(_), .. }) => return,
             .Lane(.Idle) => runtime.wait(PATIENCE_NS),
             _ => {}
         }

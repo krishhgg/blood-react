@@ -1,5 +1,6 @@
 // Golden traces of the lane between one JavaScript thread and its host (docs/architecture/wire-v1-spec.md §9.7).
 // gen-wire-vectors.mjs writes them to wire/v1/traces/lane_traces.json. A `key` is "root_id/root_incarnation".
+import { traceSize } from './trace-player.mjs';
 import { C } from './wire-v1-codec.mjs';
 
 const nil = { index: 0, gen: 0 };
@@ -58,6 +59,33 @@ export const laneTraces = {
         chunk('1/1', '2', add(id(2)), { ...queued, free_slots: 0, lane: ['present 1/1', 'chunk 1/1'] }),
         step(authorized),
         step({ ...applied, free_slots: 1, lane: [] }),
+      ],
+    },
+    {
+      id: 'a_frame_has_the_size_it_was_measured_for',
+      description: 'A root that has measured holds a new size until it has presented. The step that authorizes the frame then admits this size, but the frame is for the one before. A root that never measured is drawn at the size it has, also if the request is for an older one.',
+      slots: 2,
+      events: 1,
+      steps: [
+        mount('1/1'),
+        mount('2/1'),
+        chunk('1/1', '1', add(id(1)), queued),
+        chunk('2/1', '1', add(id(1)), queued),
+        measure('1/1', '1', id(1), queued),
+        step(applied),
+        step(applied),
+        step({ status: 'pending' }),
+        step({ measure_status: C.MEASURE_STATUS_OK }),
+        read('1/1', accepted('1')),
+        size('1/1', 900000, { status: 'resized' }),
+        read('1/1', { event_kind: C.EV_RESIZE, new_resize_epoch: '2' }),
+        size('1/1', 800000, { status: 'held' }),
+        present('1/1', '1', queued, { resize: '2' }),
+        step({ ...authorized, size: traceSize(900000), presented: { '1/1': ['1/2/1'] } }),
+        read('1/1', { event_kind: C.EV_RESIZE, new_resize_epoch: '3', width_milli: 800000 }),
+        size('2/1', 700000, { status: 'resized' }),
+        present('2/1', '1', queued),
+        step({ ...authorized, size: traceSize(700000) }),
       ],
     },
     {

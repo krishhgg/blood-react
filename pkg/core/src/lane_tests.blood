@@ -122,7 +122,7 @@ priv fn accept_without_copying(mut lane: Lane, binding: Binding, frame: [u8]) {
     assert lane.send_chunk(binding, frame) is .Queued
     assert lane.step() is .Commit { result: .Accepted(_), .. }
     assert lane.present(presentation(binding.epoch, 2))
-    assert lane.step() is .Present { result: .Authorized, .. }
+    assert lane.step() is .Present { result: .Authorized(_), .. }
 }
 
 test "a mount reserves all space for its calls" {
@@ -223,7 +223,7 @@ test "a held size ends the measure that is open when it comes" {
     let open = breact.wire.MeasureRequest { resize_epoch: 2, ..first_measure(1) }
     assert thread.roots[0].root.request_measure(open) is .Ready
     assert thread.after_entry(mount).is_empty()
-    assert thread.roots[0].root.present(breact.wire.PresentRequest { resize_epoch: 2, ..presentation(epoch_of(1, 1), 1) }) is .Authorized
+    assert thread.roots[0].root.present(breact.wire.PresentRequest { resize_epoch: 2, ..presentation(epoch_of(1, 1), 1) }) is .Authorized(_)
     assert thread.after_entry(mount) == [open]
     assert thread.roots[0].root.state().size == test_size(3)
 }
@@ -232,7 +232,7 @@ test "each step names its root" {
     let lane = lane_with([1, 2])
     let epoch = epoch_of(2, 1)
     assert lane.present(presentation(epoch, 1)) && lane.abort(bound(epoch, 2)) && lane.resync(epoch) && lane.close(epoch.mount)
-    assert lane.step() is .Present { mount, result: .Authorized, .. } && mount == epoch.mount
+    assert lane.step() is .Present { mount, result: .Authorized(_), .. } && mount == epoch.mount
     assert lane.step() is .Commit { mount, result: .Rejected(_) } && mount == epoch.mount
     assert lane.step() is .Resync { mount, result: .Resynced } && mount == epoch.mount
     assert lane.step() is .Closed(mount) && mount == epoch.mount
@@ -382,6 +382,6 @@ test "an authorized frame is for the size before the one that it lets in" {
     assert lane.read(mount) is .Some(.CommitAccepted(_)) && lane.read(mount) is .Some(.Event(.Resize(_)))
     assert lane.resize(mount, test_size(3), 0) is .Held
     assert lane.present(breact.wire.PresentRequest { resize_epoch: 2, ..presentation(epoch_of(1, 1), 1) })
-    assert lane.step() is .Present { result: .Authorized, size, .. } && size == test_size(2)
+    assert lane.step() is .Present { result: .Authorized(size), .. } && size == test_size(2)
     assert lane.thread().roots()[0].root.state().size == test_size(3)
 }

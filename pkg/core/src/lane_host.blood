@@ -14,8 +14,8 @@ pub enum LaneStep {
     /// `take_measure_reply` already has the answer.
     Answered
     Commit { mount: breact.wire.Mount, result: CommitResult }
-    /// `size` is the one that an authorized frame is for. The root may have taken a newer one in this step.
-    Present { mount: breact.wire.Mount, result: PresentResult, size: breact.wire.Size }
+    /// The root may have taken a newer size in this step than the one that an authorized frame is for.
+    Present { mount: breact.wire.Mount, result: PresentResult }
     Resync { mount: breact.wire.Mount, result: ResyncResult }
     Closed { mount: breact.wire.Mount }
 }
@@ -189,10 +189,7 @@ priv fn handle(mut lane: Lane, at: u64, move entry: Entry) -> LaneStep {
             .Commit { mount: binding.epoch.mount, result }
         }
         .Resync(epoch) => .Resync { mount: epoch.mount, result: lane.thread.roots[at].root.resync(epoch) },
-        .Present(request) => {
-            let result = lane.thread.roots[at].root.present(request)
-            .Present { mount: request.epoch.mount, result, size: lane.thread.roots[at].root.state.size }
-        }
+        .Present(request) => .Present { mount: request.epoch.mount, result: lane.thread.roots[at].root.present(request) },
         .Close(mount) => {
             let _ = lane.thread.roots[at].root.close(mount)
             .Closed(mount)

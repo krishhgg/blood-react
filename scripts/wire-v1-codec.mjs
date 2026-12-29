@@ -3085,7 +3085,8 @@ export class RootSim {
       resize_epoch: epoch.toString(),
       commit_seq: cseq.toString(),
     });
-    return { status: 'authorized' };
+    // The frame is drawn at this size, even if a held one is admitted before the next lane entry.
+    return { status: 'authorized', size: this.viewport };
   }
 
   /**

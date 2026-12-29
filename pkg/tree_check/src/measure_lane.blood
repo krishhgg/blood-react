@@ -63,7 +63,7 @@ priv fn run_step(mut rounds: Rounds, step: u32) -> bool {
         2 => rounds.lane.read(binding.epoch.mount) is .Some(.CommitAccepted(_)),
         3 => {
             let request = breact.wire.PresentRequest { epoch: binding.epoch, resize_epoch: 1, commit_seq: binding.commit_seq ?? 0, settled: true }
-            rounds.lane.present(request) && rounds.lane.step() is .Present { result: .Authorized, .. }
+            rounds.lane.present(request) && rounds.lane.step() is .Present { result: .Authorized(_), .. }
         }
         _ => true
     }

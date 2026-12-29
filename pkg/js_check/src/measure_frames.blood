@@ -63,7 +63,7 @@ needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine } fails 
         match step {
             .Lane(.Idle) => runtime.wait(if bench.loops { bench.next_frame - std.num.min(bench.next_frame, std.sys.Clock.now()) } else { 1_000_000_000 }),
             .Lane(.Commit { result: .Accepted(_), .. }) => bench.times.apply.push(held),
-            .Lane(.Present { result: .Authorized, .. }) => if !bench.loops { make_frame(mut bench, runtime) },
+            .Lane(.Present { result: .Authorized(_), .. }) => if !bench.loops { make_frame(mut bench, runtime) },
             _ => {}
         }
         for log in runtime.take_logs() {
