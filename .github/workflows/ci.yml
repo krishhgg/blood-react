@@ -211,6 +211,9 @@ jobs:
       - name: Layout against the recorded boxes of Chromium
         run: node scripts/compare-layout.mjs
 
+      - name: Layout with 100,000 levels
+        run: node scripts/compare-layout.mjs --measure
+
       - name: Scheduler and lane in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood
 

@@ -43,6 +43,19 @@ A box without a baseline stands on its bottom border edge.
 
 `align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift.
 
+### The bound
+
+For a layout from nothing, each node computes `Widths` once, because they depend on no size from above. In most containers it also computes `Height` and `Place` once: the parent asks for the height only at the final width, and for the places only with the final height. Text is then measured three times: for the smallest width, the largest, and the lines at the final width. All of this together is linear.
+
+Two containers ask a child twice. A row that aligns baselines needs them before the final heights. A column with several lines needs heights before the final widths. This adds up or multiplies:
+
+- If the height of the child does not depend on its container, one more answer is all. 60 rows with baselines inside each other stay linear.
+- If each one hands its height on, for example with `height: 100%`, the work can double with each such container inside another. A review measured this on the version with one kept answer: 14 wrapping columns and 14 rows with baselines, inside each other, took 26,100 places for 30 nodes and 9 ms.
+
+Browsers have the same growth there. In the same review, Chromium 159 took 45 ms for those 30 nodes. `check_counts` in [`pkg/layout_check`](../../pkg/layout_check/src/main.blood) computes the limit for each test page with these rules. A test shows that it notices one needless pass in a small page. Where nodes are hidden, or an answer was given up, the limit is looser.
+
+One loop is not covered: finding flexible lengths (Flexbox 9.7) takes one round for each group of items that hits a limit. That can be as many rounds as a line has items, as in browsers.
+
 ## Numbers
 
 All lengths are thousandths of a CSS px. Lengths that are stored are `i32`, as the contract says. Arithmetic is `i64`. There are no floats. Tests check that native and VM give the same bits. Wasm has not been tried yet.
@@ -126,7 +139,7 @@ Until a run returns `Done`, the boxes are a mix of old and new. The owner keeps 
 
 ## Memory and the stack
 
-Nothing calls itself. The list of tasks is on the heap and has at most the open questions of one path with its siblings.
+Nothing calls itself. The list of tasks is on the heap and has at most the open questions of one path with its siblings. A tree of 100,000 levels works natively. Wasm has not been tried yet.
 
 Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these places:
 
@@ -159,9 +172,28 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
 
+### First numbers
+
+`node scripts/compare-layout.mjs --measure`, one run on a shared ARM Linux machine, release build. The page is a list in a column that scrolls. Each row has seven nodes: a picture, two texts in a column, and a button. Times are microseconds and include the simple text measurement of the test. Real text costs more. Other work ran on the machine at the same time, which shows in p99 and in the maximum.
+
+| Nodes | Step | Samples | Min | Median | p99 | Max | Answers |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | from nothing | 500 | 463 | 469 | 6,479 | 9,485 | 2,274 |
+| 1,000 | text of one row, same height | 5,000 | 1.0 | 1.1 | 1.2 | 3,011 | 5 |
+| 1,000 | text of one row, other height | 5,000 | 27.1 | 27.6 | 36.2 | 3,045 | 9 |
+| 1,000 | width of the window | 500 | 349 | 352 | 3,367 | 6,365 | 854 |
+| 10,000 | from nothing | 500 | 4,726 | 4,768 | 16,864 | 20,862 | 22,850 |
+| 10,000 | text of one row, same height | 5,000 | 1.0 | 1.1 | 1.2 | 7.5 | 5 |
+| 10,000 | text of one row, other height | 5,000 | 260 | 267 | 9,292 | 28,564 | 9 |
+| 10,000 | width of the window | 500 | 3,578 | 9,601 | 49,788 | 209,798 | 8,570 |
+
+A tree of 100,000 levels takes 80 ms from nothing and 82 ms after its lowest text changed (one sample each).
+
+The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
+
 ## Rejected
 
-- **Recursion**, as in Yoga and Taffy: a deep tree ends the process.
+- **Recursion**, as in Yoga and Taffy: 100,000 levels end the process.
 - **Tasks that remember where they stopped** instead of starting again: saves at most three passes over the children, but each algorithm becomes a state machine, and grid has more steps than flex.
 - **A fixed place for each kind of answer, without users:** answers for the last window size would stay, and each change would measure text for them again.
 - **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
