@@ -1,0 +1,63 @@
+/// Blocks: children below each other. Margins do not collapse.
+namespace breact.layout
+
+/// The smallest and the largest width of the widest child.
+priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+    let (min, max) = (0i64, 0i64)
+    let child = displayed(source, source.first_child(at))
+    while child != NONE {
+        let (narrow, wide) = contributed_widths(mut layout, source, child)
+        min = std.num.max(min, narrow)
+        max = std.num.max(max, wide)
+        child = displayed(source, source.next(child))
+    }
+    (min, max)
+}
+
+/// Finds the height, and places the children unless the given one is `Unknown`. The answer means
+/// nothing while children still have to answer.
+priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Given) -> Placed {
+    let style = source.style(at)
+    let containing = given.across.containing.to_i64()
+    let left = edge(style, LEFT, containing)
+    let width = std.num.max(given.across.width.to_i64() - edges(style, LEFT, RIGHT, containing), 0)
+    let y = edge(style, TOP, containing)
+    let ends = edges(style, TOP, BOTTOM, containing)
+    let known = definite_content(given.height, ends)
+    let child = displayed(source, source.first_child(at))
+    while child != NONE {
+        let child_style = source.style(child)
+        y += margin_of(child_style.margin[TOP], width)
+        // Without the width there is nothing to ask yet.
+        if width_in(mut layout, source, child, width, true) is .Some(child_width) {
+            let child_across = across_of(child_style, child_width, width)
+            let child_ends = edges(child_style, TOP, BOTTOM, width)
+            let own = own_height(mut layout, child, child_style, child_across, child_ends, known)
+            if own is .Some(height) && !(given.height is .Unknown) {
+                let placed = ask_place(mut layout, child, child_across, height)
+                let x = left + block_offset(child_style, width, child_width)
+                layout.cells[child.to_u64()].rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
+                y += placed.height
+            } else if own is .Some(height) {
+                y += number_of(mut layout, child, child_across, height)
+            }
+        }
+        y += margin_of(child_style.margin[BOTTOM], width)
+        child = displayed(source, source.next(child))
+    }
+    let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
+    Placed { height: height_of(given.height, height) }
+}
+
+/// The height of the content box, if percentages may refer to it.
+priv fn definite_content(given: Height, ends: i64) -> Option<i64> {
+    if given is .Definite(height) { .Some(std.num.max(height.to_i64() - ends, 0)) } else { .None }
+}
+
+/// The left margin after `auto` margins took the free space.
+priv fn block_offset(style: Style, containing: i64, width: i64) -> i64 {
+    let left = margin_of(style.margin[LEFT], containing)
+    let free = std.num.max(containing - width - left - margin_of(style.margin[RIGHT], containing), 0)
+    if !(style.margin[LEFT] is .Auto) { return left }
+    if style.margin[RIGHT] is .Auto { free / 2 } else { free }
+}

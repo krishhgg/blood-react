@@ -20,3 +20,25 @@ priv fn is_refused(text: str) -> bool {
         Refused { .. } => true
     }
 }
+
+priv fn boxes_in(text: str) -> str fails { Refused } {
+    let page = read_page(text)?
+    let layout = breact.layout.Layout.new()
+    lay_out(mut page, mut layout)
+    boxes_of(page, layout)
+}
+
+test "percentages need a known height, and margins stay apart" {
+    assert boxes_in("1 height:200px;padding-top:10px;border-left-width:5px\n2 height:50%;margin-bottom:-20px\n3 height:50%\n2 margin-left:auto;width:25%;min-height:20px\n")?
+        == "0,0,400000,200000 5000,10000,395000,95000 0,0,395000,47500 301250,85000,98750,20000"
+    assert boxes_in("1 width:max-content;margin-top:10px\n2 width:50px;margin-right:30px\n3 height:50%\n2 display:none;width:200px\n2 height:10px\n")?
+        == "0,10000,80000,10000 0,0,50000,0 0,0,50000,0 - 0,0,80000,10000"
+}
+
+test "deep trees need no stack" {
+    let page = new_page(400_000, 300_000)
+    for i in 0u32..1_000 { let _ = add_node(mut page, i, breact.layout.NONE, breact.layout.Style { padding: [.Px(1), .Px(0), .Px(0), .Px(0)] }) }
+    let layout = breact.layout.Layout.new()
+    lay_out(mut page, mut layout)
+    assert layout.rect(1).height == 1_000
+}

@@ -1,0 +1,135 @@
+/// Runs layout without recursion. To answer a question, a node asks its children. If answers are
+/// missing, the questions go on a stack, and the node starts again when all of them are answered.
+/// A node asks in at most three steps, so it starts at most four times for one question.
+namespace breact.layout
+
+pub struct Layout {
+    priv cells: Vec<Cell> = []
+    priv work: Vec<Task> = []
+    /// What was missing since the last call of `answer`.
+    priv waits: bool = false
+    /// The slot that is being answered.
+    priv asker: u64 = 0
+}
+
+@derive(Copy)
+priv struct Task {
+    at: u32
+    question: Question
+}
+
+pub fn Layout.new() -> Layout { Layout {} }
+
+/// The box of a node. It means nothing for a node that is not displayed.
+pub fn Layout.rect(layout: Layout, at: u32) -> Rect { layout.cells[at.to_u64()].rect }
+
+/// Lays out the whole tree. For a tree that changed, make a new `Layout`.
+pub fn Layout.run<S: Source>(mut layout: Layout, source: S, width: i32, height: i32) {
+    reserve_cells(mut layout, source.count())
+    let given = Given { across: Across { width }, height: .Definite(height) }
+    let _ = claim(mut layout.cells[0], given, 1)
+    solve(mut layout, source, Task { at: ROOT, question: .Size(given) })
+    layout.cells[0].rect = Rect { width, height }
+}
+
+priv fn reserve_cells(mut layout: Layout, count: u64) {
+    if layout.cells.len() >= count { return }
+    layout.cells.reserve(count - layout.cells.len())
+    while layout.cells.len() < count { layout.cells.push(Cell {}) }
+}
+
+/// Answers a question, and first all questions that it leads to.
+priv fn solve<S: Source>(mut layout: Layout, source: S, first: Task) {
+    layout.work.clear()
+    layout.work.push(first)
+    while !layout.work.is_empty() {
+        let last = layout.work.len() - 1
+        let task = layout.work[last]
+        if !is_answered(layout.cells[task.at.to_u64()], task) {
+            layout.waits = false
+            answer(mut layout, source, task.at, task.question)
+            if layout.waits { continue }
+        }
+        layout.work.truncate(last)
+    }
+}
+
+priv fn is_answered(cell: Cell, task: Task) -> bool {
+    match task.question {
+        .Widths => cell.widths.state == .Fresh,
+        .Size(given) => slot_of(cell, given) is .Some(slot) && cell.kept[slot].state == .Fresh,
+    }
+}
+
+/// Stores the answer, unless something is missing.
+priv fn answer<S: Source>(mut layout: Layout, source: S, at: u32, question: Question) {
+    let .Size(given) = question else {
+        answer_widths(mut layout, source, at)
+        return
+    }
+    let i = at.to_u64()
+    let slot = slot_of(layout.cells[i], given) ?? 0
+    layout.asker = slot
+    let placed = block_layout(mut layout, source, at, given)
+    if is_missing(layout) { return }
+    layout.cells[i].kept[slot].state = .Fresh
+    layout.cells[i].kept[slot].height = stored(placed.height)
+}
+
+priv fn answer_widths<S: Source>(mut layout: Layout, source: S, at: u32) {
+    let (min, max) = block_widths(mut layout, source, at)
+    if is_missing(layout) { return }
+    layout.cells[at.to_u64()].widths = KeptWidths { state: .Fresh, min: stored(min), max: stored(max) }
+}
+
+priv fn is_missing(layout: Layout) -> bool { layout.waits }
+
+/// The kept answer, or `.None` while it is missing.
+priv fn ask_widths(mut layout: Layout, at: u32) -> Option<(i64, i64)> {
+    let kept = layout.cells[at.to_u64()].widths
+    if kept.state != .Fresh {
+        wait_for(mut layout, Task { at, question: .Widths })
+        return .None
+    }
+    .Some((kept.min.to_i64(), kept.max.to_i64()))
+}
+
+priv fn wait_for(mut layout: Layout, task: Task) {
+    layout.work.push(task)
+    layout.waits = true
+}
+
+@derive(Copy)
+priv struct Placed {
+    height: i64 = 0
+}
+
+priv fn ask_height(mut layout: Layout, at: u32, across: Across) -> Option<i64> {
+    let slot = ask_size(mut layout, at, Given { across, height: .Unknown }, height_user(layout.asker))?
+    .Some(layout.cells[at.to_u64()].kept[slot].height.to_i64())
+}
+
+priv fn ask_place(mut layout: Layout, at: u32, across: Across, height: Height) -> Placed {
+    let .Some(slot) = ask_size(mut layout, at, Given { across, height }, place_user(layout.asker)) else { return Placed {} }
+    Placed { height: height_of(height, layout.cells[at.to_u64()].kept[slot].height.to_i64()) }
+}
+
+/// The slot with the answer, or `.None` while it is missing.
+priv fn ask_size(mut layout: Layout, at: u32, given: Given, user: u8) -> Option<u64> {
+    let i = at.to_u64()
+    let slot = claim(mut layout.cells[i], given, user)
+    if layout.cells[i].kept[slot].state == .Fresh { return .Some(slot) }
+    wait_for(mut layout, Task { at, question: .Size(given) })
+    .None
+}
+
+priv fn across_of(style: Style, width: i64, containing: i64) -> Across {
+    Across { width: stored(width), containing: if has_percent_padding(style) { stored(containing) } else { 0 } }
+}
+
+/// The first child from `at` on that takes part in layout.
+priv fn displayed<S: Source>(source: S, at: u32) -> u32 {
+    let child = at
+    while child != NONE && source.style(child).display == .None { child = source.next(child) }
+    child
+}

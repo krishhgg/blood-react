@@ -53,12 +53,58 @@ priv fn given_height(height: Size, containing: Option<i64>) -> Option<i64> {
     }
 }
 
+/// How high to make a box when its container leaves the height to it. `.None` while an answer is missing.
+priv fn own_height(
+    mut layout: Layout,
+    at: u32,
+    style: Style,
+    across: Across,
+    ends: i64,
+    containing: Option<i64>,
+) -> Option<Height> {
+    let limits = height_limits(style, containing)
+    let given = given_height(style.height, containing)
+    if given is .Some(height) {
+        let content: i64 = 0
+        if needs_content(limits) { content = ask_height(mut layout, at, across)? }
+        return .Some(.Definite(stored(std.num.max(clamp_height(limits, height, content), ends))))
+    }
+    if is_free(limits) { return .Some(.Content) }
+    let content = ask_height(mut layout, at, across)?
+    let height = std.num.max(clamp_height(limits, content, content), ends)
+    if height == content { .Some(.Content) } else { .Some(.Loose(stored(height))) }
+}
+
+/// The height as a number, or 0 while it is missing.
+priv fn number_of(mut layout: Layout, at: u32, across: Across, height: Height) -> i64 {
+    if height is .Unknown | .Content { ask_height(mut layout, at, across) ?? 0 } else { height_of(height, 0) }
+}
+
 priv fn asks_content(size: Size) -> bool {
     size is .MinContent | .MaxContent | .FitContent
 }
 
 priv fn needs_widths(style: Style) -> bool {
     asks_content(style.width) || asks_content(style.min_width) || asks_content(style.max_width)
+}
+
+/// 0 if they are not needed or missing.
+priv fn content_widths_if(mut layout: Layout, needed: bool, at: u32) -> (i64, i64) {
+    if !needed { return (0i64, 0i64) }
+    ask_widths(mut layout, at) ?? (0i64, 0i64)
+}
+
+/// The width of a box in a container of known width, or `.None` while an answer is missing. `fills` says what
+/// `auto` means: all the space, or as much of it as the content can use.
+priv fn width_in<S: Source>(mut layout: Layout, source: S, at: u32, containing: i64, fills: bool) -> Option<i64> {
+    let style = source.style(at)
+    let sides = edges(style, LEFT, RIGHT, containing)
+    let space = containing - margins(style, LEFT, RIGHT, containing)
+    let needs = needs_widths(style) || (style.width is .Auto && !fills)
+    let (min, max) = if needs { ask_widths(mut layout, at)? } else { (0i64, 0i64) }
+    let content = Content { min: min + sides, max: max + sides, space }
+    let width = if style.width is .Auto && fills { space } else { width_of(content, style.width, containing) }
+    .Some(limit_width(content, width, style, containing, sides))
 }
 
 /// The widths of the border box that the content asks for, and the space there is.
@@ -85,6 +131,18 @@ priv fn limit_width(content: Content, width: i64, style: Style, containing: i64,
     let high = if style.max_width is .Auto { LARGEST } else { width_of(content, style.max_width, containing) }
     let low = if style.min_width is .Auto { 0 } else { width_of(content, style.min_width, containing) }
     std.num.max(std.num.max(std.num.min(width, high), low), sides)
+}
+
+/// What a child adds to the smallest and the largest content width of a block, with its margins.
+/// Percentages refer to the width that is being looked for. They count as 0, and as `auto` or `none`.
+priv fn contributed_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+    let style = source.style(at)
+    let sides = edges(style, LEFT, RIGHT, 0)
+    let around = margins(style, LEFT, RIGHT, 0)
+    let needs = !(style.width is .Px(_)) || needs_widths(style)
+    let (min, max) = content_widths_if(mut layout, needs, at)
+    let content = Content { min: min + sides, max: max + sides, space: LARGEST }
+    (block_child_width(style, content, content.min, sides) + around, block_child_width(style, content, content.max, sides) + around)
 }
 
 /// `own` is the width of the content that is being added up, the smallest or the largest.
