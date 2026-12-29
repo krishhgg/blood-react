@@ -1,8 +1,7 @@
 // Mounts real React roots on a small in-memory host and records every host
 // callback React makes, in order. It holds no renderer logic, so a fixture that
 // uses it can later run against the real host config instead.
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { openReact } from './react-host.mjs';
 
 // React handles children and refs itself, and only React 19 passes refs as props.
 const hostProps = props => Object.entries(props)
@@ -24,14 +23,7 @@ function markup(node) {
 const contents = parent => parent.children.flatMap(child => [child, ...contents(child)]);
 
 export function openRenderer(directory) {
-  const adapter = createRequire(join(import.meta.dirname, directory, 'package.json'));
-  const React = adapter('react');
-  const Scheduler = adapter('scheduler');
-  const constants = adapter('react-reconciler/constants');
-  const major = Number(React.version.split('.')[0]);
-
   const log = [];
-  const timers = new Set();
   let failure = null;
 
   function record(name, details) {
@@ -67,26 +59,6 @@ export function openRenderer(directory) {
   }
 
   const shared = {
-    supportsMutation: true,
-    supportsPersistence: false,
-    supportsHydration: false,
-    isPrimaryRenderer: true,
-    noTimeout: -1,
-    scheduleTimeout(callback, delay) {
-      const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay);
-      timers.add(timer);
-      return timer;
-    },
-    cancelTimeout(timer) {
-      timers.delete(timer);
-      clearTimeout(timer);
-    },
-    getRootHostContext: () => shared,
-    getChildHostContext: context => context,
-    getPublicInstance: node => node,
-    shouldSetTextContent: () => false,
-    finalizeInitialChildren: () => false,
-
     createInstance(type, props, container) {
       const node = { type, props, children: [], parent: null, hidden: false };
       record('createInstance', { node, container });
@@ -167,7 +139,6 @@ export function openRenderer(directory) {
 
   // React 18 asks for a diff while rendering and hands it back at commit.
   const react18 = {
-    getCurrentEventPriority: () => constants.DefaultEventPriority,
     prepareUpdate(node, type, previousProps, nextProps) {
       const changed = changedProps(previousProps, nextProps);
       const payload = changed.length > 0 ? changed : null;
@@ -179,58 +150,26 @@ export function openRenderer(directory) {
     },
   };
 
-  // React 19 has no diff step, keeps the update priority in the host, and asks
-  // whether a commit must wait for resources. Nothing here ever waits.
-  let priority = constants.NoEventPriority;
+  // React 19 has no diff step.
   const react19 = {
-    getCurrentUpdatePriority: () => priority,
-    setCurrentUpdatePriority(next) { priority = next; },
-    resolveUpdatePriority: () => priority || constants.DefaultEventPriority,
-    shouldAttemptEagerTransition: () => false,
-    trackSchedulerEvent() {},
-    resolveEventType: () => null,
-    resolveEventTimeStamp: () => -1.1,
-    maySuspendCommit: () => false,
-    maySuspendCommitOnUpdate: () => false,
-    startSuspendingCommit: () => null,
-    suspendOnActiveViewTransition() {},
-    waitForCommitToBeReady: () => null,
     commitUpdate(node, type, previousProps, nextProps) {
       applyUpdate({ node, type, previousProps, nextProps });
     },
   };
 
-  const reconciler = adapter('react-reconciler')({ ...shared, ...(major === 18 ? react18 : react19) });
+  const { React, major, ...react } = openReact(directory, version => ({
+    ...shared, ...(version === 18 ? react18 : react19),
+  }));
 
   function createRoot(name) {
     const container = { name, children: [] };
     const report = kind => error => record(kind, { container, error });
-    const errorHandlers = major === 18
-      ? [report('onRecoverableError')]
-      : [report('onUncaughtError'), report('onCaughtError'), report('onRecoverableError'), () => {}];
-    const root = reconciler.createContainer(
-      container, constants.ConcurrentRoot, null, false, null, '', ...errorHandlers);
+    const { render } = react.createRoot(container, report);
     return {
       container,
-      render: element => { reconciler.updateContainer(element, root, null, null); },
+      render,
       output: () => container.children.map(markup).join(''),
     };
-  }
-
-  // Waits until React has nothing left to do: no queued task, no retry timer,
-  // and two passes in a row with no new callback. An idle task runs only after
-  // every more urgent task in React's own scheduler.
-  async function settle() {
-    for (let quiet = 0; quiet < 2;) {
-      const seen = log.length;
-      await new Promise(resolve => setImmediate(resolve));
-      await new Promise(resolve => {
-        Scheduler.unstable_scheduleCallback(Scheduler.unstable_IdlePriority, () => { resolve(); });
-      });
-      const waiting = timers.size > 0;
-      while (timers.size > 0) await new Promise(resolve => setTimeout(resolve, 5));
-      quiet = waiting || log.length !== seen ? 0 : quiet + 1;
-    }
   }
 
   return {
@@ -238,7 +177,7 @@ export function openRenderer(directory) {
     major,
     log,
     createRoot,
-    settle,
+    settle: () => react.settle(() => log.length),
     // Lets a fixture put its own refs and effects in the same ordered log.
     note: (name, details = {}) => record(name, details),
     failNextUpdate: (id, error) => { failure = { id, error }; },

@@ -11,6 +11,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
 
 - **Primary runnable surfaces:**
   - [React dependency isolation](./features/react-isolation.md) checks the React 18 and 19 installations together, and the order of each version's host callbacks, in development and production. Only Node 22 and Corepack are needed.
+  - [Bridge tree record](./features/bridge-tree-record.md) renders with React 18 and 19 and checks that the sealed commits build the same tree, also after a failed commit and a rebuild. Only Node 22 and Corepack are needed.
   - [Commit encoding](./features/wire-v1.md) checks TypeScript callers, tree changes, typed properties, styles, accessibility fields and relations, event masks, acknowledgments, text and edit state, including UTF-8 sequences split across frames.
   - [Wire V1 conformance](./features/wire-v1.md) provides standalone Node, TypeScript and Blood checks for contributors, including outbound measurement and presentation frames, measurement replay, commit rejection, resync and rebuild, and sparse allocator snapshots. Skip host setup when running only these checks.
     The same checks cover reassembled commit limits and UTF-8 validation.
