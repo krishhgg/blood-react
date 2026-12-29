@@ -13,20 +13,33 @@ import { openRecordRenderer } from './record-renderer.mjs';
 const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
 const count = (list, value) => list.filter(item => item === value).length;
 
-function setup(renderer, pump) {
+/** Drives one root. Roots with the same `thread` share its lane. */
+function setup(renderer, { root_id = 1, root_incarnation = 1n, ...options }) {
   const { React, attach, change, settle, flushSync, expected } = renderer;
   const h = React.createElement;
-  const lane = new BridgeLane({ pump });
-  const app = { lane, closes: [], thrown: [], commits: 0, open: false, inCommit() {}, onResize() {} };
+  const lane = new BridgeLane({ root_id, root_incarnation, ...options });
+  const app = { lane, closes: [], thrown: [], commits: 0, open: false, inCommit() {}, onResize() {}, onClose() {} };
   const sized = new Set(); // The components that are registered now.
 
   const bridge = app.bridge = lane.bridge = new RootBridge({
-    root_id: 1, root_incarnation: 1n, transport: lane, flushSync,
-    schedule: work => queueMicrotask(() => {
-      try { work(); } catch (error) { app.thrown.push(error); }
-    }),
+    root_id, root_incarnation, transport: lane, flushSync,
+    schedule(work) {
+      const { thread } = lane;
+      thread.pending++;
+      queueMicrotask(() => {
+        thread.pending--;
+        try {
+          work();
+        } catch (error) {
+          (error instanceof assert.AssertionError ? thread.failed : app.thrown).push(error);
+        }
+      });
+    },
     onResize: size => { app.onResize(size); },
-    onClose: reason => { app.closes.push(reason); },
+    onClose: reason => {
+      app.closes.push(reason);
+      app.onClose();
+    },
   });
   const epoch = () => bridge.structural_epoch;
   const layout = () => `${epoch()}/${bridge.resize_epoch}`; // What a measured size belongs to.
@@ -92,7 +105,12 @@ function setup(renderer, pump) {
   }
   const drawnSized = (id, size, ...children) => h('view', { key: id, id, size: typeof size === 'string' ? size : `${size}/1` }, ...children);
 
-  const deliver = () => { lane.runHost(); lane.deliverAll(); };
+  const deliver = () => {
+    lane.runHost();
+    lane.deliverAll();
+    // A key event that had to wait. Its handler sets no state.
+    for (const { ack } of lane.keys.splice(0)) bridge.acknowledgeEvent(bridge.record.root.first, ack);
+  };
   /** The user types into the input that is the root's first child, and its handler runs. */
   function type(typed) {
     deliver();
@@ -110,7 +128,7 @@ function setup(renderer, pump) {
       await settle();
       deliver();
       await null;
-    } while (bridge.scheduled || lane.queue.length + lane.inbox.length > 0 || lane.hasNewLayout);
+    } while (lane.thread.pending > 0 || lane.thread.lanes.some(each => each.queue.length > 0 || each.hasMessage));
     await settle();
   }
   /** What has to hold once everything is quiet. `element` uses host elements only. */
@@ -143,16 +161,25 @@ function fragileRoot({ React, h, createRoot, flushSync }, name) {
 }
 
 for (const directory of ['react18', 'react19']) {
-  function scenario(name, run, pumps = ['queued', 'measuring', 'direct', 'late']) {
+  function scenario(name, run, pumps = ['queued', 'measuring', 'direct', 'late'], room = {}) {
     for (const pump of pumps) {
       test(`${directory} ${mode}: ${name} (${pump})`, async t => {
         t.mock.method(console, 'error', () => {});
         const renderer = openRecordRenderer(directory);
         assert.equal(`react${renderer.major}`, directory);
-        const app = setup(renderer, pump);
-        await run({ ...renderer, ...app, app, pump });
-        if (!app.failsOnPurpose) assert.deepEqual([...renderer.errors, ...app.thrown], []);
-        assert.deepEqual(app.lane.misuses, []);
+        const app = setup(renderer, { pump, ...room });
+        const others = [];
+        /** Another root on the same thread. */
+        const open = root => {
+          const other = setup(renderer, { thread: app.lane.thread, ...root });
+          others.push(other);
+          return other;
+        };
+        await run({ ...renderer, ...app, app, pump, open });
+        if (!app.failsOnPurpose) assert.deepEqual([...renderer.errors, ...[app, ...others].flatMap(({ thrown }) => thrown)], []);
+        app.lane.thread.checkDrained();
+        // React also takes the errors of effects.
+        for (const { error } of renderer.errors) if (error instanceof assert.AssertionError) throw error;
       });
     }
   }
@@ -233,7 +260,7 @@ for (const directory of ['react18', 'react19']) {
       // The rebuild did not wait for that update, and did not hurry it.
       assert.equal(count(lane.log, 'resync'), resyncs + 1);
       assert.equal(app.commits, commits);
-      assert.equal(lane.queue.at(-1)?.name, lane.pump === 'direct' ? undefined : 'present');
+      assert.equal(lane.queue.at(-1)?.kind, lane.pump === 'direct' ? undefined : 'present');
       await check(h('view', { tone: 'new' }, 'child'));
     }
   }, ['queued', 'measuring']);
@@ -391,6 +418,7 @@ for (const directory of ['react18', 'react19']) {
     await check([drawnSized('a', 2), 'text']);
     const thrown = major === 18 ? app.thrown : errors.map(({ error }) => error);
     assert.deepEqual(thrown.map(error => error.message), ['b failed', 'c failed']);
+    if (major === 19) assert.deepEqual(app.thrown, []);
   });
 
   // ---- New sizes and fonts.
@@ -529,6 +557,126 @@ for (const directory of ['react18', 'react19']) {
     assert.equal(app.commits, commits);
   });
 
+  // ---- Several roots, and one transfer slot for all of them.
+
+  const roomy = 'x'.repeat(200_000); // Takes four chunks.
+  const few = (name, run) => scenario(name, run, undefined, { slots: 1, events: 1 });
+
+  few('two roots, of which one fails', async ({ h, app, open }) => {
+    const other = open({ root_id: 2 });
+    const draw = ({ root, Sized }, text) => root.renderSync([h(Sized, { key: 1, id: 'a' }), h('view', { key: 2 }, text)]);
+    const shown = ({ check, drawnSized }, layout, text) => check([drawnSized('a', layout), h('view', { key: 2 }, text)]);
+    draw(app, 'one');
+    draw(other, roomy);
+    await shown(app, '1/1', 'one');
+    await shown(other, '1/1', roomy);
+    for (const [failed, fine, layout] of [[app, other, '2/1'], [other, app, '2/1']]) {
+      const epoch = fine.epoch();
+      failed.spoil(() => draw(failed, roomy));
+      draw(fine, 'two');
+      draw(failed, 'three');
+      await shown(failed, layout, 'three');
+      await shown(fine, `${epoch}/1`, 'two');
+    }
+  });
+
+  few('a component that draws another root when it measures', async context => {
+    const { React, h, app, root, check, spoil, open, lane } = context;
+    const other = open({ root_id: 2 });
+    let setLabel;
+    function Label() {
+      const [label, set] = React.useState('none');
+      setLabel = set;
+      return h('view', { label });
+    }
+    function Tooltip() {
+      const ref = React.useRef(null);
+      React.useLayoutEffect(() => app.bridge.registerMeasuring(() => {
+        const { status } = app.bridge.measure(ref.current);
+        if (status === C.MEASURE_STATUS_OK) setLabel(`${app.bridge.structural_epoch}/${app.bridge.resize_epoch}`);
+      }), []);
+      return h('view', { ref });
+    }
+    const view = text => [h(Tooltip, { key: 1 }), h('view', { key: 2 }, text)];
+    const shown = async (label, text) => {
+      await check([h('view', { key: 1 }), h('view', { key: 2 }, text)]);
+      await other.check(h('view', { label }));
+    };
+    other.root.renderSync(h(Label));
+    root.renderSync(view('one'));
+    await shown('1/1', 'one');
+    lane.resize();
+    await shown('1/2', 'one');
+    spoil(() => root.renderSync(view(roomy)));
+    await shown('2/2', roomy);
+    assert.equal(other.epoch(), 1n);
+  });
+
+  few('a new font on two roots', async ({ h, root, lane, spoil, check, open, Sized, drawnSized }) => {
+    const other = open({ root_id: 2 });
+    root.renderSync(h(Sized, { id: 'a' }));
+    other.root.renderSync(h(other.Sized, { id: 'b' }));
+    lane.changeFont();
+    await check(drawnSized('a', '1/2'));
+    await other.check(drawnSized('b', '1/2'));
+    spoil(() => root.renderSync(h(Sized, { id: 'c' })));
+    lane.changeFont();
+    await check(drawnSized('c', '2/3'));
+    await other.check(drawnSized('b', '1/3'));
+  });
+
+  few('a root that is mounted again', async ({ h, root, lane, bridge, closes, check, open, Sized, drawnSized }) => {
+    root.renderSync(h(Sized, { id: 'old' }, roomy));
+    await check(drawnSized('old', 1, roomy));
+    root.renderSync(h(Sized, { id: 'old' }, 'last'));
+    root.renderSync(null);
+    bridge.close();
+    const again = open({ root_incarnation: 2n });
+    again.root.renderSync(h(again.Sized, { id: 'new' }, roomy));
+    await again.check(drawnSized('new', 1, roomy));
+    assert.equal(lane.sim.alive, false);
+    assert.deepEqual(lane.sim.root_children, []);
+    assert.equal(closes.length, 1);
+  });
+
+  few('a root that the host closes while a commit waits for a slot', async ({ h, root, lane, closes, finish, open, pump }) => {
+    const other = open({ root_id: 2 });
+    other.root.renderSync(h('view', null, 'before'));
+    lane.thread.interruptions.push({ lane, call: 'closeHost' });
+    root.renderSync(h('view', null, roomy));
+    const unused = lane.thread.interruptions.pop();
+    assert.equal(!unused, ['queued', 'measuring'].includes(pump)); // The other modes never wait.
+    if (unused) lane.closeHost();
+    other.root.renderSync(h('view', null, roomy));
+    await finish();
+    await other.check(h('view', null, roomy));
+    assert.deepEqual(closes, [{ close_reason: C.CLOSE_REASON_USER, rejection: null }]);
+  });
+
+  for (const rebuilds of [false, true]) {
+    few(`an owner that draws and closes other roots when one closes during a ${rebuilds ? 'rebuild' : 'commit'}`, async context => {
+      const { h, app, root, lane, deliver, check, spoil, open, epoch } = context;
+      const [other, third, fourth] = [2, 3, 4].map(root_id => open({ root_id }));
+      for (const each of [other, third, fourth]) each.root.renderSync(h('view'));
+      root.renderSync(h('view', null, roomy));
+      await check(h('view', null, roomy));
+      other.onClose = () => {
+        third.root.renderSync(h('view', null, 'closed'));
+        fourth.bridge.close();
+      };
+      if (rebuilds) {
+        spoil(() => root.renderSync([h('view', { key: 1 }, roomy), 'text']));
+        deliver();
+      }
+      other.lane.closeHost();
+      if (!rebuilds) root.renderSync([h('view', { key: 1 }, roomy), 'text']);
+      await check([h('view', { key: 1 }, roomy), 'text']);
+      await third.check(h('view', null, 'closed'));
+      assert.equal(epoch(), rebuilds ? 2n : 1n);
+      assert.deepEqual([app, other, third, fourth].map(({ closes }) => closes.length), [0, 1, 0, 1]);
+    });
+  }
+
   // ---- Events.
 
   scenario('a handler that sets no state', async ({ app, h, root, lane, record, bridge, check }) => {
@@ -544,7 +692,8 @@ for (const directory of ['react18', 'react19']) {
       await check(view);
     }
     assert.equal(app.commits, commits);
-    assert.equal(lane.sim.event_ack_count, 3 * C.MAX_PENDING_EVENT_ACKS);
+    // The event that Blood held back in each round arrives once there is room.
+    assert.equal(lane.sim.event_ack_count, 3 * (C.MAX_PENDING_EVENT_ACKS + 1));
   });
 
   scenario('a frame waits for the update a handler made', async ({ React, h, root, lane, record, bridge, check, discreteUpdates }) => {

@@ -30,8 +30,7 @@ function addMany(app) {
 }
 /** One node whose text takes several chunks. */
 function addLong(app) {
-  const text = 'x'.repeat(2 * C.MAX_CHUNK_PAYLOAD_BYTES);
-  app.record.insertBefore(app.record.root, app.record.createNode(C.NODE_KIND_TEXT, { text }));
+  app.addText('x'.repeat(2 * C.MAX_CHUNK_PAYLOAD_BYTES));
 }
 /** Takes one good epoch to the point where the host has just reported its end. */
 function reject(app) {
@@ -221,8 +220,7 @@ test('a root with no commit sequence left closes', () => {
     });
     app.commit(() => app.add());
     finish(app);
-    // In a browser the host has closed the root before there is anything to abort.
-    if (pump !== 'direct') assert.deepEqual(app.lane.log.filter(name => name !== 'measure'), ['bind', 'abort']);
+    assert.deepEqual(app.lane.log.filter(name => name !== 'measure'), ['bind', 'abort']);
     assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_SYSTEM_SHUTDOWN, rejection: null }]);
     assert.deepEqual(app.errors, []);
   }
@@ -313,6 +311,13 @@ test('a rebuild over the operation limit goes out whole before anything measures
   finish(app);
   const sent = app.lane.log.filter(name => name !== 'chunk');
   assert.deepEqual(sent, ['resync', 'bind', 'bind', 'measure', 'bind', 'present']);
+});
+
+test('components measure once when they mount', () => {
+  const app = new BridgeApp();
+  app.mount();
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'measure', 'bind', 'chunk', 'present']);
 });
 
 test('components measure again after a rebuild, and only then is a frame asked for', () => {
@@ -519,6 +524,14 @@ test('a component that mounts between a size and the application measures after 
   finish(app);
   assert.equal(view.size, '1/2');
   assert.deepEqual(app.lane.presents.map(({ resize_epoch }) => resize_epoch), ['1', '2']);
+  // One that mounts for a size can measure at once.
+  const { onResize } = app.bridge.options;
+  app.bridge.options.onResize = size => { onResize(size); app.mount(); };
+  resize(app);
+  app.lane.measurements.length = 0;
+  app.runTask();
+  assert.equal(app.lane.measurements[0].status, C.MEASURE_STATUS_OK);
+  finish(app);
 });
 
 test('no component measures when the commit for a new size is lost', () => {
@@ -579,7 +592,7 @@ test('a closed root hears of no size', () => {
     if (when === 'before it is read') app.bridge.close();
     app.lane.deliverAll();
     if (when === 'before the bridge acts') app.bridge.close();
-    app.lane.queue.length = app.lane.log.length = 0;
+    app.lane.log.length = 0;
     app.runTasks();
     assert.deepEqual(app.lane.log, sent);
     assert.deepEqual([calls, flushes], [sent.length, sent.length]);
@@ -592,7 +605,8 @@ test('accepted deletes free their slots, but not in a later epoch', () => {
   app.commit(() => app.remove());
   app.runTasks();
   app.lane.runHost();
-  const [accepted] = app.lane.inbox;
+  const accepted = app.lane.read();
+  app.bridge.receive(accepted);
   app.lane.deliverAll();
   app.commit(() => app.add());
   assert.deepEqual(app.record.nodeId(last(app.views).node), { index: 1, gen: 2 });
@@ -600,8 +614,7 @@ test('accepted deletes free their slots, but not in a later epoch', () => {
   finish(app);
   // The same numbers now name a slot that is in use, and another whose delete is still on its way.
   app.commit(() => app.remove());
-  app.lane.inbox.unshift(accepted);
-  app.lane.deliver();
+  app.bridge.receive(accepted);
   assert.equal(app.record.slots.waiting.length, 1);
   finish(app);
 });
@@ -613,8 +626,10 @@ test('events that change nothing are acknowledged without a React commit', () =>
     assert.ok(!app.key(), 'Blood should hold back the next event');
     if (pump === 'queued') assert.equal(app.tasks.length, 1, 'one turn answers them all');
     finish(app);
-    assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
-    assert.equal(app.lane.sim.event_ack_count, C.MAX_PENDING_EVENT_ACKS);
+    // The first turn makes room for the event that was held back, and the second answers it.
+    const turn = ['bind', 'chunk', 'present'];
+    assert.deepEqual(app.lane.log, [...turn, ...turn]);
+    assert.equal(app.lane.sim.event_ack_count, C.MAX_PENDING_EVENT_ACKS + 1);
   }
 });
 
@@ -861,7 +876,6 @@ test('closing ends everything, for the owner and for the host', () => {
       const component = app.mount();
       finish(app);
       before(app);
-      app.lane.queue = [];
       const { ranIn } = component;
       close(app);
       app.lane.log.length = 0;
@@ -918,14 +932,41 @@ test('a close after a good commit does not blame an earlier rejection', () => {
   assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_USER, rejection: null }]);
 });
 
+test('the reason for a close is settled when the root closes', () => {
+  const app = start();
+  app.mount();
+  finish(app);
+  app.lane.damage = 2;
+  app.commit(() => app.add());
+  app.runTasks();
+  app.lane.runHost();
+  app.lane.deliverAll();
+  app.runTasks();
+  app.lane.runHost();
+  app.lane.deliverAll();
+  assert.equal(app.bridge.closed, true);
+  assert.equal(app.bridge.measuring.size, 0);
+  assert.deepEqual(app.closes, []);
+  const { root_id, root_incarnation, structural_epoch } = app.bridge.identity();
+  app.bridge.receive({ kind: 'accepted', root_id, root_incarnation, structural_epoch, acked_delete_seq: 0n });
+  assert.equal(app.bridge.rejection.error_code, C.ERR_TRUNCATED);
+  finish(app);
+  assert.equal(app.closes[0].rejection.error_code, C.ERR_TRUNCATED);
+});
+
 test('a root with no structural epoch left closes', () => {
   const app = start();
   const max = 2n ** 64n - 1n;
   for (const owner of [app.bridge, app.record, app.lane.sim]) owner.structural_epoch = max;
   app.record.root.sealed.structural_epoch = max;
+  // The size comes with the rejection, too late to draw for.
+  let sizes = 0;
+  app.bridge.options.onResize = () => { sizes++; };
+  app.lane.resize();
   reject(app);
   finish(app);
-  assert.equal(app.closes.length, 1);
+  assert.equal(app.bridge.newSize.resize_epoch, 2n);
+  assert.deepEqual([app.closes.length, sizes], [1, 0]);
   assert.deepEqual(app.lane.log, ['resync']);
   assert.deepEqual(app.errors, []);
 });
@@ -941,6 +982,155 @@ test('a retired slot stays retired in the rebuilt tree', () => {
   reject(app);
   finish(app);
   assert.deepEqual(app.lane.sim.root_children, [{ index: 2, gen: 1 }, { index: 3, gen: 1 }]);
+});
+
+// ---- Several roots on one lane with little room.
+
+const longText = 'x'.repeat(5 * C.MAX_CHUNK_FRAME_BYTES);
+/** A commit of six chunks. */
+const commitLong = app => app.commit(() => app.addText(longText));
+
+test('a commit goes through one slot, chunk by chunk', () => {
+  for (const pump of pumps) {
+    const app = start({ pump, slots: 1 });
+    commitLong(app);
+    finish(app);
+    assert.deepEqual(app.lane.log, ['bind', ...Array(6).fill('chunk'), 'present']);
+    assert.equal(app.thread.waits, ['direct', 'late'].includes(pump) ? 0 : 5);
+    assert.equal(readModel(app.lane.sim)[1][2], longText);
+  }
+});
+
+test('a root that closes ends the wait for a slot or a measurement', () => {
+  for (const pump of ['queued', 'measuring']) {
+    for (const wait of [commitLong, app => assert.equal(app.bridge.measure(app.views[0].node).status, C.MEASURE_STATUS_CLOSED)]) {
+      const app = start({ pump, slots: 1 });
+      const other = new BridgeApp({ thread: app.thread, root_id: 2 });
+      other.commit(() => other.add());
+      app.thread.interruptions.push({ lane: app.lane, call: 'closeHost' });
+      wait(app);
+      assert.equal(app.thread.interruptions.length, 0);
+      finish(app);
+      other.checkDrained();
+      assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_USER, rejection: null }]);
+      assert.equal(other.lane.lastFrame, '1/1');
+    }
+  }
+});
+
+test('a new size ends a measurement that waits, and components measure again', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  app.commit(() => app.add());
+  app.thread.interruptions.push({ lane: app.lane, call: 'resize' });
+  app.bridge.measure(view.node);
+  assert.equal(last(app.lane.measurements).status, C.MEASURE_STATUS_CLOSED);
+  finish(app);
+  assert.equal(view.size, '1/2');
+});
+
+test('a root that fails for good does not hold up another', () => {
+  for (const pump of pumps) {
+    const app = start({ pump, slots: 1 });
+    const other = new BridgeApp({ thread: app.thread, root_id: 2 });
+    const view = other.mount();
+    app.lane.damage = 2;
+    app.commit(() => app.add());
+    commitLong(other);
+    finish(app);
+    other.checkDrained();
+    assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_SYSTEM_SHUTDOWN, rejection: { error_code: C.ERR_TRUNCATED } }]);
+    assert.equal(view.size, '1/1');
+    assert.equal(other.epoch, 1n);
+  }
+});
+
+test('a root can be mounted again while the host still works on its last mount', () => {
+  for (const pump of pumps) {
+    const app = start({ pump, slots: 1 });
+    commitLong(app);
+    app.bridge.close();
+    const again = new BridgeApp({ thread: app.thread, root_incarnation: 2n });
+    const view = again.mount();
+    finish(again);
+    app.checkDrained();
+    assert.equal(view.size, '1/1');
+    assert.equal(app.lane.sim.latest_applied_commit, 2n);
+    assert.deepEqual(app.closes.map(({ close_reason }) => close_reason), [C.CLOSE_REASON_PROGRAMMATIC]);
+    assert.deepEqual(again.closes, []);
+  }
+});
+
+/** What the owner of root 2 does with root 3 when root 2 closes. */
+const reactions = {
+  'closes it': third => third.bridge.close(),
+  'draws it': third => third.commit(() => third.add()),
+  'mounts it again': third => {
+    third.bridge.close();
+    new BridgeApp({ thread: third.thread, root_id: 3, root_incarnation: 2n }).mount();
+  },
+};
+for (const [name, react] of Object.entries(reactions)) {
+  test(`an owner that hears of a close uses another root while a third sends a commit, and ${name}`, () => {
+    for (const pump of pumps) {
+      for (const rebuilds of [false, true]) {
+        const app = start({ pump, slots: 1 });
+        const [other, third] = [2, 3].map(root_id => new BridgeApp({ thread: app.thread, root_id }));
+        for (const each of [other, third]) each.commit(() => each.add());
+        if (rebuilds) commitLong(app);
+        finish(app);
+        other.onClose = () => react(third);
+        if (rebuilds) {
+          app.lane.damage = 1;
+          app.commit(() => app.add());
+          app.lane.runHost();
+          app.lane.deliverAll();
+        }
+        other.lane.closeHost();
+        if (rebuilds) app.runTasks();
+        else commitLong(app);
+        assert.ok(app.lane.log.filter(entry => entry === 'chunk').length >= 6);
+        finish(app);
+        for (const each of app.thread.apps) each.checkDrained();
+        assert.equal(app.epoch, rebuilds ? 2n : 1n);
+        assert.deepEqual(app.closes, []);
+        assert.equal(other.closes.length, 1);
+      }
+    }
+  });
+}
+
+test('a new font reaches every root of the thread', () => {
+  for (const pump of pumps) {
+    const app = start({ pump });
+    const other = new BridgeApp({ thread: app.thread, root_id: 2 });
+    const views = [app.mount(), other.mount()];
+    finish(app);
+    app.lane.changeFont();
+    finish(app);
+    other.checkDrained();
+    assert.deepEqual(views.map(view => view.size), ['1/2', '1/2']);
+  }
+});
+
+test('a tree that does not fit the host closes the root', () => {
+  const app = start({ buffer_bytes: C.MAX_CHUNK_FRAME_BYTES });
+  app.lane.spoiled.add('1/2').add('2/1');
+  commitLong(app);
+  finish(app);
+  assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_SYSTEM_SHUTDOWN, rejection: { error_code: C.ERR_TRUNCATED } }]);
+});
+
+test('typing that JavaScript could not be told about has no effect', () => {
+  const app = startInput({ events: 1 });
+  assert.ok(app.lane.type('a'));
+  assert.equal(app.lane.type('b'), false);
+  assert.equal(shown(app), 'a');
+  finish(app);
+  assert.ok(app.lane.type('c'));
+  finish(app);
+  assert.equal(shown(app), 'ac');
 });
 
 test('a bridge checks the root it is given', () => {

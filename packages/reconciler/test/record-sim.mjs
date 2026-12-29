@@ -68,34 +68,35 @@ export function readTree(sim, { hidden = true } = {}) {
   return tree;
 }
 
-/**
- * An input's text or selection changes on the host. The reference model only admits input
- * events. Applying the edit first is the host's part, so it is done here. Returns the event's bytes.
- */
-export function editInput(sim, model, text, start, end, revisions) {
+/** An edit of an input's text or selection, before anything has changed. */
+const editOf = (model, text, start, end, revisions) => ({ edit_rev: model.edit_rev + revisions, text, ...selectionIn(text, start, end) });
+
+/** The user types over the selection. */
+export function typeOver(model, typed) {
+  const { text, sel_start_utf16, sel_end_utf16 } = model;
+  const [start, end] = [sel_start_utf16, sel_end_utf16].sort((a, b) => a - b);
+  const caret = start + typed.length;
+  return editOf(model, text.slice(0, start) + typed + text.slice(end), caret, caret, 1n);
+}
+
+/** The user moves the selection, which is not an edit and so has no revision of its own. */
+export const moveCaret = (model, start, end = start) => editOf(model, model.text, start, end, 0n);
+
+/** The reference model only admits input events. Changing the input is the host's part. */
+export function applyEdit(model, edit) { Object.assign(model, edit); }
+
+/** The host makes an edit and tells JavaScript. Returns the event's bytes. */
+function editInput(sim, model, edit) {
   const { root_id, root_incarnation, structural_epoch } = sim;
   const event_seq = sim.last_tree_event_seq + 1n;
   const event = {
     event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC, root_id, root_incarnation,
-    structural_epoch, event_seq, timestamp_us: event_seq,
-    target_node: { ...model.id }, edit_rev: model.edit_rev + revisions, text, ...selectionIn(text, start, end),
+    structural_epoch, event_seq, timestamp_us: event_seq, target_node: { ...model.id }, ...edit,
   };
-  const frame = encodeEventFrame(event);
   assert.deepEqual(sim.dispatchTreeEvent(event), { status: 'delivered', ack_required: false });
-  Object.assign(model, { text, edit_rev: event.edit_rev, ...selectionIn(text, start, end) });
-  return frame;
+  applyEdit(model, edit);
+  return encodeEventFrame(event);
 }
-
-/** The user types over the selection. */
-export function typeInto(sim, model, typed) {
-  const { text, sel_start_utf16, sel_end_utf16 } = model;
-  const [start, end] = [sel_start_utf16, sel_end_utf16].sort((a, b) => a - b);
-  const caret = start + typed.length;
-  return editInput(sim, model, text.slice(0, start) + typed + text.slice(end), caret, caret, 1n);
-}
-
-/** The user moves the selection, which is not an edit and so has no revision of its own. */
-export const moveCaret = (sim, model, start, end = start) => editInput(sim, model, model.text, start, end, 0n);
 
 /** Reads the bytes of an input event as the bridge takes it. */
 export function readEdit(frame) {
@@ -121,8 +122,8 @@ export function connect(record, root_id = 1) {
   }
 
   const input = node => sim.nodes.get(record.nodeId(node).index);
-  const type = (node, typed) => typeInto(sim, input(node), typed);
-  const select = (node, start, end) => moveCaret(sim, input(node), start, end);
+  const type = (node, typed) => editInput(sim, input(node), typeOver(input(node), typed));
+  const select = (node, start, end) => editInput(sim, input(node), moveCaret(input(node), start, end));
   /** JavaScript hears of an edit. Returns the event as the bridge would read it. */
   function receive(node, frame) {
     const edit = readEdit(frame);

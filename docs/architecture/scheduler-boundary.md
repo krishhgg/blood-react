@@ -1,13 +1,13 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, with [steps 1 to 3](#build-order) built, and step 4 in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [steps 1 to 4](#build-order) built.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
 ## What exists today
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
-- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts, and `LaneSim` its part of [Capacity](#capacity). [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of the first three. The verifier also has small models of it, to check both sides together.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts, and `LaneSim` its part of [Capacity](#capacity). [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of all four. The verifier also has small models of it, to check both sides together.
 - The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
@@ -132,7 +132,7 @@ In a browser, `measureText` uses a font as soon as the document has it. The host
 - **Acceptance.** The record merges the latest sequence, delete acknowledgment and release counts of one epoch. Counts stop at their maximum. JavaScript reads it before a rejection, so it knows which deletes succeeded and which slots to retire. It resyncs only after reading the rejection, so the record is always empty by then.
 - **Presentation.** Two requests can wait. The first keeps its place. A newer one removes the second and goes to the end of the lane. With only one record, JavaScript that keeps sending commits would keep replacing the request, and no frame would appear. The newest must not take an older one's place, because it would then run before the commit or resync it depends on and be refused, and nothing would ask again.
 - **Aborts.** An abort never waits. JavaScript aborts once per epoch, so an older abort still in the lane has nothing left to do and is replaced.
-- **Closing.** Closing the root ends any wait for a slot or a record. If the owner closes it, the bridge stops at once and sends a close through the lane. The host handles everything before it, then closes the root and sends no close event back. The same root can be mounted again meanwhile, because each mount has its own records.
+- **Closing.** Closing the root ends any wait for a slot or a record. If the owner closes it, the bridge stops at once and sends a close through the lane. The host handles everything before it, then closes the root and sends no close event back. Either way, the bridge tells the owner in a task of its own. The owner may then use other roots, and that must not come between the chunks of a commit. The same root can be mounted again meanwhile, because each mount has its own records.
 - **Measurements.** Each JavaScript thread has one reserved result.
 - **Fonts.** Each JavaScript thread has one reserved font notice.
 - **Events.** Events to JavaScript use a separate pool. The host reserves space before it applies an event's local effect or records its acknowledgment, so a full pool refuses the whole event and leaves nothing half done. Commits and measurements still move.
@@ -148,7 +148,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
 2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. Done for the host in the spec, traces and reference model, and for the bridge in [`root-bridge.ts`](../../packages/reconciler/src/root-bridge.ts).
 3. The two resize flags and font changes, with the bridge's measuring rules on both versions. Done for the host in the spec, traces and reference model, and for the bridge in `root-bridge.ts`.
-4. Capacity with several roots. Done for the host in the spec, traces and reference model. The bridge's tests do not use it yet.
+4. Capacity with several roots. Done for the host in the spec, traces and reference model. The bridge needed one rule: the owner hears that a root closed only when no commit is being sent. Its tests run on this model with several roots.
 5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.
 6. The QuickJS host, then the native bridge.
 

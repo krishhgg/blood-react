@@ -1,4 +1,4 @@
-// A stand-in for React on one root: commits, layout effects that measure, and
+// A stand-in for React on one root of a thread: commits, layout effects that measure, and
 // synchronous updates. Each step is a separate call, so tests can put anything between two.
 import assert from 'node:assert/strict';
 import { C } from '../../../scripts/wire-v1-codec.mjs';
@@ -17,7 +17,6 @@ const fields = ({ size, value }) => ({
 export const answers = { accept: text => text, refuse: (_text, value) => value, change: text => text.toUpperCase() };
 
 export class BridgeApp {
-  tasks = []; // Microtasks.
   closes = [];
   errors = [];
   open = false; // Inside a commit.
@@ -30,6 +29,8 @@ export class BridgeApp {
 
   constructor(options) {
     this.lane = new BridgeLane(options);
+    this.thread = this.lane.thread;
+    this.thread.apps.push(this);
     this.lane.checkReady = auth => this.checkReady(auth);
     this.lane.checkFrame = () => this.checkFrame();
     this.lane.checkMeasured = () => this.checkMeasured();
@@ -39,7 +40,7 @@ export class BridgeApp {
       root_incarnation: this.lane.sim.root_incarnation,
       transport: this.lane,
       flushSync: work => this.flushSync(work),
-      schedule: work => { this.tasks.push(work); },
+      schedule: run => { this.tasks.push({ key: this.lane.key, run }); },
       onClose: reason => {
         this.closes.push(reason);
         this.onClose();
@@ -54,14 +55,18 @@ export class BridgeApp {
     this.record = this.bridge.record;
   }
 
+  get tasks() { return this.thread.tasks; }
   get epoch() { return this.bridge.structural_epoch; }
   /** What a measured size belongs to. */
   get layout() { return `${this.epoch}/${this.bridge.resize_epoch}`; }
 
   // ---- React.
 
+  /** Whether React has a commit open, on any root. */
+  get inCommit() { return this.thread.apps.some(app => app.open); }
+
   begin() {
-    assert.ok(!this.open);
+    assert.ok(!this.inCommit);
     this.open = true;
     this.bridge.beginCommit();
   }
@@ -92,9 +97,14 @@ export class BridgeApp {
     }
   }
 
+  /** Finishes the updates of every root, as React does. */
   flushSync(work) {
-    assert.ok(!this.open, 'React ignores flushSync during a commit');
-    try { work(); } finally { this.flushUpdate(); }
+    assert.ok(!this.inCommit, 'React ignores flushSync during a commit');
+    try { work(); } finally { this.flushUpdates(); }
+  }
+
+  flushUpdates() {
+    while (this.thread.apps.some(app => app.update)) for (const app of this.thread.apps) app.flushUpdate();
   }
 
   // ---- What an application does inside a commit.
@@ -105,6 +115,10 @@ export class BridgeApp {
     this.record.insertBefore(this.record.root, view.node);
     this.views.push(view);
     return view;
+  }
+
+  addText(text) {
+    this.record.insertBefore(this.record.root, this.record.createNode(C.NODE_KIND_TEXT, { text }));
   }
 
   remove(view = this.views.at(-1)) {
@@ -149,12 +163,33 @@ export class BridgeApp {
     this.end();
   }
 
-  /** A key event whose handler sets no state. */
-  key(view = this.views[0]) {
-    const id = view && this.record.nodeId(view.node);
-    const ack = id && this.lane.keyEvent(id);
-    if (ack) this.bridge.acknowledgeEvent(view.node, ack);
-    return Boolean(ack);
+  /** The view that an event is for. React may have removed it since. */
+  viewOf(target) {
+    return [...this.views, ...this.removed].find(({ node }) => {
+      const id = this.record.nodeId(node);
+      return id && sameId(id, target);
+    });
+  }
+
+  /** A key goes down at the first view. Returns whether JavaScript will hear of it now. */
+  press() {
+    const id = this.record.nodeId(this.views[0].node);
+    return Boolean(id) && this.lane.press(id);
+  }
+
+  /** Runs the handler of the oldest key event. It sets no state. */
+  answerKey() {
+    const { target_node, ack } = this.lane.keys.shift();
+    const view = this.viewOf(target_node);
+    if (view) this.bridge.acknowledgeEvent(view.node, ack);
+  }
+
+  /** The same at once, if the event gets through. */
+  key() {
+    if (!this.press()) return false;
+    this.lane.deliverAll();
+    while (this.lane.keys.length > 0) this.answerKey();
+    return true;
   }
 
   /**
@@ -163,10 +198,7 @@ export class BridgeApp {
    */
   edit(answer = answers.accept) {
     const edit = this.lane.edits.shift();
-    const view = [...this.views, ...this.removed].find(({ node }) => {
-      const id = this.record.nodeId(node);
-      return id && sameId(id, edit.target_node);
-    });
+    const view = this.viewOf(edit.target_node);
     if (!view) return;
     this.bridge.handleEdit(view.node, edit, () => {
       assert.ok(this.views.includes(view), 'a handler ran for an input that was removed');
@@ -183,8 +215,9 @@ export class BridgeApp {
 
   runTask() {
     try {
-      this.tasks.shift()();
+      this.tasks.shift().run();
     } catch (error) {
+      if (error instanceof assert.AssertionError) throw error; // A check failed.
       this.errors.push(error);
     }
   }
@@ -196,8 +229,8 @@ export class BridgeApp {
   // ---- What has to hold.
 
   checkReady({ structural_epoch, resize_epoch, commit_seq }) {
-    assert.ok(!this.open, 'asked to present inside a commit');
-    assert.ok(!this.update, 'asked to present before React was done');
+    assert.ok(!this.inCommit, 'asked to present inside a commit');
+    assert.ok(!this.thread.apps.some(app => app.update), 'asked to present before React was done');
     assert.equal(`${structural_epoch}/${resize_epoch}`, this.layout);
     assert.equal(BigInt(commit_seq), this.record.commit_seq, 'asked to present an old commit');
     for (const { unregister, ranIn } of this.views) {
@@ -217,23 +250,34 @@ export class BridgeApp {
     }
   }
 
-  /** Lets both sides finish everything. */
+  /** Whether this root has anything left to do. */
+  get busy() {
+    const { hasMessage, edits, keys } = this.lane;
+    return this.open || this.update || hasMessage || edits.length + keys.length > 0;
+  }
+
+  /** Lets both sides finish everything, on every root of the thread. */
   drain() {
-    for (let rounds = 0; this.open || this.update || this.tasks.length + this.lane.queue.length + this.lane.inbox.length + this.lane.edits.length > 0 || this.lane.hasNewLayout; rounds++) {
+    const { thread, tasks } = this;
+    const { apps, host } = thread;
+    for (let rounds = 0; tasks.length + host.lane.length > 0 || apps.some(app => app.busy); rounds++) {
       assert.ok(rounds < 20, 'the bridge never comes to rest');
-      if (this.open) this.end();
-      this.flushUpdate();
+      for (const app of apps) if (app.open) app.end();
+      this.flushUpdates();
       this.runTasks();
-      this.lane.runHost();
-      this.lane.deliverAll();
-      while (this.lane.edits.length > 0) this.edit();
+      thread.runHost();
+      thread.deliverAll();
+      for (const app of apps) {
+        while (app.lane.edits.length > 0) app.edit();
+        while (app.lane.keys.length > 0) app.answerKey();
+      }
     }
   }
 
   checkDrained() {
     const { bridge, lane, record, closes } = this;
     const { sim, lastFrame } = lane;
-    assert.deepEqual(lane.misuses, []);
+    this.thread.checkDrained();
     assert.ok(closes.length <= 1, 'the owner heard twice that the root closed');
     assert.equal(sim.active_measures.size, 0);
     if (!sim.alive) assert.equal(closes.length, 1, 'the owner never heard that the root closed');
@@ -249,7 +293,6 @@ export class BridgeApp {
     assert.equal(this.width, lane.width, 'the application never heard of the last size');
     assert.equal(sim.viewport.width_milli, lane.width, 'Blood never heard of the last size');
     assert.equal(sim.settle_required, false, 'a new size was never drawn');
-    assert.equal(lane.thread.waiting_font, null, 'a font never changed');
     assert.equal(sim.pending_event_acks.size, 0, 'an event was never acknowledged');
     assert.equal(record.slots.waiting.length, 0, 'a deleted slot was never freed');
     const controlled = this.views.find(({ node }) => node.input)?.value !== undefined;

@@ -27,7 +27,7 @@ export interface BridgeTransport {
    * that a frame can carry. The host then closes the root when it gets to the abort that follows.
    */
   bindCommit(binding: CommitIdentity): void;
-  /** Sends all of one chunk, or throws. */
+  /** Sends all of one chunk, or throws. It may wait for the host. Closing the root has to end the wait. */
   sendChunk(frame: Bytes): void;
   /** The bound commit will not be completed. */
   abortCommit(binding: CommitIdentity): void;
@@ -46,7 +46,7 @@ export interface RootSize {
   readonly dpi_scale_milli: number;
 }
 
-/** What the host tells one root. Pass on each message in the order it was sent. */
+/** What the host tells one root. Pass on each message in the order that spec §9.7 gives. */
 export type HostMessage = Readonly<{ root_id: number; root_incarnation: bigint } & (
   | { kind: 'accepted'; structural_epoch: bigint; acked_delete_seq: bigint }
   | { kind: 'rejected'; structural_epoch: bigint; commit_seq: bigint; error_code: number }
@@ -71,8 +71,9 @@ export interface RootBridgeOptions {
    */
   readonly flushSync: (work: () => void) => void;
   /**
-   * Runs `work` soon, once no React code is on the stack, and never before it returns. It must
-   * not throw. `queueMicrotask` does all that. Errors of components and of `onClose` leave
+   * Runs `work` soon, but never before it returns, and never while code of React, a bridge or a
+   * transport is on the stack. So a transport that waits must not run it. It must not throw, and
+   * keeps the order. `queueMicrotask` does all that. Errors of components and of `onClose` leave
    * through `work`, so they reach whatever handles its errors.
    */
   readonly schedule: (work: () => void) => void;
@@ -81,7 +82,11 @@ export interface RootBridgeOptions {
    * again. The size can be the same as before.
    */
   readonly onResize: (size: RootSize) => void;
-  /** Called once. The bridge never mounts the root again. */
+  /**
+   * Called once, in `schedule`, also after `close`. So it never runs in the middle of a commit,
+   * and can use other roots. The bridge never mounts the root again. An owner that did so in the
+   * meantime still gets this call for the old mount.
+   */
   readonly onClose: (reason: CloseReason) => void;
 }
 
@@ -230,11 +235,9 @@ export class RootBridge {
     if (this.closed) return; // The host may have closed it while `close` told it to.
     this.closed = true;
     this.measuring.clear();
-    try {
-      this.options.onClose({ close_reason, rejection: this.rejection });
-    } catch (error) {
-      this.report(error); // The transport may be on the stack, and would take it for its own.
-    }
+    // Another root may be sending a commit right now, and nothing may come between its chunks.
+    const reason = { close_reason, rejection: this.rejection };
+    this.options.schedule(() => { this.options.onClose(reason); });
   }
 
   private identity(): CommitIdentity {
