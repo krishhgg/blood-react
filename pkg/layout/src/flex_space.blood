@@ -139,8 +139,30 @@ priv fn space_before(distribute: Distribute, free: i64, n: u64, count: u64) -> i
     }
 }
 
-/// Aligns the items (Flexbox 9.5 and 9.6) and stores the boxes.
-priv fn place_line<S: Source>(mut layout: Layout, source: S, container: Container, line: Line, main_size: i64) {
+/// Aligns lines and items (Flexbox 9.5 and 9.6) and stores the boxes.
+priv fn set_rects<S: Source>(mut layout: Layout, source: S, container: Container, main_size: i64, cross_size: i64) {
+    let count = layout.lines.len()
+    let free = cross_size - container.cross_gap * (count - 1).to_i64()
+    for line in layout.lines { free -= line.cross }
+    let align = settled(container.align_content, container.axes.is_wrap_reversed, free)
+    let start: i64 = 0
+    for i in 0..count {
+        let line = layout.lines[i]
+        let before = if container.wrap is .No { 0 } else { space_before(align, free, i, count) }
+        place_line(mut layout, source, container, line, main_size, cross_size, start + before)
+        start += line.cross + container.cross_gap
+    }
+}
+
+priv fn place_line<S: Source>(
+    mut layout: Layout,
+    source: S,
+    container: Container,
+    line: Line,
+    main_size: i64,
+    cross_size: i64,
+    cross_start: i64,
+) {
     let axes = container.axes
     let free = main_size - gaps_in(line, container.main_gap)
     let autos: u64 = 0
@@ -166,12 +188,12 @@ priv fn place_line<S: Source>(mut layout: Layout, source: S, container: Containe
         if margin[axes.main_end] is .Auto { autos_seen += 1 }
         start += margin_of(margin[axes.main_start], container.width)
         let main = start + before
-        let cross = cross_offset(item, margin, container, line)
+        let cross = cross_start + cross_offset(item, margin, container, line)
         start += item.main + margin_of(margin[axes.main_end], container.width) + container.main_gap
         let rect = physical_rect(
             container,
             if axes.is_reversed { main_size - main - item.main } else { main },
-            cross,
+            if axes.is_wrap_reversed { cross_size - cross - item.cross } else { cross },
             item,
         )
         layout.cells[item.at.to_u64()].rect = rect
@@ -189,18 +211,21 @@ priv fn cross_offset(item: Item, margin: [Size; 4], container: Container, line: 
     let axes = container.axes
     let first = margin_of(margin[axes.cross_start], container.width)
     let free = line.cross - item.cross - item.cross_margins
+    let start = if axes.is_wrap_reversed { free } else { 0 }
     let has_auto_start = margin[axes.cross_start] is .Auto
     let has_auto_end = margin[axes.cross_end] is .Auto
     first + (if has_auto_start || has_auto_end {
-        // An item that is too large keeps its margin at the start.
-        if free < 0 { 0 } else if has_auto_start && has_auto_end { free / 2 } else if has_auto_start { free } else { 0 }
+        // An item that is too large keeps its margin at the physical start.
+        if free < 0 { start } else if has_auto_start && has_auto_end { free / 2 } else if has_auto_start { free } else { 0 }
     } else {
         match item.align {
-            .Stretch | .FlexStart | .Start => 0,
-            .FlexEnd | .End => free,
+            .Stretch | .FlexStart => 0,
+            .FlexEnd => free,
             .Center => free / 2,
-            .SafeCenter => std.num.max(free, 0) / 2,
-            .SafeFlexEnd => std.num.max(free, 0),
+            .Start => start,
+            .End => free - start,
+            .SafeCenter => if free < 0 { start } else { free / 2 },
+            .SafeFlexEnd => if free < 0 { start } else { free },
         }
     })
 }

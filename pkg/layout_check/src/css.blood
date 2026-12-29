@@ -22,12 +22,23 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let parent = open[depth - 1]
         let style = read_style(rest[0..tab])?
         let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
+        refuse_missing(style)?
         let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
         let at = add_node(mut page, parent, last, move style, content)
         open.truncate(depth)
         open.push(at)
     }
     page
+}
+
+/// Combinations that need a part of layout that is not there.
+priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
+    let is_flex = style.display == .Flex
+    if is_flex && style.wrap != .No && style.direction is .Column | .ColumnReverse {
+        let has_sizes = style.width is .Px(_) && style.height is .Px(_) && style.max_height == .Auto
+            && style.basis == .Auto && style.grow == 0
+        if !has_sizes { fail Refused { what: "a wrapping column without its own width and height" } }
+    }
 }
 
 priv fn read_style(css: str) -> breact.layout.Style fails { Refused } {
@@ -45,8 +56,12 @@ priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refus
         style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else { fail refused(name, value) }
     } else if name == "flex-direction" {
         style.direction = if value == "row" { .Row } else if value == "row-reverse" { .RowReverse } else if value == "column" { .Column } else if value == "column-reverse" { .ColumnReverse } else { fail refused(name, value) }
+    } else if name == "flex-wrap" {
+        style.wrap = if value == "nowrap" { .No } else if value == "wrap" { .Yes } else if value == "wrap-reverse" { .Reverse } else { fail refused(name, value) }
     } else if name == "justify-content" {
         style.justify_content = distribute(name, value)?
+    } else if name == "align-content" {
+        style.align_content = distribute(name, value)?
     } else if name == "align-items" {
         style.align_items = align(name, value)?
     } else if name == "align-self" {
@@ -57,6 +72,8 @@ priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refus
         style.shrink = breact.layout.flex_factor(number(name, value)?)
     } else if name == "flex-basis" {
         style.basis = if value == "content" { .Content } else { size(name, value)? }
+    } else if name == "order" {
+        style.order = (std.num.parse_i64(value) ?? { fail refused(name, value) }).to_i32()
     } else if name == "row-gap" {
         style.row_gap = length(name, value)?
     } else if name == "column-gap" {
@@ -120,6 +137,7 @@ priv fn distribute(name: str, value: str) -> breact.layout.Distribute fails { Re
     if value == "space-between" { return .SpaceBetween }
     if value == "space-around" { return .SpaceAround }
     if value == "space-evenly" { return .SpaceEvenly }
+    if value == "baseline" && name == "align-content" { return .FlexStart }
     fail refused(name, value)
 }
 

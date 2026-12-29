@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks and flex containers with one line, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks and flex containers, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/) and [Sizing](https://drafts.csswg.org/css-sizing-3/). This page only says how the engine gets there.
 
@@ -43,7 +43,7 @@ CSS needs fractions in few places:
 
 Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal.
 
-**Lines of text:** `measure` has to do what Chromium does: a line fits if its length, rounded up to 1/64 px, is at most 1/64 px longer than the width, cut to 1/64 px. Otherwise a text of 40px breaks in 30% of a third of 400px, which is 39.999px here.
+**Line breaks** are the one place where such a difference is visible: three items of 33.34px fit in 100px in Chromium, because each counts as 33.328px. So for this decision alone, `find_lines` cuts sizes, margins and gaps to 1/64 px too. What fits exactly never breaks. In a sweep of 8,612 rows whose items nearly fill them, with sizes in px and percent, gaps and margins, 15 break elsewhere than in Chromium 159 and 161. Without the cut it was 1,202. The rest are percentages that lost their last digits before. For text, `measure` has to do what Chromium does: a line fits if its length, rounded up to 1/64 px, is at most 1/64 px longer than the width, cut to 1/64 px. Otherwise a text of 40px breaks in 30% of a third of 400px, which is 39.999px here.
 
 **The largest length** is 2,147,483 px, 15 times less than in Chromium, because the contract stores `i32`. A list that scrolls with one high spacer, as many libraries do, ends at 67,000 rows of 32px. Our own virtual list must not use such a spacer. It has to place its rows relative to the part that is visible.
 
@@ -75,7 +75,7 @@ The engine copies nothing from the tree and does not change it. Its own data is 
 
 A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again.
 
-From nothing this takes at most three runs: for the widths, for the lines, and one that finishes.
+From nothing this takes at most three runs in common pages: for the widths, for the lines, and one that finishes. Items whose heights decide widths, as in columns with several lines, can add runs.
 
 Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`) and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes.
 
@@ -101,6 +101,7 @@ Where Chromium and Firefox agree with each other but not with the drafts, we do 
 
 - **Padding and `flex-basis: 0`:** An item starts from no less than its padding and border, in rows and columns. In a row of 300px, `flex: 1 1 0` with a padding of 50px on both sides beside `flex: 1 1 0` gives 200px and 100px. Flexbox 9.2 would give 150px and 150px.
 - **The width that a row takes from its items:** An item adds what it would add to a block: its `width` if it has one, else its content, within its limits. There is one exception. If its basis is a length, and it can't grow or shrink from there to that width, it adds the basis within its limits. `width` is the basis if `flex-basis` is `auto`. Any other basis, such as a percentage or `content`, changes nothing.
+- **The smallest width of a row that wraps** does not have this exception.
 
 The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice.
 
@@ -125,4 +126,6 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## What is missing
 
-In this order: more than one line, order and baselines in flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: baselines in flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+
+**Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.
