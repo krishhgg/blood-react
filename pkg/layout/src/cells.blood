@@ -1,7 +1,8 @@
 /// The answers that layout keeps for each node.
 ///
-/// Only the parent of a node asks it questions. Each kept answer knows which kept answers of the parent
-/// rest on it. Nobody needs an answer that nothing rests on, so it makes room.
+/// Only the parent of a node asks it questions, and an answer holds as long as nothing below the node
+/// changes. Each kept answer knows which kept answers of the parent rest on it. Nobody needs an answer
+/// that nothing rests on, so it makes room.
 namespace breact.layout
 
 /// No baseline.
@@ -79,6 +80,8 @@ priv enum Question {
 priv enum State {
     Missing
     Fresh
+    /// Something changed below. The old answer is kept to see whether the new one differs.
+    Stale
 }
 
 @derive(Copy)
@@ -99,6 +102,15 @@ priv struct KeptWidths {
     max: i32 = 0
 }
 
+@derive(Copy, Eq)
+priv enum Path {
+    No
+    Climbs
+    /// Climbs too, and no comparison may end it, because an answer above that rested on this node was given up.
+    Tells
+    Hidden
+}
+
 priv struct Cell {
     widths: KeptWidths = KeptWidths {}
     kept: [Kept; 2] = [Kept {}, Kept {}]
@@ -112,6 +124,15 @@ priv struct Cell {
     blocked: u8 = 0
 
     rect: Rect = Rect {}
+
+    /// Has stale answers that no ancestor knows of.
+    dirty: bool = false
+    /// The parent has to look again, whatever the answers are.
+    tells_parent: bool = false
+    /// The rest is only used while changes climb up the tree.
+    path: Path = .No
+    waiting: u32 = 0
+    climbed: u32 = 0
 }
 
 /// A border box, relative to the border box of the parent.
@@ -156,9 +177,11 @@ priv fn claim(mut cell: Cell, given: Given, user: u8) -> u64 {
     slot
 }
 
-/// Gives up an answer that the parent rests on. It must not be the other one that `user` needs, or the two
-/// would push each other out forever.
+/// Gives up an answer that the parent rests on. No comparison can show whether it still holds, here or in
+/// the nodes below, which let go of what it rested on. So their changes climb to the parent. It must
+/// not be the other one that `user` needs, or the two would push each other out forever.
 priv fn evict(mut cell: Cell, user: u8) -> u64 {
+    cell.tells_parent = true
     let other = if (user & HEIGHT_USERS) != 0 { user << 1 } else { user >> 1 }
     if (cell.kept[0].users & other) != 0 { 1 } else { 0 }
 }
@@ -175,3 +198,17 @@ priv fn slot_bit(slot: u64) -> u8 { [2u8, 4][slot] }
 
 /// The widths have a bit of their own.
 const WIDTHS_BIT: u8 = 1
+
+/// Only what a dirty node still has to compare stays when it changes again. An old answer of another
+/// node was not asked for since, so nothing rests on it.
+priv fn outdate(mut cell: Cell) {
+    outdate_state(mut cell.widths.state, cell.dirty)
+    for slot in 0..KEPT {
+        outdate_state(mut cell.kept[slot].state, cell.dirty)
+        if cell.kept[slot].state == .Missing { cell.kept[slot].users = 0 }
+    }
+}
+
+priv fn outdate_state(mut state: State, dirty: bool) {
+    if state == .Fresh { state = .Stale } else if !dirty { state = .Missing }
+}
