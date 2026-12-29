@@ -60,7 +60,8 @@ const VALUES = new Map([
   ['SVG node', createsKind(C.NODE_KIND_SVG)],
   ['canvas node', createsKind(C.NODE_KIND_CANVAS)],
   ['portal node', createsKind(C.NODE_KIND_PORTAL)],
-  ['last style property', ({ overrides }) => overrides?.some(({ prop_id }) => prop_id === C.STYLE_PROP_MAX_V1)],
+  ['last style property', ({ overrides }) => overrides?.some(({ prop_id, val_kind }) =>
+    prop_id === C.STYLE_PROP_MAX_V1 && val_kind !== C.STYLE_VAL_UNSET)],
   ['table ID 0', bindsTable((version, id) => version !== 0 && id === 0)],
   ['table version 0', bindsTable((version, id) => version === 0 && id !== 0)],
   ['positive style integer', setsSignedStyle((value) => value > 0)],
