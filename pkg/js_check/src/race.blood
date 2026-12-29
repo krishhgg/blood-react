@@ -26,6 +26,8 @@ priv struct Seen {
     sizes: u32 = 0
     events: u32 = 0
     waits: u32 = 0
+    /// Authorized frames of a commit that the host had drawn already. Only for these could it have waited.
+    repeated: u32 = 0
     /// Frames that the host made again without JavaScript.
     redrawn: u32 = 0
     /// Frames during which JavaScript used the lane.
@@ -72,7 +74,7 @@ needs { std.sys.Threads, std.sys.Clock, breact.js.Engine } fails { breact.js.Sta
     if race.failure != "" { return "seed $seed: FAIL ${race.failure}" }
     let end = if race.done { "ok" } else { "stopped" }
     let seen = race.seen
-    "seed $seed: $end accepted=${seen.accepted} rejected=${seen.rejected} measured=${seen.measured} ended=${seen.ended} presented=${seen.presented} resynced=${seen.resynced} closed=${seen.closed} fonts=${seen.fonts} sizes=${seen.sizes} events=${seen.events} waits=${seen.waits} redrawn=${seen.redrawn} raced=${seen.raced}"
+    "seed $seed: $end accepted=${seen.accepted} rejected=${seen.rejected} measured=${seen.measured} ended=${seen.ended} presented=${seen.presented} resynced=${seen.resynced} closed=${seen.closed} fonts=${seen.fonts} sizes=${seen.sizes} events=${seen.events} waits=${seen.waits} repeated=${seen.repeated} redrawn=${seen.redrawn} raced=${seen.raced}"
 }
 
 /// xorshift64
@@ -161,8 +163,15 @@ priv fn check_width(mut race: Race, runtime: breact.js.Runtime, i: u64) {
     if text != "width ${list.width}" { race.failure = "a frame of the width ${list.width} shows '$text'" }
 }
 
+priv fn shows_commit(race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mount) -> bool {
+    let .Some(i) = find_screen(race, mount) else { return false }
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return false }
+    race.screens[i].structural_epoch == state.structural_epoch && race.screens[i].commit_seq == state.applied_commit
+}
+
 priv fn show_authorized(mut race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mount, size: breact.wire.Size) {
     race.seen.presented += 1
+    if shows_commit(race, runtime, mount) { race.seen.repeated += 1 }
     draw_frame(mut race, runtime, mount, size)
 }
 

@@ -5,7 +5,7 @@ import * as wire from '../../../../wire/v1/constants.js';
 import { openBridgeRoot } from './bridge-root.mjs';
 import { describe, host } from './measure-list.mjs';
 
-const { nodes, frames, calls } = globalThis.measureOptions;
+const { nodes, frames, calls, storm } = globalThis.measureOptions;
 const { bloodLane } = globalThis;
 
 let accepted = () => {};
@@ -35,8 +35,15 @@ const useTone = i => {
 const Text = ({ i }) => `text ${i} ${useTone(i) % 2 ? 'long '.repeat(24) : ''}`;
 const Row = ({ i }) => h('view', { tone: useTone(i) }, [1, 2, 3, 4].map(j => h(Text, { key: j, i: i + j })));
 
-async function measureChanges() {
+/** Mounts the rows, and returns what changes the node `i`. */
+async function mountRows() {
   await commit(() => renderSync(Array.from({ length: nodes / 5 }, (_, i) => h(Row, { key: i, i: 5 * i }))));
+  let tone = 0;
+  return i => flushSync(() => setters[i](++tone));
+}
+
+async function measureChanges() {
+  await mountRows();
   let tone = 0;
   for (const changed of [1, 100, 1000]) {
     for (const way of ['lent', 'copied']) {
@@ -83,4 +90,22 @@ async function measureWaits() {
   }
 }
 
-(calls ? measureWaits() : measureChanges()).then(() => console.log('done'), error => { throw error; });
+/** JavaScript asks for 1,000 frames per second, each with one changed node. */
+async function countFrames() {
+  const setTone = await mountRows();
+  for (const longer of [0, 1000, 3000]) {
+    await host(`storm lent ${longer}`);
+    const began = performance.now();
+    let asked = 0;
+    for (; performance.now() - began < storm * 1000; asked++) {
+      do await new Promise(resolve => { setTimeout(resolve, 0); }); while (performance.now() - began < asked);
+      setTone(0);
+    }
+    const seconds = (performance.now() - began) / 1000;
+    await commit(() => setTone(0));
+    console.log(`${nodes} nodes, each frame takes the host ${longer / 1000} ms longer: JavaScript asked for ${asked + 1} in ${seconds.toFixed(2)} s`);
+    await host('report');
+  }
+}
+
+(storm ? countFrames() : calls ? measureWaits() : measureChanges()).then(() => console.log('done'), error => { throw error; });

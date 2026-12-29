@@ -26,7 +26,7 @@ await withProgram({}, async program => {
   const script = await bundle(join(import.meta.dirname, 'measure-frames.mjs'), options.react, 'production');
   console.log(`${options.react}, ${os.cpus().length} CPUs`);
   const frames = Number(options.frames), calls = Number(options.calls);
-  for (const what of [{ nodes: 1000, frames }, { nodes: 10_000, frames }, { nodes: 10_000, calls }, { nodes: 100_000, calls }]) {
+  for (const what of [{ nodes: 1000, frames }, { nodes: 10_000, frames }, { nodes: 10_000, calls }, { nodes: 100_000, calls }, { nodes: 1000, storm: 3 }]) {
     const settings = Buffer.from(JSON.stringify(what));
     const before = load();
     const input = programInput([measureFrames, settings.length], Buffer.concat([settings, script]));
