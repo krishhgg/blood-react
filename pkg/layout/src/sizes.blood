@@ -122,7 +122,7 @@ priv fn width_of(content: Content, size: Size, containing: i64) -> i64 {
         .Px(px) => px.to_i64(),
         .Percent(percent) => percent_of(percent, containing),
         .MinContent => content.min,
-        .MaxContent => content.max,
+        .MaxContent | .Content => content.max,
         .Auto | .FitContent => std.num.max(content.min, std.num.min(content.space, content.max)),
     }
 }
@@ -154,10 +154,10 @@ priv fn block_child_width(style: Style, content: Content, own: i64, sides: i64) 
     std.num.max(std.num.max(std.num.min(width, high), low), sides)
 }
 
-/// `.None` for `auto` and for percentages of a width that is being looked for.
+/// `.None` for `auto`, `content` and for percentages of a width that is being looked for.
 priv fn known_width(size: Size, content: Content, own: i64) -> Option<i64> {
     match size {
-        .Auto | .Percent(_) => .None,
+        .Auto | .Content | .Percent(_) => .None,
         .FitContent => .Some(own),
         _ => .Some(width_of(content, size, 0)),
     }

@@ -1,7 +1,7 @@
 // The test pages of layout: `layout/v1/cases.json`, and pages made at random from a seed.
 //
 // A page is a list of boxes. A box is a list too: its style, then its children, or one string if it
-// holds text. In styles, `margin`, `padding` and `border-width` stand for the properties they set.
+// holds text. In styles, `margin`, `padding`, `border-width`, `gap` and `flex` stand for the properties they set.
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT } from './style-contract.mjs';
@@ -18,6 +18,11 @@ const SHORTHANDS = {
   'margin': (value) => SIDES.map((side) => `margin-${side}:${value}`),
   'padding': (value) => SIDES.map((side) => `padding-${side}:${value}`),
   'border-width': (value) => SIDES.map((side) => `border-${side}-width:${value}`),
+  'gap': (value) => [`row-gap:${value}`, `column-gap:${value}`],
+  'flex': (value) => {
+    const [grow, shrink, basis] = value.split(' ');
+    return [`flex-grow:${grow}`, `flex-shrink:${shrink}`, `flex-basis:${basis}`];
+  },
 };
 
 /** The declarations with shorthands written out. */
@@ -50,14 +55,16 @@ export function encodePage(page) {
 const SEPARATOR = '<span style="display:flow-root"></span>';
 
 const hasDisplay = (kinds) => ([style]) => new RegExp(`(^|;)display:(${kinds})(;|$)`).test(style);
+/** Whether the children are items. */
+const hasItems = hasDisplay('flex');
 const isHidden = hasDisplay('none');
 
-export function htmlOf(page) {
+export function htmlOf(page, areItems = false) {
   let isFirst = true;
   return page.map((box) => {
-    const html = `<div style="${longhands(box[0])}">${isText(box) ? box[1] : htmlOf(box.slice(1))}</div>`;
+    const html = `<div style="${longhands(box[0])}">${isText(box) ? box[1] : htmlOf(box.slice(1), hasItems(box))}</div>`;
     if (isHidden(box)) return html;
-    const isApart = !isFirst;
+    const isApart = !areItems && !isFirst;
     isFirst = false;
     return isApart ? SEPARATOR + html : html;
   }).join('');
@@ -68,6 +75,9 @@ export function htmlOf(page) {
 const PX = [0, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250];
 const WORDS = ['a', 'on', 'the', 'some', 'words', 'longer', 'content'];
 const CONTENT_SIZES = ['min-content', 'max-content', 'fit-content'];
+const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end',
+  'space-between', 'space-around', 'space-evenly', 'stretch', 'normal'];
+const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end'];
 
 /** A page made from a seed. */
 export function randomPage(seed) {
@@ -86,14 +96,27 @@ export function randomPage(seed) {
     if (random.chance(0.15)) add(`max-height:${random.chance(0.7) ? px() : percent()}`);
   }
 
-  function box(depth) {
+  function itemStyle(add) {
+    if (random.chance(0.4)) add(`flex-grow:${random.pick([1, 1, 2, 0.5, 0.25])}`);
+    if (random.chance(0.3)) add(`flex-shrink:${random.pick([0, 0, 2, 0.5])}`);
+    if (random.chance(0.35)) {
+      add(`flex-basis:${random.chance(0.6) ? px() : random.chance(0.6) ? percent() : random.pick(['content', ...CONTENT_SIZES])}`);
+    }
+    if (random.chance(0.25)) add(`align-self:${random.pick(ALIGN)}`);
+    if (random.chance(0.1)) add(`margin-${random.pick(SIDES)}:auto`);
+    if (random.chance(0.2)) add('overflow:hidden');
+  }
+
+  function box(depth, parent) {
     left--;
     const declarations = [];
     const style = () => declarations.join(';');
     const add = (declaration) => declarations.push(declaration);
     const isHidden = random.chance(0.04);
     if (isHidden) add('display:none');
+    const isFlex = !isHidden && random.chance(0.6);
     sizes(add);
+    if (parent.hasItems) itemStyle(add);
     if (random.chance(0.2)) add(`padding-${random.pick(SIDES)}:${random.chance(0.8) ? px() : percent()}`);
     if (random.chance(0.1)) add(`border-${random.pick(SIDES)}-width:${random.pick([1, 2, 5])}px`);
     if (random.chance(0.2)) {
@@ -104,10 +127,21 @@ export function randomPage(seed) {
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');
       return [style(), words];
     }
+    const own = { hasItems: false };
+    if (isFlex) {
+      const direction = random.pick(['row', 'row', 'column', 'column', 'row-reverse', 'column-reverse']);
+      own.hasItems = true;
+      add('display:flex');
+      add(`flex-direction:${direction}`);
+      if (random.chance(0.4)) add(`justify-content:${random.pick(DISTRIBUTE)}`);
+      if (random.chance(0.4)) add(`align-items:${random.pick(ALIGN)}`);
+      if (random.chance(0.3)) add(`gap:${random.chance(0.8) ? random.pick(['5px', '10px']) : '10%'}`);
+    }
     const children = [];
-    for (let n = random.below(5); n > 0 && left > 0 && depth < 7; n--) children.push(box(depth + 1));
+    for (let n = random.below(5); n > 0 && left > 0 && depth < 7; n--) children.push(box(depth + 1, own));
     return [style(), ...children];
   }
 
-  return [box(1), box(1)];
+  const page = { hasItems: false };
+  return [box(1, page), box(1, page)];
 }

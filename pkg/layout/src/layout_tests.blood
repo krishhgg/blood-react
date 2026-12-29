@@ -2,7 +2,7 @@ namespace breact.layout
 
 /// An item of a row without padding and limits.
 priv fn item(base: i64, factor: f64) -> Item {
-    Item { sides: 0, main_margins: 0, base, hypothetical: base, grow: flex_factor(factor), shrink: flex_factor(factor) }
+    Item { at: 0, sides: 0, main_margins: 0, cross_margins: 0, base, hypothetical: base, grow: flex_factor(factor), shrink: flex_factor(factor), align: .Stretch }
 }
 
 priv fn total(items: [Item]) -> i64 {

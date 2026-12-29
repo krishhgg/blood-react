@@ -6,6 +6,9 @@ namespace breact.layout
 pub struct Layout {
     priv cells: Vec<Cell> = []
     priv work: Vec<Task> = []
+    /// Reused by each flex container.
+    priv items: Vec<Item> = []
+    priv lines: Vec<Line> = []
     priv run: u32 = 0
     /// What was missing since the last call of `answer`.
     priv waits: bool = false
@@ -100,6 +103,8 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     layout.asker = slot
     let placed = if source.kind(at) == .Text {
         measured_size(mut layout, mut source, at, given)
+    } else if is_flex(source.style(at)) {
+        flex_layout(mut layout, source, at, given)
     } else {
         block_layout(mut layout, source, at, given)
     }
@@ -111,6 +116,8 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
 priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) {
     let (min, max) = if source.kind(at) == .Text {
         measured_widths(mut layout, mut source, at)
+    } else if is_flex(source.style(at)) {
+        flex_widths(mut layout, source, at)
     } else {
         block_widths(mut layout, source, at)
     }

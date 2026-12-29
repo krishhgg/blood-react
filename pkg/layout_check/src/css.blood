@@ -42,7 +42,28 @@ priv fn read_style(css: str) -> breact.layout.Style fails { Refused } {
 
 priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
     if name == "display" {
-        style.display = if value == "none" { .None } else if value == "block" { .Block } else { fail refused(name, value) }
+        style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else { fail refused(name, value) }
+    } else if name == "flex-direction" {
+        style.direction = if value == "row" { .Row } else if value == "row-reverse" { .RowReverse } else if value == "column" { .Column } else if value == "column-reverse" { .ColumnReverse } else { fail refused(name, value) }
+    } else if name == "justify-content" {
+        style.justify_content = distribute(name, value)?
+    } else if name == "align-items" {
+        style.align_items = align(name, value)?
+    } else if name == "align-self" {
+        style.align_self = if value == "auto" { .None } else { .Some(align(name, value)?) }
+    } else if name == "flex-grow" {
+        style.grow = breact.layout.flex_factor(number(name, value)?)
+    } else if name == "flex-shrink" {
+        style.shrink = breact.layout.flex_factor(number(name, value)?)
+    } else if name == "flex-basis" {
+        style.basis = if value == "content" { .Content } else { size(name, value)? }
+    } else if name == "row-gap" {
+        style.row_gap = length(name, value)?
+    } else if name == "column-gap" {
+        style.column_gap = length(name, value)?
+    } else if name == "overflow" {
+        style.scrolls_x = if value == "hidden" || value == "auto" { true } else if value == "visible" || value == "clip" { false } else { fail refused(name, value) }
+        style.scrolls_y = style.scrolls_x
     } else if name.starts_with("margin-") {
         style.margin[side(name, name[7..name.len()])?] = size(name, value)?
     } else if name.starts_with("padding-") {
@@ -85,6 +106,33 @@ priv fn side(name: str, value: str) -> u64 fails { Refused } {
     if value == "bottom" { return breact.layout.BOTTOM }
     if value == "left" { return breact.layout.LEFT }
     fail refused(name, "")
+}
+
+priv fn distribute(name: str, value: str) -> breact.layout.Distribute fails { Refused } {
+    if value == "normal" || value == "stretch" { return .Stretch }
+    if value == "flex-start" { return .FlexStart }
+    if value == "flex-end" { return .FlexEnd }
+    if value == "center" { return .Center }
+    if value == "start" { return .Start }
+    if value == "end" { return .End }
+    if value == "safe center" { return .SafeCenter }
+    if value == "safe flex-end" { return .SafeFlexEnd }
+    if value == "space-between" { return .SpaceBetween }
+    if value == "space-around" { return .SpaceAround }
+    if value == "space-evenly" { return .SpaceEvenly }
+    fail refused(name, value)
+}
+
+priv fn align(name: str, value: str) -> breact.layout.Align fails { Refused } {
+    if value == "normal" || value == "stretch" { return .Stretch }
+    if value == "flex-start" { return .FlexStart }
+    if value == "flex-end" { return .FlexEnd }
+    if value == "center" { return .Center }
+    if value == "start" { return .Start }
+    if value == "end" { return .End }
+    if value == "safe center" { return .SafeCenter }
+    if value == "safe flex-end" { return .SafeFlexEnd }
+    fail refused(name, value)
 }
 
 priv fn number(name: str, value: str) -> f64 fails { Refused } {

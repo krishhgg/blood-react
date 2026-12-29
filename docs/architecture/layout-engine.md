@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks and flex containers with one line, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/) and [Sizing](https://drafts.csswg.org/css-sizing-3/). This page only says how the engine gets there.
 
@@ -27,6 +27,8 @@ The height in `Place` says how percentages of children see it: `Content` (from t
 `Layout.run` puts `Place` of the root on a list of tasks. To work on the last task, a node goes over its children and looks for their answers. If some are missing, it puts those questions on the list and stops. When they are answered, the node starts again from the beginning. When nothing is missing, it stores its answer.
 
 Starting again sounds wasteful, but it is bounded. A container asks in at most three steps: widths, heights at the final widths, and places. So it starts at most four times, and each start is one pass over its children. A container keeps no state between starts, so there is none that could be wrong.
+
+A flex container follows the steps of Flexbox 9 in their order, in [`flex.blood`](../../pkg/layout/src/flex.blood) and [`flex_space.blood`](../../pkg/layout/src/flex_space.blood). A row asks `Widths`, finds the main sizes, then asks `Height`, then `Place` with the stretched heights. A column asks `Height` at the final widths and then `Place`.
 
 ## Numbers
 
@@ -89,8 +91,18 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 | --- | --- | --- |
 | Cells | Positions in the tree | At the start of `run` |
 | Tasks | Open questions | In `run` |
+| Items and lines | Children of the largest flex container | In `run` |
 
 All of them stay allocated between runs. If the host must not fail in the middle of a run, it can only reserve cells before it. The list of tasks has no useful bound that is smaller than the number of nodes.
+
+## Where browsers differ from the drafts
+
+Where Chromium and Firefox agree with each other but not with the drafts, we do what they do, because pages are written for browsers. So far this is about flex items:
+
+- **Padding and `flex-basis: 0`:** An item starts from no less than its padding and border, in rows and columns. In a row of 300px, `flex: 1 1 0` with a padding of 50px on both sides beside `flex: 1 1 0` gives 200px and 100px. Flexbox 9.2 would give 150px and 150px.
+- **The width that a row takes from its items:** An item adds what it would add to a block: its `width` if it has one, else its content, within its limits. There is one exception. If its basis is a length, and it can't grow or shrink from there to that width, it adds the basis within its limits. `width` is the basis if `flex-basis` is `auto`. Any other basis, such as a percentage or `content`, changes nothing.
+
+The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice.
 
 ## How it is checked
 
@@ -107,6 +119,10 @@ All of them stay allocated between runs. If the host must not fail in the middle
 - **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
 - **Floats for flexing:** the results can differ between targets, and shares need a correction at the end.
 
+## Scrollbars
+
+Scrollbars take no space on any system. They are drawn over the content, so a page has the same layout everywhere. `scrollbar-gutter` can reserve space later.
+
 ## What is missing
 
-In this order: flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: more than one line, order and baselines in flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.

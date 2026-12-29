@@ -1,4 +1,4 @@
-/// How flex items share free space.
+/// How flex items share free space, and where they go.
 namespace breact.layout
 
 /// Grows or shrinks the items of a line (Flexbox 9.7). `room` is the main size without the gaps.
@@ -137,4 +137,70 @@ priv fn space_before(distribute: Distribute, free: i64, n: u64, count: u64) -> i
         .SpaceEvenly => part(free, nth + 1, all + 1),
         _ => 0,
     }
+}
+
+/// Aligns the items (Flexbox 9.5 and 9.6) and stores the boxes.
+priv fn place_line<S: Source>(mut layout: Layout, source: S, container: Container, line: Line, main_size: i64) {
+    let axes = container.axes
+    let free = main_size - gaps_in(line, container.main_gap)
+    let autos: u64 = 0
+    for i in line.from..line.to {
+        let margin = source.style(layout.items[i].at).margin
+        free -= layout.items[i].main + layout.items[i].main_margins
+        if margin[axes.main_start] is .Auto { autos += 1 }
+        if margin[axes.main_end] is .Auto { autos += 1 }
+    }
+    let justify = settled(container.justify_content, axes.is_reversed, free)
+    let has_auto_space = autos > 0 && free > 0
+    let autos_seen: u64 = 0
+    let start: i64 = 0
+    for i in line.from..line.to {
+        let item = layout.items[i]
+        let margin = source.style(item.at).margin
+        if margin[axes.main_start] is .Auto { autos_seen += 1 }
+        let before = if has_auto_space {
+            part(free, autos_seen.to_i64(), autos.to_i64())
+        } else {
+            space_before(justify, free, i - line.from, line.to - line.from)
+        }
+        if margin[axes.main_end] is .Auto { autos_seen += 1 }
+        start += margin_of(margin[axes.main_start], container.width)
+        let main = start + before
+        let cross = cross_offset(item, margin, container, line)
+        start += item.main + margin_of(margin[axes.main_end], container.width) + container.main_gap
+        let rect = physical_rect(
+            container,
+            if axes.is_reversed { main_size - main - item.main } else { main },
+            cross,
+            item,
+        )
+        layout.cells[item.at.to_u64()].rect = rect
+    }
+}
+
+priv fn physical_rect(container: Container, main: i64, cross: i64, item: Item) -> Rect {
+    let (x, y) = if container.axes.is_row { (main, cross) } else { (cross, main) }
+    let (width, height) = if container.axes.is_row { (item.main, item.cross) } else { (item.cross, item.main) }
+    Rect { x: stored(container.left + x), y: stored(container.top + y), width: stored(width), height: stored(height) }
+}
+
+/// Where the border box of an item starts in its line.
+priv fn cross_offset(item: Item, margin: [Size; 4], container: Container, line: Line) -> i64 {
+    let axes = container.axes
+    let first = margin_of(margin[axes.cross_start], container.width)
+    let free = line.cross - item.cross - item.cross_margins
+    let has_auto_start = margin[axes.cross_start] is .Auto
+    let has_auto_end = margin[axes.cross_end] is .Auto
+    first + (if has_auto_start || has_auto_end {
+        // An item that is too large keeps its margin at the start.
+        if free < 0 { 0 } else if has_auto_start && has_auto_end { free / 2 } else if has_auto_start { free } else { 0 }
+    } else {
+        match item.align {
+            .Stretch | .FlexStart | .Start => 0,
+            .FlexEnd | .End => free,
+            .Center => free / 2,
+            .SafeCenter => std.num.max(free, 0) / 2,
+            .SafeFlexEnd => std.num.max(free, 0),
+        }
+    })
 }
