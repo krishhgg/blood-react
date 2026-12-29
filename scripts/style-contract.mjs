@@ -41,10 +41,11 @@ export function wireKinds(schema) {
 const IDENT = String.raw`-?(?:[A-Za-z_]|[^\0-\x7f])(?:[\w-]|[^\0-\x7f])*`;
 const FAMILY = String.raw`(?:"[^"\\\n]+"|'[^'\\\n]+'|${IDENT}(?: +${IDENT})*)`;
 const FAMILY_LIST = new RegExp(`^ *${FAMILY} *(?:, *${FAMILY} *)*$`);
-const NOT_A_FAMILY = /^ *(?:inherit|initial|unset|revert|revert-layer|default) *$/i;
+const NAMES = new RegExp(FAMILY, 'g');
+const NOT_A_FAMILY = /^(?:inherit|initial|unset|revert|revert-layer|default)$/i;
 
 export function isFontFamilyList(value) {
-  return FAMILY_LIST.test(value) && !value.split(',').some(name => NOT_A_FAMILY.test(name));
+  return FAMILY_LIST.test(value) && !value.match(NAMES).some(name => NOT_A_FAMILY.test(name));
 }
 
 const inRange = (rule, value) => value >= (rule.min ?? -Infinity) && value <= (rule.max ?? Infinity);

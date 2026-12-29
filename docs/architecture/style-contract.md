@@ -86,6 +86,7 @@ What the conditions mean:
 - `block` stacks its children. Their margins do not collapse, which [the limits document](../compatibility/browser-and-platform-limits.md) rules out.
 - A child of a flex or grid container becomes block-level: `inline-block`, `inline-flex` and `inline-grid` act as `block`, `flex` and `grid`.
 - `none` removes the box and its children from layout, drawing, input and accessibility. `OP_SET_HIDDEN` does the same without touching the style, and wins over any `display`.
+- A box can scroll in one direction and clip in the other: `overflow-x: clip` stays `clip` next to `overflow-y: auto`. The current [CSS Overflow draft](https://drafts.csswg.org/css-overflow-3/#overflow-properties) and Chromium 159 say so. Older versions of the draft turned that `clip` into `hidden`.
 - Borders are solid. Their width takes up space and is a whole number of device pixels: rounded down, but at least 1 if it is above 0.
 - Where the corners of `border-radius` would overlap, all radii shrink by the same factor, as in CSS Backgrounds.
 - There is no writing direction yet, so `start` in `text-align` is left. Logical names such as `padding-inline-start` become sides when compiling (`aliases` in the data).
