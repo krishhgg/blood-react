@@ -6,12 +6,12 @@
  * frame that a host would send and the whole state of the root must be equal. A full run also checks
  * that every outcome of the model occurred.
  *
- *   node scripts/compare-scheduler.mjs [--seeds N] [--first SEED] [--steps N] [--asan]
+ *   node scripts/compare-scheduler.mjs [--seeds N] [--first SEED] [--steps N] [--asan | --wasm]
  *   node scripts/compare-scheduler.mjs --measure
  *
  * --measure times a commit that changes one node of trees of two sizes, and the largest commit that
  * the spec allows. It takes the peak memory from GNU time.
- * Without --asan the program is a release build. It needs `blood` on PATH.
+ * Without --asan the program is a release build, and with --wasm a WebAssembly module. It needs `blood` on PATH.
  */
 
 import assert from 'node:assert/strict';
@@ -464,10 +464,12 @@ async function main() {
     first: { type: 'string', default: '1' },
     steps: { type: 'string', default: '1000' },
     asan: { type: 'boolean', default: false },
+    wasm: { type: 'boolean', default: false },
     measure: { type: 'boolean', default: false },
   } });
+  if (values.measure && values.wasm) throw new Error('only compare-lane.mjs measures on Wasm');
   const [seeds, first, length] = [values.seeds, values.first, values.steps].map(Number);
-  await withProgram(values.asan, async (program) => {
+  await withProgram(values, async (program) => {
     if (values.measure) return measure(program);
     await compareRandom({ url: import.meta.url, program, seeds, first, length, groups: Object.keys(EXPECTED), checkCoverage });
   });

@@ -3,21 +3,25 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WasmProgram } from './wasm-program.mjs';
 import { REPO_ROOT } from './wire-v1-codec.mjs';
 
-export function buildProgram(dir, asan) {
-  const out = path.join(dir, 'tree-check');
-  const args = ['build', 'breact.tree_check.main', '-o', out, ...(asan ? ['--dev', '--asan'] : ['--release'])];
+/** `options` are those of a script. Returns the path of a native program, or of a WebAssembly module. */
+export function buildProgram(dir, { asan, wasm }) {
+  if (asan && wasm) throw new Error('the address sanitizer runs only on native');
+  const out = path.join(dir, wasm ? 'tree-check.wasm' : 'tree-check');
+  const what = wasm ? ['pkg/tree_check', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib'] : ['breact.tree_check.main'];
+  const args = ['build', ...what, '-o', out, ...(asan ? ['--dev', '--asan'] : ['--release'])];
   const built = spawnSync('blood', args, { cwd: REPO_ROOT, encoding: 'utf8' });
   if (built.status !== 0) throw new Error(`blood ${args.join(' ')} failed:\n${built.error ?? built.stdout + built.stderr}`);
   return out;
 }
 
 /** Builds the program for as long as `use` runs. */
-export async function withProgram(asan, use) {
+export async function withProgram(options, use) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tree-check-'));
   try {
-    return await use(buildProgram(dir, asan));
+    return await use(buildProgram(dir, options));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -48,12 +52,33 @@ export function runMeasurement(program, input) {
   if (run.status !== 0) throw new Error(`the measurement ended with ${run.status ?? run.signal}`);
 }
 
-/** `steps` list the `bytes` of each command. The first one opens a root. */
-export function runProgram(program, steps) {
-  const run = spawnWithInput(program, [], Buffer.concat(steps.map(({ bytes }) => bytes)));
+export const isWasm = (program) => program.endsWith('.wasm');
+
+/** Runs the program on its input, with the same result on native and on WebAssembly. */
+export function execute(program, input) {
+  if (isWasm(program)) return executeWasm(program, input);
+  const run = spawnWithInput(program, [], input);
   if (run.error) throw run.error;
-  // The first line of a crash has no end, and the first root gives no line.
-  return { lines: ['root', ...run.stdout.split('\n').slice(0, -1)], status: run.status ?? run.signal, stderr: run.stderr };
+  // The first line of a crash has no end.
+  return { lines: run.stdout.split('\n').slice(0, -1), status: run.status ?? run.signal, stderr: run.stderr };
+}
+
+function executeWasm(program, input) {
+  const instance = new WasmProgram(program);
+  const lines = [];
+  try {
+    for (const line of instance.lines(input)) lines.push(line);
+  } catch (error) {
+    if (!instance.trap) throw error;
+    return { lines, status: 'a trap', stderr: instance.trap };
+  }
+  return { lines, status: 0, stderr: '' };
+}
+
+/** `steps` list the `bytes` of each command. The first one opens a root, and gives no line. */
+export function runProgram(program, steps) {
+  const run = execute(program, Buffer.concat(steps.map(({ bytes }) => bytes)));
+  return { ...run, lines: ['root', ...run.lines] };
 }
 
 // Every step before the first wrong one agreed, so the steps up to it are the shortest failing prefix.

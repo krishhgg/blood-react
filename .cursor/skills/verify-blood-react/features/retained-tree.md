@@ -29,3 +29,4 @@ Preconditions: Use Node 22, Blood 0.0.23 and Clang, with locked dependencies fet
 - The comparison follows the reference model. A rule that the model gets wrong would pass.
 - Chunks, aborts, wrong sequence numbers and wrong epochs never reach the tree. The [scheduler of one root](./root-scheduler.md) covers them.
 - Running out of memory ends the process, as everywhere in Blood 0.0.23. These checks do not provoke it.
+- The same comparison runs on [Wasm](./scheduler-wasm.md) with `--wasm`.

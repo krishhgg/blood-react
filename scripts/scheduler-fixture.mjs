@@ -19,11 +19,15 @@ function shorten(line, last = '') {
   return fields.map((field, i) => (i > 0 && field === before.at(i - fields.length) ? '.' : field)).join(' ');
 }
 
-/** The commands of a trace, without the first step, which only starts the program. */
+/** The commands of a trace. The first one only starts the program. */
 function record(play) {
   const recorder = MirroredRoot.recorder = new Recorder();
   play();
-  return recorder.steps.slice(1).map(({ bytes, line }, i, steps) =>
+  return recorder.steps;
+}
+
+function fixtureSteps(steps) {
+  return steps.slice(1).map(({ bytes, line }, i, steps) =>
     [Buffer.from(bytes).toString('hex'), shorten(line, steps[i - 1]?.line)]);
 }
 
@@ -44,13 +48,19 @@ const playLane = (trace) => record(() => {
   }
 });
 
+/** All golden traces as steps for `runProgram`. */
+export const goldenSteps = (schedulerTraces, laneTraces) => [
+  ...schedulerTraces.traces.map((trace) => ({ id: trace.id, steps: playScheduler(trace) })),
+  ...laneTraces.traces.map((trace) => ({ id: trace.id, steps: playLane(trace) })),
+];
+
 export function schedulerFixtureSource(schedulerTraces, laneTraces) {
   const functionFor = (name, traces, play) => [
     `priv fn ${name}() -> Vec<Trace> {`,
     '    let traces: Vec<Trace> = []',
     ...traces.flatMap((trace) => [
       `    traces.push(trace("${trace.id}", [`,
-      ...play(trace).map(([command, line]) => `        ("${command.replaceAll(ZEROS, '_')}", "${line.replaceAll(ZEROS, '_')}"),`),
+      ...fixtureSteps(play(trace)).map(([command, line]) => `        ("${command.replaceAll(ZEROS, '_')}", "${line.replaceAll(ZEROS, '_')}"),`),
       '    ]))',
     ]),
     '    traces',

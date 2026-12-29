@@ -4,6 +4,9 @@ Package {
     src: "src"
     entry: "breact.tree_check.main"
     caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["check_open", "check_next", "check_close", "rounds_open", "rounds_prepare", "rounds_step"]
+    }
     deps: [
         Dep { name: "breact.core" }
         Dep { name: "breact.wire" }

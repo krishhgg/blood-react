@@ -6,12 +6,12 @@
  * the outcome, canonical hash, allocator snapshot and pending acknowledgments must be equal, and a
  * rejected commit must leave everything as it was.
  *
- *   node scripts/compare-tree.mjs [--seeds N] [--first SEED] [--commits N] [--asan]
+ *   node scripts/compare-tree.mjs [--seeds N] [--first SEED] [--commits N] [--asan | --wasm]
  *   node scripts/compare-tree.mjs --measure
  *
  * --measure times commits that change one node of trees of three sizes, and takes a very deep tree
  * through a rejected commit and a deletion.
- * Without --asan the program is a release build. It needs `blood` on PATH.
+ * Without --asan the program is a release build, and with --wasm a WebAssembly module. It needs `blood` on PATH.
  */
 
 import assert from 'node:assert/strict';
@@ -187,14 +187,16 @@ function main() {
     first: { type: 'string', default: '1' },
     commits: { type: 'string', default: '250' },
     asan: { type: 'boolean', default: false },
+    wasm: { type: 'boolean', default: false },
     measure: { type: 'boolean', default: false },
   } });
+  if (values.measure && values.wasm) throw new Error('only compare-lane.mjs measures on Wasm');
   const [seeds, first, commits] = [values.seeds, values.first, values.commits].map(Number);
   const started = performance.now();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tree-check-'));
   const seen = new Map();
   try {
-    const program = buildProgram(dir, values.asan);
+    const program = buildProgram(dir, values);
     if (values.measure) {
       runMeasurement(program, Buffer.of(MEASURE));
       return;
@@ -204,7 +206,7 @@ function main() {
       const run = runProgram(program, steps);
       const wrong = steps.findIndex(({ line }, i) => line !== run.lines[i]);
       if (wrong >= 0 || run.status !== 0 || run.lines.length !== steps.length) {
-        reportFailure('compare-tree.mjs', `--commits ${commits}`, seed, steps, wrong < 0 ? steps.length : wrong, run);
+        reportFailure('compare-tree.mjs', `--commits ${commits}${values.wasm ? ' --wasm' : ''}`, seed, steps, wrong < 0 ? steps.length : wrong, run);
         process.exitCode = 1;
         return;
       }
@@ -219,7 +221,7 @@ function main() {
   const applied = seen.get(0) ?? 0;
   const refused = APPLY_ERRORS.reduce((sum, code) => sum + (seen.get(code) ?? 0), 0);
   const counts = Array.from(names, ([what, name]) => `${name} ${seen.get(what) ?? 0}`).join('; ');
-  console.log(`ok: ${total} commits from ${seeds} seeds match the model in ${((performance.now() - started) / 1000).toFixed(1)} s ` +
+  console.log(`ok: ${total} commits from ${seeds} seeds${values.wasm ? ' on Wasm' : ''} match the model in ${((performance.now() - started) / 1000).toFixed(1)} s ` +
     `(${applied} applied; ${total - applied - refused} undecodable; ${counts})`);
 }
 

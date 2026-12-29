@@ -5,46 +5,66 @@ namespace breact.tree_check
 
 const NODES_PER_ROOT: u32 = 1_000
 
+/// The roots take turns, so each round finds another tree.
+priv struct Rounds {
+    lane: breact.core.Lane
+    done: u32 = 0
+    binding: breact.core.Binding
+    frame: Vec<u8> = []
+}
+
 priv fn measure_lane() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("roots\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
     for roots in [1u32, 32] {
-        let lane = filled_lane(roots)
+        let rounds = new_rounds(roots)
         let times: [Vec<u64>; 5] = [[], [], [], [], []]
-        for i in 0..SAMPLES {
-            let round = commit_round(mut lane, i % roots, 2 + i * 7919 % (NODES_PER_ROOT - 2))
-            for k in 0..round.len() { times[k].push(round[k]) }
+        for _ in 0..SAMPLES {
+            prepare_round(mut rounds)
+            // Everything else waits until the round has ended.
+            let clock: [u64; 5] = [0, 0, 0, 0, 0]
+            let is_right: [bool; 4] = [false, false, false, false]
+            clock[0] = std.perf.now_ns()
+            for step in 0u32..4 {
+                is_right[step.to_u64()] = run_step(mut rounds, step)
+                clock[step.to_u64() + 1] = std.perf.now_ns()
+            }
+            assert is_right == [true, true, true, true]
+            for k in 0u64..4 { times[k].push(clock[k + 1] - clock[k]) }
+            times[4].push(clock[4] - clock[0])
         }
         let names = ["send the commit", "handle it", "read the reply", "present", "whole round"]
         for k in 0..names.len() { write_times("$roots\t${names[k]}", mut times[k])? }
     }
 }
 
-/// The roots take turns, so each round finds another tree.
-priv fn filled_lane(roots: u32) -> breact.core.Lane {
+priv fn new_rounds(roots: u32) -> Rounds {
     let lane = breact.core.Lane.new(breact.core.LaneConfig { slots: 2, events: 64 })
     for root_id in 1..=roots { assert lane.mount(filled_root(root_id, NODES_PER_ROOT)) }
-    lane
+    let binding = next_binding_of(lane.thread().roots()[0].root)
+    Rounds { lane, binding }
 }
 
-/// Nanoseconds for each step, and for all of them.
-priv fn commit_round(mut lane: breact.core.Lane, at: u32, node: u32) -> [u64; 5] {
+/// Writes the frame of the next commit, which is not part of the round.
+priv fn prepare_round(mut rounds: Rounds) {
+    let at = rounds.done.to_u64() % rounds.lane.thread().roots().len()
     let payload: Vec<u8> = []
-    push_text(mut payload, node)
-    let binding = next_binding_of(lane.thread().roots()[at.to_u64()].root)
-    let commit_seq = binding.commit_seq ?? 0
-    let frame = commit_frame(binding.epoch, commit_seq, 0, 1, 1, payload)
-    let request = breact.wire.PresentRequest { epoch: binding.epoch, resize_epoch: 1, commit_seq, settled: true }
-    let start = std.perf.now_ns()
-    let sent = lane.send_chunk(binding, frame)
-    let sent_at = std.perf.now_ns()
-    let handled = lane.step()
-    let handled_at = std.perf.now_ns()
-    let message = lane.read(binding.epoch.mount)
-    let read_at = std.perf.now_ns()
-    let asked = lane.present(request)
-    let presented = lane.step()
-    let end = std.perf.now_ns()
-    assert sent is .Queued && handled is .Commit { result: .Accepted(_), .. } && message is .Some(.CommitAccepted(_))
-    assert asked && presented is .Present { result: .Authorized, .. }
-    [sent_at - start, handled_at - sent_at, read_at - handled_at, end - read_at, end - start]
+    push_text(mut payload, 2 + rounds.done * 7919 % (NODES_PER_ROOT - 2))
+    rounds.binding = next_binding_of(rounds.lane.thread().roots()[at].root)
+    rounds.frame = commit_frame(rounds.binding.epoch, rounds.binding.commit_seq ?? 0, 0, 1, 1, payload)
+    rounds.done += 1
+}
+
+/// One of the four steps, in their order. Returns whether it went as expected. Any other number does nothing.
+priv fn run_step(mut rounds: Rounds, step: u32) -> bool {
+    let binding = rounds.binding
+    match step {
+        0 => rounds.lane.send_chunk(binding, rounds.frame) is .Queued,
+        1 => rounds.lane.step() is .Commit { result: .Accepted(_), .. },
+        2 => rounds.lane.read(binding.epoch.mount) is .Some(.CommitAccepted(_)),
+        3 => {
+            let request = breact.wire.PresentRequest { epoch: binding.epoch, resize_epoch: 1, commit_seq: binding.commit_seq ?? 0, settled: true }
+            rounds.lane.present(request) && rounds.lane.step() is .Present { result: .Authorized, .. }
+        }
+        _ => true
+    }
 }

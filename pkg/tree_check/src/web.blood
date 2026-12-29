@@ -1,0 +1,55 @@
+/// The test program for WebAssembly, which imports nothing from its host. `scripts/wasm-program.mjs`
+/// calls it. JavaScript owns the buffers and takes them from `blood_alloc`.
+namespace breact.tree_check
+
+/// Copies the commands, and returns the program that runs them.
+@export("check_open")
+pub fn check_open(input: [u8]) -> u64 {
+    std.hot.box_new(WebProgram { program: open_program(input) })
+}
+
+priv struct WebProgram {
+    program: Program
+    /// Did not fit in the last buffer.
+    line: Option<str> = .None
+}
+
+/// Runs the next command, writes its line to `out` and returns its length. Returns 0 after the last one.
+/// If the line is longer than `out`, nothing is written. Call again with more room.
+@export("check_next")
+pub fn check_next(handle: u64, mut out: [u8]) -> u32 {
+    std.hot.try_with_box_mut<WebProgram, u32>(handle) { mut web =>
+        if web.line.is_none() { web.line = next_line(mut web.program) }
+        let .Some(line) = web.line.clone() else { return 0 }
+        if line.len() <= out.len() {
+            for i in 0..line.len() { out[i] = line.byte(i) }
+            web.line = .None
+        }
+        line.len().to_u32()
+    } ?? 0
+}
+
+@export("check_close")
+pub fn check_close(handle: u64) -> bool {
+    std.hot.try_box_drop<WebProgram>(handle)
+}
+
+/// There is no clock here, so JavaScript measures the rounds of measure_lane.blood.
+@export("rounds_open")
+pub fn rounds_open(roots: u32) -> u64 {
+    std.hot.box_new(new_rounds(roots))
+}
+
+@export("rounds_prepare")
+pub fn rounds_prepare(handle: u64) {
+    let _ = std.hot.try_with_box_mut<Rounds, bool>(handle) { mut rounds =>
+        prepare_round(mut rounds)
+        true
+    }
+}
+
+/// Returns whether the step went as expected. Only an unknown step does nothing, so it shows what a call costs.
+@export("rounds_step")
+pub fn rounds_step(handle: u64, step: u32) -> bool {
+    std.hot.try_with_box_mut<Rounds, bool>(handle) { mut rounds => run_step(mut rounds, step) } ?? false
+}
