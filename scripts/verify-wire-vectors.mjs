@@ -27,6 +27,7 @@ import v8 from 'node:v8';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import {
   C,
+  LaneSim,
   REPO_ROOT,
   RootSim,
   ThreadSim,
@@ -51,6 +52,7 @@ import { buildAllArtifacts } from './gen-wire-vectors.mjs';
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
 const TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'scheduler_traces.json');
+const LANE_TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'lane_traces.json');
 const TS_CONSTANTS_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'constants.ts');
 const BLOOD_CONSTANTS_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'constants.blood');
 const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
@@ -1217,6 +1219,7 @@ function verifySchedulerTraces() {
         sims.set(root, sim);
         thread.mount(sim);
         assert.equal(thread.roots.get(root).font_ready, thread.waiting_font !== null, `${ctx}: a font waits for a root that could take it at once`);
+        lastResizeSeq.delete(root); // A new mount counts from one again.
         res = { status: 'remounted' };
       } else if (step.action === 'size') {
         res = thread.resize(root, traceSize(step.width_milli));
@@ -1323,6 +1326,71 @@ function verifySchedulerTraces() {
         assert.equal(sim.allocatorSnapshot(), prev.allocSnap, `${ctx}: allocator snapshot mutated on rollback!`);
       }
     }
+  }
+  return doc.traces.length;
+}
+
+function verifyLaneTraces() {
+  const doc = JSON.parse(fs.readFileSync(LANE_TRACES_PATH, 'utf8'));
+  assert.deepEqual([doc.schema_version, doc.wire_version], [1, C.WIRE_VERSION]);
+  for (const trace of doc.traces) {
+    const lane = new LaneSim(trace);
+    const actions = {
+      mount: (key, _, label) => ({ status: 'mounted', key: lane.mount(new RootSim(label.root_id, label.root_incarnation, 1n, 1n, traceSize(1000000))) }),
+      send_chunk: (key, { ops, chunk, commit_seq, frame_hex }, label) => {
+        const binding = { ...label, commit_seq: BigInt(commit_seq) };
+        if (frame_hex) return lane.sendChunk(key, binding, new Uint8Array(Buffer.from(frame_hex, 'hex')));
+        const payload = encodeOpsPayload(ops);
+        const [chunk_index, chunk_count] = chunk;
+        const cut = (part) => Math.floor((payload.length * part) / chunk_count);
+        return lane.sendChunk(key, binding, encodeCommitChunk({ ...binding, chunk_index, chunk_count, op_count: ops.length,
+          payload: payload.slice(cut(chunk_index), cut(chunk_index + 1)) }));
+      },
+      abort: (key, { commit_seq }, label) => lane.abort(key, { ...label, commit_seq: BigInt(commit_seq) }),
+      resync: (key, _, label) => lane.resync(key, label),
+      present: (key, { resize_epoch, commit_seq, ctrl_flags }, label) =>
+        lane.present(key, overTheWire({ ctrl_kind: C.CTRL_PRESENT_AUTH, ctrl_flags, ...label, resize_epoch, commit_seq })),
+      measure: (key, { resize_epoch, commit_seq, request_id, node_id }, label) =>
+        lane.measure(key, overTheWire({ ctrl_kind: C.CTRL_MEASURE_REQ, ...label, resize_epoch, commit_seq, request_id, node_id })),
+      close: (key) => lane.close(key),
+      read: (key) => ({ message: lane.read(key) }),
+      step: () => lane.step(),
+      size: (key, { width_milli }) => lane.resize(key, traceSize(width_milli)),
+      font: (_, { dpi_scale_milli }) => lane.changeFont({ dpi_scale_milli }),
+      dispatch: (key, { target_node }, { structural_epoch }) =>
+        lane.dispatch(key, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch, target_node }),
+      close_root: (key, { close_reason }) => lane.closeRoot(key, close_reason),
+    };
+    const results = {
+      lane: () => lane.lane.map(({ kind, key }) => `${kind} ${key}`),
+      roots: () => [...lane.roots.keys()],
+      free_slots: () => lane.free_slots,
+      free_events: () => lane.free_events,
+      last_tree_event_seq: ({ key }) => String(lane.roots.get(key).sim.last_tree_event_seq),
+      presented: () => Object.fromEntries(Array.from(lane.roots, ([key, { sim }]) =>
+        [key, sim.presented_frames.map((frame) => Object.values(frame).join('/'))]).filter(([, frames]) => frames.length > 0)),
+    };
+    trace.steps.forEach((step, index) => {
+      const ctx = `${trace.id} step ${index} (${step.action})`;
+      const [root_id, mounted] = (step.key ?? '').split('/');
+      const label = { root_id: Number(root_id), root_incarnation: BigInt(mounted ?? 0), structural_epoch: BigInt(step.structural_epoch ?? 1) };
+      const before = describe(lane);
+      const res = actions[step.action](step.key, step, label);
+      if (res.status === 'wait') assert.equal(describe(lane), before, `${ctx}: a call that waits changed something`);
+      const { message, notice, measure_status, ...expected } = step.expect ?? {};
+      for (const [name, value] of Object.entries(expected)) assert.deepEqual(results[name]?.(step) ?? res[name], value, `${ctx}: ${name}`);
+      if (message === null) assert.equal(res.message, null, `${ctx}: nothing to read`);
+      else if (message) {
+        const { root_id: to, root_incarnation } = res.message;
+        assert.deepEqual([to, String(root_incarnation)], [label.root_id, mounted], ctx);
+      }
+      if (message || notice) {
+        const sent = overTheWire(res.message);
+        for (const [field, value] of Object.entries(message ?? notice)) assert.equal(typeof value === 'string' ? String(sent[field]) : sent[field], value, `${ctx}: ${field}`);
+      }
+      assert.equal(lane.measure_reply?.measure_status, measure_status, `${ctx}: reply to the measure`);
+      lane.measure_reply = null;
+    });
   }
   return doc.traces.length;
 }
@@ -1850,7 +1918,8 @@ function resizingModel(rootIds, mistake) {
     if (!settled(js)) return;
     const omitted = (mistake === 'omits_flag_after_correction' && corrected) ||
       (mistake === 'omits_flag_without_components' && !registered(js));
-    log.lane = log.lane.filter((entry) => entry.kind !== 'present' || entry.id !== id);
+    const [, second] = log.lane.filter((entry) => entry.kind === 'present' && entry.id === id);
+    log.lane = log.lane.filter((entry) => entry !== second); // As in §9.7.
     log.lane.push({ kind: 'present', id, epoch: js.epoch, resize: js.resize, seq: js.seq,
       flags: omitted ? 0 : C.PRESENT_FLAG_NO_CORRECTION_NEEDED });
   }
@@ -1899,7 +1968,7 @@ function resizingModel(rootIds, mistake) {
     assert.equal(message.old_resize_epoch, js.resize, 'a resize epoch was skipped');
     js.resize = message.new_resize_epoch;
     js.unread = false;
-    js.may_repeat = true;
+    js.may_repeat = Math.min(js.may_repeat + 1, 2); // Each request that waits may repeat a frame.
     const unchanged = js.width === message.width_milli;
     js.width = message.width_milli;
     assert.equal(log.js_font, font_epoch, 'a resize event was read before its font notice');
@@ -2007,8 +2076,8 @@ function resizingModel(rootIds, mistake) {
       if (applied.component && !applied.hidden) assert.ok(same(applied.layout, drawn), 'a frame was measured at an old size or font');
       const drawing = `${epochs({ ...entry, resize: drawn.width })}/${entry.seq}/${drawn.font}`;
       if (drawing === root.drawing) {
-        assert.ok(root.may_repeat, 'more than one frame was repeated for a resize event');
-        root.may_repeat = false;
+        assert.ok(root.may_repeat > 0, 'more than one frame was repeated for a resize event');
+        root.may_repeat -= 1;
       }
       Object.assign(root, { drawing, settle: false, presented: epochs(entry), frame: { ...applied, ...drawn, font: log.font } });
       return res;
@@ -2151,7 +2220,7 @@ function resizingModel(rootIds, mistake) {
       thread.mount(new RootSim(id, 1n, 1n, 1n, traceSize(1)));
       const js = { epoch: 1n, resize: 1n, seq: 0n, gen: 0, width: 1, version: 0, hidden: false, component: null,
         layout: null, ran: null, forgotten: null, message: null, dead: false };
-      log.roots[id] = { ...js, newest_width: 1, measured: false, settle: false, failed: false, unread: false, font_ready: false, presented: null, drawing: null, may_repeat: false,
+      log.roots[id] = { ...js, newest_width: 1, measured: false, settle: false, failed: false, unread: false, font_ready: false, presented: null, drawing: null, may_repeat: 0,
         applied: null, applied_epoch: 0n, frame: null };
     }
     for (const id of rootIds) {
@@ -2175,72 +2244,68 @@ function reviveThread(state) {
   return Object.setPrototypeOf(state, ThreadSim.prototype);
 }
 
-// JavaScript stays more than a turn ahead of the host, so newer presentation requests keep removing older
-// ones and two tabbed roots are never settled together. A font must still change after a few frames.
+// JavaScript stays so far ahead of the host that two tabbed roots are never settled together.
+// A font must still change after a few frames.
 function verifyFontWaitIsBounded() {
   const MAX_FRAMES_BEFORE_CHANGE = 1;
-  const thread = new ThreadSim();
+  const lane = new LaneSim({ slots: 6, events: 0 });
   const roots = new Map();
-  let lane = [];
-  const at = (id, commit_seq) => ({ root_id: id, root_incarnation: 1n, structural_epoch: 1n, commit_seq });
-  function push(id, ops) {
-    const seq = (roots.get(id).seq += 1n);
-    lane = lane.filter((entry) => entry.ops || entry.id !== id);
-    lane.push({ id, seq, resize: roots.get(id).resize, ops }, { id, seq, resize: roots.get(id).resize });
+  const at = ({ id, seq }) => ({ root_id: id, root_incarnation: 1n, structural_epoch: 1n, commit_seq: seq });
+  function push(root, ops) {
+    root.seq += 1n;
+    assert.equal(lane.sendChunk(root.key, at(root), encodeCommitBatch(at(root), ops)).status, 'queued');
+    lane.present(root.key, { ...at(root), resize_epoch: root.resize, ctrl_flags: C.PRESENT_FLAG_NO_CORRECTION_NEEDED });
   }
   function host() {
-    const { id, seq, resize, ops } = lane.shift();
-    const root = roots.get(id);
-    const { sim } = thread.roots.get(id);
-    const res = ops ? sim.applyCommitFrameBytes(encodeCommitBatch(at(id, seq), ops))
-      : sim.authorizePresent({ ...at(id, seq), resize_epoch: resize, ctrl_flags: C.PRESENT_FLAG_NO_CORRECTION_NEEDED });
-    if (ops) assert.equal(res.status, 'accepted');
-    else if (res.status === 'authorized') root.frames += 1;
-    else root.refused += 1;
-    thread.afterEntry(id);
-    return !ops && id;
+    const { kind, key } = lane.lane[0];
+    const root = roots.get(key);
+    const { status } = lane.step();
+    if (kind === 'chunk') assert.equal(status, 'accepted');
+    else root[status === 'authorized' ? 'frames' : 'refused'] += 1;
   }
   const show = (index, hidden) => ({ opcode: C.OP_SET_HIDDEN, node_id: { index, gen: 1 }, hidden });
-  const turn = (id) => { // Switch between two tabs.
-    const root = roots.get(id);
+  const switchTab = (key) => {
+    const root = roots.get(key);
     root.tab = 3 - root.tab;
-    push(id, [show(3 - root.tab, true), show(root.tab, false)]);
+    push(root, [show(3 - root.tab, true), show(root.tab, false)]);
   };
   for (const id of [1, 2]) {
-    thread.mount(new RootSim(id, 1n, 1n, 1n, traceSize(1)));
-    roots.set(id, { seq: 0n, tab: 1, resize: 1n, frames: 0, refused: 0 });
-    push(id, [1, 2].map((index) => ({ opcode: C.OP_CREATE_NODE, node_id: { index, gen: 1 }, node_kind: C.NODE_KIND_VIEW,
+    const sim = new RootSim(id, 1n, 1n, 1n, traceSize(1));
+    const key = lane.mount(sim);
+    const root = { id, key, seq: 0n, tab: 1, resize: 1n, frames: 0, refused: 0 };
+    roots.set(key, root);
+    push(root, [1, 2].map((index) => ({ opcode: C.OP_CREATE_NODE, node_id: { index, gen: 1 }, node_kind: C.NODE_KIND_VIEW,
       initial_flags: index === 2 ? C.NODE_FLAG_HIDDEN : 0 })));
-    while (lane.length > 0) host();
-    thread.roots.get(id).sim.requestMeasure({ ...at(id, 1n), resize_epoch: 1n, request_id: 1n, node_id: { index: 1, gen: 1 } });
+    while (lane.lane.length > 0) host();
+    sim.requestMeasure({ ...at(root), resize_epoch: 1n, request_id: 1n, node_id: { index: 1, gen: 1 } });
   }
-  let [next, other] = [1, 2];
-  const round = () => {
-    turn(other);
-    turn(next);
-    turn(other);
-    while (host() !== next);
-    assert.ok(thread.waiting_font === null || !thread.canTakeLayout(thread.roots.get(other)), 'both roots settled together');
-    [next, other] = [other, next];
+  // 1 or 2: that root switches tabs. h: the host handles one entry. The second line can repeat for ever.
+  const run = (name) => (name === 'h' ? host() : switchTab(`${name}/1`));
+  const [START, CYCLE] = ['2h2112h21', 'hhhhh12h21'];
+  for (const name of START + CYCLE) run(name);
+  let turns = 0;
+  const next = () => {
+    run(CYCLE[turns++ % CYCLE.length]);
+    const { thread } = lane;
+    assert.ok(!thread.waiting_font || ![...thread.roots.values()].every((root) => thread.canTakeLayout(root)), 'both roots settled together');
   };
-  turn(other);
-  turn(next);
-  host();
+  const frames = () => Math.max(...Array.from(roots.values(), (root) => root.frames));
   for (let change = 1n; change <= 100n; change += 1n) {
+    next();
     for (const root of roots.values()) root.frames = root.refused = 0;
-    assert.equal(thread.changeFont({ dpi_scale_milli: 1000 }).status, 'held', 'the font has to wait');
-    for (let rounds = 0; thread.waiting_font; rounds++) {
-      assert.ok(rounds < 4, 'a font waited for too many rounds');
-      round();
-      for (const { frames } of roots.values()) assert.ok(frames <= MAX_FRAMES_BEFORE_CHANGE, 'a font waited for too many frames');
+    assert.equal(lane.changeFont({ dpi_scale_milli: 1000 }).status, 'held', 'the font has to wait');
+    while (lane.thread.waiting_font) {
+      next();
+      assert.ok(frames() <= MAX_FRAMES_BEFORE_CHANGE, 'a font waited for too many frames');
     }
-    assert.equal(thread.font_epoch, change + 1n);
-    // JavaScript reads the notice and both events. Its queued requests still name the old epoch.
-    for (const id of [1, 1, 2]) thread.read(id);
-    for (const root of roots.values()) root.resize += 1n;
-    round();
-    round();
-    for (const { refused } of roots.values()) assert.ok(refused <= 1, 'a font change cost a root more than one request');
+    assert.equal(lane.thread.font_epoch, change + 1n);
+    // JavaScript reads the notice, its commits and both events. Its queued requests still name the old epoch.
+    for (const root of roots.values()) {
+      while (lane.read(root.key));
+      root.resize += 1n;
+    }
+    for (let i = 0; i < 2 * CYCLE.length; i++) next();
+    for (const { refused } of roots.values()) assert.ok(refused <= 2, 'a font change cost a root more than two requests');
   }
 }
 
@@ -2276,8 +2341,485 @@ function verifyResizing() {
   };
 }
 
+// The lane with its limited room, and a JavaScript side that uses it as the bridge does. `log` holds what JavaScript
+// knows and what the host was asked for. JavaScript makes its calls one at a time, so the host can work between any two.
+// Every commit replaces the root's only node, so a node slot that is freed too early or never makes a later commit fail.
+function capacityModel({ ids, slots, events, buffer_bytes, direct = false }) {
+  const nil = { index: 0, gen: 0 };
+  const parts = new Map();
+  const keyOf = (js) => `${js.id}/${js.mount}`;
+  const labelOf = (js) => ({ root_id: js.id, root_incarnation: js.mount, structural_epoch: js.epoch });
+  const call = (log, js, name, ...args) => log.todo.push({ name, args: [keyOf(js), ...args] });
+
+  function encoded(binding, ops, chunk_count) {
+    const name = describe([binding, ops, chunk_count]);
+    if (!parts.has(name)) {
+      const payload = encodeOpsPayload(ops);
+      const size = Math.ceil(payload.length / chunk_count);
+      parts.set(name, Array.from({ length: chunk_count }, (_, chunk_index) => encodeCommitChunk({ ...binding, chunk_index, chunk_count,
+        op_count: ops.length, payload: payload.slice(chunk_index * size, (chunk_index + 1) * size) })));
+    }
+    return parts.get(name);
+  }
+
+  // --- JavaScript's work ---
+  const present = (log, js) => call(log, js, 'present',
+    { ...labelOf(js), resize_epoch: js.resize, commit_seq: js.seq, ctrl_flags: C.PRESENT_FLAG_NO_CORRECTION_NEEDED });
+  function commit(log, js, how) {
+    const old = js.node;
+    js.node = js.free.shift() ?? { index: js.high += 1, gen: 1 };
+    if (js.ended) return; // The rebuild will send what is newest then.
+    js.seq += 1n;
+    const binding = { ...labelOf(js), commit_seq: js.seq };
+    const ops = [{ opcode: C.OP_CREATE_NODE, node_id: js.node, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
+      { opcode: C.OP_INSERT_BEFORE, parent: nil, child: js.node, before_sibling: nil }];
+    if (old) {
+      ops.push({ opcode: C.OP_DELETE_SUBTREE, node_id: old });
+      js.deleted.push({ seq: js.seq, node: old });
+    }
+    const [first, second] = how === 'whole' ? encoded(binding, ops, 1) : encoded(binding, ops, 2);
+    const fits = !second || first.length - C.COMMIT_HEADER_BYTES + second.length <= buffer_bytes;
+    const error_code = how === 'damaged' ? C.ERR_BAD_MAGIC : how === 'cut_short' || !fits ? C.ERR_TRUNCATED : null;
+    if (error_code) js.fails ??= { commit_seq: String(js.seq), error_code };
+    call(log, js, 'sendChunk', binding, how === 'damaged' ? new Uint8Array(first.length) : first);
+    if (how === 'cut_short') {
+      call(log, js, 'abort', binding);
+      js.ended = true;
+      return;
+    }
+    if (how === 'in_parts') call(log, js, 'sendChunk', binding, second);
+    present(log, js);
+  }
+  function rebuild(log, js, how) {
+    call(log, js, 'resync', labelOf(js));
+    Object.assign(js, { epoch: js.epoch + 1n, seq: 0n, accepted: 0n, node: null, high: 0, free: [], deleted: [], fails: null, ended: false, rejected: false });
+    commit(log, js, how);
+  }
+  function receive(lane, log, js) {
+    const { structural_epoch } = lane.roots.get(keyOf(js)).sim;
+    const { unread_font } = lane.thread;
+    const message = lane.read(keyOf(js));
+    assert.equal(message.ctrl_kind === C.CTRL_FONT_EPOCH, unread_font !== null, 'a new font must be known before its sizes');
+    if (unread_font) {
+      assert.equal(message.font_epoch, log.font_epoch += 1n, 'a font notice was lost');
+      return;
+    }
+    if (message.root_id !== undefined) assert.deepEqual([message.root_id, message.root_incarnation], [js.id, js.mount]);
+    if (message.ctrl_kind) assert.equal(message.structural_epoch, js.epoch, 'a commit result from another epoch');
+    if (message.ctrl_kind === C.CTRL_COMMIT_ACCEPTED) {
+      js.accepted = BigInt(message.commit_seq);
+      const released = js.deleted.filter(({ seq }) => seq <= js.accepted);
+      js.deleted = js.deleted.slice(released.length);
+      assert.equal(message.released_node_count, released.length, 'a release was lost or counted twice');
+      js.free.push(...released.map(({ node: { index, gen } }) => ({ index, gen: gen + 1 })));
+    } else if (message.ctrl_kind === C.CTRL_COMMIT_REJECTED) {
+      const { commit_seq, error_code } = message;
+      assert.deepEqual({ commit_seq, error_code }, js.fails, 'the wrong commit failed');
+      assert.equal(js.accepted + 1n, BigInt(commit_seq), 'JavaScript has not heard of every applied commit');
+      Object.assign(js, { fails: null, ended: true, rejected: true, last_rejection: js.epoch });
+    } else if (message.event_kind === C.EV_CLOSE) {
+      const byHost = log.closed_by_host.includes(keyOf(js));
+      assert.equal(message.close_reason, byHost ? C.CLOSE_REASON_USER : C.CLOSE_REASON_SYSTEM_SHUTDOWN);
+      assert.ok(byHost || js.last_rejection === structural_epoch, 'a root closed without the rejection that closed it');
+      js.dead = true;
+    } else {
+      assert.ok(message.event_seq > js.event, 'an event is out of order');
+      js.event = message.event_seq;
+      if (message.event_kind === C.EV_KEY) log.unread[keyOf(js)] -= 1;
+      else {
+        assert.equal(message.old_resize_epoch, js.resize, 'a resize was lost');
+        Object.assign(js, { resize: message.new_resize_epoch, width: message.width_milli });
+        if (!js.ended) present(log, js);
+      }
+    }
+  }
+  function mount(lane, log, id, mounted) {
+    lane.mount(new RootSim(id, mounted, 1n, 1n, traceSize(1)));
+    const js = { id, mount: mounted, epoch: 1n, seq: 0n, accepted: 0n, resize: 1n, width: 1, event: 0n, node: null, high: 0, free: [], deleted: [],
+      fails: null, // The first commit of this epoch that must fail.
+      ended: false, // No commit of this epoch can succeed any more.
+      rejected: false, // The rebuild comes next.
+      last_rejection: 0n,
+      dead: false };
+    log.roots[id] = js;
+    log.unread[keyOf(js)] = 0;
+    log.newest_width[keyOf(js)] = 1;
+    commit(log, js, 'whole');
+  }
+
+  // --- Inputs from outside. Those in `react` need an idle JavaScript thread. ---
+  const react = {
+    update: (log, js) => commit(log, js, 'whole'),
+    large_update: (log, js) => commit(log, js, 'in_parts'),
+    damaged_update: (log, js) => commit(log, js, 'damaged'),
+    cut_short_update: (log, js) => commit(log, js, 'cut_short'),
+    measure: (log, js) => call(log, js, 'measure',
+      { ...labelOf(js), resize_epoch: js.resize, commit_seq: js.seq, request_id: 1n, node_id: js.node }),
+    unmount: (log, js) => {
+      call(log, js, 'close');
+      js.dead = true;
+    },
+  };
+  const outside = {
+    font: (lane) => lane.changeFont({ dpi_scale_milli: 3000 }),
+    size: (lane, log, key) => lane.resize(key, traceSize(log.newest_width[key] += 1)),
+    host_close: (lane, log, key) => {
+      log.closed_by_host.push(key);
+      lane.closeRoot(key, C.CLOSE_REASON_USER);
+    },
+    event: (lane, log, key) => {
+      const { structural_epoch, requires_resync, rebuilding } = lane.roots.get(key).sim;
+      const expected = lane.free_events === 0 ? C.ERR_LIMIT_EXCEEDED : requires_resync || rebuilding ? C.ERR_RESYNC_REQUIRED : undefined;
+      const before = describe(lane);
+      const { error_code } = lane.dispatch(key, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch, target_node: nil });
+      assert.equal(error_code, expected);
+      if (error_code) assert.equal(describe(lane), before, 'a refused event changed something');
+      else log.unread[key] += 1;
+    },
+  };
+
+  // --- Checks after every step ---
+  function takeReply(lane, log, fontBefore) {
+    if (!lane.measure_reply) return;
+    const root = lane.roots.get(log.waiting);
+    const js = Object.values(log.roots).find((each) => keyOf(each) === log.waiting);
+    // The end of a measure can let a font change that waited for it.
+    const epoch = root && root.sim.resize_epoch - (lane.thread.font_epoch - fontBefore);
+    const canAnswer = root?.sim.alive && !root.sim.requires_resync && epoch === js.resize;
+    assert.equal(lane.measure_reply.measure_status, canAnswer ? C.MEASURE_STATUS_OK : C.MEASURE_STATUS_CLOSED);
+    lane.measure_reply = log.waiting = null;
+  }
+  function checkRoom(lane, log) {
+    const count = (kind, key) => lane.lane.filter((entry) => entry.kind === kind && (key ?? entry.key) === entry.key).length;
+    assert.equal(lane.free_slots + count('chunk'), slots, 'a transfer slot was lost');
+    assert.ok(count('measure') <= 1);
+    assert.equal(count('measure') === 1, log.waiting !== null, 'JavaScript waits for a reply that will not come');
+    let unread = 0;
+    let commitsInParts = 0;
+    for (const [key, root] of lane.roots) {
+      assert.ok(count('present', key) <= 2, 'a root has more than two presentation requests');
+      for (const kind of ['abort', 'resync', 'close']) assert.ok(count(kind, key) <= 1, `a root has more than one ${kind}`);
+      if (root.sim.staged_chunks) commitsInParts += 1;
+      unread += root.events.length;
+      if (root.sim.alive && !root.done) assert.equal(root.events.length, log.unread[key], 'an event was lost');
+      assert.equal(lane.thread.roots.has(key), root.sim.alive, 'a closed root can still hold back a font');
+    }
+    assert.equal(lane.free_events + unread, events, 'room for an event was lost');
+    assert.ok(commitsInParts <= 1, 'two commits are partly received');
+    if (direct) assert.equal(lane.lane.length, 0, 'a browser left work for later');
+  }
+  const hasMessage = (lane, key) => {
+    const root = lane.roots.get(key);
+    return root && !root.done &&
+      Boolean(lane.thread.unread_font || root.acceptance || root.rejection || root.close || root.events.length || lane.thread.roots.get(key)?.unread_resize);
+  };
+  // With nothing left to do, every open root shows its newest commit at its newest size and all room is free.
+  function checkEnd(lane, log) {
+    const open = Object.values(log.roots).filter((js) => !js.dead);
+    assert.deepEqual([...lane.roots.keys()].sort(), open.map(keyOf).sort(), 'a closed root still holds its records');
+    assert.deepEqual([lane.free_slots, lane.free_events], [slots, events]);
+    // Without an open root nobody reads the notice, and the next font waits for that.
+    if (open.length > 0) assert.deepEqual([lane.thread.waiting_font, log.font_epoch], [null, lane.thread.font_epoch], 'a font never arrived');
+    for (const js of open) {
+      const { sim } = lane.roots.get(keyOf(js));
+      assert.deepEqual([sim.latest_presented_structural_epoch, sim.latest_presented_resize_epoch, sim.latest_presented_commit],
+        [js.epoch, js.resize, js.seq], 'the newest commit was never presented');
+      assert.deepEqual(sim.root_children, [js.node]);
+      const width = log.newest_width[keyOf(js)];
+      assert.deepEqual([sim.viewport.width_milli, js.width], [width, width], 'a size was lost');
+      assert.deepEqual([js.accepted, js.deleted, js.fails], [js.seq, [], null], 'a result was lost');
+    }
+  }
+
+  // JavaScript has closed the root, but some of its code may not know that yet.
+  function callTooLate(lane, js) {
+    const before = describe(lane);
+    const binding = { ...labelOf(js), commit_seq: js.seq };
+    assert.equal(lane.read(keyOf(js)), null, 'JavaScript heard from a root it has closed');
+    for (const [name, ...args] of [['sendChunk', binding, new Uint8Array(1)], ['abort', binding], ['resync', labelOf(js)],
+      ['present', { ...binding, resize_epoch: js.resize, ctrl_flags: 0 }], ['close']]) {
+      assert.equal(lane[name](keyOf(js), ...args).status, 'closed');
+    }
+    assert.equal(describe(lane), before, 'a call for a closed root changed something');
+  }
+
+  // --- One step. Returns false if the input is not possible now. ---
+  function step(name, lane, log) {
+    const [input, idText] = name.split(' ');
+    const js = log.roots[idText];
+    const fontBefore = lane.thread.font_epoch;
+    const idle = log.todo.length === 0 && log.waiting === null;
+    if (input === 'host') {
+      const { length, 0: first } = lane.lane;
+      if (length === 0) return false;
+      const before = first.started;
+      lane.step();
+      // A measure may stay for a second step. Closing a root also ends a measure further back.
+      assert.ok(lane.lane.length < length || (!before && first.started), 'the host is stuck');
+    } else if (input === 'call') {
+      const [next] = log.todo;
+      if (!next || log.waiting) return false;
+      if (next.name === 'measure') [log.waiting] = next.args;
+      if (lane[next.name](...next.args).status === 'wait') {
+        assert.ok(!direct && lane.lane.length > 0, 'JavaScript waits for nothing');
+        return false; // Nothing changed. JavaScript makes the same call again.
+      }
+      if (next.name === 'close') callTooLate(lane, Object.values(log.roots).find((each) => keyOf(each) === next.args[0]));
+      log.todo.shift();
+    } else if (input === 'read') {
+      if (!idle || js.dead || js.rejected || !hasMessage(lane, keyOf(js))) return false;
+      receive(lane, log, js);
+    } else if (input === 'rebuild') {
+      if (!idle || !js.rejected) return false;
+      rebuild(log, js, 'whole');
+    } else {
+      const possible = { damaged_rebuild: js?.rejected, mount: js?.dead }[input] ?? (outside[input] || !js.dead && !js.rejected);
+      if (log.left === 0 || !possible || (outside[input] ? input !== 'font' && !lane.isOpen(keyOf(js)) : !idle)) return false;
+      log.left -= 1;
+      if (outside[input]) outside[input](lane, log, js && keyOf(js));
+      else if (input === 'mount') mount(lane, log, js.id, js.mount + 1n);
+      else if (input === 'damaged_rebuild') rebuild(log, js, 'damaged');
+      else react[input](log, js);
+    }
+    takeReply(lane, log, fontBefore);
+    checkRoom(lane, log);
+    const roots = Object.values(log.roots);
+    if (lane.lane.length === 0 && log.todo.length === 0 && !roots.some((each) => each.rejected || hasMessage(lane, keyOf(each)))) checkEnd(lane, log);
+    return true;
+  }
+
+  function start(left) {
+    const lane = new LaneSim({ slots, events, buffer_bytes, direct });
+    const log = { left: 0, todo: [], waiting: null, font_epoch: 1n, closed_by_host: [], roots: {}, unread: {}, newest_width: {} };
+    for (const id of ids) mount(lane, log, id, 1n);
+    while (['host', 'call', ...ids.map((id) => `read ${id}`)].some((name) => step(name, lane, log)));
+    log.left = left;
+    return [lane, log];
+  }
+  return { step, start };
+}
+
+function reviveLane(state) {
+  reviveThread(state.thread);
+  for (const root of state.roots.values()) Object.setPrototypeOf(root.sim, RootSim.prototype);
+  return Object.setPrototypeOf(state, LaneSim.prototype);
+}
+
+// What the golden traces and the search are too small to reach.
+function verifyLaneLimits() {
+  const nil = { index: 0, gen: 0 };
+  const view = (index) => ({ opcode: C.OP_CREATE_NODE, node_id: { index, gen: 1 }, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 });
+  const label = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
+  const open = (room, resize_epoch = 1n) => {
+    const lane = new LaneSim({ slots: 4, events: 1, ...room });
+    const sim = new RootSim(1, 1n, 1n, resize_epoch, traceSize(1));
+    return { lane, sim, key: lane.mount(sim) };
+  };
+  const send = (lane, key, seq, ops) => {
+    const at = { ...label, commit_seq: BigInt(seq) };
+    return lane.sendChunk(key, at, encodeCommitBatch(at, ops)).status;
+  };
+  const closedReply = { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+  const run = (lane) => {
+    while (lane.lane.length > 0) lane.step();
+  };
+
+  // JavaScript never lets the lane run empty. Frames must still appear, at most one commit per slot apart.
+  for (const slots of [1, 2, 3, 8]) {
+    const { lane, sim, key } = open({ slots });
+    let seq = 0n;
+    for (let turn = 0; turn < 200; turn++) {
+      while (send(lane, key, seq + 1n, []) === 'queued') {
+        seq += 1n;
+        lane.present(key, { ...label, resize_epoch: 1n, commit_seq: seq, ctrl_flags: 0 });
+      }
+      lane.step();
+    }
+    const shown = sim.presented_frames.map(({ commit_seq }) => Number(commit_seq));
+    assert.ok(Number(sim.latest_applied_commit) - (shown.at(-1) ?? 0) <= slots + 1, 'JavaScript kept every frame from being drawn');
+    shown.reduce((last, now) => {
+      assert.ok(now - last <= slots + 1, 'too many commits between two frames');
+      return now;
+    }, 0);
+  }
+
+  // The buffer needs room for the bytes it holds and the next whole frame.
+  const payload = encodeOpsPayload([view(1)]);
+  for (const [missing, results] of [[0, ['staged', 'accepted']], [1, ['staged', 'rejected']], [payload.length, ['rejected', 'ignored']]]) {
+    const at = { ...label, commit_seq: 1n };
+    const { lane, key } = open({ buffer_bytes: C.COMMIT_HEADER_BYTES + payload.length - missing });
+    const parts = [payload.slice(0, 4), payload.slice(4)];
+    parts.forEach((part, chunk_index) => lane.sendChunk(key, at, encodeCommitChunk({ ...at, chunk_index, chunk_count: 2, op_count: 1, payload: part })));
+    assert.deepEqual([lane.step(), lane.step()].map(({ status }) => status), results);
+    if (missing) assert.equal(lane.read(key).error_code, C.ERR_TRUNCATED);
+  }
+
+  // Release counts stop at their maximum.
+  for (const [before, after] of [[0xfffffffd, 0xffffffff], [0xffffffff, 0xffffffff], [5, 7]]) {
+    const { lane, key } = open();
+    assert.equal(send(lane, key, 1, [view(1), { ...view(2), node_kind: C.NODE_KIND_IMAGE }, { ...view(3), node_kind: C.NODE_KIND_IMAGE }]), 'queued');
+    run(lane);
+    Object.assign(lane.roots.get(key).acceptance, { released_node_count: before, released_image_count: before });
+    send(lane, key, 2, [2, 3].map((index) => ({ opcode: C.OP_DELETE_SUBTREE, node_id: { index, gen: 1 } })));
+    run(lane);
+    const { commit_seq, released_node_count, released_image_count } = overTheWire(lane.read(key));
+    assert.deepEqual([commit_seq, released_node_count, released_image_count], ['2', after, after]);
+  }
+
+  // An event that waits for an acknowledgment also needs room when it is tried again.
+  {
+    const { lane, sim, key } = open();
+    send(lane, key, 1, [view(1), { opcode: C.OP_SET_EVENT_MASK, node_id: { index: 1, gen: 1 }, capture_mask: 0,
+      bubble_mask: C.EVENT_MASK_KEY_DOWN, passive_mask: 0, prevent_default_mask: C.EVENT_MASK_KEY_DOWN }]);
+    run(lane);
+    assert.equal(lane.read(key).ctrl_kind, C.CTRL_COMMIT_ACCEPTED);
+    const press = (target_node) => lane.dispatch(key, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch: 1n, target_node });
+    const node = { index: 1, gen: 1 };
+    const LAST = C.MAX_PENDING_EVENT_ACKS;
+    for (let seq = 1; seq <= LAST; seq++) {
+      assert.equal(press(node).status, 'delivered');
+      assert.equal(lane.read(key).event_seq, BigInt(seq));
+    }
+    assert.deepEqual(lane.retry(key), { status: 'ignored' });
+    assert.equal(press(node).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(lane.free_events, 1, 'an event that waits uses no room');
+    assert.equal(lane.retry(key).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(sim.blocked_tree_event.event_seq, BigInt(LAST + 1));
+    // The acknowledgment arrives, but another root has taken the only room.
+    const other = lane.mount(new RootSim(2, 1n, 1n, 1n, traceSize(1)));
+    send(lane, key, 2, [{ opcode: C.OP_EVENT_ACK, node_id: node, event_seq: 1n, event_bit: C.EVENT_MASK_KEY_DOWN, prevented: false }]);
+    run(lane);
+    assert.equal(lane.dispatch(other, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch: 1n, target_node: nil }).status, 'delivered');
+    const before = describe(lane);
+    assert.equal(lane.retry(key).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(describe(lane), before, 'a refused retry changed something');
+    assert.equal(lane.read(other).event_kind, C.EV_KEY);
+    assert.equal(lane.retry(key).status, 'delivered');
+    assert.equal(lane.read(key).ctrl_kind, C.CTRL_COMMIT_ACCEPTED);
+    assert.equal(lane.read(key).event_seq, BigInt(LAST + 1));
+    // Once JavaScript has closed the root, the host does nothing for it but what the lane still holds.
+    assert.equal(press(node).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(lane.close(key).status, 'queued');
+    lane.resize(key, traceSize(2));
+    assert.equal(lane.read(key), null, 'JavaScript heard from a root it has closed');
+    send(lane, other, 1, []);
+    assert.deepEqual(lane.retry(key), { status: 'ignored' });
+    assert.deepEqual(press(nil), { status: 'rejected', error_code: C.ERR_ROOT_CLOSED });
+    assert.deepEqual(lane.closeRoot(key, C.CLOSE_REASON_USER), { status: 'ignored' });
+    assert.equal(sim.alive, true, 'the host closed a root before its place in the lane');
+    run(lane);
+    assert.deepEqual([lane.close(key).status, lane.closeRoot(key, C.CLOSE_REASON_USER).status, lane.retry(key).status], ['closed', 'ignored', 'ignored']);
+  }
+
+  // A root that runs out of a counter closes, and JavaScript hears it whatever the host was doing.
+  const lastWord = (lane, key) => {
+    const { event_kind, close_reason, event_seq } = lane.read(key);
+    assert.deepEqual([event_kind, close_reason, event_seq], [C.EV_CLOSE, C.CLOSE_REASON_SYSTEM_SHUTDOWN, C.U64_MAX_SENTINEL]);
+    assert.equal(lane.read(key), null);
+    assert.equal(lane.roots.has(key), false);
+  };
+  {
+    const { lane, sim, key } = open();
+    sim.last_tree_event_seq = C.U64_MAX_SENTINEL - 1n;
+    assert.equal(lane.dispatch(key, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch: 1n, target_node: nil }).status, 'closed');
+    lastWord(lane, key);
+  }
+  {
+    const { lane, key } = open({}, C.U64_MAX_SENTINEL);
+    assert.equal(lane.resize(key, traceSize(2)).status, 'closed');
+    lastWord(lane, key);
+  }
+  {
+    const { lane, sim, key } = open();
+    sim.blocked_tree_event = { event_seq: C.U64_MAX_SENTINEL }; // It waits with the last sequence, and a size needs one too.
+    assert.equal(lane.resize(key, traceSize(2)).status, 'closed');
+    lastWord(lane, key);
+  }
+  {
+    const { lane, sim, key } = open();
+    send(lane, key, 1, [view(1), { opcode: C.OP_SET_EVENT_MASK, node_id: { index: 1, gen: 1 }, capture_mask: 0,
+      bubble_mask: C.EVENT_MASK_KEY_DOWN, passive_mask: 0, prevent_default_mask: C.EVENT_MASK_KEY_DOWN }]);
+    run(lane);
+    lane.read(key);
+    sim.last_tree_event_seq = C.U64_MAX_SENTINEL - 1n;
+    for (let seq = 1n; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) sim.pending_event_acks.set(seq, {});
+    const press = { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch: 1n, target_node: { index: 1, gen: 1 } };
+    assert.equal(lane.dispatch(key, press).error_code, C.ERR_LIMIT_EXCEEDED);
+    sim.pending_event_acks.delete(1n);
+    assert.equal(lane.retry(key).status, 'closed');
+    lastWord(lane, key);
+  }
+  {
+    const { lane, sim, key } = open();
+    sim.last_bound_commit = sim.latest_applied_commit = C.U64_MAX_SENTINEL;
+    lane.abort(key, { ...label, commit_seq: C.U64_MAX_SENTINEL + 1n });
+    lane.step();
+    lastWord(lane, key);
+  }
+
+  // The same root is mounted again while its last mount waits for the lane. A font reaches both mounts, and one closes for it.
+  {
+    const { lane, key } = open({}, C.U64_MAX_SENTINEL);
+    const other = lane.mount(new RootSim(3, 1n, 1n, 1n, traceSize(1)));
+    const first = { ...label, root_id: 3, commit_seq: 1n };
+    lane.sendChunk(other, first, encodeCommitBatch(first, []));
+    lane.close(key);
+    const again = lane.mount(new RootSim(1, 2n, 1n, 1n, traceSize(1)));
+    const last = lane.mount(new RootSim(2, 1n, 1n, C.U64_MAX_SENTINEL, traceSize(1)));
+    lane.measure(last, { ...label, root_id: 2, resize_epoch: C.U64_MAX_SENTINEL, commit_seq: 1n, request_id: 1n, node_id: nil });
+    assert.equal(lane.step().ctrl_kind, C.CTRL_COMMIT_ACCEPTED);
+    assert.equal(lane.changeFont({ dpi_scale_milli: 3000 }).status, 'font_changed');
+    assert.deepEqual(lane.measure_reply, closedReply);
+    assert.deepEqual([other, other, other, again].map((each) => lane.read(each)).map(({ ctrl_kind, event_kind }) => ctrl_kind ?? event_kind),
+      [C.CTRL_FONT_EPOCH, C.CTRL_COMMIT_ACCEPTED, C.EV_RESIZE, C.EV_RESIZE]);
+    lastWord(lane, last);
+    run(lane);
+    assert.deepEqual([...lane.roots.keys()], [other, again]);
+  }
+
+  // A resize ends a measure that has started. A commit that still needs the rest of its parts does not hold up the measure.
+  {
+    const { lane, key } = open();
+    const at = { ...label, commit_seq: 1n };
+    lane.sendChunk(key, at, encodeCommitChunk({ ...at, chunk_index: 0, chunk_count: 2, op_count: 1, payload: new Uint8Array(4) }));
+    lane.measure(key, { ...label, resize_epoch: 1n, commit_seq: 1n, request_id: 1n, node_id: nil });
+    run(lane);
+    assert.deepEqual(lane.measure_reply, closedReply);
+    lane.close(key);
+    lane.measure_reply = null;
+    assert.deepEqual([lane.measure(key, {}), lane.measure_reply], [{ status: 'closed' }, closedReply]);
+  }
+  {
+    const { lane, key } = open();
+    send(lane, key, 1, [view(1)]);
+    lane.measure(key, { ...label, resize_epoch: 1n, commit_seq: 1n, request_id: 1n, node_id: { index: 1, gen: 1 } });
+    lane.step();
+    assert.deepEqual([lane.step().status, lane.lane.length, lane.measure_reply], ['pending', 1, null]);
+    lane.resize(key, traceSize(2));
+    assert.deepEqual([lane.lane.length, lane.measure_reply], [0, closedReply]);
+    assert.deepEqual(lane.step(), { status: 'idle' });
+  }
+}
+
+// Every order of a few inputs, with every interleaving of JavaScript's calls and the host's steps.
+function verifyCapacity() {
+  const explore = (ids, room, left) => {
+    const { step, start } = capacityModel({ ids, events: 1, buffer_bytes: 1000, ...room });
+    const each = (names) => ids.flatMap((id) => names.map((name) => `${name} ${id}`));
+    const inputs = ['host', 'call', 'font', ...each(['read', 'rebuild', 'update', 'large_update', 'damaged_update', 'cut_short_update', 'measure',
+      'unmount', 'mount', 'damaged_rebuild', 'size', 'host_close', 'event'])];
+    return countStates(start(left), inputs, step, Infinity, reviveLane);
+  };
+  const noRoomForTwoParts = { slots: 2, buffer_bytes: 90 };
+  return {
+    capacity_one: () => explore([1], { slots: 1 }, 4) + explore([1], noRoomForTwoParts, 3),
+    capacity_two: () => explore([1, 2], { slots: 1 }, 2) + explore([1, 2], { slots: 2 }, 2),
+    capacity_browser: () => explore([1], { slots: 1, direct: true }, 4) + explore([1, 2], { slots: 1, direct: true }, 2),
+  };
+}
+
 // The slow searches share nothing, so each has its own thread.
-const SEARCHES = { measure: verifyMeasureCompletion, recovery: verifyRecovery, ...verifyResizing() };
+const SEARCHES = { measure: verifyMeasureCompletion, recovery: verifyRecovery, ...verifyResizing(), ...verifyCapacity() };
 
 function search(name) {
   return new Promise((resolve, reject) => {
@@ -2289,7 +2831,7 @@ function search(name) {
 }
 
 function verifyGeneratedFixtureDrift() {
-  const { validSpecs, malformedSpecs, manifestJson, tracesJson, bloodFixtureSource } = buildAllArtifacts();
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource } = buildAllArtifacts();
   for (const v of validSpecs) {
     const disk = fs.readFileSync(path.join(VECTORS_DIR, v.relPath));
     assert.equal(Buffer.compare(disk, Buffer.from(v.bytes)), 0, `Disk .bin drifted for ${v.relPath}`);
@@ -2304,6 +2846,9 @@ function verifyGeneratedFixtureDrift() {
 
   const actualTraces = fs.readFileSync(TRACES_PATH, 'utf8');
   assert.equal(actualTraces, tracesJson, 'wire/v1/traces/scheduler_traces.json drifted from generator');
+
+  const actualLaneTraces = fs.readFileSync(LANE_TRACES_PATH, 'utf8');
+  assert.equal(actualLaneTraces, laneTracesJson, 'wire/v1/traces/lane_traces.json drifted from generator');
 
   const actualBlood = fs.readFileSync(BLOOD_FIXTURE_PATH, 'utf8');
   assert.equal(actualBlood, bloodFixtureSource, 'pkg/wire/src/vectors_fixture.blood drifted from committed .bin vectors');
@@ -2321,12 +2866,14 @@ async function main() {
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
   const traceCount = verifySchedulerTraces();
+  const laneTraceCount = verifyLaneTraces();
+  verifyLaneLimits();
   verifyFontWaitIsBounded();
   verifyGeneratedFixtureDrift();
-  const [measureStates, [freshStates, limitStates], oneRoot, twoRoots, mistakes] =
-    await Promise.all(['measure', 'recovery', 'one', 'two', 'mistakes'].map(search));
+  const [measureStates, [freshStates, limitStates], oneRoot, twoRoots, mistakes, capacityOne, capacityTwo, capacityBrowser] =
+    await Promise.all(Object.keys(SEARCHES).map(search));
   console.log(
-    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, ${freshStates} + ${limitStates} recovery states (new root + counters near their limit), ${oneRoot} + ${twoRoots} resizing states (one root + two roots with fonts), ${mistakes} bridge mistakes noticed, and Blood fixture parity`
+    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, ${freshStates} + ${limitStates} recovery states (new root + counters near their limit), ${oneRoot} + ${twoRoots} resizing states (one root + two roots with fonts), ${mistakes} bridge mistakes noticed, ${laneTraceCount} lane traces, ${capacityOne} + ${capacityTwo} + ${capacityBrowser} capacity states (one root + two roots + browser), and Blood fixture parity`
   );
 }
 

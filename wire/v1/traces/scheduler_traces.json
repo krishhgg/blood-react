@@ -8492,6 +8492,158 @@
           "expect": {
             "status": "authorized"
           }
+        },
+        {
+          "action": "size",
+          "width_milli": 600000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "4",
+              "new_resize_epoch": "5",
+              "width_milli": 600000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599999,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "5",
+              "new_resize_epoch": "6",
+              "width_milli": 599999
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599998,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "6",
+              "new_resize_epoch": "7",
+              "width_milli": 599998
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599997,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "7",
+              "new_resize_epoch": "8",
+              "width_milli": 599997
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599996,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "8",
+              "new_resize_epoch": "9",
+              "width_milli": 599996
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599995,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "9",
+              "new_resize_epoch": "10",
+              "width_milli": 599995
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599994,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "10",
+              "new_resize_epoch": "11",
+              "width_milli": 599994
+            }
+          }
+        },
+        {
+          "action": "size",
+          "width_milli": 599993,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "expect": {
+            "status": "read",
+            "message": {
+              "event_kind": 7,
+              "old_resize_epoch": "11",
+              "new_resize_epoch": "12",
+              "width_milli": 599993
+            }
+          }
         }
       ]
     },
