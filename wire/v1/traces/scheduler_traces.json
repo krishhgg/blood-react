@@ -3750,8 +3750,6 @@
         },
         {
           "action": "deliver_bytes",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
@@ -3828,14 +3826,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "2",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 2,
           "payload_hex": "010200000001000000",
@@ -3852,14 +3850,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "2",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 1,
           "chunk_count": 2,
           "op_count": 2,
           "payload_hex": "01000000ff",
@@ -3932,14 +3930,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "3",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 1,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "01000000",
@@ -4012,14 +4010,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "4",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4036,14 +4034,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "4",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4116,14 +4114,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "5",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 3,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4140,14 +4138,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 2,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "5",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 2,
           "chunk_count": 3,
           "op_count": 1,
           "payload_hex": "01000000",
@@ -4220,14 +4218,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 3,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4244,14 +4242,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 1,
           "chunk_count": 3,
           "op_count": 1,
           "payload_hex": "01000000",
@@ -4268,14 +4266,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "6",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 1,
           "chunk_count": 3,
           "op_count": 1,
           "payload_hex": "01000000",
@@ -4348,14 +4346,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "7",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4372,14 +4370,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "7",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 1,
           "chunk_count": 3,
           "op_count": 1,
           "payload_hex": "01000000",
@@ -4452,14 +4450,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "8",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4476,14 +4474,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "8",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 1,
           "chunk_count": 2,
           "op_count": 2,
           "payload_hex": "01000000",
@@ -4556,14 +4554,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 0,
-          "commit_seq": "7",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "9",
             "commit_seq": "2"
           },
+          "commit_seq": "7",
+          "chunk_index": 0,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "010200000001000000",
@@ -4580,14 +4578,14 @@
         },
         {
           "action": "stage_chunk",
-          "chunk_index": 1,
-          "commit_seq": "2",
           "binding": {
             "root_id": 1,
             "root_incarnation": "1",
             "structural_epoch": "9",
             "commit_seq": "2"
           },
+          "commit_seq": "2",
+          "chunk_index": 1,
           "chunk_count": 2,
           "op_count": 1,
           "payload_hex": "01000000",

@@ -239,7 +239,7 @@ function verifyReassembledLimits() {
   assert.throws(() => decodeCommitOps(payload, 0), exceeded);
 
   // Each SET_TEXT has a 25-byte prefix and spans 64 full chunks.
-  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n };
   const text = 'x'.repeat(C.MAX_COMMIT_PAYLOAD_BYTES / 4 - 25);
   const ops = Array.from({ length: 4 }, (_, i) => ({
     opcode: C.OP_SET_TEXT, node_id: { index: i + 1, gen: 1 }, text,
@@ -263,6 +263,12 @@ function verifyReassembledLimits() {
     assert.equal(op.text, text);
   }
   assert.throws(() => decodeCommitOps(payload, ops.length), exceeded);
+
+  const root = new RootSim(1, 1n, 1n, 1n);
+  const nodes = ops.map(({ node_id }) => ({ opcode: C.OP_CREATE_NODE, node_id, node_kind: C.NODE_KIND_TEXT }));
+  assert.equal(root.applyCommitFrameBytes(encodeCommitBatch({ ...header, commit_seq: 1n }, nodes)).status, 'accepted');
+  const results = frames.map((frame) => root.applyCommitFrameBytes(frame).status);
+  assert.deepEqual([new Set(results.slice(0, -1)), results.at(-1)], [new Set(['staged']), 'accepted'], 'a root takes the largest commit');
   console.log(`ok: standalone commit limits verified (${count} ops, ${offset} bytes across ${frames.length} chunks, +1 rejection before body errors)`);
 }
 

@@ -2410,7 +2410,7 @@ export function buildAllArtifacts() {
             ...rebuild(),
             bind('2', epoch),
             { ...measure('100', '2'), expect: waiting },
-            ...chunks.map((sent, n) => ({ action: 'stage_chunk', chunk_index: 0, commit_seq: '7', binding, ...sent,
+            ...chunks.map((sent, n) => ({ action: 'stage_chunk', binding, ...(sent.frame_hex ? {} : { commit_seq: '7' }), ...sent,
               expect: n < chunks.length - 1 ? { status: 'staged', chunk: [n, sent.chunk_count], pending_measures: ['100'] }
                 : { ...rejectedAs('2', name, ['100']), failed_op_index, staged_chunks_cleared: true, live_node_indices: [] } })),
             resync(epoch),
