@@ -1,0 +1,218 @@
+/// Where a line may end: UAX 14 as Chromium 159 uses it. docs/architecture/text-engine.md lists the differences.
+///
+/// White space is not handled here. A line may always end after it, so the rules never look across it.
+namespace breact.text
+
+/// One character with the marks after it, or nothing at the start and end of the text.
+@derive(Copy)
+priv struct Unit {
+    class: u16 = 63
+    properties: Properties = Properties { bits: 0 }
+    char: u32 = 0
+}
+
+const NOTHING: u16 = 63
+
+/// What stands before the place in question.
+@derive(Copy)
+priv struct Before {
+    last: Unit = Unit {}
+    second_last: Unit = Unit {}
+    /// The characters themselves, marks included.
+    char: u32 = 0
+    second_char: u32 = 0
+    is_joiner: bool = false
+    /// Whether the last units are a number, and whether a bracket closed it.
+    in_number: bool = false
+    after_number: bool = false
+    flags: u32 = 0
+}
+
+/// Moves over the character at `at`. Returns whether a line may start there.
+priv fn allows_line(mut before: Before, text: str, at: u64, char: std.text.Decoded, properties: Properties) -> bool {
+    let class = line_class(properties)
+    let raw: u32 = char.c
+    let is_mark = (class == LINE_CM || class == LINE_ZWJ) && can_carry(before.last.class)
+    let allows = !is_mark && can_break(before, text, at + char.len, unit_of(char.c, properties))
+    if !is_mark { advance(mut before, unit_of(char.c, properties)) }
+    before.second_char = before.char
+    before.char = raw
+    before.is_joiner = class == LINE_ZWJ
+    allows
+}
+
+/// LB9: marks belong to the character before them, but not to white space.
+priv fn can_carry(class: u16) -> bool {
+    class != NOTHING && class != LINE_SP && class != LINE_ZW && !is_line_end(class)
+}
+
+priv fn is_line_end(class: u16) -> bool { class == LINE_BK || class == LINE_CR || class == LINE_LF || class == LINE_NL }
+
+/// LB10: a mark without a character counts as a letter.
+priv fn unit_of(char: u32, properties: Properties) -> Unit {
+    let class = line_class(properties)
+    if class == LINE_CM || class == LINE_ZWJ { return Unit { class: LINE_AL, char } }
+    Unit { class: if is_white_space(char) { LINE_SP } else { class }, properties, char }
+}
+
+priv fn is_white_space(char: u32) -> bool { char == 32 || char == 9 || char == 10 }
+
+priv fn advance(mut before: Before, unit: Unit) {
+    let class = unit.class
+    before.after_number = before.in_number && (class == LINE_CL || class == LINE_CP)
+    before.in_number = class == LINE_NU || (before.in_number && (class == LINE_SY || class == LINE_IS))
+    before.flags = if class == LINE_RI { before.flags + 1 } else { 0 }
+    before.second_last = before.last
+    before.last = unit
+}
+
+/// The unit that starts at or after `at`, without marks, and the end of its character.
+priv fn unit_after(text: str, at: u64) -> (Unit, u64) {
+    let start = at
+    while start < text.len() {
+        let char = std.text.decode_char(text, start)
+        let found = properties(char.c)
+        start += char.len
+        if line_class(found) != LINE_CM && line_class(found) != LINE_ZWJ { return (unit_of(char.c, found), start) }
+    }
+    (Unit {}, start)
+}
+
+priv fn is_letter(unit: Unit) -> bool { unit.class == LINE_AL || unit.class == LINE_HL }
+priv fn is_ideograph(unit: Unit) -> bool { unit.class == LINE_ID || unit.class == LINE_EB || unit.class == LINE_EM }
+priv fn is_quote(unit: Unit) -> bool { unit.class == LINE_QU || unit.class == LINE_QU_PI || unit.class == LINE_QU_PF }
+priv fn is_hyphen(unit: Unit) -> bool { unit.class == LINE_HY || unit.class == LINE_HH }
+priv fn is_affix(unit: Unit) -> bool { unit.class == LINE_PR || unit.class == LINE_PO }
+priv fn is_closing(unit: Unit) -> bool { unit.class == LINE_CL || unit.class == LINE_CP }
+priv fn is_wide(unit: Unit) -> bool { is_east_asian(unit.properties) }
+priv fn is_open_edge(unit: Unit) -> bool { unit.class == NOTHING || unit.class == LINE_SP || unit.class == LINE_ZW }
+
+/// `next` ends at `end`.
+priv fn can_break(before: Before, text: str, end: u64, next: Unit) -> bool {
+    let last = before.last
+    if last.class == NOTHING || next.class == LINE_SP { return false }
+    if last.class == LINE_SP { return true }
+    if is_line_end(last.class) || is_line_end(next.class) || next.class == LINE_ZW { return false }
+    if last.class == LINE_ZW { return true }
+    if before.is_joiner { return false }
+    if is_ascii(before.char) && is_ascii(next.char) { return can_break_ascii(before, next.char) }
+    if is_glued(last, next) { return false }
+    if is_quote(last) || is_quote(next) || next.class == LINE_IS { return can_break_at_quote(before, text, end, next) }
+    if last.class == LINE_CB || next.class == LINE_CB { return true }
+    if is_hyphen(last) && is_letter(next) && (is_open_edge(before.second_last) || before.second_last.class == LINE_CB || before.second_last.class == LINE_GL) { return false }
+    if next.class == LINE_BA || is_hyphen(next) || next.class == LINE_NS || last.class == LINE_BB || next.class == LINE_IN { return false }
+    if before.second_last.class == LINE_HL && is_hyphen(last) && next.class != LINE_HL { return false }
+    if last.class == LINE_SY && next.class == LINE_HL { return false }
+    if last.class == LINE_IS && is_letter(next) { return false }
+    !(joins_words(last, next) || joins_number(before, text, end, next) || joins_syllable(last, next)
+        || joins_aksara(before, text, end, next) || joins_pictograph(before, next))
+}
+
+priv fn is_ascii(char: u32) -> bool { char > 32 && char < 127 }
+
+/// Chromium has a table of its own for two ASCII characters, which these rules give.
+priv fn can_break_ascii(before: Before, next: u32) -> bool {
+    match before.char {
+        '?' => !is_one_of(next, "!\"'),./:;?]}"),
+        '-' => if is_digit(next) {
+            // "-1" can be a negative number, but not in "ABCD-1234".
+            is_digit(before.second_char) || is_ascii_letter(before.second_char)
+        } else {
+            !is_one_of(next, "!$),./:;?]}")
+        },
+        char => is_one_of(next, "(<[{") && !is_digit(char) && !is_ascii_letter(char) && !is_one_of(char, "$'(/<@[^_`{"),
+    }
+}
+
+priv fn is_digit(char: u32) -> bool { char >= '0' && char <= '9' }
+priv fn is_ascii_letter(char: u32) -> bool { (char | 32) >= 'a' && (char | 32) <= 'z' }
+
+priv fn is_one_of(char: u32, ascii: str) -> bool {
+    for i in 0..ascii.len() {
+        if ascii.byte(i).to_u32() == char { return true }
+    }
+    false
+}
+
+/// LB11 to LB14 and LB16 to LB17.
+priv fn is_glued(last: Unit, next: Unit) -> bool {
+    if last.class == LINE_WJ || next.class == LINE_WJ || last.class == LINE_GL || last.class == LINE_OP { return true }
+    if next.class == LINE_GL { return last.class != LINE_BA && !is_hyphen(last) }
+    if is_closing(next) || next.class == LINE_EX || next.class == LINE_SY { return true }
+    (is_closing(last) && next.class == LINE_NS) || (last.class == LINE_B2 && next.class == LINE_B2)
+}
+
+/// LB15 and LB19: around quotation marks. LB15d: before a comma.
+priv fn can_break_at_quote(before: Before, text: str, end: u64, next: Unit) -> bool {
+    let (last, second) = (before.last, before.second_last)
+    if next.class == LINE_IS { return false }
+    if last.class == LINE_QU_PI && (is_open_edge(second) || second.class == LINE_OP || is_quote(second) || second.class == LINE_GL) { return false }
+    let (after, _) = unit_after(text, end)
+    if next.class == LINE_QU_PF && ends_quote(after) { return false }
+    if (is_quote(next) && next.class != LINE_QU_PI) || (is_quote(last) && last.class != LINE_QU_PF) { return false }
+    if is_quote(next) && (!is_wide(last) || !is_wide(after)) { return false }
+    !is_quote(last) || (is_wide(next) && is_wide(second))
+}
+
+priv fn ends_quote(after: Unit) -> bool {
+    is_open_edge(after) || is_line_end(after.class) || is_quote(after) || is_closing(after) || after.class == LINE_GL
+        || after.class == LINE_WJ || after.class == LINE_EX || after.class == LINE_IS || after.class == LINE_SY
+}
+
+/// LB23, LB24, LB28 and LB30.
+priv fn joins_words(last: Unit, next: Unit) -> bool {
+    if is_letter(last) && (is_letter(next) || next.class == LINE_NU || is_affix(next)) { return true }
+    if is_letter(next) && (last.class == LINE_NU || is_affix(last)) { return true }
+    if (last.class == LINE_PR && is_ideograph(next)) || (is_ideograph(last) && next.class == LINE_PO) { return true }
+    if (is_letter(last) || last.class == LINE_NU) && next.class == LINE_OP { return !is_wide(next) }
+    last.class == LINE_CP && !is_wide(last) && (is_letter(next) || next.class == LINE_NU)
+}
+
+/// LB25.
+priv fn joins_number(before: Before, text: str, end: u64, next: Unit) -> bool {
+    let last = before.last
+    if is_affix(next) { return before.in_number || before.after_number }
+    if next.class == LINE_NU {
+        return before.in_number || is_affix(last) || last.class == LINE_HY || last.class == LINE_IS
+    }
+    if !is_affix(last) || next.class != LINE_OP { return false }
+    let (first, first_end) = unit_after(text, end)
+    if first.class != LINE_IS { return first.class == LINE_NU }
+    let (second, _) = unit_after(text, first_end)
+    second.class == LINE_NU
+}
+
+/// LB26 and LB27: Korean syllables.
+priv fn joins_syllable(last: Unit, next: Unit) -> bool {
+    let (a, b) = (last.class, next.class)
+    if a == LINE_JL && (b == LINE_JL || b == LINE_JV || b == LINE_H2 || b == LINE_H3) { return true }
+    if (a == LINE_JV || a == LINE_H2) && (b == LINE_JV || b == LINE_JT) { return true }
+    if (a == LINE_JT || a == LINE_H3) && b == LINE_JT { return true }
+    (is_korean(a) && b == LINE_PO) || (a == LINE_PR && is_korean(b))
+}
+
+priv fn is_korean(class: u16) -> bool {
+    class == LINE_JL || class == LINE_JV || class == LINE_JT || class == LINE_H2 || class == LINE_H3
+}
+
+const DOTTED_CIRCLE: u32 = 0x25CC
+
+priv fn is_aksara(unit: Unit) -> bool { unit.class == LINE_AK || unit.class == LINE_AS || unit.char == DOTTED_CIRCLE }
+
+/// LB28a: syllables of Brahmic scripts such as Balinese.
+priv fn joins_aksara(before: Before, text: str, end: u64, next: Unit) -> bool {
+    let last = before.last
+    if last.class == LINE_AP { return is_aksara(next) }
+    if last.class == LINE_VI && is_aksara(before.second_last) { return next.class == LINE_AK || next.char == DOTTED_CIRCLE }
+    if !is_aksara(last) { return false }
+    if next.class == LINE_VF || next.class == LINE_VI { return true }
+    if !is_aksara(next) { return false }
+    let (after, _) = unit_after(text, end)
+    after.class == LINE_VF
+}
+
+/// LB30a and LB30b: flags, and skin colors of emoji.
+priv fn joins_pictograph(before: Before, next: Unit) -> bool {
+    if next.class == LINE_RI { return before.flags % 2 == 1 }
+    next.class == LINE_EM && (before.last.class == LINE_EB || is_reserved_pictograph(before.last.properties))
+}

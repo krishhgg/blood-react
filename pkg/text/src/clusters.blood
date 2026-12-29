@@ -1,0 +1,52 @@
+/// Grapheme clusters of UAX 29: what a reader takes for one character.
+namespace breact.text
+
+/// What has to be known of the text before a character.
+@derive(Copy)
+priv struct Clusters {
+    last: u16 = 0
+    /// How many regional indicators stand directly before.
+    flags: u32 = 0
+    /// Whether the cluster is a pictograph, and then marks and at most a joiner.
+    is_pictograph: bool = false
+    /// A consonant with marks after it, and whether one of them links it to the next.
+    has_consonant: bool = false
+    is_linked: bool = false
+}
+
+/// Moves over a character. Returns whether a cluster starts there. The first one always does.
+priv fn starts_cluster(mut clusters: Clusters, char: Properties, is_first: bool) -> bool {
+    let starts = is_first || !joins(clusters, char)
+    let class = cluster_class(char)
+    clusters.flags = if class == CLUSTER_REGIONAL_INDICATOR { clusters.flags + 1 } else { 0 }
+    clusters.is_pictograph = is_pictographic(char)
+        || (clusters.is_pictograph && clusters.last != CLUSTER_ZWJ && (class == CLUSTER_EXTEND || class == CLUSTER_ZWJ))
+    let conjunct = conjunct_class(char)
+    if conjunct == CONJUNCT_CONSONANT {
+        clusters.has_consonant = true
+        clusters.is_linked = false
+    } else if conjunct == CONJUNCT_LINKER {
+        clusters.is_linked = clusters.has_consonant
+    } else if conjunct == CONJUNCT_NONE {
+        clusters.has_consonant = false
+        clusters.is_linked = false
+    }
+    clusters.last = class
+    starts
+}
+
+/// The rules GB3 to GB13.
+priv fn joins(clusters: Clusters, char: Properties) -> bool {
+    let (last, class) = (clusters.last, cluster_class(char))
+    if last == CLUSTER_CR && class == CLUSTER_LF { return true }
+    if is_control(last) || is_control(class) { return false }
+    if last == CLUSTER_L && (class == CLUSTER_L || class == CLUSTER_V || class == CLUSTER_LV || class == CLUSTER_LVT) { return true }
+    if (last == CLUSTER_LV || last == CLUSTER_V) && (class == CLUSTER_V || class == CLUSTER_T) { return true }
+    if (last == CLUSTER_LVT || last == CLUSTER_T) && class == CLUSTER_T { return true }
+    if class == CLUSTER_EXTEND || class == CLUSTER_ZWJ || class == CLUSTER_SPACINGMARK || last == CLUSTER_PREPEND { return true }
+    if clusters.is_linked && conjunct_class(char) == CONJUNCT_CONSONANT { return true }
+    if clusters.is_pictograph && last == CLUSTER_ZWJ && is_pictographic(char) { return true }
+    class == CLUSTER_REGIONAL_INDICATOR && clusters.flags % 2 == 1
+}
+
+priv fn is_control(class: u16) -> bool { class == CLUSTER_CR || class == CLUSTER_LF || class == CLUSTER_CONTROL }

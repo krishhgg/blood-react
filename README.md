@@ -67,7 +67,7 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 blood check
 blood lint
 blood test
-blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/
+blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/text/
 node scripts/gen-wire-constants.mjs --check
 node scripts/gen-style-contract.mjs --check
 node --test scripts/style-contract.test.mjs

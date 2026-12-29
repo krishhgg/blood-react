@@ -1,0 +1,56 @@
+namespace breact.text
+
+/// The text with a `|` where a line may start.
+priv fn with_breaks(text: str) -> str {
+    let before = Before {}
+    let (out, at) = ("", 0u64)
+    while at < text.len() {
+        let char = std.text.decode_char(text, at)
+        if allows_line(mut before, text, at, char, properties(char.c)) { out.push("|") }
+        out.push(text[at..at + char.len])
+        at += char.len
+    }
+    out
+}
+
+/// The text with a `|` between its clusters.
+priv fn with_clusters(text: str) -> str {
+    let clusters = Clusters {}
+    let (out, at) = ("", 0u64)
+    while at < text.len() {
+        let char = std.text.decode_char(text, at)
+        if starts_cluster(mut clusters, properties(char.c), at == 0) && at > 0 { out.push("|") }
+        out.push(text[at..at + char.len])
+        at += char.len
+    }
+    out
+}
+
+test "where a line may start" {
+    let wrong = ""
+    for expected in [
+        "one |two  |three", "co-|op", "and/or", "-1", "ABCD-|1234", "a|—|b", "(see |below)", "what?!", "no\u{A0}break",
+        "3.14", "$$5 |50%", "f(x)|[1]", "“quoted” |text", "e\u{301}te\u{301}", "zero\u{200B}|width", "don\u{2060}t",
+        "日|本|語", "「引|用」、|（注）", "ち|ょ|っ|と", "한|국|어", "100|円",
+        "👨‍👩‍👧|👋🏽|🇺🇸|🇩🇪", "שלום |עולם", "नमस्ते |दुनिया",
+    ] {
+        let found = with_breaks(expected.replace("|", ""))
+        if found != expected { wrong.push("expected $expected, found $found\n") }
+    }
+    assert wrong == ""
+}
+
+test "what is one character" {
+    let wrong = ""
+    for expected in ["a|b", "e\u{301}|f", "\r\n|x", "👨‍👩‍👧|👋🏽|🇺🇸|🇩🇪", "각|ᄀ\u{1161}\u{11A8}", "क्षि|क", "1️⃣|❤️"] {
+        let found = with_clusters(expected.replace("|", ""))
+        if found != expected { wrong.push("expected $expected, found $found\n") }
+    }
+    assert wrong == ""
+}
+
+test "UTF-8 and UTF-16 offsets" {
+    assert utf16_offset("a👋b", 5) == 3 && utf8_offset("a👋b", 3) == 5
+    // In the middle of a character.
+    assert utf8_offset("a👋b", 2) == 1
+}
