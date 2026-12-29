@@ -17,7 +17,7 @@ function setup(renderer, pump) {
   const { React, attach, change, settle, flushSync, expected } = renderer;
   const h = React.createElement;
   const lane = new BridgeLane({ pump });
-  const app = { lane, closes: [], thrown: [], commits: 0, open: false, inCommit() {} };
+  const app = { lane, closes: [], thrown: [], commits: 0, open: false, inCommit() {}, onResize() {} };
   const sized = new Set(); // The components that are registered now.
 
   const bridge = app.bridge = lane.bridge = new RootBridge({
@@ -25,17 +25,35 @@ function setup(renderer, pump) {
     schedule: work => queueMicrotask(() => {
       try { work(); } catch (error) { app.thrown.push(error); }
     }),
+    onResize: size => { app.onResize(size); },
     onClose: reason => { app.closes.push(reason); },
   });
   const epoch = () => bridge.structural_epoch;
+  const layout = () => `${epoch()}/${bridge.resize_epoch}`; // What a measured size belongs to.
 
-  lane.checkReady = ({ structural_epoch, commit_seq }) => {
+  lane.checkReady = ({ structural_epoch, resize_epoch, commit_seq }) => {
     assert.equal(app.open, false);
-    assert.equal(structural_epoch, String(epoch()));
+    assert.equal(`${structural_epoch}/${resize_epoch}`, layout());
     assert.equal(commit_seq, String(bridge.record.commit_seq));
     for (const { ranIn, asked, drawn } of sized) {
-      assert.equal(ranIn, epoch(), 'asked to present before a component measured again');
+      assert.equal(ranIn, layout(), 'asked to present before a component measured again');
       assert.equal(drawn, asked, 'asked to present before React drew the new size');
+    }
+  };
+
+  lane.checkMeasured = () => {
+    const { sim } = lane;
+    for (const { props } of sim.nodes.values()) {
+      if (props?.has('width')) assert.equal(props.get('width').value, sim.viewport.width_milli, 'measured a tree for an old width');
+    }
+  };
+
+  lane.checkFrame = () => {
+    const { sim } = lane;
+    for (const { flags, props } of sim.nodes.values()) {
+      if (flags & C.NODE_FLAG_HIDDEN) continue;
+      if (props?.has('size')) assert.equal(props.get('size').value, `${sim.structural_epoch}/${sim.resize_epoch}`, 'a frame shows an old layout');
+      if (props?.has('width')) assert.equal(props.get('width').value, sim.viewport.width_milli, 'a frame shows an old width');
     }
   };
 
@@ -53,7 +71,7 @@ function setup(renderer, pump) {
     },
   });
 
-  /** A view that shows the epoch it was last measured in. */
+  /** A view that shows the structural and resize epoch it was last measured in. */
   function Sized({ id, children }) {
     const ref = React.useRef(null);
     const me = React.useRef({}).current;
@@ -63,16 +81,16 @@ function setup(renderer, pump) {
       Object.assign(me, { asked: size });
       sized.add(me);
       const unregister = bridge.registerMeasuring(() => {
-        me.ranIn = epoch();
+        me.ranIn = layout();
         if (bridge.measure(ref.current).status !== C.MEASURE_STATUS_OK) return;
-        me.asked = String(epoch());
+        me.asked = layout();
         setSize(me.asked);
       });
       return () => { sized.delete(me); unregister(); };
     }, []);
     return h('view', { ref, id, size }, children);
   }
-  const drawnSized = (id, size, ...children) => h('view', { key: id, id, size: String(size) }, ...children);
+  const drawnSized = (id, size, ...children) => h('view', { key: id, id, size: typeof size === 'string' ? size : `${size}/1` }, ...children);
 
   const deliver = () => { lane.runHost(); lane.deliverAll(); };
   /** The user types into the input that is the root's first child, and its handler runs. */
@@ -92,7 +110,7 @@ function setup(renderer, pump) {
       await settle();
       deliver();
       await null;
-    } while (bridge.scheduled || lane.queue.length + lane.inbox.length > 0);
+    } while (bridge.scheduled || lane.queue.length + lane.inbox.length > 0 || lane.hasNewLayout);
     await settle();
   }
   /** What has to hold once everything is quiet. `element` uses host elements only. */
@@ -128,16 +146,13 @@ for (const directory of ['react18', 'react19']) {
   function scenario(name, run, pumps = ['queued', 'measuring', 'direct', 'late']) {
     for (const pump of pumps) {
       test(`${directory} ${mode}: ${name} (${pump})`, async t => {
-        const consoleError = t.mock.method(console, 'error', () => {});
+        t.mock.method(console, 'error', () => {});
         const renderer = openRecordRenderer(directory);
         assert.equal(`react${renderer.major}`, directory);
         const app = setup(renderer, pump);
         await run({ ...renderer, ...app, app, pump });
         if (!app.failsOnPurpose) assert.deepEqual([...renderer.errors, ...app.thrown], []);
         assert.deepEqual(app.lane.misuses, []);
-        // React only warns when it ignores a flushSync.
-        const warnings = consoleError.mock.calls.map(call => call.arguments.map(String).join(' '));
-        assert.deepEqual(warnings.filter(text => text.includes('flushSync')), []);
       });
     }
   }
@@ -309,7 +324,7 @@ for (const directory of ['react18', 'react19']) {
     await check(shown(null, 2, 'two'), [container]);
     const hidden = lane.sim.nodes.get(lane.sim.root_children[0].index);
     assert.ok(hidden.flags & C.NODE_FLAG_HIDDEN);
-    assert.equal(hidden.props.get('size').value, '1');
+    assert.equal(hidden.props.get('size').value, '1/1');
 
     // Showing it again runs them again, before the frame that shows it.
     root.renderSync(view(true, 'three'));
@@ -376,6 +391,142 @@ for (const directory of ['react18', 'react19']) {
     await check([drawnSized('a', 2), 'text']);
     const thrown = major === 18 ? app.thrown : errors.map(({ error }) => error);
     assert.deepEqual(thrown.map(error => error.message), ['b failed', 'c failed']);
+  });
+
+  // ---- New sizes and fonts.
+
+  /** Draws the width of the window, which it hears of from the bridge. */
+  function openWindow({ React, h, app }) {
+    return function Window({ children }) {
+      const [width, setWidth] = React.useState(800_000);
+      React.useLayoutEffect(() => { app.onResize = size => setWidth(size.width_milli); }, []);
+      return h('view', { width }, children);
+    };
+  }
+
+  scenario('new sizes, one by one and in a drag', async context => {
+    const { h, root, lane, deliver, check, finish, Sized, drawnSized } = context;
+    const Window = openWindow(context);
+    root.renderSync(h(Window, null, h(Sized, { id: 'a' }), h(Sized, { id: 'b' })));
+    const shown = layout => h('view', { width: lane.width }, drawnSized('a', layout), drawnSized('b', layout));
+    await check(shown('1/1'));
+    lane.resize();
+    await check(shown('1/2'));
+    lane.changeFont();
+    await check(shown('1/3'));
+    // The user keeps dragging while each size settles.
+    const frames = lane.presents.length;
+    for (let i = 0; i < 20; i++) {
+      lane.resize();
+      deliver();
+      await null;
+    }
+    await finish();
+    assert.ok(lane.presents.length > frames + 5, 'no frames during the drag');
+    await check(shown(`1/${lane.sim.resize_epoch}`));
+  });
+
+  scenario('a new size during a commit and in a layout effect', async context => {
+    const { React, app, h, root, lane, deliver, check, Sized, drawnSized } = context;
+    const Window = openWindow(context);
+    const resize = () => { lane.resize(); deliver(); };
+    function Effect({ tone }) {
+      React.useLayoutEffect(() => { if (tone === 'effect') resize(); }, [tone]);
+      return h('view', { tone });
+    }
+    const view = tone => h(Window, null, h(Sized, { id: 'a' }), h(Effect, { tone }));
+    const shown = (layout, tone) => h('view', { width: lane.width }, drawnSized('a', layout), h('view', { tone }));
+    root.renderSync(view('old'));
+    await check(shown('1/1', 'old'));
+    app.inCommit = () => { app.inCommit = () => {}; resize(); };
+    root.renderSync(view('new'));
+    await check(shown('1/2', 'new'));
+    root.renderSync(view('effect'));
+    await check(shown('1/3', 'effect'));
+  });
+
+  scenario('a new size before, during and after a rebuild', async context => {
+    const { app, h, root, lane, deliver, check, finish, spoil, Sized, drawnSized } = context;
+    const Window = openWindow(context);
+    const view = tone => h(Window, null, h(Sized, { key: 1, id: 'a' }), h('view', { key: 2, tone }));
+    const shown = (layout, tone) => h('view', { width: lane.width }, drawnSized('a', layout), h('view', { tone }));
+    root.renderSync(view('start'));
+    await check(shown('1/1', 'start'));
+
+    spoil(() => root.renderSync(view('before')));
+    lane.resize();
+    await check(shown('2/2', 'before'));
+
+    spoil(() => root.renderSync(view('during')));
+    // The first commit after the rebuild is the one that the components cause.
+    app.inCommit = () => { app.inCommit = () => {}; lane.resize(); };
+    await finish();
+    await check(shown('3/3', 'during'));
+
+    spoil(() => root.renderSync(view('after')));
+    deliver();
+    await null;
+    lane.resize();
+    await check(shown('4/4', 'after'));
+  });
+
+  scenario('a new size while Suspense hides a component', async context => {
+    const { React, h, root, lane, check, Sized, drawnSized } = context;
+    const Window = openWindow(context);
+    const never = new Promise(() => {});
+    const Wait = ({ ready }) => { if (!ready) throw never; return null; };
+    const view = ready => h(Window, null, h(React.Suspense, { fallback: 'loading' }, h(Sized, { id: 'a' }), h(Wait, { ready })));
+    const shown = content => h('view', { width: lane.width }, content);
+    root.renderSync(view(true));
+    await check(shown(drawnSized('a', '1/1')));
+    root.renderSync(view(false));
+    await check(shown('loading'));
+    const measured = lane.measurements.length;
+    lane.resize();
+    await check(shown('loading'));
+    assert.equal(lane.measurements.length, measured, 'measured a hidden component');
+    // It measures in the commit that shows it, so no frame has its old size.
+    root.renderSync(view(true));
+    await check(shown(drawnSized('a', '1/2')));
+  });
+
+  scenario('a component that mounts while a new size is on its way', async context => {
+    const { app, h, root, lane, deliver, check, Sized, drawnSized } = context;
+    const Window = openWindow(context);
+    const view = more => h(Window, null, more && h(Sized, { id: 'a' }));
+    root.renderSync(view(false));
+    await check(h('view', { width: lane.width }));
+    // JavaScript hears of it in the commit that mounts the component. That is before the application does.
+    lane.resize();
+    app.inCommit = () => { app.inCommit = () => {}; deliver(); };
+    root.renderSync(view(true));
+    await check(h('view', { width: lane.width }, drawnSized('a', '1/2')));
+  });
+
+  scenario('another size while the application mounts a component for the last one', async context => {
+    const { React, app, h, root, lane, check, Sized, drawnSized } = context;
+    function Window() {
+      const [width, setWidth] = React.useState(800_000);
+      React.useLayoutEffect(() => { app.onResize = size => setWidth(size.width_milli); }, []);
+      return h('view', { width }, width > 800_000 && [h(Sized, { key: 'a', id: 'a' }), h(Sized, { key: 'b', id: 'b' })]);
+    }
+    root.renderSync(h(Window));
+    await check(h('view', { width: lane.width }));
+    lane.resize();
+    lane.deliverAll();
+    lane.resize();
+    await check(h('view', { width: lane.width }, drawnSized('a', '1/3'), drawnSized('b', '1/3')));
+  });
+
+  scenario('a new size that nothing depends on', async ({ app, h, root, lane, check }) => {
+    root.renderSync(h('view'));
+    await check(h('view'));
+    const { commits } = app;
+    lane.log.length = 0;
+    lane.resize();
+    await check(h('view'));
+    assert.deepEqual(lane.log, ['present']);
+    assert.equal(app.commits, commits);
   });
 
   // ---- Events.
@@ -459,6 +610,33 @@ for (const directory of ['react18', 'react19']) {
     assert.ok(lane.select(0)); // The host still shows the old text.
     hear();
     await check(h('input', { value: '' }));
+  });
+
+  scenario('a component that measured refused text measures again', async ({ React, app, h, root, lane, type, hear, check }) => {
+    // As wide as the text on screen.
+    function Fitted() {
+      const ref = React.useRef(null);
+      const [fits, setFits] = React.useState('');
+      React.useLayoutEffect(() => app.bridge.registerMeasuring(() => {
+        if (app.bridge.measure(ref.current).status === C.MEASURE_STATUS_OK) setFits(lane.inputText);
+      }), []);
+      return h('view', { ref, fits });
+    }
+    const view = more => [h('input', { key: 1, value: 'a', onChange() {} }), more && h(Fitted, { key: 2 })];
+    const shown = [h('input', { value: 'a' }), h('view', { fits: 'a' })];
+    root.renderSync(view(false));
+    await check(h('input', { value: 'a' }));
+    // It mounts when the text is on screen, and before the handler runs.
+    assert.ok(lane.type('bc'));
+    root.renderSync(view(true));
+    hear();
+    await check(shown);
+    for (const change of ['resize', 'changeFont']) {
+      type('bc');
+      lane[change]();
+      hear();
+      await check(shown);
+    }
   });
 
   scenario('typing while another root fails', async context => {

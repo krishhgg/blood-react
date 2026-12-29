@@ -324,7 +324,7 @@ test('components measure again after a rebuild, and only then is a frame asked f
   app.runTask();
   // One turn did it all. Both updates share one commit.
   assert.deepEqual(app.lane.log, ['resync', 'bind', 'chunk', 'measure', 'measure', 'bind', 'chunk', 'present']);
-  assert.deepEqual(views.map(view => view.size), [2n, 2n]);
+  assert.deepEqual(views.map(view => view.size), ['2/1', '2/1']);
   finish(app);
 });
 
@@ -338,7 +338,7 @@ test('a component that throws while measuring does not stop the others or the fr
   fail = true;
   reject(app);
   finish(app);
-  assert.equal(after.size, 2n);
+  assert.equal(after.size, '2/1');
   assert.deepEqual(app.errors.map(error => error.message), ['measuring failed']);
   // One that throws at once is React's to handle, and is not kept.
   assert.throws(() => app.bridge.registerMeasuring(() => { throw new Error('at once'); }), /at once/);
@@ -361,7 +361,7 @@ test('an error out of flushSync does not stop the frame, or let it out early', (
     throw new Error(`other root ${failures--} failed`);
   };
   finish(app);
-  assert.equal(view.size, 2n);
+  assert.equal(view.size, '2/1');
   assert.deepEqual(app.errors.map(error => error.message), ['other root 2 failed', 'other root 1 failed']);
   assert.equal(count(app.lane.log, 'present'), 1);
 });
@@ -385,6 +385,206 @@ test('a component that closes the root while measuring is not kept', () => {
   assert.equal(app.bridge.measuring.size, 0);
   unregister();
   finish(app);
+});
+
+// ---- New sizes and fonts.
+
+/** A size change that JavaScript has read, with an empty log before the bridge acts on it. */
+function resize(app) {
+  app.lane.resize();
+  app.lane.deliverAll();
+  app.lane.log.length = 0;
+}
+
+test('the application draws for a new size, then components measure, then a frame is asked for', () => {
+  const app = start();
+  const views = [app.mount(), app.mount()];
+  finish(app);
+  resize(app);
+  assert.equal(app.tasks.length, 1);
+  app.runTask();
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'measure', 'measure', 'bind', 'chunk', 'present']);
+  assert.deepEqual(views.map(view => view.size), ['1/2', '1/2']);
+  finish(app);
+});
+
+test('a new size that changes nothing still gets a frame', () => {
+  for (const measures of [false, true]) {
+    const app = start();
+    // The application does not draw for it, and what is measured stays the same.
+    app.bridge.options.onResize = ({ width_milli }) => { app.width = app.drawnWidth = width_milli; };
+    const [{ node }] = app.views;
+    if (measures) app.bridge.registerMeasuring(() => { app.bridge.measure(node); });
+    finish(app);
+    resize(app);
+    finish(app);
+    assert.deepEqual(app.lane.log, measures ? ['measure', 'present'] : ['present']);
+    assert.equal(last(app.lane.presents).resize_epoch, '2');
+  }
+});
+
+test('a font change measures again at the same size', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  const { width } = app;
+  app.lane.changeFont();
+  finish(app);
+  assert.equal(view.size, '1/2');
+  assert.equal(app.width, width);
+});
+
+test('while a size settles, only the last one after it counts', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  resize(app);
+  for (let i = 0; i < 5; i++) app.lane.resize();
+  app.lane.presents.length = 0;
+  finish(app);
+  assert.equal(view.size, '1/3');
+  assert.deepEqual(app.lane.presents.map(({ resize_epoch }) => resize_epoch), ['2', '3']);
+});
+
+test('a size that comes before the first commit waits for it', () => {
+  const app = new BridgeApp();
+  resize(app);
+  app.bridge.options.onResize = ({ width_milli }) => { app.width = app.drawnWidth = width_milli; };
+  app.runTasks();
+  assert.deepEqual([app.lane.log, app.errors], [[], []]);
+  app.commit(() => app.add());
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  assert.equal(app.lane.presents[0].resize_epoch, '2');
+});
+
+test('a size inside a commit waits for the end of that commit', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  app.begin();
+  resize(app);
+  app.runTasks();
+  assert.deepEqual(app.lane.log, []);
+  app.end();
+  finish(app);
+  assert.equal(view.size, '1/2');
+});
+
+test('a size and a rejection share one round of measuring', () => {
+  for (const sizeFirst of [true, false]) {
+    const app = start();
+    const view = app.mount();
+    finish(app);
+    if (sizeFirst) app.lane.resize();
+    reject(app);
+    if (!sizeFirst) resize(app);
+    app.runTasks();
+    // The rebuild goes out as it was. The application draws for the new size after it.
+    assert.deepEqual(app.lane.log, ['resync', 'bind', 'chunk', 'bind', 'chunk', 'measure', 'bind', 'chunk', 'present']);
+    assert.equal(view.size, '2/2');
+    finish(app);
+  }
+});
+
+test('a size that comes while components measure makes them all measure again', () => {
+  const app = start({ pump: 'measuring' });
+  const views = [app.mount(), app.mount()];
+  finish(app);
+  reject(app);
+  app.lane.resize(); // Blood takes it at once, but JavaScript reads it while it measures.
+  app.lane.presents.length = 0;
+  finish(app);
+  assert.deepEqual(views.map(view => view.size), ['2/2', '2/2']);
+  assert.deepEqual(app.lane.presents.map(({ resize_epoch }) => resize_epoch), ['2']);
+  // The second one waits for the application, instead of being refused.
+  assert.equal(app.lane.measurements.length, 5);
+  // It also waits if the bridge hears that the epoch has failed.
+  resize(app);
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  app.runTask();
+  assert.equal(app.lane.measurements.length, 6);
+  finish(app);
+  assert.deepEqual(views.map(view => view.size), ['3/3', '3/3']);
+});
+
+test('a component that mounts between a size and the application measures after both', () => {
+  const app = start();
+  finish(app);
+  resize(app);
+  const view = app.mount();
+  assert.equal(view.size, 'none');
+  assert.deepEqual(app.lane.measurements.map(({ status }) => status), [C.MEASURE_STATUS_CLOSED]);
+  finish(app);
+  assert.equal(view.size, '1/2');
+  assert.deepEqual(app.lane.presents.map(({ resize_epoch }) => resize_epoch), ['1', '2']);
+});
+
+test('no component measures when the commit for a new size is lost', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  resize(app);
+  app.lane.lose = 1;
+  app.runTask();
+  assert.deepEqual(app.lane.log, ['bind', 'abort']);
+  finish(app);
+  assert.equal(view.size, '2/2');
+});
+
+test('components measure again after typed text goes back', () => {
+  for (const layoutChanges of [false, true]) {
+    const app = start();
+    app.commit(() => app.add(C.NODE_KIND_INPUT, 'a'));
+    finish(app);
+    app.lane.type('b');
+    const view = app.mount();
+    assert.equal(view.text, 'ba');
+    app.lane.deliverAll();
+    app.edit(answers.refuse);
+    if (layoutChanges) resize(app);
+    app.lane.log.length = 0;
+    app.runTask();
+    assert.equal(view.text, 'a');
+    // The text goes back before they measure.
+    assert.equal(app.lane.log.indexOf('measure') > app.lane.log.indexOf('chunk'), true);
+    finish(app);
+  }
+});
+
+test('an error in onResize does not stop the components or the frame', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  const { onResize } = app.bridge.options;
+  app.bridge.options.onResize = size => { onResize(size); throw new Error('onResize failed'); };
+  resize(app);
+  finish(app);
+  assert.equal(view.size, '1/2');
+  assert.deepEqual(app.errors.map(error => error.message), ['onResize failed']);
+});
+
+test('a closed root hears of no size', () => {
+  for (const [when, sent] of [['before it is read', []], ['before the bridge acts', []], ['in onResize', ['close']]]) {
+    const app = start();
+    const view = app.mount();
+    finish(app);
+    let calls = 0;
+    let flushes = 0;
+    const { flushSync } = app.bridge.options;
+    app.bridge.options.flushSync = work => { flushes++; flushSync(work); };
+    app.bridge.options.onResize = () => { calls++; app.bridge.close(); };
+    app.lane.resize();
+    if (when === 'before it is read') app.bridge.close();
+    app.lane.deliverAll();
+    if (when === 'before the bridge acts') app.bridge.close();
+    app.lane.queue.length = app.lane.log.length = 0;
+    app.runTasks();
+    assert.deepEqual(app.lane.log, sent);
+    assert.deepEqual([calls, flushes], [sent.length, sent.length]);
+    assert.equal(view.ranIn, '1/1');
+  }
 });
 
 test('accepted deletes free their slots, but not in a later epoch', () => {
@@ -411,6 +611,7 @@ test('events that change nothing are acknowledged without a React commit', () =>
     const app = start({ pump });
     for (let i = 0; i < C.MAX_PENDING_EVENT_ACKS; i++) assert.ok(app.key());
     assert.ok(!app.key(), 'Blood should hold back the next event');
+    if (pump === 'queued') assert.equal(app.tasks.length, 1, 'one turn answers them all');
     finish(app);
     assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
     assert.equal(app.lane.sim.event_ack_count, C.MAX_PENDING_EVENT_ACKS);

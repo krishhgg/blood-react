@@ -22,6 +22,7 @@ export class BridgeApp {
   errors = [];
   open = false; // Inside a commit.
   update = false; // A synchronous state update waits for React.
+  valueChanged = false; // Components measure again in the next commit, because an input has a new value.
   views = []; // The root's children, oldest first.
   removed = []; // Its former children. An event can still be on its way to one.
   heard = ''; // The epoch and revision of the last text a handler got.
@@ -30,6 +31,9 @@ export class BridgeApp {
   constructor(options) {
     this.lane = new BridgeLane(options);
     this.lane.checkReady = auth => this.checkReady(auth);
+    this.lane.checkFrame = () => this.checkFrame();
+    this.lane.checkMeasured = () => this.checkMeasured();
+    this.width = this.drawnWidth = this.lane.width;
     this.bridge = new RootBridge({
       root_id: this.lane.sim.root_id,
       root_incarnation: this.lane.sim.root_incarnation,
@@ -40,12 +44,19 @@ export class BridgeApp {
         this.closes.push(reason);
         this.onClose();
       },
+      onResize: ({ width_milli }) => {
+        if (width_milli === this.width) return;
+        this.width = width_milli;
+        this.update = true;
+      },
     });
     this.lane.bridge = this.bridge;
     this.record = this.bridge.record;
   }
 
   get epoch() { return this.bridge.structural_epoch; }
+  /** What a measured size belongs to. */
+  get layout() { return `${this.epoch}/${this.bridge.resize_epoch}`; }
 
   // ---- React.
 
@@ -60,12 +71,17 @@ export class BridgeApp {
     if (this.update) this.applyUpdate();
     this.bridge.endCommit();
     this.open = false;
+    if (this.valueChanged) {
+      this.valueChanged = false;
+      for (const { run, unregister } of this.views) if (unregister) run();
+    }
     layoutEffect();
     this.flushUpdate();
   }
 
   applyUpdate() {
     this.update = false;
+    this.drawnWidth = this.width;
     for (const view of this.views) this.record.update(view.node, fields(view));
   }
 
@@ -78,14 +94,13 @@ export class BridgeApp {
 
   flushSync(work) {
     assert.ok(!this.open, 'React ignores flushSync during a commit');
-    work();
-    this.flushUpdate();
+    try { work(); } finally { this.flushUpdate(); }
   }
 
   // ---- What an application does inside a commit.
 
-  add(kind = C.NODE_KIND_VIEW, value) {
-    const view = { size: 'none', value };
+  add(kind = C.NODE_KIND_VIEW, value, size = 'plain') {
+    const view = { size, value };
     view.node = this.record.createNode(kind, fields(view));
     this.record.insertBefore(this.record.root, view.node);
     this.views.push(view);
@@ -101,21 +116,29 @@ export class BridgeApp {
   /** Gives an input a value of React's own. */
   set(view, value) {
     view.value = value;
+    this.valueChanged = true;
     this.record.update(view.node, fields(view));
   }
 
-  /** A component that measures itself, and draws again when it learns its size in this epoch. */
+  /**
+   * A component that measures itself, and draws again when it learns its size in this epoch.
+   * Its size also depends on the text of the first input.
+   */
   mount() {
     this.begin();
-    const view = this.add();
+    const view = this.add(C.NODE_KIND_VIEW, undefined, 'none');
     this.end(() => {
-      view.unregister = this.bridge.registerMeasuring(() => {
-        view.ranIn = this.epoch;
+      view.run = () => {
+        const { layout } = this;
+        view.ranIn = layout;
         const { status } = this.bridge.measure(view.node);
-        if (status !== C.MEASURE_STATUS_OK || view.size === this.epoch) return;
-        view.size = this.epoch;
+        if (status !== C.MEASURE_STATUS_OK) return;
+        view.text = this.lane.inputText;
+        if (view.size === layout) return;
+        view.size = layout;
         this.update = true;
-      });
+      };
+      view.unregister = this.bridge.registerMeasuring(view.run);
     });
     return view;
   }
@@ -154,7 +177,7 @@ export class BridgeApp {
       const value = answer(edit.text, view.value);
       if (view.value === undefined || value === view.value) return;
       view.value = value;
-      this.update = true;
+      this.update = this.valueChanged = true;
     });
   }
 
@@ -172,19 +195,31 @@ export class BridgeApp {
 
   // ---- What has to hold.
 
-  checkReady({ structural_epoch, commit_seq }) {
+  checkReady({ structural_epoch, resize_epoch, commit_seq }) {
     assert.ok(!this.open, 'asked to present inside a commit');
     assert.ok(!this.update, 'asked to present before React was done');
-    assert.equal(BigInt(structural_epoch), this.epoch);
+    assert.equal(`${structural_epoch}/${resize_epoch}`, this.layout);
     assert.equal(BigInt(commit_seq), this.record.commit_seq, 'asked to present an old commit');
     for (const { unregister, ranIn } of this.views) {
-      if (unregister) assert.equal(ranIn, this.epoch, 'asked to present before a component measured again');
+      if (unregister) assert.equal(ranIn, this.layout, 'asked to present before a component measured again');
+    }
+  }
+
+  checkMeasured() {
+    assert.equal(this.drawnWidth, this.lane.sim.viewport.width_milli, 'measured before the application drew for the new size');
+  }
+
+  checkFrame() {
+    const { sim } = this.lane;
+    for (const { props } of sim.nodes.values()) {
+      const size = props?.get('size')?.value ?? 'plain';
+      if (size !== 'plain') assert.equal(size, `${sim.structural_epoch}/${sim.resize_epoch}`, 'a frame shows an old layout');
     }
   }
 
   /** Lets both sides finish everything. */
   drain() {
-    for (let rounds = 0; this.open || this.update || this.tasks.length + this.lane.queue.length + this.lane.inbox.length + this.lane.edits.length > 0; rounds++) {
+    for (let rounds = 0; this.open || this.update || this.tasks.length + this.lane.queue.length + this.lane.inbox.length + this.lane.edits.length > 0 || this.lane.hasNewLayout; rounds++) {
       assert.ok(rounds < 20, 'the bridge never comes to rest');
       if (this.open) this.end();
       this.flushUpdate();
@@ -196,8 +231,9 @@ export class BridgeApp {
   }
 
   checkDrained() {
-    const { bridge, lane: { sim, lastFrame, misuses }, record, closes } = this;
-    assert.deepEqual(misuses, []);
+    const { bridge, lane, record, closes } = this;
+    const { sim, lastFrame } = lane;
+    assert.deepEqual(lane.misuses, []);
     assert.ok(closes.length <= 1, 'the owner heard twice that the root closed');
     assert.equal(sim.active_measures.size, 0);
     if (!sim.alive) assert.equal(closes.length, 1, 'the owner never heard that the root closed');
@@ -210,10 +246,16 @@ export class BridgeApp {
     if (record.commit_seq > 0n) {
       assert.equal(lastFrame, `${bridge.structural_epoch}/${record.commit_seq}`, 'the newest commit is not on screen');
     }
+    assert.equal(this.width, lane.width, 'the application never heard of the last size');
+    assert.equal(sim.viewport.width_milli, lane.width, 'Blood never heard of the last size');
+    assert.equal(sim.settle_required, false, 'a new size was never drawn');
+    assert.equal(lane.thread.waiting_font, null, 'a font never changed');
     assert.equal(sim.pending_event_acks.size, 0, 'an event was never acknowledged');
     assert.equal(record.slots.waiting.length, 0, 'a deleted slot was never freed');
-    for (const { node, unregister, size, value } of this.views) {
-      if (unregister) assert.equal(size, this.epoch, 'a component kept a size from an old epoch');
+    const controlled = this.views.find(({ node }) => node.input)?.value !== undefined;
+    for (const { node, unregister, size, text, value } of this.views) {
+      if (unregister) assert.equal(size, this.layout, 'a component kept an old size');
+      if (unregister && controlled) assert.equal(text, lane.inputText, 'a component measured text that is gone');
       if (value !== undefined) assert.equal(node.input.text, value, 'an input shows text that React did not give it');
     }
   }

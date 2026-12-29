@@ -16,7 +16,7 @@ import {
 } from '../src/control-frames.js';
 import type { InputEdit, NodeFields } from '../src/node-fields.js';
 import {
-  RootBridge, type BridgeTransport, type Measurement, type RootBridgeOptions,
+  RootBridge, type BridgeTransport, type Measurement, type RootBridgeOptions, type RootSize,
 } from '../src/root-bridge.js';
 import { TreeRecord } from '../src/tree-record.js';
 import type { CommitIdentity, NodeId } from '../src/wire-fields.js';
@@ -247,14 +247,20 @@ const transport: BridgeTransport = {
 };
 declare function queueMicrotask(work: () => void): void;
 const options: RootBridgeOptions = {
-  root_id: 1, root_incarnation: 1n, transport, flushSync: work => work(), schedule: queueMicrotask, onClose() {},
+  root_id: 1, root_incarnation: 1n, transport, flushSync: work => work(), schedule: queueMicrotask, onResize() {}, onClose() {},
 };
 const bridge = new RootBridge(options);
 bridge.receive({ kind: 'accepted', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, acked_delete_seq: 1n });
+const size: RootSize = { width_milli: 800_000, height_milli: 600_000, dpi_scale_milli: 2000 };
+bridge.receive({ kind: 'resized', root_id: 1, root_incarnation: 1n, resize_epoch: 2n, size });
+// @ts-expect-error A new size comes with its epoch.
+bridge.receive({ kind: 'resized', root_id: 1, root_incarnation: 1n, size });
+// @ts-expect-error The bridge keeps the size it was given.
+size.width_milli = 1;
 // @ts-expect-error A rejection has to name its error.
 bridge.receive({ kind: 'rejected', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n });
 // @ts-expect-error The owner has to hear that the root closed.
-new RootBridge({ root_id: 1, root_incarnation: 1n, transport, flushSync: options.flushSync, schedule: options.schedule });
+new RootBridge({ root_id: 1, root_incarnation: 1n, transport, flushSync: options.flushSync, schedule: options.schedule, onResize() {} });
 
 // Inputs. An edit holds everything the host said about the text and selection.
 const field = record.createNode(NODE_KIND_INPUT, { value: '', default_value: 'unused' });
