@@ -148,14 +148,18 @@ priv enum Again { Same, Differs, Pending }
 priv fn answer_again<S: Source>(mut layout: Layout, mut source: S, at: u32) -> Again {
     let i = at.to_u64()
     let result = Again.Same
-    let old = layout.cells[i].widths
-    if old.state == .Stale {
-        if solve(mut layout, mut source, Task { at, question: .Widths }) {
-            let new = layout.cells[i].widths
-            if new.min != old.min || new.max != old.max { return .Differs }
-        } else {
+    let followed = layout.cells[i].follows_height
+    for slot in 0..KEPT {
+        let old = layout.cells[i].widths[slot]
+        if old.state != .Stale { continue }
+        if !solve(mut layout, mut source, Task { at, question: .Widths(old.height) }) {
             result = .Pending
+            continue
         }
+        let new = layout.cells[i].widths[widths_slot(layout.cells[i], old.height) ?? 0]
+        // The parent may ask in another way then.
+        let other_way = layout.cells[i].follows_height != followed
+        if new.min != old.min || new.max != old.max || other_way { return .Differs }
     }
     // The wanted one comes last, because it leaves everything below in its place.
     let wanted = layout.cells[i].wanted.to_u64()

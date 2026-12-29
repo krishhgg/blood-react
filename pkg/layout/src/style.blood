@@ -113,9 +113,14 @@ pub struct Style {
 
 /// What a node is for layout.
 @derive(Copy, Eq, Show)
-pub enum Kind { Box, Text }
+pub enum Kind {
+    Box
+    Text
+    /// Has a size of its own, and keeps its ratio.
+    Image
+}
 
-/// The space in which text is measured.
+/// The space in which text is measured. An image is only asked for `MaxContent`.
 @derive(Copy, Eq, Show)
 pub enum Space { MinContent, MaxContent, Width(i64) }
 
@@ -137,7 +142,7 @@ pub trait Source {
     fn first_child(source: Self, at: u32) -> u32
     fn next(source: Self, at: u32) -> u32
     fn style(source: Self, at: u32) -> view Style
-    /// Layout asks `measure` for the size of a text, and ignores its children.
+    /// Layout asks `measure` for the size of a text or an image, and ignores its children.
     fn kind(source: Self, at: u32) -> Kind
     fn measure(mut source: Self, at: u32, space: Space) -> Measured
 }

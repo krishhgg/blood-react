@@ -72,8 +72,9 @@ priv struct Given {
 
 @derive(Copy, Eq)
 priv enum Question {
-    /// The smallest and the largest useful width of the content, without padding and border.
-    Widths
+    /// The smallest and the largest useful width of the content, without padding and border, at this height of the
+    /// content box or at `NO_HEIGHT`.
+    Widths(i32)
     /// The height at this size. Unless it is `Unknown`, also the first and the last baseline and the places of the
     /// children.
     Size(Given)
@@ -97,13 +98,18 @@ priv struct Kept {
     baselines: Baselines = Baselines {}
 }
 
-/// The smallest and the largest width of the content.
+/// The smallest and the largest width of the content. For an image its own width and height.
 @derive(Copy)
 priv struct KeptWidths {
     state: State = .Missing
+    /// The height of the content box, or `NO_HEIGHT`.
+    height: i32 = NO_HEIGHT
     min: i32 = 0
     max: i32 = 0
 }
+
+/// The parent does not know the height yet.
+const NO_HEIGHT: i32 = -1
 
 @derive(Copy, Eq)
 priv enum Path {
@@ -115,7 +121,11 @@ priv enum Path {
 }
 
 priv struct Cell {
-    widths: KeptWidths = KeptWidths {}
+    widths: [KeptWidths; 2] = [KeptWidths {}, KeptWidths {}]
+    /// The slot of the widths that the parent asked for last.
+    last_widths: u8 = 0
+    /// Whether the widths can be others for another height. If not, one answer is good for all.
+    follows_height: bool = false
     kept: [Kept; 2] = [Kept {}, Kept {}]
     /// The slot whose answer the parent used to place the node.
     wanted: u8 = 255
@@ -152,6 +162,29 @@ priv fn slot_of(cell: Cell, given: Given) -> Option<u64> {
         if cell.kept[slot].users != 0 && cell.kept[slot].given == given { return .Some(slot) }
     }
     .None
+}
+
+priv fn widths_slot(cell: Cell, height: i32) -> Option<u64> {
+    for slot in 0..KEPT {
+        if cell.widths[slot].state != .Missing && (cell.widths[slot].height == height || !cell.follows_height) { return .Some(slot) }
+    }
+    .None
+}
+
+/// The widths if they are good for each height.
+priv fn any_widths(cell: Cell) -> Option<(i64, i64)> {
+    if cell.follows_height || cell.widths[0].state != .Fresh { return .None }
+    .Some((cell.widths[0].min.to_i64(), cell.widths[0].max.to_i64()))
+}
+
+/// The slot for the widths at this height. The parent needs at most two for one answer, so the one that it
+/// asked for last stays.
+priv fn claim_widths(mut cell: Cell, height: i32) -> u64 {
+    if widths_slot(cell, height) is .Some(slot) { return slot }
+    let slot = if cell.widths[0].state == .Missing { 0u64 } else if cell.widths[1].state == .Missing { 1 } else { 1 - cell.last_widths.to_u64() }
+    // As in `evict`.
+    if cell.widths[slot].state != .Missing { cell.tells_parent = true }
+    slot
 }
 
 /// The slot for this question. `user` is the answer of the parent that asks. It rests on one answer of
@@ -205,8 +238,8 @@ const WIDTHS_BIT: u8 = 1
 /// Only what a dirty node still has to compare stays when it changes again. An old answer of another
 /// node was not asked for since, so nothing rests on it.
 priv fn outdate(mut cell: Cell) {
-    outdate_state(mut cell.widths.state, cell.dirty)
     for slot in 0..KEPT {
+        outdate_state(mut cell.widths[slot].state, cell.dirty)
         outdate_state(mut cell.kept[slot].state, cell.dirty)
         if cell.kept[slot].state == .Missing { cell.kept[slot].users = 0 }
     }

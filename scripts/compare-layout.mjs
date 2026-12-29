@@ -27,6 +27,17 @@ const FIXTURE_PATH = 'pkg/layout_check/src/pages_fixture.blood';
 /** Chromium counts in 1/64 px and layout in 1/1000 px. */
 const EXACT = 0.02;
 
+/**
+ * Chromium cuts each length to 1/64 px, and in these recorded pages that adds up to more than `EXACT`. A page that no longer
+ * needs its line fails too.
+ */
+const ROUNDED = 0.04;
+const ROUNDED_PAGES = {
+  'random 107': 'an image whose width Chromium takes from its cut height',
+  'random 187': '120% of 75% of a width, both cut',
+  'random 296': 'a place after two shares of missing space, each of them cut',
+};
+
 /** In a live comparison a page with a larger difference fails. The ones above `EXACT` are counted. */
 const LIVE = 0.1;
 
@@ -109,7 +120,12 @@ function fixtureSource(pages, lines) {
 function compareRecorded(program, write) {
   const pages = expectedPages();
   const lines = runProgram(program, pages.map(({ page }) => page));
-  if (!compare(pages, lines, () => EXACT)) return false;
+  if (!compare(pages, lines, (name) => (name in ROUNDED_PAGES ? ROUNDED : EXACT))) return false;
+  const needless = pages.filter(({ name, page, boxes }, i) => name in ROUNDED_PAGES && differenceOf(page, lines[i], boxes, EXACT) === null);
+  if (needless.length > 0) {
+    console.error(`FAIL: ${needless.map(({ name }) => name).join(', ')} agree within ${EXACT} px; take them out of ROUNDED_PAGES`);
+    return false;
+  }
   const source = fixtureSource(pages, lines);
   const file = path.join(REPO_ROOT, FIXTURE_PATH);
   if (write) {
@@ -119,7 +135,8 @@ function compareRecorded(program, write) {
     return false;
   }
   const boxes = pages.reduce((sum, page) => sum + page.boxes.length, 0);
-  console.log(`ok: ${pages.length} pages with ${boxes} boxes agree with the record within ${EXACT} px`);
+  console.log(`ok: ${pages.length} pages with ${boxes} boxes agree with the record within ${EXACT} px, ` +
+    `except for ${Object.keys(ROUNDED_PAGES).join(', ')} within ${ROUNDED} px`);
   return true;
 }
 

@@ -43,7 +43,7 @@ priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first
 priv fn inline_item<S: Source>(mut layout: Layout, source: S, at: u32, space: RowSpace) -> Item {
     let style = source.style(at)
     let containing = space.width
-    let width = width_in(mut layout, source, at, containing, false) ?? 0
+    let width = width_in(mut layout, source, at, containing, false, Known { containing: space.height }) ?? 0
     Item {
         at,
         across: across_of(style, width, containing),

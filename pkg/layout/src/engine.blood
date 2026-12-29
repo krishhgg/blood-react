@@ -20,6 +20,8 @@ pub struct Layout {
     /// The slot that is being answered, and whether its children have to be in their places for that.
     priv asker: u64 = 0
     priv places: bool = false
+    /// Whether the widths that are being answered depend on the height.
+    priv follows_height: bool = false
     priv counts: Counts = Counts {}
 }
 
@@ -97,9 +99,13 @@ priv fn solve<S: Source>(mut layout: Layout, mut source: S, first: Task) -> bool
 
 priv fn is_answered(cell: Cell, task: Task) -> bool {
     match task.question {
-        .Widths => cell.widths.state == .Fresh,
+        .Widths(height) => has_widths(cell, height),
         .Size(given) => slot_of(cell, given) is .Some(slot) && has_answer(cell, slot, task.places),
     }
+}
+
+priv fn has_widths(cell: Cell, height: i32) -> bool {
+    if widths_slot(cell, height) is .Some(slot) { cell.widths[slot].state == .Fresh } else { false }
 }
 
 priv fn has_answer(cell: Cell, slot: u64, places: bool) -> bool {
@@ -122,7 +128,7 @@ priv fn blocked_bit(cell: Cell, question: Question) -> u8 {
 /// Stores the answer, unless something is missing.
 priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: Question) {
     let .Size(given) = question else {
-        answer_widths(mut layout, mut source, at)
+        if question is .Widths(height) { answer_widths(mut layout, mut source, at, height) }
         return
     }
     let i = at.to_u64()
@@ -131,8 +137,9 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     layout.asker = slot
     layout.places = is_placed && !layout.compares
     if is_placed { layout.cells[i].placed = NO_SLOT }
-    let placed = if source.kind(at) == .Text {
-        measured_size(mut layout, mut source, at, given)
+    let kind = source.kind(at)
+    let placed = if kind != .Box {
+        measured_size(mut layout, mut source, at, given, kind)
     } else if is_flex(source.style(at)) {
         flex_layout(mut layout, source, at, given)
     } else {
@@ -152,17 +159,29 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     layout.cells[i].kept[slot].baselines = placed.baselines
 }
 
-priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) {
-    let (min, max) = if source.kind(at) == .Text {
-        measured_widths(mut layout, mut source, at)
-    } else if is_flex(source.style(at)) {
-        flex_widths(mut layout, source, at)
-    } else {
-        block_widths(mut layout, source, at)
+priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32, height: i32) {
+    layout.follows_height = false
+    let known: Option<i64> = if height == NO_HEIGHT { .None } else { .Some(height.to_i64()) }
+    let (min, max) = match source.kind(at) {
+        .Text => measured_widths(mut layout, mut source, at),
+        .Image => own_size(mut layout, mut source, at),
+        .Box => box_widths(mut layout, source, at, known),
     }
     if is_missing(layout) { return }
     layout.counts.widths += 1
-    layout.cells[at.to_u64()].widths = KeptWidths { state: .Fresh, min: stored(min), max: stored(max) }
+    let i = at.to_u64()
+    let told = layout.cells[i].tells_parent
+    let slot = claim_widths(mut layout.cells[i], height)
+    if layout.cells[i].tells_parent && !told { layout.counts.evicted += 1 }
+    layout.cells[i].widths[slot] = KeptWidths { state: .Fresh, height, min: stored(min), max: stored(max) }
+    layout.cells[i].last_widths = slot.to_u8()
+    layout.cells[i].follows_height = layout.follows_height
+}
+
+priv fn box_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
+    let style = source.style(at)
+    if is_flex(style) { return flex_widths(mut layout, source, at, height) }
+    block_widths(mut layout, source, at, height)
 }
 
 /// Whether the children stand as the kept places of `at` need them.
@@ -189,11 +208,22 @@ priv fn measured_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) -
     }
 }
 
-priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, given: Given) -> Placed {
+/// The width and the height of an image.
+priv fn own_size<S: Source>(mut layout: Layout, mut source: S, at: u32) -> (i64, i64) {
+    if source.measure(at, .MaxContent) is .Ready { width, height, .. } { return (width, height) }
+    layout.blocks = true
+    (0i64, 0i64)
+}
+
+priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, given: Given, kind: Kind) -> Placed {
     let containing = given.across.containing.to_i64()
     let sides = edges(source.style(at), LEFT, RIGHT, containing)
     let top = edge(source.style(at), TOP, containing)
     let ends = top + edge(source.style(at), BOTTOM, containing)
+    if kind == .Image {
+        let own = own_size(mut layout, mut source, at)
+        return Placed { height: image_height(own, std.num.max(given.across.width.to_i64() - sides, 0)) + ends }
+    }
     match source.measure(at, .Width(std.num.max(given.across.width.to_i64() - sides, 0))) {
         .Ready { height, baseline, last_baseline, .. } => Placed {
             height: height + ends,
@@ -208,14 +238,17 @@ priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, giv
 
 priv fn is_missing(layout: Layout) -> bool { layout.waits || layout.blocks }
 
-/// The kept answer, or `.None` while it is missing.
-priv fn ask_widths(mut layout: Layout, at: u32) -> Option<(i64, i64)> {
-    let kept = layout.cells[at.to_u64()].widths
-    if kept.state != .Fresh {
-        wait_for(mut layout, Task { at, question: .Widths }, WIDTHS_BIT)
+/// The kept answer, or `.None` while it is missing. `height` is of the content box.
+priv fn ask_widths(mut layout: Layout, at: u32, height: Option<i64>) -> Option<(i64, i64)> {
+    let i = at.to_u64()
+    let key = if height is .Some(known) { stored(known) } else { NO_HEIGHT }
+    let slot = widths_slot(layout.cells[i], key) ?? 0
+    if !has_widths(layout.cells[i], key) {
+        wait_for(mut layout, Task { at, question: .Widths(key) }, WIDTHS_BIT)
         return .None
     }
-    .Some((kept.min.to_i64(), kept.max.to_i64()))
+    layout.cells[i].last_widths = slot.to_u8()
+    .Some((layout.cells[i].widths[slot].min.to_i64(), layout.cells[i].widths[slot].max.to_i64()))
 }
 
 /// Puts a question on the list, unless it already waits for text in this run.

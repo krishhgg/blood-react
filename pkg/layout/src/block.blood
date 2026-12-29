@@ -3,14 +3,14 @@ namespace breact.layout
 
 /// Rows need the width of their largest box, or of all boxes next to each other. Negative margins at the end of
 /// a row make it narrower.
-priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
     let wraps = source.style(at).rows_wrap
     let (min, max) = (0i64, 0i64)
     let (row_min, row_max) = (0i64, 0i64)
     let is_in_row = false
     let child = displayed(source, source.first_child(at))
     while child != NONE {
-        let (narrow, wide) = contributed_widths(mut layout, source, child)
+        let (narrow, wide) = contributed_widths(mut layout, source, child, Known { containing: height })
         let continues = is_in_row && is_inline(source.style(child))
         if !continues || wraps {
             min = std.num.max(min, row_min)
@@ -29,11 +29,11 @@ priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64,
 }
 
 /// The items of a column stand below each other, whatever their `display`.
-priv fn column_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+priv fn column_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
     let (min, max) = (0i64, 0i64)
     let child = displayed(source, source.first_child(at))
     while child != NONE {
-        let (narrow, wide) = contributed_widths(mut layout, source, child)
+        let (narrow, wide) = contributed_widths(mut layout, source, child, Known { containing: height })
         min = std.num.max(min, narrow)
         max = std.num.max(max, wide)
         child = displayed(source, source.next(child))
@@ -64,7 +64,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
         }
         y += margin_of(child_style.margin[TOP], width)
         // Without the width there is nothing to ask yet.
-        if width_in(mut layout, source, child, width, true) is .Some(child_width) {
+        if width_in(mut layout, source, child, width, source.kind(child) != .Image, Known { containing: known }) is .Some(child_width) {
             let child_across = across_of(child_style, child_width, width)
             let child_ends = edges(child_style, TOP, BOTTOM, width)
             let own = own_height(mut layout, source, child, child_style, child_across, child_ends, known)

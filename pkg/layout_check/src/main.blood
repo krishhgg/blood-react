@@ -48,11 +48,16 @@ priv fn check_counts(page: Page, layout: breact.layout.Layout) -> str {
     let widths: Vec<u64> = [1]
     let heights: Vec<u64> = [1]
     let passes: u64 = 1
+    let more_widths: u64 = 0
+    let has_image = nodes_with_images(page)
     for i in 1..page.nodes.len() {
         let parent = page.nodes[i].parent.to_u64()
-        widths.push(limited(widths[parent] * widths_from(page.nodes[parent].style)))
+        // Around an image, a height that becomes known can lead to other widths.
+        let again: u64 = if has_image[parent] { 2 } else { 1 }
+        widths.push(limited(widths[parent] * widths_from(page.nodes[parent].style) * again))
         heights.push(limited(heights_from(page.nodes[parent].style, page.nodes[i].style, heights[parent])))
         passes += widths[i] * heights[i]
+        if has_image[i] { more_widths += widths[i] * heights[i] }
         let measured = page.nodes[i].measured.to_u64()
         // Each answer that was given up can cost one more.
         if measured > 2 + widths[i] + layout.counts().evicted { return "text $i was measured $measured times" }
@@ -60,8 +65,19 @@ priv fn check_counts(page: Page, layout: breact.layout.Layout) -> str {
     let counts = layout.counts()
     // An answer that was given up is computed again with all below it.
     passes += counts.evicted * page.nodes.len()
-    let is_fine = counts.widths <= page.nodes.len() && counts.heights <= passes && counts.places <= passes
+    let is_fine = counts.widths <= more_widths + page.nodes.len() && counts.heights <= passes && counts.places <= passes
     if is_fine { "" } else { "$counts for $passes passes" }
+}
+
+/// For each node whether there is an image in it.
+priv fn nodes_with_images(page: Page) -> Vec<bool> {
+    let found: Vec<bool> = []
+    for node in page.nodes { found.push(node.image is .Some(_)) }
+    for step in 1..page.nodes.len() {
+        let i = page.nodes.len() - step
+        if found[i] { found[page.nodes[i].parent.to_u64()] = true }
+    }
+    found
 }
 
 /// So that the products don't overflow.

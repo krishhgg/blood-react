@@ -175,6 +175,9 @@ const TWO_WAYS: str = "1 display:flex\n2 width:10px;height:100px\n2 display:flex
 /// Rows of inline boxes whose places differ between the height of the content and the stretched one.
 const ROWS: str = "1 display:flex\n2 width:10px;height:120px\n2 width:120px\n3 display:inline-block;height:50%\n4 height:50%\ta\n4 display:inline-block\tb\n3 display:inline-block;overflow:hidden\ta few words\n3 height:40%\n3 display:inline-flex;align-items:last baseline;height:30%\n4 \tsome words\n4 display:inline-block\n5 \ta\n3 display:inline-block\tb\n"
 
+/// Images whose widths come from heights that change.
+const IMAGES: str = "1 display:flex;height:100px\n2 display:flex;height:50%\n3 \t\t80 40\n3 \ta\n2 \n3 height:50%\t\t80 40\n3 display:inline-block\ta few words\n2 display:flex;flex-direction:column;align-items:flex-start\n3 flex-grow:1\n4 height:50%\n5 height:100%\t\t30 90\n3 max-width:100%\t\t80 40\n2 \tsome words\n"
+
 /// Changes a page once for each seed. `kinds` stays the same when there are new ones.
 priv fn changes(text: str, seeds: [u64], kinds: u64) -> str fails { Refused } {
     for seed in seeds {
@@ -197,6 +200,9 @@ test "the same where containers are laid out in two ways, part 4" { assert chang
 test "the same with rows of inline boxes, part 1" { assert changes(ROWS, [0, 1, 2, 3], 18)? == "" }
 test "the same with rows of inline boxes, part 2" { assert changes(ROWS, [4, 5, 6, 7], 18)? == "" }
 
+test "the same with images, part 1" { assert changes(IMAGES, [0, 1, 2, 3], 21)? == "" }
+test "the same with images, part 2" { assert changes(IMAGES, [4, 5, 6, 7], 21)? == "" }
+
 test "a change that only moves the baseline for the row around it" {
     let page = read_page("1 \n2 display:inline-block\n3 display:flex;flex-direction:column\n4 \ta\n4 \tb\n2 display:inline-block;width:10px;height:10px\n")?
     let layout = breact.layout.Layout.new()
@@ -206,6 +212,18 @@ test "a change that only moves the baseline for the row around it" {
     layout.mark_style(3)
     let _ = lay_out(mut page, mut layout)
     assert layout.rect(6).y == 26_000
+}
+
+test "widths that start to depend on the height are asked for again" {
+    // Its line is not known when the widths are asked for, but later the row is 100px high.
+    let page = read_page("1 display:flex;flex-wrap:wrap;height:100px\n2 display:flex\n3 \n4 \t\t80 40\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).width == 80_000 && layout.rect(3).height == 100_000
+    page.nodes[4].style.height = .Percent(50_000)
+    layout.mark_style(4)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).width == 100_000 && layout.rect(3).width == 100_000
 }
 
 test "deep trees need no stack" {
