@@ -48,6 +48,8 @@ What the repository checks now:
 
 Because the browser target runs inside standard web security sandboxes over freestanding `wasm32-unknown-unknown`, several desktop capabilities are structurally restricted or behave differently:
 
+The web build needs Chrome 111, Safari 16.4 or Firefox 119, or a newer version, because the bridge checks text with `String.prototype.isWellFormed`.
+
 | Area | Browser Limitation | Blood React Mitigation |
 | --- | --- | --- |
 | **OS Windowing & Chrome** | No OS-level multi-window orchestration, frameless floating panels, native system menu bar, tray icons, or global OS hotkeys | Single-viewport canvas surface; `<Menu>` and `<Window>` render as in-viewport overlay bands / dialogs |
