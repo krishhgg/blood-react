@@ -1,0 +1,175 @@
+/** Class names against the wire values, conditions and gaps that the style contract asks for. */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { accepts, loadContract } from '../../../scripts/style-contract.mjs';
+import { conditionText, loadTranslator } from '../dist/packages/tailwind/src/index.js';
+import { loadDesign } from '../dist/packages/tailwind/src/tailwind.js';
+
+const contract = loadContract();
+const plain = await loadTranslator();
+const translate = (name, translator = plain) => translator.translate([name]).get(name);
+
+/** The entries of a class without conditions, by CSS name. */
+function values(name, translator) {
+  const { rules, gaps } = translate(name, translator);
+  assert.deepEqual(gaps, [], name);
+  return Object.fromEntries(rules.flatMap(rule => rule.entries)
+    .map(({ property: id, kind, value }) => [contract.properties[id - 1].css, [kind, value]]));
+}
+const reasons = (name, translator) => translate(name, translator).gaps.map(gap => gap.reason);
+const conditions = (name, translator) => translate(name, translator).rules.map(rule => rule.conditions.map(conditionText));
+
+test('lengths, percentages and numbers', () => {
+  const cases = {
+    'w-4': ['milli_px', 16000],
+    'w-[1.0005px]': ['milli_px', 1001],
+    'w-[1in]': ['milli_px', 96000],
+    'w-[calc(1rem+4px)]': ['milli_px', 20000],
+    'w-[calc(1px-9px)]': ['milli_px', 0],
+    'w-[calc(NaN*1px)]': ['milli_px', 0],
+    'w-[calc(infinity*1px)]': ['milli_px', 2147483647],
+    'w-[0]': ['milli_px', 0],
+    'w-1/6': ['percent_milli', 16666],
+    // 28.999999999999996 in floating point
+    'w-[calc(0.29*100%)]': ['percent_milli', 29000],
+    'w-auto': ['enum', 1],
+    'w-[inherit]': ['enum', 1000],
+    '[width:unset]': ['enum', 1001],
+  };
+  for (const [name, expected] of Object.entries(cases)) assert.deepEqual(values(name), { width: expected }, name);
+  // 0.0625rem is 1px, and halves go away from zero.
+  assert.deepEqual(values('mt-[-1.0005px]'), { 'margin-top': ['milli_px', -1001] });
+  assert.deepEqual(values('-mt-[33.3339%]'), { 'margin-top': ['percent_milli', -33333] });
+  assert.deepEqual(values('opacity-35'), { opacity: ['float64', 0.35] });
+  assert.deepEqual(values('-z-10'), { 'z-index': ['int32', -10] });
+  assert.deepEqual(values('[font-weight:bold]'), { 'font-weight': ['int32', 700] });
+  assert.deepEqual(values('[color:unset]'), { color: ['enum', 1000] });
+  assert.deepEqual(values('tracking-wide'), { 'letter-spacing': ['percent_milli', 2500] });
+  assert.deepEqual(values('grid-cols-3'), { 'grid-template-columns': ['int32', 3] });
+  assert.deepEqual(values('rounded-full'), { 'border-radius': ['milli_px', 2147483647] });
+});
+
+test('colors', () => {
+  const cases = {
+    'bg-red-500': [251, 44, 54, 255],
+    'bg-red-500/50': [251, 44, 54, 128],
+    'bg-black/30': [0, 0, 0, 77],
+    'bg-transparent': [0, 0, 0, 0],
+    'bg-[#12345678]': [18, 52, 86, 120],
+    'bg-[color(display-p3_1_0_0)]': [255, 0, 0, 255],
+    // 156.509 by the definitions of CSS Color 4, where Chromium says 156.487.
+    'bg-[lab(60_40_-70)]': [157, 121, 255, 255],
+  };
+  for (const [name, rgba] of Object.entries(cases)) assert.deepEqual(values(name), { 'background-color': ['color_rgba8', rgba] }, name);
+  assert.deepEqual(values('border-current'), { 'border-color': ['enum', 1] });
+});
+
+test('shorthands', () => {
+  const px = value => ['milli_px', value * 1000];
+  assert.deepEqual(values('p-[1px_2px_3px]'), { 'padding-top': px(1), 'padding-right': px(2), 'padding-bottom': px(3), 'padding-left': px(2) });
+  assert.deepEqual(values('ps-1'), { 'padding-left': px(4) });
+  assert.deepEqual(values('flex-1'), { 'flex-grow': ['float64', 1], 'flex-shrink': ['float64', 1], 'flex-basis': ['percent_milli', 0] });
+  assert.deepEqual(values('flex-none'), { 'flex-grow': ['float64', 0], 'flex-shrink': ['float64', 0], 'flex-basis': ['enum', 1] });
+  assert.deepEqual(values('line-clamp-3'), { 'overflow-x': ['enum', 2], 'overflow-y': ['enum', 2], 'max-lines': ['int32', 3] });
+  assert.deepEqual(Object.values(values('border-none')), [px(0), px(0), px(0), px(0)]);
+  assert.deepEqual(values('border-solid'), {});
+});
+
+test('font families', () => {
+  assert.deepEqual(values('font-["Open_Sans",Arial_Black,serif]'), { 'font-family': ['string', '"Open Sans", Arial Black, serif'] });
+  assert.deepEqual(values(String.raw`[font-family:\33_a]`), { 'font-family': ['string', '"3a"'] });
+});
+
+test('conditions', () => {
+  const cases = {
+    'md:p-1': [['md']],
+    'min-[768px]:p-1': [['md']],
+    'dark:md:hover:p-1': [['dark', 'md', 'hover']],
+    'data-open:p-1': [['data-[open]']],
+    'data-[size=very_big]:p-1': [['data-[size=very big]']],
+    'aria-checked:p-1': [['aria-[checked=true]']],
+    'group-hover:p-1': [['group-hover']],
+    'group-data-[a=b]/2x:p-1': [['group-data-[a=b]/2x']],
+    'group-hover:group-focus/card:active:p-1': [['group-focus/card', 'group-hover', 'active']],
+    'container': [[], ['sm'], ['md'], ['lg'], ['xl'], ['2xl']],
+  };
+  for (const [name, expected] of Object.entries(cases)) assert.deepEqual(conditions(name), expected, name);
+  const none = [
+    'max-md:p-1', 'min-[700px]:p-1', 'first:p-1', 'peer-hover:p-1', 'not-hover:p-1', 'has-checked:p-1', 'in-focus:p-1', '*:p-1', 'space-x-2',
+    'before:p-1', 'focus-within:p-1', 'print:p-1', '@md:p-1', 'data-[a^=b]:p-1', 'data-[a=b_i]:p-1', 'group-[.is-x]:p-1', '[&>p]:p-1',
+    'supports-[display:grid]:p-1',
+    // Without (hover: hover) it would also hold after a touch.
+    '[&:hover]:p-1', '[@media(hover:hover)]:p-1',
+  ];
+  for (const name of none) {
+    assert.match(reasons(name)[0], /^V1 has no condition for /, name);
+    assert.deepEqual(translate(name).rules.flatMap(rule => rule.entries), [], name);
+  }
+});
+
+test('what V1 cannot carry is reported', () => {
+  const cases = {
+    'w-screen': 'V1 has no unit vw here',
+    'w-[calc(100%-1rem)]': 'V1 cannot mix the units % and px',
+    'w-[2em]': 'V1 has no unit em here',
+    'p-[-1px]': 'the value is outside the range of the property',
+    'p-4!': 'V1 has no !important',
+    'w-(--mine)': 'V1 has no CSS variables, and --mine is not in the theme',
+    '[--mine:1px]': 'V1 has no CSS variables',
+    'border-current/50': 'V1 has no currentcolor with an alpha or in a mix',
+    'border-dashed': 'V1 only has solid borders',
+    'rotate-45': 'V1 has no rotate',
+    'float-left': 'float is not planned',
+    'shadow-red-500': 'it only sets a variable for other classes to read',
+    'grid-cols-[200px_1fr]': 'V1 only has repeat(N, minmax(0, 1fr)) for grid tracks',
+    '[mask:none]': 'the style contract does not know mask',
+    '[max-lines:3]': 'the style contract does not know max-lines',
+    'box-content': 'every box of V1 is border-box',
+    'text-justify': 'V1 has no form for justify',
+  };
+  for (const [name, reason] of Object.entries(cases)) assert.deepEqual(reasons(name), [reason], name);
+  assert.deepEqual(translate('px-4!').gaps, [
+    { className: 'px-4!', css: 'padding-inline: calc(var(--spacing) * 4) !important', reason: 'V1 has no !important' },
+  ]);
+  for (const name of ['foo', 'p-x', 'group', 'nope:p-1']) assert.equal(translate(name).isKnown, false, name);
+});
+
+test('every class that Tailwind lists gives accepted values or a reason', async () => {
+  const names = (await loadDesign()).getClassList().map(([name]) => name);
+  assert.equal(names.length, 23286);
+  const silent = [];
+  for (const { name, isKnown, rules, gaps } of plain.translate(names).values()) {
+    assert.ok(isKnown, name);
+    const entries = rules.flatMap(rule => rule.entries);
+    for (const { property: id, kind, value } of entries) assert.ok(accepts(contract, contract.properties[id - 1], kind, value), name);
+    if (entries.length === 0 && gaps.length === 0) silent.push(name);
+  }
+  assert.deepEqual(silent, ['border-solid', 'box-border']);
+});
+
+test('themes', async () => {
+  const themed = await loadTranslator(String.raw`
+    @theme {
+      --color-*: initial;
+      --color-brand: oklch(63.7% 0.237 25.331);
+      --color-accent: var(--color-brand);
+      --color-loop: var(--color-loop);
+      --spacing: 5px;
+      --spacing-1\.5: 7px;
+      --breakpoint-md: 50rem;
+      --breakpoint-wide: 80rem;
+      --font-body: var(--font-from-page);
+    }
+    @custom-variant dark (&:where(.dark, .dark *));`);
+  assert.deepEqual(values('bg-accent/50', themed), { 'background-color': ['color_rgba8', [251, 44, 54, 128]] });
+  assert.deepEqual(values('w-2', themed), { width: ['milli_px', 10000] });
+  assert.deepEqual(values('w-1.5', themed), { width: ['milli_px', 7000] });
+  assert.deepEqual(conditions('wide:p-1', themed), [['xl']]);
+  assert.equal(translate('bg-red-500', themed).isKnown, false);
+  assert.deepEqual(reasons('bg-loop', themed), ['--color-loop refers to itself']);
+  assert.deepEqual(reasons('font-body', themed), ['V1 has no CSS variables, and --font-from-page is not in the theme']);
+  assert.match(reasons('md:p-1', themed)[0], /^V1 has no condition for @media \(width >= 50rem\)/);
+  assert.match(reasons('dark:p-1', themed)[0], /^V1 has no condition for /);
+  await assert.rejects(loadTranslator('@theme {'));
+});

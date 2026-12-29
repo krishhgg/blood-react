@@ -1,0 +1,174 @@
+/** Turns the CSS that Tailwind makes for one class into rules of the style contract. */
+
+import { STYLE_PROPERTIES } from '../../../style/v1/constants.js';
+import { readConditions, type StyleCondition } from './conditions.js';
+import { borderSides, checkProperty, hidesBorder, translateDeclaration } from './declarations.js';
+import type { CssNode } from './tailwind.js';
+import { Unsupported, type StyleProperty, type StyleValue } from './values.js';
+import { resolveVariables, type Variables } from './variables.js';
+
+export type StyleEntry = StyleValue & {
+  /** The `STYLE_PROP_*` number. */
+  readonly property: number;
+};
+
+export interface StyleRule {
+  readonly conditions: readonly StyleCondition[];
+  readonly entries: readonly StyleEntry[];
+  /** The place among all rules of one translation. Of two rules with equally many states, the later wins. */
+  readonly order: number;
+  /** What other classes on the element can change about this rule. V1 cannot carry it. */
+  readonly links: RuleLinks;
+}
+
+type BorderState = 'hidden' | 'shown' | 'shown unless a variable hides it';
+
+export interface RuleLinks {
+  /** The `--tw-*` variables that the rule sets. */
+  readonly sets: readonly string[];
+  /** The `--tw-*` variables that the rule reads, with the properties whose values depend on them. */
+  readonly reads: ReadonlyMap<string, readonly number[]>;
+  /** What the rule says about the border styles of each side, by the number of the border width. */
+  readonly borders: ReadonlyMap<number, BorderState>;
+}
+
+/** Something that V1 cannot carry. */
+export interface StyleGap {
+  readonly className: string;
+  readonly css: string;
+  readonly reason: string;
+}
+
+export interface TranslatedClass {
+  readonly name: string;
+  /** False when Tailwind makes no CSS for the name. */
+  readonly isKnown: boolean;
+  readonly rules: readonly StyleRule[];
+  readonly gaps: readonly StyleGap[];
+}
+
+interface Block { readonly selector: string; readonly at: readonly string[]; readonly declarations: Declaration[] }
+interface Declaration { readonly property: string; readonly value: string; readonly important: boolean }
+
+export function translateNodes(
+  className: string, nodes: readonly CssNode[], theme: Variables['theme'], firstOrder: number,
+): { rules: StyleRule[]; gaps: StyleGap[] } {
+  const initial = registeredVariables(nodes);
+  const blocks: Block[] = [];
+  collectBlocks(nodes, '', [], blocks);
+  const rules: StyleRule[] = [];
+  const gaps: StyleGap[] = [];
+  for (const block of blocks) {
+    const translated = translateBlock(className, block, theme, initial);
+    gaps.push(...translated.gaps);
+    if (translated.rule) rules.push({ ...translated.rule, order: firstOrder + rules.length });
+  }
+  return { rules, gaps };
+}
+
+/** The initial values of `@property`. */
+function registeredVariables(nodes: readonly CssNode[]): Map<string, string> {
+  const initial = new Map<string, string>();
+  for (const node of nodes) {
+    if (node.kind !== 'at-rule' || node.name !== '@property') continue;
+    for (const child of node.nodes) {
+      if (child.kind === 'declaration' && child.property === 'initial-value' && child.value !== undefined) {
+        initial.set(node.params, child.value);
+      }
+    }
+  }
+  return initial;
+}
+
+function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly string[], blocks: Block[]): void {
+  let block: Block | undefined;
+  for (const node of nodes) {
+    if (node.kind === 'declaration') {
+      if (node.value === undefined) continue;
+      if (!block) blocks.push(block = { selector, at, declarations: [] });
+      block.declarations.push({ property: node.property, value: node.value, important: node.important });
+      continue;
+    }
+    block = undefined;
+    if (node.kind === 'rule') {
+      collectBlocks(node.nodes, selector === '' ? node.selector : `${selector} { ${node.selector}`, at, blocks);
+    } else if (node.kind === 'at-rule' && node.name !== '@property') {
+      collectBlocks(node.nodes, selector, [...at, `${node.name} ${node.params}`], blocks);
+    } else if (node.kind === 'context' || node.kind === 'at-root') {
+      collectBlocks(node.nodes, selector, at, blocks);
+    }
+  }
+}
+
+type UnplacedRule = Omit<StyleRule, 'order'>;
+type Report = (declaration: Declaration, reason: string) => void;
+
+function translateBlock(
+  className: string, block: Block, theme: Variables['theme'], initial: ReadonlyMap<string, string>,
+): { rule?: UnplacedRule; gaps: StyleGap[] } {
+  const { declarations } = block;
+  const gaps: StyleGap[] = [];
+  const report: Report = ({ property, value, important }, reason) =>
+    void gaps.push({ className, css: `${property}: ${value}${important ? ' !important' : ''}`, reason });
+
+  const conditions = blockConditions(block, className);
+  if (conditions === undefined) {
+    const where = [...block.at, block.selector].join(' ');
+    for (const declaration of declarations) report(declaration, `V1 has no condition for ${where}`);
+    return { gaps };
+  }
+  const rule = translateDeclarations(conditions, declarations, theme, initial, report);
+  const isEmpty = rule.entries.length + rule.links.borders.size + rule.links.sets.length === 0;
+  return isEmpty ? { gaps } : { rule, gaps };
+}
+
+function translateDeclarations(
+  conditions: readonly StyleCondition[], declarations: readonly Declaration[],
+  theme: Variables['theme'], initial: ReadonlyMap<string, string>, report: Report,
+): UnplacedRule {
+  const own = declarations.filter(({ property }) => property.startsWith('--tw-'));
+  const variables = { theme, tailwind: new Map([...initial, ...own.map(({ property, value }) => [property, value] as const)]) };
+  const isLineClamp = declarations.some(({ property }) => property === '-webkit-line-clamp');
+  const entries = new Map<number, StyleEntry>();
+  const reads = new Map<string, number[]>();
+  const borders = new Map<number, BorderState>();
+
+  for (const declaration of declarations) {
+    const { property, value, important } = declaration;
+    if (property.startsWith('--')) {
+      if (!property.startsWith('--tw-')) report(declaration, 'V1 has no CSS variables');
+      else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
+      continue;
+    }
+    // `max-lines` needs no special display.
+    if (isLineClamp && (property === 'display' || property === '-webkit-box-orient')) continue;
+    if (important) {
+      report(declaration, 'V1 has no !important');
+      continue;
+    }
+    try {
+      checkProperty(property);
+      const resolved = resolveVariables(value, variables);
+      const translated = translateDeclaration(property, resolved.text);
+      const ids = translated.map(([css]) => idOf(css));
+      translated.forEach(([, style], i) => entries.set(ids[i]!, { property: ids[i]!, ...style }));
+      const sides = borderSides(property).map(idOf);
+      for (const side of sides) {
+        borders.set(side, hidesBorder(resolved.text) ? 'hidden' : resolved.reads.length > 0 ? 'shown unless a variable hides it' : 'shown');
+      }
+      if (sides.length > 0) continue;
+      for (const name of resolved.reads) reads.set(name, [...reads.get(name) ?? [], ...ids]);
+    } catch (error) {
+      if (!(error instanceof Unsupported)) throw error;
+      report(declaration, error.message);
+    }
+  }
+  return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
+}
+
+const idOf = (css: StyleProperty): number => STYLE_PROPERTIES[css].id;
+
+function blockConditions({ selector, at }: Block, className: string): StyleCondition[] | undefined {
+  if (!at.every(rule => rule.startsWith('@media '))) return undefined;
+  return readConditions(selector, at.map(rule => rule.slice('@media '.length)), className);
+}
