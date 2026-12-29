@@ -12,7 +12,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 
 ## How to get to it (user POV)
 
-Run the checks from the checkout root.
+Run the checks from the checkout root. [Text engine](../../../../docs/architecture/text-engine.md) explains the design.
 
 ## Driving it with Node, Blood and Chromium
 

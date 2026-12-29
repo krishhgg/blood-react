@@ -1,0 +1,219 @@
+# Text engine
+
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments and carets are, for text from left to right. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. Nothing calls either but tests. The end of this page lists [what is missing](#what-is-missing).
+
+What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
+
+## The idea
+
+A text goes through three steps, and only the second one needs the system:
+
+| Step | In | Out | Where |
+| --- | --- | --- | --- |
+| `Content` | the strings of the spans, `white-space` | the text as it is shaped, and the way back to the original | `pkg/text` |
+| Shaping | words with their font | clusters and font metrics | the system |
+| `Paragraph` | text, spans, clusters | widths, lines, fragments, carets | `pkg/text` |
+
+Shaping is the slow step, and its answer does not depend on the width. So a word is shaped once and kept, and another width only adds numbers.
+
+### The border
+
+A **cluster** is `{from, advance}`: the text from `from` to the next cluster moves the pen by `advance`. That is all that lines need. Glyph numbers and offsets stay with the shaper. The painter gives it a fragment and gets glyphs, so a layout in Wasm never sees one.
+
+A **span** brings what the shaper knows of its font: ascent, descent and line gap in whole px, and the advances of a space, a hyphen and the least tab. Its `font` is one number for all that changes shapes: families, size, weight, style and `letter-spacing`.
+
+`letter-spacing` is part of the advances. Only the shaper can add it: it turns ligatures off, and Chromium gives none to cursive scripts such as Arabic.
+
+**On the web** a browser is the shaper, and it answers later. `Words.clusters` therefore gives either the clusters or the words that are missing. The caller shapes them, adds them and asks again. In a browser that is one round for a whole commit, and layout sees `Pending` until then. On desktop it happens at once. A browser may answer with one cluster for a whole word. Only a caret inside of a word needs more, and asks for it then.
+
+## White space and lines
+
+**White space** follows CSS Text 4.1. Spaces collapse across spans, and a space belongs to the span in which it starts. Two choices where the draft leaves one or browsers agree against it:
+
+- A line end between two CJK characters stays a space, as in Chromium. Firefox removes it.
+- `\r` is white space. In `pre` it has no width.
+
+At the end of a line, white space that collapses is dropped. In `pre-wrap` it hangs: it does not count for the smallest width, and moves the line only before a line end. With `break-spaces` it takes room and wraps.
+
+**Line breaks** follow [UAX 14](https://www.unicode.org/reports/tr14/) of Unicode 17, changed as in Chromium 159 and 161:
+
+- After spaces a line may always end.
+- Two ASCII characters have a table of their own: no break in `and/or`, but one after `?` in a URL, and between `-` and a letter. Firefox has other exceptions, so there is no common answer.
+- Small kana may start a line.
+
+Other choices:
+
+- **Soft hyphen:** A line can end there only if the hyphen has room too. If not, it ends earlier.
+- **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space.
+- **Other wide spaces**, such as the ideographic one, hang at the end of a line, as in the draft and Firefox. In Chromium they don't.
+- **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
+
+**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one.
+
+All this needs 19,012 bytes of tables for 106 kinds of characters, in three levels. A lookup reads three arrays. The bidirectional classes would add 1.3 KB.
+
+**Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a space that hangs, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
+
+### Heights
+
+A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
+
+A text without letters has no lines and no height. A line end at the end of the text does not start another line. Both are so in browsers, but wire V1 §8.6 says otherwise, see [proposals](#proposals).
+
+## Spans, fallback, emoji
+
+A word goes on across spans if they have the same `font`. So a color inside of a word breaks no ligature and no joined Arabic letter. A span with another font ends the word, as in Chromium and Firefox.
+
+**Fallback** is the shaper's work: each cluster takes the first font of the list that has all of it. The experiment shapes with the first font and gives what is missing to the next, neighbors together. HarfBuzz makes one cluster of an emoji with its joiners, so it stays whole.
+
+**Arabic at a line end:** A line ends only between words, so no joined letters are cut. If `overflow-wrap` comes, the letters keep their joined shapes, as CSS asks.
+
+**Bidirectional text** is not built. Lines and widths need no order, so they already work for Arabic and Hebrew. Places don't: `fragments`, `caret` and `offset_at` refuse such a text by name. The plan: UAX 9 gives each stop a level once for each paragraph. The rules L1 and L2 order the stops of each line. Fragments are cut where the level changes, and a caret has a side.
+
+## What is kept
+
+`measure(at, space)` in the `Source` of the layout engine is answered from a `Paragraph` that each text node keeps:
+
+- `MinContent` and `MaxContent` come from `widths()`,
+- `Width(w)` from `lines(w)`: the height, and the baselines of the first and the last line.
+
+Nothing else has to change in layout. A text without lines answers with 0 for all.
+
+| Kept | Key | Dropped |
+| --- | --- | --- |
+| Words | `font` and the exact text | when no text used them for a while |
+| `Paragraph` | the text node | when its text, a span or a font changes |
+| Lines | the text node | when the width changes |
+
+**Words** end at spaces, and between two ideographs, because CJK has no spaces. There are two maps. When the first one has more than 32,768 clusters, it takes the place of the second one, and what that had is gone. A word that is found in the second one moves back. That is at most about 0.5 MB of clusters and as much again for the texts and the maps (an estimate). A single text can go over the limit, but only until the next one.
+
+A shaper that sees single words cannot kern a letter with a space. In 75 comparisons with real fonts this changed no width. Firefox does the same, and shapes whole runs only for fonts that have rules for the space. That exception is open.
+
+**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.58 ms for 10,000 characters, less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
+
+## Carets and selection
+
+A **stop** is a place for a caret: the start of a cluster. The letters of a ligature share its advance. `caret(at)` gives line, x and baseline. `offset_at(x, y)` gives the nearest stop. Between two lines, an offset is at the start of the second one.
+
+Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScript, and `source_offset` and `text_offset` lead through collapsed white space.
+
+What builds on these, and is not there yet:
+
+- **Selection:** one rectangle for each line, from caret to caret, as high as the line. With right-to-left text, one for each fragment.
+- **Up and down:** `offset_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: the word rules of UAX 29, which need another property.
+- **Input** is a text with `pre`, one line that scrolls. **TextArea** is one with `pre-wrap` and `overflow-wrap: break-word`. It has a last empty line after a line end.
+- **IME:** the composed text is put into the value at the selection as a span with an underline. It has the same font, so the shapes don't change. Layout sees an ordinary text.
+
+## Numbers
+
+Advances are 1/1000 px in `i32`, sums are `i64`. Nothing is a float.
+
+**A text always fits in the width it reports.** Three rules give that:
+
+1. The shaper rounds running totals of a word, not single glyphs. So a word is off by at most half a thousandth, however long it is.
+2. Widths and lines add the same whole numbers.
+3. To decide what fits, both sides are cut to 1/64 px, as `pkg/layout` does for flex lines and as Chromium does for all lengths. `width <= space` before the cut means the same after it.
+
+**Device pixels:** The painter gets x of a fragment and adds the advances of the glyphs in 1/1000 px. Only then it multiplies with the scale. Baselines go to whole device pixels, and x to a quarter of one, so each glyph has at most four pictures in the atlas. Advances are not hinted. A text then has the same lines at each scale.
+
+## Fonts and memory
+
+At the start only the first family is opened, and only when a text asks for it. Other fonts of a list are opened when a character needs them. The files are mapped, not read.
+
+- **A missing family** is skipped. The end of each list is the default font of the system, then the ones the system names for a character.
+- **Weight and size:** the nearest weight by the rules of [CSS Fonts](https://drafts.csswg.org/css-fonts-4/#font-style-matching). A bold or italic that a family doesn't have is not faked at first.
+- **Fonts of an app** come as `.ttf` or `.otf`. The compiler unpacks `.woff2`, because doing it in the app needs the whole font in memory: 37 MB for one CJK font, above the budget for the whole app.
+- **Glyph pictures:** one atlas with 1 byte per pixel that starts at 512×512 and grows to 2048×2048 (4 MB). Color emoji get a second one when the first is drawn.
+
+Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 ms and 168 KB. Fontconfig takes about 4 ms to start and find a family (5 runs, 3.8 to 4.3 ms, 22 fonts). A machine with many fonts was not tried. Both are inside of the 30 ms, but Fontconfig should start on another thread, beside the JavaScript.
+
+## What the experiment says
+
+[`compare.mjs`](../../spikes/text-shaping/compare.mjs) asks HarfBuzz 8.3 and Chromium 159 for the widths of 25 texts at 3 sizes, with the same font files: DejaVu Sans, Noto Sans Devanagari, Noto Sans CJK and Noto Emoji. HarfBuzz reads advances from the font alone, without FreeType.
+
+| How Chromium is asked | Within 0.02 px |
+| --- | --- |
+| `geometricPrecision`, no trimming of CJK punctuation | 75 of 75 |
+| the same without kerning on both sides | 75 of 75 |
+| the same, but HarfBuzz gets single words | 75 of 75 |
+| the initial values | 4 of 75 |
+
+The last row has two reasons:
+
+- **Hinting.** Chromium on Linux at scale 1 rounds each advance to whole px. That makes a sentence of 673 px 12 px wider. We don't do that. We expect no such difference on macOS, Windows or at higher scales, where Chromium uses fractions, but we have only tried Linux.
+- **`text-spacing-trim`.** Chromium takes half of the space out of CJK punctuation that meets, 26 px in `「引用」、（注）` at 29.5px. We don't at first. It needs the feature `chws` or `halt` in the shaper, and no change behind the border.
+
+Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrite.
+
+## Speed
+
+`compare.mjs --measure`: 1,000 samples each on an Arm server with 16 cores that did other work, at a load of 36. From the string to the height, with HarfBuzz and DejaVu Sans, in microseconds. The largest values are other processes.
+
+| Text | Step | min | median | p99 | max |
+| --- | --- | --- | --- | --- | --- |
+| a word | from nothing | 2.3 | 2.4 | 2.8 | 154 |
+| | words kept | 1.4 | 1.5 | 1.6 | 10 |
+| | other width | 0.06 | 0.06 | 0.07 | 0.14 |
+| | one keystroke | 2.6 | 2.8 | 6.8 | 1,784 |
+| 100 characters | from nothing | 17 | 18 | 26 | 3,439 |
+| | words kept | 5.9 | 6.1 | 6.6 | 1,031 |
+| | other width | 0.21 | 0.23 | 0.25 | 0.70 |
+| | one keystroke | 8.1 | 8.4 | 15 | 3,023 |
+| 10,000 characters | from nothing | 1,112 | 1,122 | 1,342 | 4,143 |
+| | words kept | 480 | 485 | 504 | 746 |
+| | other width | 17 | 19 | 24 | 3,036 |
+| | one keystroke | 571 | 582 | 1,078 | 3,610 |
+| 10,000 in one word | from nothing | 860 | 873 | 3,778 | 5,783 |
+| | one keystroke | 869 | 891 | 1,289 | 3,907 |
+
+"From nothing" is without kept words. The font is open. The words come from a list of 2,000, so a long text repeats some.
+
+## The oracle
+
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 83 cases and 300 random texts with 4,365 lines. They agree within 0.1 px, plus what Chromium loses by cutting each part to 1/64 px. 3,000 more random texts agree with Chromium 159, and 1,000 with 161. CI uses the record.
+
+Not compared, because Chromium says nothing useful there: places in Arabic and Hebrew, the smallest width of random texts with both directions, and texts where a line is exactly as wide as its space (4 of the 3,000). Where we follow the draft against Chromium 159, a test in Blood holds the rule.
+
+## Rejected
+
+- **Shaping whole paragraphs and again at each line end**, as Chromium does. It is exact with kerning around spaces, but a keystroke shapes everything, and each width needs the shaper. On the web that would be a round trip for each width.
+- **HarfBuzz in Wasm for the web.** The browser draws the text, and only its own widths match that. It would also need the font files.
+- **Text layout of the system** (CoreText lines, DirectWrite layouts). Each breaks lines in its own way, and the web would have none.
+- **ICU.** Its data alone has about 30 MB in Ubuntu, and Chromium changes its rules anyway.
+- **Hinted advances.** Lines would break differently on each screen.
+
+## What is missing
+
+Refused by name: places in right-to-left text, and Thai, Lao, Khmer and Burmese, which need a dictionary to find words. `text-overflow` and `max-lines` have no parameter yet, so nobody can ask for them.
+
+| Step, each a pull request | Check |
+| --- | --- |
+| 1. Unicode tables and break rules | `LineBreakTest`-like samples on native and VM |
+| 2. White space, lines, carets | unit tests on both |
+| 3. The oracle | 383 recorded texts, CI |
+| 4. Kept words | unit tests |
+| 5. The experiment | `compare.mjs` |
+| 6. `text-overflow` and `max-lines` | more cases for the oracle, `-webkit-line-clamp` in Chromium |
+| 7. UAX 9: order, carets with a side, selection | `BidiTest.txt`, and the Arabic and Hebrew texts of the oracle with places |
+| 8. `Source.measure` for text in the tree, with `Pending` | layout pages with real text against Chromium |
+| 9. The Linux shaper: Fontconfig, fallback, `letter-spacing`, glyphs for the painter | widths against Chromium, memory and start time |
+| 10. CoreText, then DirectWrite | the same widths with the same font files |
+| 11. The browser as shaper | the oracle's texts, in the page |
+| 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
+
+Steps 1 to 5 exist.
+
+**Open questions:**
+
+- `line-height: normal` with fallback fonts. Browsers count the metrics of each font that is used. Clusters would have to name their font.
+- An empty span with a padding or a larger `line-height`. We ignore it.
+- Fonts with rules for the space, such as some Arabic ones in Nastaliq.
+
+## Proposals
+
+They change other pages, so they are not done here:
+
+1. **Wire V1 §8.6** gives a text that ends in a line end one more, empty line. Browsers don't. Proposal: only for TextArea.
+2. **Wire V1 §8:** say that measured advances contain `letter-spacing`.
+3. **Style contract:** add `overflow-wrap`, because TextArea needs `break-word` and Tailwind has `break-words`. `word-break` and `hyphens` can wait.
+4. **Style contract:** say that CJK punctuation is not trimmed, and list it as a difference.

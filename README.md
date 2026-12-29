@@ -133,6 +133,7 @@ node benchmarks/harness/run-startup.mjs --runs 10 -- node -e "process.exit(0)"
 
 - [Wire Protocol V1 Canonical Specification](docs/architecture/wire-v1-spec.md)
 - [Style Value Contract](docs/architecture/style-contract.md)
+- [Text Engine](docs/architecture/text-engine.md)
 - [Pre-Lock Architecture Research](docs/architecture/research.md)
 - [Phase 0 Feasibility Decision (Linux GPU & Windows WARP)](docs/architecture/phase0-feasibility.md)
 - [Phase 0 WindowHost Capability & Resource-Lifetime Spike](docs/architecture/phase0-windowhost-spike.md)
