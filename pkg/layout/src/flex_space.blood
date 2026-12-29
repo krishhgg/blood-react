@@ -1,0 +1,140 @@
+/// How flex items share free space.
+namespace breact.layout
+
+/// Grows or shrinks the items of a line (Flexbox 9.7). `room` is the main size without the gaps.
+priv fn flex_line(mut items: Vec<Item>, line: Line, room: i64) {
+    let asked: i64 = 0
+    for i in line.from..line.to { asked += items[i].hypothetical + items[i].main_margins }
+    let grows = asked < room
+    for i in line.from..line.to {
+        let item = items[i]
+        let is_wrong = if grows { item.base > item.hypothetical } else { item.base < item.hypothetical }
+        items[i].is_frozen = is_wrong || factor(item, grows) == 0
+        items[i].main = if items[i].is_frozen { item.hypothetical } else { item.base }
+    }
+    let initial = free_space(items, line, room)
+    while has_unfrozen(items, line) {
+        let space = limited_space(items, line, grows, initial, free_space(items, line, room))
+        share(mut items, line, grows, space)
+        freeze(mut items, line)
+    }
+}
+
+priv fn factor(item: Item, grows: bool) -> i64 { if grows { item.grow } else { item.shrink } }
+
+/// Unfrozen items count with their base size.
+priv fn free_space(items: [Item], line: Line, room: i64) -> i64 {
+    let free = room
+    for i in line.from..line.to {
+        free -= (if items[i].is_frozen { items[i].main } else { items[i].base }) + items[i].main_margins
+    }
+    free
+}
+
+priv fn has_unfrozen(items: [Item], line: Line) -> bool {
+    for i in line.from..line.to {
+        if !items[i].is_frozen { return true }
+    }
+    false
+}
+
+/// Factors that sum up to less than 1 take only that part of the space.
+priv fn limited_space(items: [Item], line: Line, grows: bool, initial: i64, free: i64) -> i64 {
+    let factors: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen { factors += factor(items[i], grows) }
+    }
+    let limited = if factors < FACTOR_ONE { part(initial, factors, FACTOR_ONE) } else { free }
+    if grows { std.num.max(std.num.min(free, limited), 0) } else { std.num.min(std.num.max(free, limited), 0) }
+}
+
+/// Gives each unfrozen item its part. All parts together are the whole space, to the last unit.
+priv fn share(mut items: Vec<Item>, line: Line, grows: bool, space: i64) {
+    // With 42 bits for each, the weights of a million items fit.
+    let cut: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen && !grows { cut = std.num.max(cut, bits_over(items[i].shrink, 0) + bits_over(shrinkable(items[i]), 0) - 42) }
+    }
+    let total: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen { total += weight(items[i], grows, cut) }
+    }
+    // So that the product of a weight and the space fits.
+    let shift = bits_over(total, 62 - bits_over(std.num.max(space, 0 - space), 0))
+    let whole = std.num.max(total >> shift, 1)
+    let before: i64 = 0
+    for i in line.from..line.to {
+        if items[i].is_frozen { continue }
+        let after = before + weight(items[i], grows, cut)
+        items[i].main = items[i].base + part(space, after >> shift, whole) - part(space, before >> shift, whole)
+        before = after
+    }
+}
+
+/// How many low bits to cut off so that at most `kept` are left.
+priv fn bits_over(value: i64, kept: i64) -> i64 {
+    let cut: i64 = 0
+    while (value >> cut) >> kept != 0 { cut += 1 }
+    cut
+}
+
+/// When shrinking, larger items give more: their factor times their size, without the lowest `cut` bits.
+priv fn weight(item: Item, grows: bool, cut: i64) -> i64 {
+    if grows { return item.grow }
+    let size = shrinkable(item)
+    if cut < 21 { return item.shrink * size >> cut }
+    // The product itself has up to 73 bits.
+    ((item.shrink >> 21) * size + ((item.shrink & 0x1F_FFFF) * size >> 21)) >> (cut - 21)
+}
+
+priv fn shrinkable(item: Item) -> i64 { item.base - item.sides }
+
+/// Moves sizes into their limits, and freezes the items that are wrong in the direction that prevails.
+priv fn freeze(mut items: Vec<Item>, line: Line) {
+    let violation: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen { violation += limit_main(items[i], items[i].main) - items[i].main }
+    }
+    for i in line.from..line.to {
+        if items[i].is_frozen { continue }
+        let limited = limit_main(items[i], items[i].main)
+        let is_wrong = if violation > 0 { limited > items[i].main } else { limited < items[i].main }
+        if violation == 0 || is_wrong {
+            items[i].main = limited
+            items[i].is_frozen = true
+        }
+    }
+}
+
+/// `whole * n / count`, so that parts next to each other leave nothing over. The limit is a billion px.
+priv fn part(whole: i64, n: i64, count: i64) -> i64 {
+    std.num.clamp(whole, -1_000_000_000_000, 1_000_000_000_000) * n / count
+}
+
+/// Turns the physical and the safe values into places on the axis, and handles too little space.
+priv fn settled(distribute: Distribute, reversed: bool, free: i64) -> Distribute {
+    let (start, end) = if reversed { (Distribute.FlexEnd, Distribute.FlexStart) } else { (Distribute.FlexStart, Distribute.FlexEnd) }
+    match distribute {
+        .Stretch => .FlexStart,
+        .Start => start,
+        .End => end,
+        .SafeCenter => if free < 0 { start } else { .Center },
+        .SafeFlexEnd => if free < 0 { start } else { .FlexEnd },
+        .SpaceBetween => if free < 0 { .FlexStart } else { .SpaceBetween },
+        .SpaceAround | .SpaceEvenly => if free < 0 { start } else { distribute },
+        .FlexStart | .FlexEnd | .Center => distribute,
+    }
+}
+
+/// How much of the free space comes before thing `n` of `count`.
+priv fn space_before(distribute: Distribute, free: i64, n: u64, count: u64) -> i64 {
+    let (nth, all) = (n.to_i64(), count.to_i64())
+    match distribute {
+        .FlexEnd => free,
+        .Center => free / 2,
+        .SpaceBetween => if all > 1 { part(free, nth, all - 1) } else { 0 },
+        .SpaceAround => part(free, 2 * nth + 1, 2 * all),
+        .SpaceEvenly => part(free, nth + 1, all + 1),
+        _ => 0,
+    }
+}

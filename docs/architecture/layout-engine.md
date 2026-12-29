@@ -34,6 +34,9 @@ All lengths are thousandths of a CSS px. Lengths that are stored are `i32`, as t
 
 CSS needs fractions in few places:
 
+- **Flex factors** are rounded to 1/2^20 and are at most 2^22. This happens once, where a style is resolved. A factor of 0.001 is therefore off by up to 0.05%, and one below 0.0000005 counts as 0.
+- **Shares of free space** come from running totals: item *n* gets `space * sum(1..n) / total` minus what came before. The shares differ by at most one thousandth and add up to the space exactly, so a row of `flex-1` items never leaves a gap.
+- **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a px of the space for each item.
 - **Percentages** are cut toward zero, as the contract says.
 
 Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal.
@@ -102,6 +105,7 @@ All of them stay allocated between runs. If the host must not fail in the middle
 - **Recursion**, as in Yoga and Taffy: a deep tree ends the process.
 - **Tasks that remember where they stopped** instead of starting again: saves at most three passes over the children, but each algorithm becomes a state machine, and grid has more steps than flex.
 - **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
+- **Floats for flexing:** the results can differ between targets, and shares need a correction at the end.
 
 ## What is missing
 
