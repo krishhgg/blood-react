@@ -1,0 +1,56 @@
+/// Admission of tree events (spec §6.2), right before JavaScript gets them.
+namespace breact.core
+
+pub enum EventResult {
+    /// With `needs_ack`, JavaScript answers with `OP_EVENT_ACK` and the root remembers the event.
+    Delivered { needs_ack: bool }
+    /// `ERR_LIMIT_EXCEEDED` means that the event, or an earlier one, waits for room in the table of
+    /// acknowledgments. Offer the event in `Root.blocked_event` again before any other.
+    Refused { code: u16 }
+    Exhausted { closed_measures: Vec<breact.wire.MeasureRequest> }
+}
+
+/// The event that must be offered again first.
+pub fn Root.blocked_event(root: Root) -> Option<view breact.wire.TreeEvent> {
+    match root.blocked_event {
+        .Some(event) => .Some(event),
+        .None => .None,
+    }
+}
+
+pub fn Root.admit_event(mut root: Root, event: breact.wire.TreeEvent) -> EventResult {
+    if (try check_order(root, event)) is .Err(refused) { return .Refused(refused.code) }
+    if (try check_nodes(root.tree, event)) is .Err(refused) {
+        // A blocked event whose node is gone has nothing left to wait for.
+        root.blocked_event = .None
+        return .Refused(refused.code)
+    }
+    let bit = event.input.mask_bit()
+    let needs_ack = prevents_default(root.tree, event.target, bit)
+    if needs_ack && root.tree.pending_acks().len() >= breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() {
+        if root.blocked_event.is_none() { root.blocked_event = .Some(event.clone()) }
+        return .Refused(breact.wire.ERR_LIMIT_EXCEEDED)
+    }
+    if event.event_seq == LAST { return .Exhausted(release(mut root)) }
+    root.blocked_event = .None
+    if needs_ack { assert root.tree.add_pending_ack(event.event_seq, event.target, bit) }
+    root.state.last_event_seq = event.event_seq
+    .Delivered(needs_ack)
+}
+
+/// Whether it is this event's turn. Its nodes come later, because a waiting event keeps its place.
+priv fn check_order(root: Root, event: breact.wire.TreeEvent) fails { Refused } {
+    check_mount(root, event.epoch.mount)?
+    // The last frame of the old epoch stays on screen until the rebuilt tree is presented.
+    if !(root.state.phase is .Running) { fail Refused { code: breact.wire.ERR_RESYNC_REQUIRED } }
+    check_structural_epoch(root, event.epoch)?
+    if event.event_seq <= root.state.last_event_seq { fail Refused { code: breact.wire.ERR_STALE_EVENT } }
+    if root.blocked_event is .Some(head) && event != head { fail Refused { code: breact.wire.ERR_LIMIT_EXCEEDED } }
+}
+
+priv fn check_nodes(tree: Tree, event: breact.wire.TreeEvent) fails { Refused } {
+    let _ = parent_position(tree, event.target)?
+    if event.input is .Focus { related, .. } {
+        let _ = parent_position(tree, related)?
+    }
+}

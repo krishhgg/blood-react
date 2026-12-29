@@ -1,0 +1,211 @@
+/// Binding, receiving and settling commits (spec §4.3 and §9.2).
+///
+/// A binding says whose failure it is before anyone looks at the bytes. Only an attempt that is bound
+/// and not yet settled can change the root, and any failure of it ends the epoch.
+namespace breact.core
+
+/// The attempt that a frame or an abort belongs to. It is host state and not part of the frame.
+@derive(Copy, Eq, Show)
+pub struct Binding {
+    pub epoch: breact.wire.Epoch
+    /// `.None` is the sequence after the last value. JavaScript can ask for it, but no frame can carry it.
+    pub commit_seq: Option<u64>
+}
+
+pub enum BindResult {
+    Bound
+    Refused { code: u16 }
+    Exhausted { closed_measures: Vec<breact.wire.MeasureRequest> }
+}
+
+pub enum CommitResult {
+    /// More chunks have to come. Nothing is sent.
+    Staged { chunk_index: u32, chunk_count: u32 }
+    Accepted(Accepted)
+    Rejected(Rejected)
+    /// The binding has no say over this root. Nothing changed and nothing is sent.
+    Refused { code: u16 }
+}
+
+pub struct Accepted {
+    pub reply: breact.wire.CommitAccepted
+    /// The answers to events, for the host to act on.
+    pub event_acks: Vec<EventDisposition>
+    /// Requests that waited for this commit. Lay out each node and call `Root.finish_measure`.
+    pub ready_measures: Vec<breact.wire.MeasureRequest>
+}
+
+pub struct Rejected {
+    pub reply: breact.wire.CommitRejected
+    /// Answer each with `MeasureAnswer.Closed`.
+    pub closed_measures: Vec<breact.wire.MeasureRequest>
+    /// The failed commit was part of a rebuild. The host sends `EV_CLOSE` after the rejection.
+    pub root_closed: bool
+}
+
+/// The chunks received so far. The mount and epoch are the root's own, which can't change meanwhile.
+pub struct StagedCommit {
+    pub bound_seq: u64
+    pub commit_seq: u64
+    pub chunk_count: u32
+    pub op_count: u32
+    pub next_index: u32 = 0
+    pub payload: Vec<u8> = []
+}
+
+pub fn Root.staged(root: Root) -> Option<view StagedCommit> {
+    match root.staged {
+        .Some(staged) => .Some(staged),
+        .None => .None,
+    }
+}
+
+/// Reserves the next sequence before its attempt is sent. Each one is bound once, in order.
+pub fn Root.bind_commit(mut root: Root, binding: Binding) -> BindResult {
+    if (try check_epoch(root, binding.epoch)) is .Err(refused) { return .Refused(refused.code) }
+    let bound = root.state.bound_commit
+    let next: Option<u64> = if bound == LAST { .None } else { .Some(bound + 1) }
+    if binding.commit_seq != next {
+        let again = binding.commit_seq is .Some(seq) && seq <= bound
+        return .Refused(if again { breact.wire.ERR_DUPLICATE_COMMIT_SEQ } else { breact.wire.ERR_COMMIT_SEQ_GAP })
+    }
+    let .Some(seq) = next else { return .Exhausted(release(mut root)) }
+    root.state.bound_commit = seq
+    .Bound
+}
+
+/// Takes one frame of a bound attempt. The commit applies when its last chunk arrives.
+pub fn Root.deliver_commit(mut root: Root, binding: Binding, frame: [u8]) -> CommitResult {
+    match (try current_attempt(root, binding)) {
+        .Err(refused) => .Refused(refused.code),
+        .Ok(seq) => match (try receive(mut root, seq, frame)) {
+            .Ok(result) => result,
+            .Err(error) => .Rejected(reject(mut root, seq, error)),
+        },
+    }
+}
+
+/// The sender can't deliver the rest of this attempt.
+pub fn Root.abort_commit(mut root: Root, binding: Binding) -> CommitResult {
+    match (try current_attempt(root, binding)) {
+        .Err(refused) => .Refused(refused.code),
+        .Ok(seq) => .Rejected(reject(mut root, seq, whole_commit(breact.wire.ERR_TRUNCATED))),
+    }
+}
+
+priv fn check_epoch(root: Root, epoch: breact.wire.Epoch) fails { Refused } {
+    check_mount(root, epoch.mount)?
+    // The first rejection ended the epoch.
+    if root.state.phase is .Failed { fail Refused { code: breact.wire.ERR_RESYNC_REQUIRED } }
+    check_structural_epoch(root, epoch)?
+}
+
+/// The sequence of a binding that is current: bound, and not yet applied or rejected.
+priv fn current_attempt(root: Root, binding: Binding) -> u64 fails { Refused } {
+    check_epoch(root, binding.epoch)?
+    let .Some(seq) = binding.commit_seq else { fail Refused { code: breact.wire.ERR_COMMIT_SEQ_GAP } }
+    if seq <= root.state.applied_commit { fail Refused { code: breact.wire.ERR_DUPLICATE_COMMIT_SEQ } }
+    if seq > root.state.bound_commit { fail Refused { code: breact.wire.ERR_COMMIT_SEQ_GAP } }
+    seq
+}
+
+/// An error of the commit as a whole and not of one operation.
+priv fn whole_commit(code: u16) -> breact.wire.Error {
+    breact.wire.Error { code, failed_op_index: breact.wire.NO_OP_INDEX }
+}
+
+/// Any failure in here rejects the bound sequence, whatever the bytes name.
+priv fn receive(mut root: Root, seq: u64, bytes: [u8]) -> CommitResult fails { breact.wire.Error } {
+    let frame = breact.wire.read_commit_frame(bytes)?
+    let header = frame.header
+    if header.epoch.mount.root_id != root.state.mount.root_id { fail whole_commit(breact.wire.ERR_ROOT_MISMATCH) }
+    if root.staged.is_some() {
+        check_next_chunk(root, seq, header)?
+    } else {
+        if header.epoch.mount != root.state.mount { fail whole_commit(breact.wire.ERR_STALE_INCARNATION) }
+        if header.epoch != current_epoch(root) { fail whole_commit(breact.wire.ERR_STALE_STRUCTURAL_EPOCH) }
+        // The operations of a whole commit are read from the frame itself.
+        if header.chunk_count == 1 {
+            return .Accepted(apply(mut root, seq, header.commit_seq, frame.payload, header.op_count)?)
+        }
+        if header.chunk_index != 0 { fail whole_commit(breact.wire.ERR_CHUNK_OUT_OF_ORDER) }
+    }
+    stage(mut root, seq, frame)
+    if header.chunk_index + 1 < header.chunk_count {
+        return .Staged { chunk_index: header.chunk_index, chunk_count: header.chunk_count }
+    }
+    let .Some(staged) = std.mem.replace(mut root.staged, .None) else { fail whole_commit(breact.wire.ERR_CHUNK_HEADER_MISMATCH) }
+    if breact.wire.validate_commit_ops(staged.payload, staged.op_count) is .Err(error) { fail error }
+    .Accepted(apply(mut root, seq, staged.commit_seq, staged.payload, staged.op_count)?)
+}
+
+/// While chunks are staged, only the next chunk of the same commit may follow.
+priv fn check_next_chunk(root: Root, seq: u64, header: breact.wire.CommitHeader) fails { breact.wire.Error } {
+    let .Some(staged) = root.staged else { return }
+    let same = header.epoch == current_epoch(root)
+        && seq == staged.bound_seq
+        && header.commit_seq == staged.commit_seq
+        && header.chunk_count == staged.chunk_count
+        && header.op_count == staged.op_count
+    if !same { fail whole_commit(breact.wire.ERR_CHUNK_HEADER_MISMATCH) }
+    if header.chunk_index < staged.next_index { fail whole_commit(breact.wire.ERR_DUPLICATE_CHUNK) }
+    if header.chunk_index > staged.next_index { fail whole_commit(breact.wire.ERR_CHUNK_OUT_OF_ORDER) }
+}
+
+/// Copies a chunk, because the host reuses the frame's buffer. A header can't make this large: the
+/// buffer grows with the bytes that arrive, and a valid header allows at most `MAX_COMMIT_PAYLOAD_BYTES`.
+priv fn stage(mut root: Root, seq: u64, frame: breact.wire.CommitFrame) {
+    let header = frame.header
+    let fresh = StagedCommit {
+        bound_seq: seq,
+        commit_seq: header.commit_seq,
+        chunk_count: header.chunk_count,
+        op_count: header.op_count,
+    }
+    let staged = std.mem.replace(mut root.staged, .None) ?? fresh
+    let needed = staged.payload.len() + frame.payload.len()
+    if needed > staged.payload.cap() {
+        // `Vec.reserve` would double past the limit.
+        let most = header.chunk_count.to_u64() * breact.wire.MAX_CHUNK_PAYLOAD_BYTES.to_u64()
+        let larger: Vec<u8> = Vec.with_capacity(std.num.clamp(2 * staged.payload.len(), needed, most))
+        larger.push_bytes(staged.payload)
+        staged.payload = larger
+    }
+    staged.payload.push_bytes(frame.payload)
+    staged.next_index += 1
+    root.staged = .Some(move staged)
+}
+
+priv fn apply(mut root: Root, seq: u64, commit_seq: u64, payload: [u8], op_count: u32) -> Accepted fails { breact.wire.Error } {
+    if commit_seq <= root.state.applied_commit { fail whole_commit(breact.wire.ERR_DUPLICATE_COMMIT_SEQ) }
+    if commit_seq != seq || seq != root.state.applied_commit + 1 { fail whole_commit(breact.wire.ERR_COMMIT_SEQ_GAP) }
+    // Room for the result comes first, so that nothing after the tree needs memory.
+    let ready_measures: Vec<breact.wire.MeasureRequest> = Vec.with_capacity(root.measures.len())
+    let applied = match root.tree.apply(payload, op_count, commit_seq) {
+        .Applied(applied) => applied,
+        .Rejected(error) => fail error,
+    }
+    root.state.applied_commit = commit_seq
+    if applied.shows_hidden_node { require_settle(mut root) }
+    for request in root.measures {
+        if request.commit_seq == commit_seq { ready_measures.push(request) }
+    }
+    let reply = breact.wire.CommitAccepted {
+        epoch: current_epoch(root),
+        commit_seq,
+        released_nodes: applied.released_nodes,
+        released_images: applied.released_images,
+    }
+    Accepted { reply, event_acks: applied.event_acks, ready_measures }
+}
+
+/// Ends the epoch. A rebuild that fails before its first frame would fail again, so it closes the root.
+/// Nothing here allocates.
+priv fn reject(mut root: Root, seq: u64, error: breact.wire.Error) -> Rejected {
+    let reply = breact.wire.CommitRejected { epoch: current_epoch(root), commit_seq: seq, error }
+    let root_closed = root.state.phase is .Rebuilding
+    if root_closed { return Rejected { reply, closed_measures: release(mut root), root_closed } }
+    root.staged = .None
+    root.state.phase = .Failed
+    Rejected { reply, closed_measures: take_measures(mut root), root_closed }
+}

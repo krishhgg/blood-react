@@ -1,0 +1,324 @@
+/// Tests of what a comparison with the reference model can't show: memory, and counters that no frame
+/// can carry. `pkg/tree_check` replays the golden scheduler traces, and `scripts/compare-scheduler.mjs`
+/// compares random transitions.
+namespace breact.core
+
+const LAST_VALUE: u64 = breact.wire.U64_MAX_SENTINEL
+
+priv fn test_mount() -> breact.wire.Mount {
+    breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+}
+
+priv fn test_size(width_milli: i32) -> breact.wire.Size {
+    breact.wire.Size { width_milli, height_milli: 1, dpi_scale_milli: 1000 }
+}
+
+priv fn test_root() -> Root {
+    Root.new(test_mount(), test_size(1))
+}
+
+priv fn commit_binding(root: Root, seq: u64) -> Binding {
+    Binding { epoch: current_epoch(root), commit_seq: .Some(seq) }
+}
+
+/// One chunk of a commit for the current epoch.
+priv fn commit_frame(root: Root, seq: u64, chunk_index: u32, chunk_count: u32, op_count: u32, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(breact.wire.WIRE_MAGIC_U32)
+    out.push_u16_le(breact.wire.WIRE_VERSION)
+    out.push_u16_le(breact.wire.FRAME_KIND_COMMIT)
+    out.push_u32_le(root.state().mount.root_id)
+    out.push_u64_le(root.state().mount.root_incarnation)
+    out.push_u64_le(root.state().structural_epoch)
+    out.push_u64_le(seq)
+    out.push_u64_le(0)
+    out.push_u32_le(chunk_index)
+    out.push_u32_le(chunk_count)
+    out.push_u32_le(op_count)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_bytes(payload)
+    out
+}
+
+priv fn bind_next(mut root: Root) -> Binding {
+    let binding = commit_binding(root, root.state().bound_commit + 1)
+    assert root.bind_commit(binding) is .Bound
+    binding
+}
+
+/// One view under the root, which prevents the default action of keys.
+priv fn build_node(mut root: Root) {
+    let payload: Vec<u8> = []
+    push_create(mut payload, 1, breact.wire.NODE_KIND_VIEW)
+    push_append(mut payload, 0, 1)
+    push_op(mut payload, breact.wire.OP_SET_EVENT_MASK, 1)
+    for mask in [0u32, 0, 0, breact.wire.EVENT_MASK_KEY_DOWN] { payload.push_u32_le(mask) }
+    let binding = bind_next(mut root)
+    let frame = commit_frame(root, binding.commit_seq ?? 0, 0, 1, 3, payload)
+    assert root.deliver_commit(binding, frame) is .Accepted(_)
+}
+
+priv fn measure_request(root: Root, request_id: u64, commit_seq: u64) -> breact.wire.MeasureRequest {
+    breact.wire.MeasureRequest {
+        epoch: current_epoch(root),
+        resize_epoch: root.state().resize_epoch,
+        commit_seq,
+        request_id,
+        node_id: breact.wire.NodeId { index: 1, gen: 1 },
+    }
+}
+
+priv fn key_event(root: Root, event_seq: u64) -> breact.wire.TreeEvent {
+    breact.wire.TreeEvent {
+        epoch: current_epoch(root),
+        event_seq,
+        timestamp_us: 0,
+        target: breact.wire.NodeId { index: 1, gen: 1 },
+        input: .Key { phase: breact.wire.KEY_PHASE_DOWN, flags: 0, mods: 0, key_code: 0, key: "a", code: "KeyA" },
+    }
+}
+
+/// The one allocation is the journal of the tree.
+@budget(max_heap_allocs: 1)
+priv fn deliver_without_copying(mut root: Root, binding: Binding, frame: [u8]) -> CommitResult {
+    root.deliver_commit(binding, frame)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn abort_without_allocating(mut root: Root, binding: Binding) -> CommitResult {
+    root.abort_commit(binding)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn close_without_allocating(mut root: Root) -> CloseResult {
+    root.close(test_mount())
+}
+
+test "a frame needs a commit and a size, also after a resync" {
+    let root = test_root()
+    let is_stale: fn(mut Root, u64, u64) -> bool = { mut root, resize_epoch, commit_seq =>
+        let request = breact.wire.PresentRequest { epoch: current_epoch(root), resize_epoch, commit_seq, settled: true }
+        root.present(request) == .Refused { code: breact.wire.ERR_STALE_PRESENT_AUTH }
+    }
+    assert is_stale(mut root, 1, 0)
+    build_node(mut root)
+    assert is_stale(mut root, 0, 1)
+    assert root.abort_commit(bind_next(mut root)) is .Rejected(_)
+    assert root.resync(current_epoch(root)) is .Resynced
+    assert is_stale(mut root, 1, 0) && root.state().phase is .Rebuilding
+    build_node(mut root)
+    assert is_stale(mut root, 0, 1) && root.state().phase is .Rebuilding
+}
+
+/// Takes one digit of base 3 as 0, 1 or the last value.
+priv fn next_value(mut digits: u32) -> u64 {
+    let digit = digits % 3
+    digits /= 3
+    if digit == 2 { LAST_VALUE } else { digit.to_u64() }
+}
+
+priv fn next_small(mut digits: u32) -> u32 {
+    let value = next_value(mut digits)
+    if value == LAST_VALUE { 0xFFFF_FFFF } else { value.to_u32() }
+}
+
+test "a measure that no frame can carry changes nothing" {
+    let root = test_root()
+    build_node(mut root)
+    let untouched = test_root()
+    build_node(mut untouched)
+    let refused: u32 = 0
+    // Each of the eight fields is 0, 1 or its last value.
+    for n in 0u32..6561 {
+        let rest = n
+        let mount = breact.wire.Mount { root_id: next_small(mut rest), root_incarnation: next_value(mut rest) }
+        let request = breact.wire.MeasureRequest {
+            epoch: breact.wire.Epoch { mount, structural_epoch: next_value(mut rest) },
+            resize_epoch: next_value(mut rest),
+            commit_seq: next_value(mut rest),
+            request_id: next_value(mut rest),
+            node_id: breact.wire.NodeId { index: next_small(mut rest), gen: next_small(mut rest) },
+        }
+        let frame: Vec<u8> = []
+        breact.wire.push_measure_reply(mut frame, request, .Closed)
+        let fits = breact.wire.validate_frame(frame) is .Ok(_)
+        assert request.fits_frame() == fits
+        if !fits {
+            refused += 1
+            assert root.request_measure(request) is .Refused(code) && code == breact.wire.ERR_INVALID_HEADER_FIELD
+            assert root.measures().is_empty() && root.state() == untouched.state()
+        }
+    }
+    assert refused == 6561 - 256
+    assert root.request_measure(measure_request(root, 1, 1)) is .Ready
+}
+
+test "a late layout can't answer a new measure with the same ID" {
+    let root = test_root()
+    build_node(mut root)
+    let old = measure_request(root, 1, 1)
+    assert root.request_measure(old) is .Ready
+    let event = breact.wire.ResizeEvent { mount: test_mount(), event_seq: 1, timestamp_us: 0, old_resize_epoch: 1, size: test_size(2) }
+    assert root.resize(event) is .Resized(_)
+    let new = measure_request(root, 1, 1)
+    assert root.request_measure(new) is .Ready
+    let rect = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 1, height_milli: 1 }
+    assert root.finish_measure(old, rect) is .Ignored
+    assert root.finish_measure(new, rect) is .Answered { request, .. } && request == new
+}
+
+test "the tree of a closed root is empty and still works" {
+    let root = test_root()
+    build_node(mut root)
+    assert root.close(test_mount()) is .Closed(_)
+    let header = CanonicalHeader { root_id: 1, root_incarnation: 1, structural_epoch: 1, latest_applied_commit: 0 }
+    let payload: Vec<u8> = []
+    push_create(mut payload, 1, breact.wire.NODE_KIND_VIEW)
+    push_append(mut payload, 0, 1)
+    let full = Tree.new()
+    assert full.apply(payload, 2, 1) is .Applied(_)
+
+    let tree = root.tree().to_owned()
+    assert tree.canonical_bytes(header) == Tree.new().canonical_bytes(header)
+    assert tree.apply(payload, 2, 1) is .Applied(_)
+    assert tree.canonical_bytes(header) == full.canonical_bytes(header)
+    let tree = root.tree().to_owned()
+    tree.clear_for_resync()
+    assert tree.canonical_bytes(header) == Tree.new().canonical_bytes(header)
+    root.preset_slot(breact.wire.NodeId { index: 1, gen: 1 }, breact.wire.SLOT_STATE_RETIRED)
+    assert root.tree().canonical_bytes(header) == Tree.new().canonical_bytes(header)
+}
+
+test "a commit in one chunk is not copied" {
+    let root = test_root()
+    build_node(mut root)
+    let binding = bind_next(mut root)
+    let payload: Vec<u8> = []
+    push_op(mut payload, breact.wire.OP_SET_HIDDEN, 1)
+    payload.push_u32_le(1)
+    let frame = commit_frame(root, 2, 0, 1, 1, payload)
+    assert deliver_without_copying(mut root, binding, frame) is .Accepted(_)
+}
+
+test "staging takes memory for the bytes that came and gives it back" {
+    let root = test_root()
+    let chunk = Vec.filled<u8>(breact.wire.MAX_CHUNK_PAYLOAD_BYTES.to_u64(), 0)
+    let binding = bind_next(mut root)
+    let first = commit_frame(root, 1, 0, breact.wire.MAX_CHUNKS_PER_COMMIT, breact.wire.MAX_OPS_PER_COMMIT, [0u8])
+    assert root.deliver_commit(binding, first) is .Staged { .. }
+    assert root.staged() is .Some(staged) && staged.payload.len() == 1 && staged.payload.cap() <= 64
+    let frame = commit_frame(root, 1, 0, breact.wire.MAX_CHUNKS_PER_COMMIT, breact.wire.MAX_OPS_PER_COMMIT, chunk)
+    for index in 1u8..=4 {
+        frame[breact.wire.COMMIT_OFF_CHUNK_INDEX.to_u64()] = index
+        assert root.deliver_commit(binding, frame) is .Staged { .. }
+        assert root.staged() is .Some(staged) && staged.payload.cap() <= 2 * staged.payload.len()
+    }
+    assert root.abort_commit(binding) is .Rejected(rejected) && rejected.reply.error.code == breact.wire.ERR_TRUNCATED
+    assert root.staged().is_none()
+}
+
+test "the buffer for a commit never grows past its chunks" {
+    let root = test_root()
+    let chunk = Vec.filled<u8>(breact.wire.MAX_CHUNK_PAYLOAD_BYTES.to_u64(), 0)
+    for chunk_index in 0u32..3 {
+        let header = breact.wire.CommitHeader { epoch: current_epoch(root), commit_seq: 1, chunk_index, chunk_count: 3, op_count: 1 }
+        stage(mut root, 1, breact.wire.CommitFrame { header, payload: chunk })
+    }
+    assert root.staged() is .Some(staged) && staged.payload.len() == 3 * chunk.len() && staged.payload.cap() == 3 * chunk.len()
+}
+
+test "rejecting and closing allocate nothing" {
+    let root = test_root()
+    build_node(mut root)
+    let binding = bind_next(mut root)
+    assert root.request_measure(measure_request(root, 1, 1)) is .Ready
+    assert root.request_measure(measure_request(root, 2, 2)) is .Waiting
+    let frame = commit_frame(root, 2, 0, 2, 1, [breact.wire.OP_DELETE_SUBTREE])
+    assert root.deliver_commit(binding, frame) is .Staged { .. }
+    assert abort_without_allocating(mut root, binding) is .Rejected(rejected) && rejected.closed_measures.len() == 2 && !rejected.root_closed
+    assert close_without_allocating(mut root) is .Closed(_)
+    assert root.tree().allocator_snapshot().slots.is_empty()
+}
+
+test "a failed rebuild closes the root and answers its measures" {
+    let root = test_root()
+    build_node(mut root)
+    assert root.abort_commit(bind_next(mut root)) is .Rejected(_)
+    assert root.resync(current_epoch(root)) is .Resynced
+    let binding = bind_next(mut root)
+    assert root.request_measure(measure_request(root, 7, 1)) is .Waiting
+    match abort_without_allocating(mut root, binding) {
+        .Rejected(rejected) => {
+            assert rejected.root_closed && rejected.closed_measures.len() == 1 && rejected.closed_measures[0].request_id == 7
+        }
+        _ => { assert false }
+    }
+    assert root.state().phase is .Closed && root.measures().is_empty()
+}
+
+test "each counter closes the root when it has no value left" {
+    let mount = test_mount()
+    let near = RootState { mount, size: test_size(1), resize_epoch: LAST_VALUE - 1, applied_commit: LAST_VALUE - 1, bound_commit: LAST_VALUE - 1 }
+
+    let root = Root.restore(near.clone())
+    let _ = bind_next(mut root)
+    assert root.state().bound_commit == LAST_VALUE
+    assert root.bind_commit(Binding { epoch: current_epoch(root), commit_seq: .None }) is .Exhausted(_)
+    assert root.state().phase is .Closed
+
+    let resized = Root.restore(near.clone())
+    let event = breact.wire.ResizeEvent { mount, event_seq: 1, timestamp_us: 0, old_resize_epoch: LAST_VALUE - 1, size: test_size(2) }
+    assert resized.resize(event) is .Resized(_)
+    assert resized.resize(breact.wire.ResizeEvent { old_resize_epoch: LAST_VALUE, ..event }) is .Exhausted(_)
+    assert resized.state().phase is .Closed && resized.state().size == test_size(2)
+
+    // The last event sequence belongs to `EV_CLOSE`.
+    let last_event = Root.restore(near)
+    assert last_event.resize(breact.wire.ResizeEvent { event_seq: LAST_VALUE, ..event }) is .Exhausted(_)
+
+    let rebuilt = Root.restore(RootState { mount, size: test_size(1), structural_epoch: LAST_VALUE, phase: .Failed })
+    assert rebuilt.resync(current_epoch(rebuilt)) is .Exhausted
+    assert rebuilt.state().phase is .Closed
+}
+
+test "one blocked event waits, and only it can go next" {
+    let root = test_root()
+    build_node(mut root)
+    let full = breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()
+    for seq in 1..=full {
+        assert root.admit_event(key_event(root, seq)) is .Delivered { needs_ack: true }
+    }
+    let head = key_event(root, full + 1)
+    assert root.admit_event(head) is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED }
+    assert root.blocked_event() is .Some(event) && event == head
+    assert root.admit_event(key_event(root, full + 2)) is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED }
+    assert root.state().last_event_seq == full
+
+    let ack: Vec<u8> = []
+    push_op(mut ack, breact.wire.OP_EVENT_ACK, 1)
+    ack.push_u64_le(1)
+    ack.push_u32_le(breact.wire.EVENT_MASK_KEY_DOWN)
+    ack.push_u32_le(1)
+    let binding = bind_next(mut root)
+    let frame = commit_frame(root, 2, 0, 1, 1, ack)
+    assert root.deliver_commit(binding, frame) is .Accepted(accepted) && accepted.event_acks.len() == 1 && accepted.event_acks[0].prevented
+    assert root.admit_event(key_event(root, full + 2)) is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED }
+    assert root.admit_event(head) is .Delivered { needs_ack: true }
+    assert root.blocked_event().is_none()
+}
+
+test "a blocked event whose node is gone lets the next one pass" {
+    let root = test_root()
+    build_node(mut root)
+    let full = breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()
+    for seq in 1..=full + 1 { let _ = root.admit_event(key_event(root, seq)) }
+    let delete: Vec<u8> = []
+    push_op(mut delete, breact.wire.OP_DELETE_SUBTREE, 1)
+    let binding = bind_next(mut root)
+    let frame = commit_frame(root, 2, 0, 1, 1, delete)
+    assert root.deliver_commit(binding, frame) is .Accepted(_)
+    let next = breact.wire.TreeEvent { target: breact.wire.NULL_NODE_ID, ..key_event(root, full + 2) }
+    assert root.admit_event(next) is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED }
+    assert root.admit_event(key_event(root, full + 1)) is .Refused { code: breact.wire.ERR_NODE_NOT_FOUND }
+    assert root.admit_event(next) is .Delivered { needs_ack: false }
+}

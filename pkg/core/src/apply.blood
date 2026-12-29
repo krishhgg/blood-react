@@ -37,6 +37,7 @@ priv struct Commit {
 pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64) -> ApplyResult {
     let high_water_index = tree.high_water_index
     let commit = begin(payload, op_count, commit_seq)
+    add_container(mut tree)
     let ops = breact.wire.read_commit_ops(payload, op_count)
     for i in 0..op_count {
         let .Some(op) = ops.next() else { break }

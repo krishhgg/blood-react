@@ -1,0 +1,218 @@
+/// The scheduler of one mounted root (spec §9.1 to §9.3).
+///
+/// Each transition returns what happened and never calls out. It either happens or, if it is
+/// refused, changes nothing that the result doesn't name. The host turns results into frames with
+/// `breact.wire`, and decides when a size may reach the root (spec §9.6).
+///
+/// Requests, events and sizes must hold what their frames can hold (spec §6 and §7). `breact.wire`
+/// checks that when it reads them, so a caller without a frame has to see to it.
+namespace breact.core
+
+pub struct Root {
+    priv state: RootState
+    priv tree: Tree
+    /// Requests that wait for a commit or for layout, oldest first.
+    priv measures: Vec<breact.wire.MeasureRequest>
+    priv staged: Option<StagedCommit>
+    priv blocked_event: Option<breact.wire.TreeEvent>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Running
+    /// A commit was rejected, and only a resync or a close goes on from here (`requires_resync`).
+    Failed
+    /// From a resync until the first frame of its epoch.
+    Rebuilding
+    Closed
+}
+
+/// Everything about a root that has a fixed size.
+@derive(Eq, Show)
+pub struct RootState {
+    pub mount: breact.wire.Mount
+    pub size: breact.wire.Size
+    pub phase: Phase = .Running
+    pub structural_epoch: u64 = 1
+    pub resize_epoch: u64 = 1
+    pub applied_commit: u64 = 0
+    /// The last sequence reserved for an attempt in this epoch.
+    pub bound_commit: u64 = 0
+    pub presented: PresentedFrame = PresentedFrame {}
+    pub last_event_seq: u64 = 0
+    /// From the first measure of this mount.
+    pub measured: bool = false
+    /// Measuring components must run again before the next frame.
+    pub settle_required: bool = false
+}
+
+/// The epochs and commit that the last frame was asked for with.
+@derive(Copy, Eq, Ord, Show)
+pub struct PresentedFrame {
+    pub structural_epoch: u64 = 0
+    pub resize_epoch: u64 = 0
+    pub commit_seq: u64 = 0
+}
+
+/// `Refused` is a local failure: nothing is sent. `Exhausted` means that a counter has no value left
+/// (`ERR_COUNTER_EXHAUSTED`), so the root closed. The host then answers the listed measures with
+/// `Closed` and sends `EV_CLOSE`. The other results of the root use the same words.
+pub enum ResizeResult {
+    Resized { closed_measures: Vec<breact.wire.MeasureRequest> }
+    Refused { code: u16 }
+    Exhausted { closed_measures: Vec<breact.wire.MeasureRequest> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PresentResult {
+    Authorized
+    Refused { code: u16 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ResyncResult {
+    Resynced
+    /// Repeated, late or for another root.
+    Ignored
+    /// The rejection has already closed every measure.
+    Exhausted
+}
+
+pub enum CloseResult {
+    Closed { closed_measures: Vec<breact.wire.MeasureRequest> }
+    Refused { code: u16 }
+}
+
+pub fn Root.new(mount: breact.wire.Mount, size: breact.wire.Size) -> Root {
+    Root.restore(RootState { mount, size })
+}
+
+/// An empty root in a given state. For tests, because no test can count up to the last value.
+pub fn Root.restore(move state: RootState) -> Root {
+    Root { state, tree: Tree.new(), measures: [], staged: .None, blocked_event: .None }
+}
+
+pub fn Root.state(root: Root) -> view RootState {
+    root.state
+}
+
+/// Empty after the root closed.
+pub fn Root.tree(root: Root) -> view Tree {
+    root.tree
+}
+
+/// For tests, as `Tree.preset_slot`.
+pub fn Root.preset_slot(mut root: Root, id: breact.wire.NodeId, state: u8) {
+    root.tree.preset_slot(id, state)
+}
+
+/// Requests without an answer. A font must not change while there is one (spec §9.6).
+pub fn Root.measures(root: Root) -> [breact.wire.MeasureRequest] {
+    root.measures.view_of()
+}
+
+/// Takes the size of the next resize epoch.
+pub fn Root.resize(mut root: Root, event: breact.wire.ResizeEvent) -> ResizeResult {
+    if (try check_mount(root, event.mount)) is .Err(refused) { return .Refused(refused.code) }
+    if event.old_resize_epoch != root.state.resize_epoch { return .Refused(breact.wire.ERR_INVALID_HEADER_FIELD) }
+    if root.state.resize_epoch == LAST || event.event_seq == LAST { return .Exhausted(release(mut root)) }
+    root.state.resize_epoch += 1
+    root.state.size = event.size
+    require_settle(mut root)
+    .Resized(take_measures(mut root))
+}
+
+/// Replaces the size inside a resize event that JavaScript has not read. No request has named its
+/// epoch yet, so nothing else changes.
+pub fn Root.replace_unread_size(mut root: Root, size: breact.wire.Size) {
+    root.state.size = size
+}
+
+/// Decides whether the current tree may be shown.
+pub fn Root.present(mut root: Root, request: breact.wire.PresentRequest) -> PresentResult {
+    if (try check_present(root, request)) is .Err(refused) { return .Refused(refused.code) }
+    root.state.presented = frame_of(request)
+    root.state.settle_required = false
+    root.state.phase = .Running
+    .Authorized
+}
+
+priv fn check_present(root: Root, request: breact.wire.PresentRequest) fails { Refused } {
+    check_epoch(root, request.epoch)?
+    let state: view RootState = root.state
+    if request.commit_seq > state.applied_commit { fail Refused { code: breact.wire.ERR_COMMIT_NOT_APPLIED } }
+    // Nothing in a root that never measured depends on the size, so an older request may draw the current one.
+    let wrong_size = request.resize_epoch == 0 || request.resize_epoch > state.resize_epoch || (state.measured && request.resize_epoch < state.resize_epoch)
+    if wrong_size || request.commit_seq == 0 || request.commit_seq < state.applied_commit || frame_of(request) <= state.presented {
+        fail Refused { code: breact.wire.ERR_STALE_PRESENT_AUTH }
+    }
+    if state.settle_required && !request.settled { fail Refused { code: breact.wire.ERR_PRESENT_SUPPRESSED } }
+}
+
+/// Starts the rebuild of an epoch that ended in a rejection.
+pub fn Root.resync(mut root: Root, epoch: breact.wire.Epoch) -> ResyncResult {
+    if !(root.state.phase is .Failed) || epoch != current_epoch(root) { return .Ignored }
+    if root.state.structural_epoch == LAST {
+        let _ = release(mut root)
+        return .Exhausted
+    }
+    root.tree.clear_for_resync()
+    root.blocked_event = .None
+    root.state.structural_epoch += 1
+    root.state.phase = .Rebuilding
+    root.state.applied_commit = 0
+    root.state.bound_commit = 0
+    require_settle(mut root)
+    .Resynced
+}
+
+pub fn Root.close(mut root: Root, mount: breact.wire.Mount) -> CloseResult {
+    if (try check_mount(root, mount)) is .Err(refused) { return .Refused(refused.code) }
+    .Closed(release(mut root))
+}
+
+/// The last value of every counter. The last event sequence is kept for `EV_CLOSE` (spec §3.4).
+const LAST: u64 = breact.wire.U64_MAX_SENTINEL
+
+/// Every request names the root and mount it is for, and these come before all other checks.
+priv fn check_mount(root: Root, mount: breact.wire.Mount) fails { Refused } {
+    if root.state.phase is .Closed { fail Refused { code: breact.wire.ERR_ROOT_CLOSED } }
+    if mount.root_id != root.state.mount.root_id { fail Refused { code: breact.wire.ERR_ROOT_MISMATCH } }
+    if mount != root.state.mount { fail Refused { code: breact.wire.ERR_STALE_INCARNATION } }
+}
+
+priv fn check_structural_epoch(root: Root, epoch: breact.wire.Epoch) fails { Refused } {
+    if epoch.structural_epoch != root.state.structural_epoch {
+        fail Refused { code: breact.wire.ERR_STALE_STRUCTURAL_EPOCH }
+    }
+}
+
+priv fn current_epoch(root: Root) -> breact.wire.Epoch {
+    breact.wire.Epoch { mount: root.state.mount, structural_epoch: root.state.structural_epoch }
+}
+
+priv fn frame_of(request: breact.wire.PresentRequest) -> PresentedFrame {
+    PresentedFrame {
+        structural_epoch: request.epoch.structural_epoch,
+        resize_epoch: request.resize_epoch,
+        commit_seq: request.commit_seq,
+    }
+}
+
+/// A root that never measured has no component to wait for.
+priv fn require_settle(mut root: Root) {
+    if root.state.measured { root.state.settle_required = true }
+}
+
+/// Ends the mount and frees all it holds without allocating. The caller answers the measures.
+priv fn release(mut root: Root) -> Vec<breact.wire.MeasureRequest> {
+    root.state.phase = .Closed
+    root.staged = .None
+    root.blocked_event = .None
+    release_tree(mut root.tree)
+    take_measures(mut root)
+}
+
+priv fn take_measures(mut root: Root) -> Vec<breact.wire.MeasureRequest> {
+    std.mem.replace(mut root.measures, [])
+}

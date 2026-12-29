@@ -4,7 +4,8 @@
  * manifest (`wire/v1/vectors/manifest.json`), stateful scheduler traces
  * (`wire/v1/traces/scheduler_traces.json`), lane traces
  * (`wire/v1/traces/lane_traces.json`), and pure-Blood test fixtures
- * (`pkg/wire/src/vectors_fixture.blood` and `pkg/core/src/commits_fixture_tests.blood`).
+ * (`pkg/wire/src/vectors_fixture.blood`, `pkg/core/src/commits_fixture_tests.blood` and
+ * `pkg/tree_check/src/scheduler_fixture_tests.blood`).
  */
 
 import crypto from 'node:crypto';
@@ -27,6 +28,7 @@ import {
   fnv1a64Hex,
 } from './wire-v1-codec.mjs';
 import { laneTraces } from './lane-traces.mjs';
+import { schedulerFixtureSource } from './scheduler-fixture.mjs';
 import { treeFixtureSource } from './tree-fixture.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
@@ -37,6 +39,7 @@ const TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'scheduler_trac
 const LANE_TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'lane_traces.json');
 const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
 const TREE_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'core', 'src', 'commits_fixture_tests.blood');
+const SCHEDULER_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'tree_check', 'src', 'scheduler_fixture_tests.blood');
 
 const NULL_ID = { index: 0, gen: 0 };
 // Deterministic > 2^53 64-bit counters proving zero lossy IEEE-754 Number truncation.
@@ -2338,7 +2341,7 @@ export function buildAllArtifacts() {
       },
       {
         id: 'first_rejection_ends_the_epoch',
-        description: 'The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and a repeated resync does nothing.',
+        description: 'The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and a repeated resync does nothing. Once a newer epoch has failed too, an attempt or a presentation that names the old one needs the resync first.',
         ...baseTrace,
         steps: [
           bind('1'),
@@ -2353,6 +2356,14 @@ export function buildAllArtifacts() {
           { ...measure('72', '2'), expect: { ...closed, pending_measures: [] } },
           resync('1'),
           { ...resync('1'), expect: ignored },
+          { action: 'apply_commit', commit_seq: '1', ops: [], expect: { status: 'accepted' } },
+          settled('1', '1'),
+          { ...bind('2'), expect: { ...failedLocally, error_code: C.ERR_STALE_STRUCTURAL_EPOCH } },
+          unreadable('2'),
+          { ...bind('2'), expect: { ...failedLocally, error_code: C.ERR_RESYNC_REQUIRED } },
+          { action: 'apply_commit', binding: attempt('2'), commit_seq: '2', ops: [],
+            expect: { ...failedLocally, error_code: C.ERR_RESYNC_REQUIRED } },
+          { ...present('1'), structural_epoch: '1', expect: refused },
         ],
       },
       {
@@ -3106,11 +3117,13 @@ export function buildAllArtifacts() {
     laneTracesJson: JSON.stringify(laneTraces, null, 2) + '\n',
     bloodFixtureSource: bloodLines.join('\n'),
     treeFixtureSource: treeFixtureSource({ golden, oversized: 'commit_multichunk', schedulerTraces: traces, laneTraces }),
+    // The scheduler of one root, on the same traces (`pkg/tree_check/src/scheduler_fixture_tests.blood`).
+    schedulerFixtureSource: schedulerFixtureSource(traces),
   };
 }
 
 function main() {
-  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource, treeFixtureSource: treeFixture } = buildAllArtifacts();
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource, treeFixtureSource: treeFixture, schedulerFixtureSource: schedulerFixture } = buildAllArtifacts();
 
   fs.mkdirSync(VALID_DIR, { recursive: true });
   fs.mkdirSync(MALFORMED_DIR, { recursive: true });
@@ -3135,9 +3148,10 @@ function main() {
   fs.writeFileSync(LANE_TRACES_PATH, laneTracesJson, 'utf8');
   fs.writeFileSync(BLOOD_FIXTURE_PATH, bloodFixtureSource, 'utf8');
   fs.writeFileSync(TREE_FIXTURE_PATH, treeFixture, 'utf8');
+  fs.writeFileSync(SCHEDULER_FIXTURE_PATH, schedulerFixture, 'utf8');
 
   console.log(
-    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, lane_traces.json, pkg/wire/src/vectors_fixture.blood, and pkg/core/src/commits_fixture_tests.blood`
+    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, lane_traces.json, pkg/wire/src/vectors_fixture.blood, pkg/core/src/commits_fixture_tests.blood, and pkg/tree_check/src/scheduler_fixture_tests.blood`
   );
 }
 

@@ -1,0 +1,367 @@
+/// Runs the commands of `scripts/mirrored-root.mjs` on the roots of `breact.core` and gives one line
+/// for each: the outcome, the frames that a host would send, and the whole state of the root.
+/// Finishing a measure takes the same rectangle as the reference model.
+namespace breact.tree_check
+
+const OPEN: u8 = 1
+const PRESET: u8 = 2
+const BIND: u8 = 3
+const DELIVER: u8 = 4
+const ABORT: u8 = 5
+const MEASURE_NODE: u8 = 6
+const FINISH: u8 = 7
+const RESIZE: u8 = 8
+const REPLACE_SIZE: u8 = 9
+const PRESENT: u8 = 10
+const RESYNC_ROOT: u8 = 11
+const CLOSE: u8 = 12
+const EVENT: u8 = 13
+const SAVE: u8 = 14
+const LOAD: u8 = 15
+
+priv struct Session {
+    /// At most one for each root ID.
+    roots: Vec<breact.core.Root> = []
+    /// Copies that a search over all states comes back to.
+    saved: Vec<Vec<breact.core.Root>> = []
+}
+
+/// What a transition did, in words, with the frames that go to JavaScript.
+priv struct Reply {
+    outcome: str
+    frames: Vec<Vec<u8>> = []
+}
+
+/// Writes a line for each command. A search over many states has too many lines for that, so there
+/// each command comes after the hash of its line, and only the number of the first wrong one is written.
+priv fn run_all(mut input: Input, writes_lines: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let session = Session {}
+    let done: u64 = 0
+    while input.pos < input.bytes.len() {
+        let expected = if writes_lines { 0u64 } else { next_u64(mut input) }
+        let line = run_scheduler(mut session, mut input)
+        if writes_lines {
+            std.sys.Stdio.write_out("$line\n")?
+        } else if line_hash(line) != expected {
+            break
+        }
+        done += 1
+    }
+    if !writes_lines { std.sys.Stdio.write_out("$done\n")? }
+}
+
+/// Two sums of 32 bits, which JavaScript can also compute fast.
+priv fn line_hash(line: str) -> u64 {
+    let a: u32 = 2_166_136_261
+    let b: u32 = 5381
+    for i in 0..line.len() {
+        let byte = line.byte(i)
+        a = (a ^ byte.to_u32()).wrapping_mul(16_777_619)
+        b = b.wrapping_mul(33).wrapping_add(byte.to_u32())
+    }
+    (a.to_u64() << 32) | b.to_u64()
+}
+
+priv fn run_scheduler(mut session: Session, mut input: Input) -> str {
+    let command = next_u8(mut input)
+    if command == SAVE {
+        session.saved.push(session.roots.clone())
+        return "saved"
+    }
+    if command == LOAD {
+        session.roots = session.saved[next_u32(mut input).to_u64()].clone()
+        return "loaded"
+    }
+    if command == OPEN {
+        let root = breact.core.Root.restore(next_state(mut input))
+        let root_id = root.state().mount.root_id
+        session.roots.retain { other => other.state().mount.root_id != root_id }
+        let line = "open ${describe_root(root)}"
+        session.roots.push(move root)
+        return line
+    }
+    let root_id = next_u32(mut input)
+    let at = session.roots.find_index { root => root.state().mount.root_id == root_id } ?? 0
+    let reply = transition(mut session.roots[at], command, mut input)
+    let frames = std.text.join([std.enc.hex_str(frame) for frame in reply.frames], ",")
+    "${reply.outcome} frames=$frames ${describe_root(session.roots[at])}"
+}
+
+priv fn transition(mut root: breact.core.Root, command: u8, mut input: Input) -> Reply {
+    match command {
+        PRESET => {
+            let id = next_node_id(mut input)
+            root.preset_slot(id, next_u8(mut input))
+            Reply { outcome: "preset" }
+        }
+        BIND => match root.bind_commit(next_binding(mut input)) {
+            .Bound => Reply { outcome: "bound" },
+            .Refused(code) => refused(code),
+            .Exhausted(closed_measures) => exhausted(root, closed_measures),
+        },
+        DELIVER => {
+            let binding = next_binding(mut input)
+            let result = root.deliver_commit(binding, next_bytes(mut input))
+            commit_reply(mut root, result)
+        }
+        ABORT => {
+            let result = root.abort_commit(next_binding(mut input))
+            commit_reply(mut root, result)
+        }
+        FINISH => {
+            let request_id = next_u64(mut input)
+            let request = match root.measures().find_index({ open => open.request_id == request_id }) {
+                .Some(at) => root.measures()[at],
+                .None => any_request(root, request_id),
+            }
+            finish(mut root, request, "answered")
+        }
+        RESIZE => resize_root(mut root, next_resize(mut input)),
+        REPLACE_SIZE => {
+            root.replace_unread_size(next_size(mut input))
+            Reply { outcome: "replaced" }
+        }
+        RESYNC_ROOT => match root.resync(next_epoch(mut input)) {
+            .Resynced => Reply { outcome: "resynced" },
+            .Ignored => Reply { outcome: "ignored" },
+            .Exhausted => exhausted(root, []),
+        },
+        _ => {
+            assert command == MEASURE_NODE || command == PRESENT || command == CLOSE || command == EVENT
+            match (try from_frame(mut root, command, mut input)) {
+                .Ok(reply) => reply,
+                .Err(error) => Reply { outcome: "unreadable ${error.code}" },
+            }
+        }
+    }
+}
+
+/// The transitions that a control or event frame asks for.
+priv fn from_frame(mut root: breact.core.Root, command: u8, mut input: Input) -> Reply fails { breact.wire.Error } {
+    let laid_out_later = next_u8(mut input) == 1
+    let bytes = next_bytes(mut input)
+    if command == MEASURE_NODE || command == PRESENT {
+        return match breact.wire.read_request(bytes)? {
+            .Measure(request) => measure_node(mut root, request, laid_out_later),
+            .Present(request) => match root.present(request) {
+                .Authorized => Reply { outcome: "authorized" },
+                .Refused(code) => refused(code),
+            },
+        }
+    }
+    let event = breact.wire.read_event(bytes)?
+    let written: Vec<u8> = []
+    breact.wire.push_event(mut written, event)
+    assert written.view_of() == bytes
+    match event {
+        .Resize(resize) => resize_root(mut root, resize),
+        .Close(close) => match root.close(close.mount) {
+            .Closed(closed_measures) => Reply { outcome: "closed", frames: closed_replies(closed_measures) },
+            .Refused(code) => refused(code),
+        },
+        .Tree(input_event) => match root.admit_event(input_event) {
+            .Delivered(needs_ack) => Reply { outcome: "delivered $needs_ack" },
+            .Refused(code) => refused(code),
+            .Exhausted(closed_measures) => exhausted(root, closed_measures),
+        },
+    }
+}
+
+/// A resize comes from the host, which sends it on to JavaScript.
+priv fn resize_root(mut root: breact.core.Root, event: breact.wire.ResizeEvent) -> Reply {
+    match root.resize(event) {
+        .Resized(closed_measures) => {
+            let frame: Vec<u8> = []
+            breact.wire.push_resize_event(mut frame, event)
+            let frames: Vec<Vec<u8>> = [frame]
+            frames.append_move(closed_replies(closed_measures))
+            Reply { outcome: "resized", frames }
+        }
+        .Refused(code) => refused(code),
+        .Exhausted(closed_measures) => exhausted(root, closed_measures),
+    }
+}
+
+priv fn measure_node(mut root: breact.core.Root, request: breact.wire.MeasureRequest, laid_out_later: bool) -> Reply {
+    match root.request_measure(request) {
+        .Ready => if laid_out_later { Reply { outcome: "ready" } } else { finish(mut root, request, "ready") },
+        .Waiting => Reply { outcome: "waiting" },
+        .Closed => Reply { outcome: "closed", frames: closed_replies([request]) },
+        .Refused(code) => refused(code),
+    }
+}
+
+/// A request that nobody made.
+priv fn any_request(root: breact.core.Root, request_id: u64) -> breact.wire.MeasureRequest {
+    let state = root.state()
+    breact.wire.MeasureRequest {
+        epoch: breact.wire.Epoch { mount: state.mount, structural_epoch: state.structural_epoch },
+        resize_epoch: state.resize_epoch,
+        commit_seq: 1,
+        request_id,
+        node_id: breact.wire.NodeId { index: 1, gen: 1 },
+    }
+}
+
+priv fn finish(mut root: breact.core.Root, request: breact.wire.MeasureRequest, outcome: str) -> Reply {
+    let rect = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 120_000, height_milli: 40_000 }
+    // A late layout for another request with the same ID must not end this one.
+    let breact.wire.MeasureRequest { epoch, node_id, .. } = request
+    let mount = epoch.mount
+    let others = [
+        breact.wire.MeasureRequest { epoch: breact.wire.Epoch { mount: breact.wire.Mount { root_id: mount.root_id - 1, ..mount }, ..epoch }, ..request },
+        breact.wire.MeasureRequest { epoch: breact.wire.Epoch { mount: breact.wire.Mount { root_incarnation: mount.root_incarnation - 1, ..mount }, ..epoch }, ..request },
+        breact.wire.MeasureRequest { epoch: breact.wire.Epoch { structural_epoch: epoch.structural_epoch - 1, ..epoch }, ..request },
+        breact.wire.MeasureRequest { resize_epoch: request.resize_epoch - 1, ..request },
+        breact.wire.MeasureRequest { commit_seq: request.commit_seq - 1, ..request },
+        breact.wire.MeasureRequest { node_id: breact.wire.NodeId { index: node_id.index - 1, ..node_id }, ..request },
+        breact.wire.MeasureRequest { node_id: breact.wire.NodeId { gen: node_id.gen - 1, ..node_id }, ..request },
+    ]
+    for other in others { assert root.finish_measure(other, rect) is .Ignored }
+    match root.finish_measure(request, rect) {
+        .Answered { request: answered, answer } => {
+            let frame: Vec<u8> = []
+            breact.wire.push_measure_reply(mut frame, answered, answer)
+            Reply { outcome: outcome.clone(), frames: [frame] }
+        }
+        .Waiting => Reply { outcome: "waiting" },
+        .Ignored => Reply { outcome: "ignored" },
+    }
+}
+
+priv fn commit_reply(mut root: breact.core.Root, result: breact.core.CommitResult) -> Reply {
+    match result {
+        .Staged { chunk_index, chunk_count } => Reply { outcome: "staged $chunk_index/$chunk_count" },
+        .Refused(code) => refused(code),
+        .Rejected(rejected) => {
+            let frame: Vec<u8> = []
+            breact.wire.push_commit_rejected(mut frame, rejected.reply)
+            let frames: Vec<Vec<u8>> = [frame]
+            frames.append_move(closed_replies(rejected.closed_measures))
+            if rejected.root_closed { frames.push(close_frame(root)) }
+            Reply { outcome: "rejected", frames }
+        }
+        .Accepted(accepted) => {
+            let frame: Vec<u8> = []
+            breact.wire.push_commit_accepted(mut frame, accepted.reply)
+            let frames: Vec<Vec<u8>> = [frame]
+            for request in accepted.ready_measures {
+                let answer = finish(mut root, request, "")
+                frames.append_move(move answer.frames)
+            }
+            Reply { outcome: "accepted acks=${describe_acks(accepted.event_acks)}", frames }
+        }
+    }
+}
+
+priv fn refused(code: u16) -> Reply {
+    Reply { outcome: "refused $code" }
+}
+
+priv fn exhausted(root: breact.core.Root, closed_measures: [breact.wire.MeasureRequest]) -> Reply {
+    let frames = closed_replies(closed_measures)
+    frames.push(close_frame(root))
+    Reply { outcome: "exhausted", frames }
+}
+
+priv fn closed_replies(requests: [breact.wire.MeasureRequest]) -> Vec<Vec<u8>> {
+    let frames: Vec<Vec<u8>> = []
+    for request in requests {
+        let frame: Vec<u8> = []
+        breact.wire.push_measure_reply(mut frame, request, .Closed)
+        frames.push(frame)
+    }
+    frames
+}
+
+/// The event of a root that closed on its own.
+priv fn close_frame(root: breact.core.Root) -> Vec<u8> {
+    assert root.state().phase is .Closed
+    let frame: Vec<u8> = []
+    breact.wire.push_close_event(mut frame, breact.wire.CloseEvent {
+        mount: root.state().mount,
+        event_seq: breact.wire.U64_MAX_SENTINEL,
+        timestamp_us: 0,
+        reason: breact.wire.CLOSE_REASON_SYSTEM_SHUTDOWN,
+    })
+    frame
+}
+
+priv fn describe_root(root: breact.core.Root) -> str {
+    let state = root.state()
+    let phase = match state.phase {
+        .Running => "running",
+        .Failed => "failed",
+        .Rebuilding => "rebuilding",
+        .Closed => "closed",
+    }
+    let size = "${state.size.width_milli}x${state.size.height_milli}@${state.size.dpi_scale_milli}"
+    let presented = "${state.presented.structural_epoch}/${state.presented.resize_epoch}/${state.presented.commit_seq}"
+    let measures = std.text.join([
+        "${open.request_id}:${open.epoch.structural_epoch}:${open.resize_epoch}:${open.commit_seq}:${open.node_id.index}:${open.node_id.gen}"
+        for open in root.measures()
+    ], ",")
+    let staged = match root.staged() {
+        .Some(chunks) => "${chunks.bound_seq}:${chunks.commit_seq}:${chunks.next_index}/${chunks.chunk_count}:${chunks.op_count}:${breact.wire.fnv1a_64(chunks.payload)}",
+        .None => "",
+    }
+    let blocked: Vec<u8> = []
+    if root.blocked_event() is .Some(event) { breact.wire.push_tree_event(mut blocked, event) }
+    "$phase ${state.structural_epoch} ${state.resize_epoch} $size commit=${state.applied_commit}/${state.bound_commit} presented=$presented event=${state.last_event_seq} measured=${state.measured} settle=${state.settle_required} measures=$measures staged=$staged blocked=${std.enc.hex_str(blocked)} tree=${describe_tree(root)}"
+}
+
+priv fn describe_tree(root: breact.core.Root) -> str {
+    let state = root.state()
+    let header = breact.core.CanonicalHeader {
+        root_id: state.mount.root_id,
+        root_incarnation: state.mount.root_incarnation,
+        structural_epoch: state.structural_epoch,
+        latest_applied_commit: state.applied_commit,
+    }
+    describe_tables(root.tree().canonical_hash(header), root.tree())
+}
+
+priv fn next_epoch(mut input: Input) -> breact.wire.Epoch {
+    let root_id = next_u32(mut input)
+    let root_incarnation = next_u64(mut input)
+    breact.wire.Epoch { mount: breact.wire.Mount { root_id, root_incarnation }, structural_epoch: next_u64(mut input) }
+}
+
+priv fn next_binding(mut input: Input) -> breact.core.Binding {
+    let epoch = next_epoch(mut input)
+    let seq = next_u64(mut input)
+    let is_past_last = next_u8(mut input) == 1
+    breact.core.Binding { epoch, commit_seq: if is_past_last { .None } else { .Some(seq) } }
+}
+
+priv fn next_size(mut input: Input) -> breact.wire.Size {
+    let width_milli = next_u32(mut input).to_i32()
+    let height_milli = next_u32(mut input).to_i32()
+    breact.wire.Size { width_milli, height_milli, dpi_scale_milli: next_u32(mut input) }
+}
+
+priv fn next_resize(mut input: Input) -> breact.wire.ResizeEvent {
+    let root_id = next_u32(mut input)
+    let mount = breact.wire.Mount { root_id, root_incarnation: next_u64(mut input) }
+    let event_seq = next_u64(mut input)
+    let timestamp_us = next_u64(mut input)
+    let old_resize_epoch = next_u64(mut input)
+    breact.wire.ResizeEvent { mount, event_seq, timestamp_us, old_resize_epoch, size: next_size(mut input) }
+}
+
+/// The state of a root that is running and has no nodes yet.
+priv fn next_state(mut input: Input) -> breact.core.RootState {
+    let epoch = next_epoch(mut input)
+    let size = next_size(mut input)
+    let resize_epoch = next_u64(mut input)
+    let applied_commit = next_u64(mut input)
+    breact.core.RootState {
+        mount: epoch.mount,
+        size,
+        structural_epoch: epoch.structural_epoch,
+        resize_epoch,
+        applied_commit,
+        bound_commit: next_u64(mut input),
+        last_event_seq: next_u64(mut input),
+    }
+}

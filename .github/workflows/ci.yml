@@ -162,7 +162,7 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -175,10 +175,16 @@ jobs:
       - name: Retained tree against the reference model
         run: node scripts/compare-tree.mjs
 
+      - name: Scheduler of one root against the reference model
+        run: node scripts/compare-scheduler.mjs
+
+      - name: Scheduler of one root in every state of the verifier's searches
+        run: node scripts/verify-wire-vectors.mjs --blood
+
       - name: Retained tree with 100,000 levels
         run: node scripts/compare-tree.mjs --measure
 
-      - name: Retained tree and commit reader under the address sanitizer
+      - name: Retained tree, scheduler and frame readers under the address sanitizer
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -188,8 +194,9 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
           fi
-          blood test --asan pkg/core/ pkg/wire/
+          blood test --asan pkg/core/ pkg/wire/ pkg/tree_check/
           node scripts/compare-tree.mjs --asan
+          node scripts/compare-scheduler.mjs --asan --seeds 200
 
       - name: No-webview audit self-test
         shell: bash

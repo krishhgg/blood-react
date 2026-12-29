@@ -1,0 +1,288 @@
+/// Event frames (spec §6). The reader and the writer are exact inverses.
+namespace breact.wire
+
+/// An event on the tree. It keeps the epoch in which its target was found.
+@derive(Eq, Show)
+pub struct TreeEvent {
+    pub epoch: Epoch
+    pub event_seq: u64
+    pub timestamp_us: u64
+    pub target: NodeId
+    pub input: TreeInput
+}
+
+/// The fields of each kind after its target. The codes are those of the wire.
+@derive(Eq, Show)
+pub enum TreeInput {
+    Pointer { phase: u8, button: u8, pointer_type: u8, pointer_id: u32, mods: u32, x_milli: i32, y_milli: i32 }
+    Key { phase: u8, flags: u8, mods: u32, key_code: u32, key: str, code: str }
+    Text { edit_rev: u64, selection: Selection, kind: u8, text: str }
+    Ime { phase: u8, cursor: Selection, text: str }
+    Scroll(Scroll)
+    Focus { related: NodeId, kind: u8 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Scroll {
+    pub x_milli: i64
+    pub y_milli: i64
+    pub delta_x_milli: i32
+    pub delta_y_milli: i32
+    pub phase: u8
+    pub viewport_w_milli: i32
+    pub viewport_h_milli: i32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width_milli: i32
+    pub height_milli: i32
+    pub dpi_scale_milli: u32
+}
+
+/// The new resize epoch is always the one after `old_resize_epoch`.
+@derive(Copy, Eq, Show)
+pub struct ResizeEvent {
+    pub mount: Mount
+    pub event_seq: u64
+    pub timestamp_us: u64
+    pub old_resize_epoch: u64
+    pub size: Size
+}
+
+@derive(Copy, Eq, Show)
+pub struct CloseEvent {
+    pub mount: Mount
+    pub event_seq: u64
+    pub timestamp_us: u64
+    pub reason: u8
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Tree(TreeEvent)
+    Resize(ResizeEvent)
+    Close(CloseEvent)
+}
+
+/// The bit that `prevent_default_mask` has for this input, or 0 if nothing can prevent it.
+pub fn TreeInput.mask_bit(input: TreeInput) -> u32 {
+    match input {
+        .Pointer { phase, .. } => match phase {
+            POINTER_PHASE_DOWN => EVENT_MASK_POINTER_DOWN,
+            POINTER_PHASE_UP => EVENT_MASK_POINTER_UP,
+            POINTER_PHASE_MOVE => EVENT_MASK_POINTER_MOVE,
+            POINTER_PHASE_CANCEL => EVENT_MASK_POINTER_CANCEL,
+            _ => EVENT_MASK_POINTER_ENTER_LEAVE,
+        },
+        .Key { phase, .. } => if phase == KEY_PHASE_DOWN { EVENT_MASK_KEY_DOWN } else { EVENT_MASK_KEY_UP },
+        // Optimistic text is answered with `ack_edit_rev` instead.
+        .Text { kind, .. } => if kind == INPUT_KIND_PREVENTABLE { EVENT_MASK_TEXT_INPUT } else { 0 },
+        .Ime { .. } => EVENT_MASK_IME,
+        .Scroll(_) => EVENT_MASK_SCROLL,
+        .Focus { kind, .. } => {
+            if kind == FOCUS_GAINED || kind == FOCUS_WINDOW_GAINED { EVENT_MASK_FOCUS } else { EVENT_MASK_BLUR }
+        }
+    }
+}
+
+pub fn read_event(bytes: [u8]) -> Event fails { Error } {
+    let valid = validate_frame_of(bytes, FRAME_KIND_EVENT)?
+    let pos = valid.payload_offset
+    let mount = next_mount(bytes, mut pos)
+    let event_seq = next_u64(bytes, mut pos)
+    let timestamp_us = next_u64(bytes, mut pos)
+    if valid.sub_kind == EV_CLOSE {
+        return .Close(CloseEvent { mount, event_seq, timestamp_us, reason: next_u8(bytes, mut pos) })
+    }
+    if valid.sub_kind == EV_RESIZE {
+        let old_resize_epoch = next_u64(bytes, mut pos)
+        pos += 8
+        let width_milli = next_i32(bytes, mut pos)
+        let height_milli = next_i32(bytes, mut pos)
+        let size = Size { width_milli, height_milli, dpi_scale_milli: next_u32(bytes, mut pos) }
+        return .Resize(ResizeEvent { mount, event_seq, timestamp_us, old_resize_epoch, size })
+    }
+    let target = next_node_id(bytes, mut pos)
+    let input = read_input(bytes, mut pos, valid.sub_kind)
+    let epoch = Epoch { mount, structural_epoch: next_u64(bytes, mut pos) }
+    .Tree(TreeEvent { epoch, event_seq, timestamp_us, target, input })
+}
+
+priv fn read_input(bytes: [u8], mut pos: u64, event_kind: u8) -> TreeInput {
+    if event_kind == EV_POINTER {
+        let phase = next_u8(bytes, mut pos)
+        let button = next_u8(bytes, mut pos)
+        let pointer_type = next_u8(bytes, mut pos)
+        pos += 1
+        let pointer_id = next_u32(bytes, mut pos)
+        let mods = next_u32(bytes, mut pos)
+        let x_milli = next_i32(bytes, mut pos)
+        .Pointer { phase, button, pointer_type, pointer_id, mods, x_milli, y_milli: next_i32(bytes, mut pos) }
+    } else if event_kind == EV_KEY {
+        let phase = next_u8(bytes, mut pos)
+        let flags = next_u8(bytes, mut pos)
+        pos += 2
+        let mods = next_u32(bytes, mut pos)
+        let key_code = next_u32(bytes, mut pos)
+        let key = next_str(bytes, mut pos)
+        .Key { phase, flags, mods, key_code, key, code: next_str(bytes, mut pos) }
+    } else if event_kind == EV_INPUT {
+        let edit_rev = next_u64(bytes, mut pos)
+        let selection = next_selection(bytes, mut pos)
+        let kind = next_u8(bytes, mut pos)
+        pos += 3
+        .Text { edit_rev, selection, kind, text: next_str(bytes, mut pos) }
+    } else if event_kind == EV_IME {
+        let phase = next_u8(bytes, mut pos)
+        pos += 3
+        let cursor = next_selection(bytes, mut pos)
+        .Ime { phase, cursor, text: next_str(bytes, mut pos) }
+    } else if event_kind == EV_SCROLL {
+        .Scroll(read_scroll(bytes, mut pos))
+    } else {
+        assert event_kind == EV_FOCUS
+        let related = next_node_id(bytes, mut pos)
+        let kind = next_u8(bytes, mut pos)
+        pos += 3
+        .Focus { related, kind }
+    }
+}
+
+priv fn read_scroll(bytes: [u8], mut pos: u64) -> Scroll {
+    let x_milli = next_u64(bytes, mut pos).to_i64()
+    let y_milli = next_u64(bytes, mut pos).to_i64()
+    let delta_x_milli = next_i32(bytes, mut pos)
+    let delta_y_milli = next_i32(bytes, mut pos)
+    let phase = next_u8(bytes, mut pos)
+    pos += 3
+    let viewport_w_milli = next_i32(bytes, mut pos)
+    let viewport_h_milli = next_i32(bytes, mut pos)
+    Scroll { x_milli, y_milli, delta_x_milli, delta_y_milli, phase, viewport_w_milli, viewport_h_milli }
+}
+
+pub fn push_event(mut out: Vec<u8>, event: Event) {
+    match event {
+        .Tree(input) => push_tree_event(mut out, input),
+        .Resize(resize) => push_resize_event(mut out, resize),
+        .Close(close) => push_close_event(mut out, close),
+    }
+}
+
+/// The epoch must have a next one. `Root.resize` closes a root that has none.
+pub fn push_resize_event(mut out: Vec<u8>, event: ResizeEvent) {
+    push_event_header(mut out, EV_RESIZE, 56, event.mount, event.event_seq, event.timestamp_us)
+    out.push_u64_le(event.old_resize_epoch)
+    out.push_u64_le(event.old_resize_epoch + 1)
+    out.push_u32_le(event.size.width_milli.to_u32())
+    out.push_u32_le(event.size.height_milli.to_u32())
+    out.push_u32_le(event.size.dpi_scale_milli)
+}
+
+pub fn push_close_event(mut out: Vec<u8>, event: CloseEvent) {
+    push_event_header(mut out, EV_CLOSE, 32, event.mount, event.event_seq, event.timestamp_us)
+    out.push_u32_le(event.reason.to_u32())
+}
+
+pub fn push_tree_event(mut out: Vec<u8>, event: TreeEvent) {
+    let (kind, payload_len): (u8, u64) = match event.input {
+        .Pointer { .. } => (EV_POINTER, 64),
+        .Key { key, code, .. } => (EV_KEY, 64 + key.len() + code.len()),
+        .Text { text, .. } => (EV_INPUT, 76 + text.len()),
+        .Ime { text, .. } => (EV_IME, 68 + text.len()),
+        .Scroll(_) => (EV_SCROLL, 80),
+        .Focus { .. } => (EV_FOCUS, 56),
+    }
+    push_event_header(mut out, kind, payload_len.to_u32(), event.epoch.mount, event.event_seq, event.timestamp_us)
+    push_node_id(mut out, event.target)
+    push_input(mut out, event.input)
+    out.push_u64_le(event.epoch.structural_epoch)
+}
+
+priv fn push_event_header(mut out: Vec<u8>, kind: u8, payload_len: u32, mount: Mount, event_seq: u64, timestamp_us: u64) {
+    push_envelope(mut out, FRAME_KIND_EVENT, kind, payload_len)
+    push_mount(mut out, mount)
+    out.push_u64_le(event_seq)
+    out.push_u64_le(timestamp_us)
+}
+
+/// A code followed by three zero bytes is written as one integer.
+priv fn push_input(mut out: Vec<u8>, input: TreeInput) {
+    match input {
+        .Pointer { phase, button, pointer_type, pointer_id, mods, x_milli, y_milli } => {
+            out.push_byte(phase)
+            out.push_byte(button)
+            out.push_u16_le(pointer_type.to_u16())
+            out.push_u32_le(pointer_id)
+            out.push_u32_le(mods)
+            out.push_u32_le(x_milli.to_u32())
+            out.push_u32_le(y_milli.to_u32())
+        }
+        .Key { phase, flags, mods, key_code, key, code } => {
+            out.push_byte(phase)
+            out.push_byte(flags)
+            out.push_u16_le(0)
+            out.push_u32_le(mods)
+            out.push_u32_le(key_code)
+            push_str(mut out, key)
+            push_str(mut out, code)
+        }
+        .Text { edit_rev, selection, kind, text } => {
+            out.push_u64_le(edit_rev)
+            push_selection(mut out, selection)
+            out.push_u32_le(kind.to_u32())
+            push_str(mut out, text)
+        }
+        .Ime { phase, cursor, text } => {
+            out.push_u32_le(phase.to_u32())
+            push_selection(mut out, cursor)
+            push_str(mut out, text)
+        }
+        .Scroll(scroll) => {
+            out.push_u64_le(scroll.x_milli.to_u64())
+            out.push_u64_le(scroll.y_milli.to_u64())
+            out.push_u32_le(scroll.delta_x_milli.to_u32())
+            out.push_u32_le(scroll.delta_y_milli.to_u32())
+            out.push_u32_le(scroll.phase.to_u32())
+            out.push_u32_le(scroll.viewport_w_milli.to_u32())
+            out.push_u32_le(scroll.viewport_h_milli.to_u32())
+        }
+        .Focus { related, kind } => {
+            push_node_id(mut out, related)
+            out.push_u32_le(kind.to_u32())
+        }
+    }
+}
+
+priv fn push_selection(mut out: Vec<u8>, selection: Selection) {
+    out.push_u32_le(selection.start_utf8)
+    out.push_u32_le(selection.end_utf8)
+    out.push_u32_le(selection.start_utf16)
+    out.push_u32_le(selection.end_utf16)
+}
+
+priv fn push_str(mut out: Vec<u8>, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}
+
+priv fn next_i32(bytes: [u8], mut pos: u64) -> i32 {
+    next_u32(bytes, mut pos).to_i32()
+}
+
+priv fn next_selection(bytes: [u8], mut pos: u64) -> Selection {
+    let start_utf8 = next_u32(bytes, mut pos)
+    let end_utf8 = next_u32(bytes, mut pos)
+    let start_utf16 = next_u32(bytes, mut pos)
+    Selection { start_utf8, end_utf8, start_utf16, end_utf16: next_u32(bytes, mut pos) }
+}
+
+/// The validator has already refused anything but UTF-8.
+priv fn next_str(bytes: [u8], mut pos: u64) -> str {
+    std.text.from_utf8_slice(next_text(bytes, mut pos)) catch {
+        std.Malformed { .. } => {
+            assert false
+            ""
+        }
+    }
+}

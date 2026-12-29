@@ -1,0 +1,44 @@
+/// The golden scheduler traces on the scheduler of `breact.core`. `scripts/compare-scheduler.mjs`
+/// compares many more transitions with the reference model.
+namespace breact.tree_check
+
+priv struct Trace {
+    name: str
+    steps: Vec<(str, str)>
+}
+
+priv fn trace(name: str, steps: [(str, str)]) -> Trace {
+    Trace { name: name.clone(), steps: steps.to_vec() }
+}
+
+/// Writes a dot for each field of the state that the last line had as well.
+priv fn shorten(line: str, last: str) -> str {
+    let fields = line.split(" ")
+    let before = last.split(" ")
+    let out = ""
+    for i in 0..fields.len() {
+        let from_end = fields.len() - i
+        let is_same = from_end <= STATE_FIELDS && from_end <= before.len() && fields[i] == before[before.len() - from_end]
+        if i > 0 { out.push(" ") }
+        out.push(if is_same { "." } else { fields[i] })
+    }
+    out
+}
+
+test "scheduler traces of one root match the model" {
+    let traces = scheduler_traces()
+    for trace in traces {
+        let session = Session {}
+        let last = ""
+        for i in 0..trace.steps.len() {
+            let (command, expected) = trace.steps[i]
+            let bytes = std.enc.hex_decode_vec(command.replace("_", "000000")) catch { std.Malformed { .. } => [] }
+            let input = Input { bytes }
+            let line = run_scheduler(mut session, mut input)
+            assert "${trace.name} $i: ${shorten(line, last)}" == "${trace.name} $i: ${expected.replace("_", "000000")}"
+            last = line
+            assert input.pos == bytes.len()
+        }
+    }
+    assert traces.len() + NEXT_SLICE.len() == SCHEDULER_TRACES
+}

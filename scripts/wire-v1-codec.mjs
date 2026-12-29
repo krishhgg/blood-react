@@ -2326,8 +2326,8 @@ export class RootSim {
     if (!this.alive) return C.ERR_ROOT_CLOSED;
     if (binding.root_id !== this.root_id) return C.ERR_ROOT_MISMATCH;
     if (coerceU64(binding.root_incarnation) !== this.root_incarnation) return C.ERR_STALE_INCARNATION;
+    if (this.requires_resync) return C.ERR_RESYNC_REQUIRED; // The first rejection ended the epoch.
     if (coerceU64(binding.structural_epoch) !== this.structural_epoch) return C.ERR_STALE_STRUCTURAL_EPOCH;
-    if (this.requires_resync) return C.ERR_RESYNC_REQUIRED; // The first rejection ended this epoch.
     const seq = coerceNextU64(binding.commit_seq);
     if (seq <= this.latest_applied_commit) return C.ERR_DUPLICATE_COMMIT_SEQ;
     return seq > this.last_bound_commit ? C.ERR_COMMIT_SEQ_GAP : 0;
@@ -2929,6 +2929,10 @@ export class RootSim {
     const cseq = coerceU64(req.commit_seq);
     const reqId = coerceU64(req.request_id);
 
+    // No frame can carry this, and nothing may follow from it.
+    if ([inc, se, epoch, cseq, reqId].includes(0n) || req.root_id === 0 || req.node_id.index === 0 || req.node_id.gen === 0) {
+      return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
+    }
     const closed = { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
     if (!this.alive || (req.root_id !== undefined && req.root_id !== this.root_id) || inc !== this.root_incarnation) {
       return closed;
@@ -3032,7 +3036,7 @@ export class RootSim {
     if (cseq > this.latest_applied_commit) return reject(C.ERR_COMMIT_NOT_APPLIED);
     // Nothing in a root that never measured depends on the size, so its older request still draws the current one.
     // The frame counts for the epoch the request names. JavaScript asks again once it reads the newer event.
-    const staleSize = epoch > this.resize_epoch || (this.measured && epoch !== this.resize_epoch);
+    const staleSize = epoch === 0n || epoch > this.resize_epoch || (this.measured && epoch !== this.resize_epoch);
     if (staleSize || cseq !== this.latest_applied_commit || cseq === 0n) return reject(C.ERR_STALE_PRESENT_AUTH);
     // Lexicographic monotonicity over (structural_epoch, resize_epoch, commit_seq)!
     const strictlyNewer =

@@ -17,12 +17,20 @@
  *    follows its rules, and again with one that breaks each of them.
  * 9. A bound on how long a font waits when two roots are never settled together.
  * 10. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors, and of
- *     `pkg/core/src/commits_fixture_tests.blood` with the golden commits and traces.
+ *     `pkg/core/src/commits_fixture_tests.blood` and `pkg/tree_check/src/scheduler_fixture_tests.blood`
+ *     with the golden commits and traces.
+ *
+ *   node scripts/verify-wire-vectors.mjs [--blood]
+ *
+ * --blood runs only the searches of 6, 7 and 8, and has the scheduler of `pkg/core` make every
+ * transition of the model as well. It needs `blood` on PATH.
  */
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -49,7 +57,9 @@ import {
   loadSchema,
 } from './wire-v1-codec.mjs';
 import { buildAllArtifacts } from './gen-wire-vectors.mjs';
+import { MirroredRoot, SearchRecorder } from './mirrored-root.mjs';
 import { openLaneTrace, openSchedulerTrace, overTheWire, traceSize } from './trace-player.mjs';
+import { buildProgram } from './tree-check.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
@@ -59,6 +69,7 @@ const TS_CONSTANTS_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'constants.ts');
 const BLOOD_CONSTANTS_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'constants.blood');
 const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
 const TREE_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'core', 'src', 'commits_fixture_tests.blood');
+const SCHEDULER_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'tree_check', 'src', 'scheduler_fixture_tests.blood');
 
 function sha256Hex(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -1056,6 +1067,30 @@ function verifyEventAdmission() {
 }
 
 // Each way to run out of a counter also answers the measures still open. Resync has none left to answer.
+// Each field is 0, 1 or its last value.
+function verifyUnframedMeasures() {
+  const values = [0n, 1n, C.U64_MAX_SENTINEL];
+  const fields = ['root_incarnation', 'structural_epoch', 'resize_epoch', 'commit_seq', 'request_id'];
+  const small = (v) => Number(v > 1n ? 0xFFFFFFFFn : v);
+  for (let n = 0; n < 3 ** 8; n += 1) {
+    const digits = Array.from({ length: 8 }, (_, i) => values[Math.floor(n / 3 ** i) % 3]);
+    const request = Object.fromEntries(fields.map((field, i) => [field, digits[i]]));
+    request.root_id = small(digits[5]);
+    request.node_id = { index: small(digits[6]), gen: small(digits[7]) };
+    let fits = true;
+    try {
+      encodeControlFrame({ ...request, ctrl_kind: C.CTRL_MEASURE_REQ });
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      fits = false;
+    }
+    const sim = new RootSim(1, 1n, 1n, 1n);
+    const res = sim.requestMeasure(request);
+    assert.equal(res.status !== 'rejected', fits, `measure ${n}: only a request that fits a frame may be taken`);
+    if (!fits) assert.deepEqual([sim.measured, sim.settle_required, sim.active_measures.size], [false, false, 0]);
+  }
+}
+
 function verifyExhaustionClosesMeasures() {
   const LAST = C.U64_MAX_SENTINEL;
   const root = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
@@ -1248,23 +1283,28 @@ const describe = (value) => JSON.stringify(value, (_, v) => {
   return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
 });
 
-const reviveRoot = (state) => Object.assign(Object.create(RootSim.prototype), state);
+// With --blood, the searches use a model that also records what Blood has to do.
+let Root = RootSim;
+let recorder = null;
+
+const reviveRoot = (state) => Object.assign(Object.create(Root.prototype), state);
 
 // Try every sequence of at most `maxInputs` inputs and count the distinct states of [model, log].
 function countStates(start, inputs, step, maxInputs, revive = reviveRoot) {
   const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
-  let frontier = [{ saved: save(start), path: [] }];
+  let frontier = [{ saved: save(start), path: [], copy: recorder?.saveStart(start[0]) }];
   const seen = new Set([describe(start)]);
   const seenRaw = new Set();
   for (let depth = 0; depth < maxInputs && frontier.length > 0; depth++) {
     const reached = [];
-    for (const { saved, path: before } of frontier) {
+    for (const { saved, path: before, copy } of frontier) {
       let unused = null; // `step` returns false, and changes nothing, when an input is not possible.
       for (const name of inputs) {
         const [state, log] = unused ?? v8.deserialize(saved);
         const sim = revive(state);
         unused = [sim, log];
         const path = [...before, name];
+        recorder?.load(copy);
         try {
           if (!step(name, sim, log)) continue;
           unused = null;
@@ -1279,7 +1319,7 @@ function countStates(start, inputs, step, maxInputs, revive = reviveRoot) {
         const key = describe([sim, log]);
         if (seen.has(key)) continue;
         seen.add(key);
-        reached.push({ saved: after, path });
+        reached.push({ saved: after, path, copy: recorder?.save() });
       }
     }
     frontier = reached;
@@ -1443,7 +1483,7 @@ function verifyMeasureCompletion() {
     return true;
   }
 
-  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null, closed: false, staged: false, created: false }];
+  const start = [new Root(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null, closed: false, staged: false, created: false }];
   return countStates(start, [...Object.keys(attempts), ...Object.keys(others)], step, 7);
 }
 
@@ -1661,7 +1701,7 @@ function verifyRecovery() {
 
     const nextCommit = want.bound + 1n;
     refused((wrong) => sim.bindCommit({ ...label(want), commit_seq: nextCommit, ...wrong }),
-      [...wrongMount, ...wrongEpoch, ...unlessFailed([[{ commit_seq: want.applied }, C.ERR_DUPLICATE_COMMIT_SEQ],
+      [...wrongMount, ...unlessFailed([...wrongEpoch, [{ commit_seq: want.applied }, C.ERR_DUPLICATE_COMMIT_SEQ],
         ...all(C.ERR_COMMIT_SEQ_GAP, nextCommit <= LAST ? [{ commit_seq: nextCommit + 1n }, { commit_seq: LAST + 1n }] : [])])],
       'a commit must be the next one of the current epoch');
 
@@ -1701,7 +1741,7 @@ function verifyRecovery() {
   }
 
   const begin = (epoch, resize, applied, eventSeq) => {
-    const sim = new RootSim(1, 1n, epoch, resize);
+    const sim = new Root(1, 1n, epoch, resize);
     sim.preAdvanceSlot(1, 0xfffffffe);
     sim.latest_applied_commit = sim.last_bound_commit = sim.acked_delete_seq = applied;
     sim.last_tree_event_seq = eventSeq;
@@ -2062,7 +2102,7 @@ function resizingModel(rootIds, mistake) {
       while (['host', ...rootIds.flatMap((id) => [`read ${id}`, `recover ${id}`])].some((name) => step(name, thread, log)));
     };
     for (const id of rootIds) {
-      thread.mount(new RootSim(id, 1n, 1n, 1n, traceSize(1)));
+      thread.mount(new Root(id, 1n, 1n, 1n, traceSize(1)));
       const js = { epoch: 1n, resize: 1n, seq: 0n, gen: 0, width: 1, version: 0, hidden: false, component: null,
         layout: null, ran: null, forgotten: null, message: null, dead: false };
       log.roots[id] = { ...js, newest_width: 1, measured: false, settle: false, failed: false, unread: false, font_ready: false, presented: null, drawing: null, may_repeat: 0,
@@ -2085,7 +2125,7 @@ function resizingModel(rootIds, mistake) {
 }
 
 function reviveThread(state) {
-  for (const root of state.roots.values()) Object.setPrototypeOf(root.sim, RootSim.prototype);
+  for (const root of state.roots.values()) Object.setPrototypeOf(root.sim, Root.prototype);
   return Object.setPrototypeOf(state, ThreadSim.prototype);
 }
 
@@ -2611,7 +2651,7 @@ function verifyLaneLimits() {
     lane.close(key);
     const again = lane.mount(new RootSim(1, 2n, 1n, 1n, traceSize(1)));
     const last = lane.mount(new RootSim(2, 1n, 1n, C.U64_MAX_SENTINEL, traceSize(1)));
-    lane.measure(last, { ...label, root_id: 2, resize_epoch: C.U64_MAX_SENTINEL, commit_seq: 1n, request_id: 1n, node_id: nil });
+    lane.measure(last, { ...label, root_id: 2, resize_epoch: C.U64_MAX_SENTINEL, commit_seq: 1n, request_id: 1n, node_id: { index: 1, gen: 1 } });
     assert.equal(lane.step().ctrl_kind, C.CTRL_COMMIT_ACCEPTED);
     assert.equal(lane.changeFont({ dpi_scale_milli: 3000 }).status, 'font_changed');
     assert.deepEqual(lane.measure_reply, closedReply);
@@ -2627,7 +2667,7 @@ function verifyLaneLimits() {
     const { lane, key } = open();
     const at = { ...label, commit_seq: 1n };
     lane.sendChunk(key, at, encodeCommitChunk({ ...at, chunk_index: 0, chunk_count: 2, op_count: 1, payload: new Uint8Array(4) }));
-    lane.measure(key, { ...label, resize_epoch: 1n, commit_seq: 1n, request_id: 1n, node_id: nil });
+    lane.measure(key, { ...label, resize_epoch: 1n, commit_seq: 1n, request_id: 1n, node_id: { index: 1, gen: 1 } });
     run(lane);
     assert.deepEqual(lane.measure_reply, closedReply);
     lane.close(key);
@@ -2666,9 +2706,41 @@ function verifyCapacity() {
 // The slow searches share nothing, so each has its own thread.
 const SEARCHES = { measure: verifyMeasureCompletion, recovery: verifyRecovery, ...verifyResizing(), ...verifyCapacity() };
 
-function search(name) {
+// What a search says about one root can be asked of Blood as well. Lanes come later.
+const BLOOD_SEARCHES = ['measure', 'recovery', 'one', 'two'];
+
+/** Runs a search with the program of `pkg/tree_check`, which makes every transition as well. */
+function searchWithBlood(name, program) {
+  Root = MirroredRoot;
+  const record = (stopAt) => {
+    recorder = MirroredRoot.recorder = new SearchRecorder(stopAt);
+    return SEARCHES[name]();
+  };
+  const states = record();
+  const { total, unframed, chunks } = recorder;
+  const run = spawnSync(program, { input: Buffer.concat(chunks), encoding: 'utf8' });
+  if (Number(run.stdout) !== total) {
+    if (run.status === 0) record(Number(run.stdout));
+    throw new Error(`the program ended with ${run.status ?? run.signal}\n${run.stderr}`);
+  }
+  return { states, total, unframed };
+}
+
+async function compareSearches() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scheduler-search-'));
+  try {
+    const program = buildProgram(dir, false);
+    for (const [i, { states, total, unframed }] of (await Promise.all(BLOOD_SEARCHES.map((name) => search(name, program)))).entries()) {
+      console.log(`ok: ${BLOOD_SEARCHES[i]}: Blood makes the same ${total} steps in ${[states].flat().join(' + ')} states (${unframed} requests fit in no frame)`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function search(name, program) {
   return new Promise((resolve, reject) => {
-    new Worker(new URL(import.meta.url), { workerData: name })
+    new Worker(new URL(import.meta.url), { workerData: { name, program } })
       .on('message', resolve)
       .on('error', reject)
       .on('exit', () => reject(new Error(`the ${name} search ended without a result`)));
@@ -2676,7 +2748,7 @@ function search(name) {
 }
 
 function verifyGeneratedFixtureDrift() {
-  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource, treeFixtureSource } = buildAllArtifacts();
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource, treeFixtureSource, schedulerFixtureSource } = buildAllArtifacts();
   for (const v of validSpecs) {
     const disk = fs.readFileSync(path.join(VECTORS_DIR, v.relPath));
     assert.equal(Buffer.compare(disk, Buffer.from(v.bytes)), 0, `Disk .bin drifted for ${v.relPath}`);
@@ -2698,6 +2770,7 @@ function verifyGeneratedFixtureDrift() {
   const actualBlood = fs.readFileSync(BLOOD_FIXTURE_PATH, 'utf8');
   assert.equal(actualBlood, bloodFixtureSource, 'pkg/wire/src/vectors_fixture.blood drifted from committed .bin vectors');
   assert.equal(fs.readFileSync(TREE_FIXTURE_PATH, 'utf8'), treeFixtureSource, 'pkg/core/src/commits_fixture_tests.blood drifted from the golden commits and traces');
+  assert.equal(fs.readFileSync(SCHEDULER_FIXTURE_PATH, 'utf8'), schedulerFixtureSource, 'pkg/tree_check/src/scheduler_fixture_tests.blood drifted from the scheduler traces');
 }
 
 async function main() {
@@ -2706,6 +2779,7 @@ async function main() {
   verifyCodecSafetyGuards();
   verifyEncoderConstraints();
   verifyEventAdmission();
+  verifyUnframedMeasures();
   verifyExhaustionClosesMeasures();
   verifyStagingAndDeepTreeRegressions();
   verifySparseAllocatorSnapshot();
@@ -2717,11 +2791,13 @@ async function main() {
   verifyFontWaitIsBounded();
   verifyGeneratedFixtureDrift();
   const [measureStates, [freshStates, limitStates], oneRoot, twoRoots, mistakes, capacityOne, capacityTwo, capacityBrowser] =
-    await Promise.all(Object.keys(SEARCHES).map(search));
+    await Promise.all(Object.keys(SEARCHES).map((name) => search(name)));
   console.log(
     `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, ${freshStates} + ${limitStates} recovery states (new root + counters near their limit), ${oneRoot} + ${twoRoots} resizing states (one root + two roots with fonts), ${mistakes} bridge mistakes noticed, ${laneTraceCount} lane traces, ${capacityOne} + ${capacityTwo} + ${capacityBrowser} capacity states (one root + two roots + browser), and Blood fixture parity`
   );
 }
 
-if (isMainThread) await main();
-else parentPort.postMessage(SEARCHES[workerData]());
+if (!isMainThread) {
+  const { name, program } = workerData;
+  parentPort.postMessage(program ? searchWithBlood(name, program) : SEARCHES[name]());
+} else await (process.argv.includes('--blood') ? compareSearches() : main());

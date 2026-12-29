@@ -2883,7 +2883,7 @@
     },
     {
       "id": "first_rejection_ends_the_epoch",
-      "description": "The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and a repeated resync does nothing.",
+      "description": "The first rejection closes every waiter, including one for a later commit. Attempts already bound or bound later in that epoch then fail locally, and a repeated resync does nothing. Once a newer epoch has failed too, an attempt or a presentation that names the old one needs the resync first.",
       "root_id": 1,
       "root_incarnation": "1",
       "structural_epoch": "1",
@@ -3039,6 +3039,89 @@
           "expect": {
             "status": "ignored"
           }
+        },
+        {
+          "action": "apply_commit",
+          "commit_seq": "1",
+          "ops": [],
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "authorized"
+          },
+          "ctrl_flags": 1
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 47
+          }
+        },
+        {
+          "action": "deliver_bytes",
+          "frame_hex": "425257",
+          "expect": {
+            "status": "rejected",
+            "error_code": 1,
+            "error_name": "ERR_TRUNCATED",
+            "requires_resync": 1,
+            "rejected_commit_seq": "2",
+            "cancelled_requests": []
+          }
+        },
+        {
+          "action": "bind_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 45
+          }
+        },
+        {
+          "action": "apply_commit",
+          "binding": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1",
+            "commit_seq": "2"
+          },
+          "commit_seq": "2",
+          "ops": [],
+          "expect": {
+            "status": "rejected",
+            "rejected_commit_seq": null,
+            "error_code": 45
+          }
+        },
+        {
+          "action": "present_auth",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "expect": {
+            "status": "rejected",
+            "error_code": 45
+          },
+          "structural_epoch": "1"
         }
       ]
     },

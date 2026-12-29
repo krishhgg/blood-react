@@ -55,6 +55,11 @@ pub fn Tree.canonical_bytes(tree: Tree, header: CanonicalHeader) -> Vec<u8> {
     out.push_u64_le(header.root_incarnation)
     out.push_u64_le(header.structural_epoch)
     out.push_u64_le(header.latest_applied_commit)
+    if tree.slots.is_empty() {
+        // No children, no detached nodes and no live ones.
+        for _ in 0..3 { out.push_u32_le(0) }
+        return out
+    }
     push_children(mut out, tree, ROOT)
 
     let (detached, live_nodes) = detached_nodes(tree)
