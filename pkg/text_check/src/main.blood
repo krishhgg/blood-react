@@ -1,0 +1,13 @@
+/// Test program: lays out the texts on standard input and writes the lines of each as one line.
+/// `scripts/compare-text.mjs` runs it and compares them with the ones of Chromium.
+namespace breact.text_check
+
+/// Texts end with an empty line.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    for text in input.split("\n\n") {
+        if text.is_empty() { continue }
+        std.sys.Stdio.write_out("${check(text)}\n")?
+    }
+    0
+}

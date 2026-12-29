@@ -162,7 +162,7 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/text/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/text/ pkg/text_check/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -182,6 +182,9 @@ jobs:
 
       - name: Retained tree against the reference model
         run: node scripts/compare-tree.mjs
+
+      - name: Lines of text against the recorded ones of Chromium
+        run: node scripts/compare-text.mjs
 
       - name: Scheduler of one root against the reference model
         run: node scripts/compare-scheduler.mjs

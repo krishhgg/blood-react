@@ -1,0 +1,180 @@
+/// Reads the texts that `scripts/text-cases.mjs` writes, with the advances that a browser measured.
+namespace breact.text_check
+
+@derive(Eq, Show)
+priv struct Wrong {
+    what: str
+}
+
+/// A text with all that is asked about it.
+priv struct Case {
+    content: breact.text.Content
+    align: breact.text.Align
+    spans: Vec<breact.text.Span> = []
+    /// Of each character that is one for a reader, by its offset in the original.
+    advances: Vec<(u64, i32)> = []
+    original: str = ""
+    questions: Vec<Question> = []
+}
+
+@derive(Copy)
+priv enum Question {
+    Width(i64)
+    /// At the last width.
+    Point(i64, i64)
+}
+
+/// The answers, or why there are none.
+priv fn check(text: str) -> str {
+    try {
+        let case = read_case(text)?
+        answer(move case)?
+    } catch {
+        Wrong { what } => "wrong $what",
+        breact.text.Refused.RightToLeft => "refused right-to-left",
+        breact.text.Refused.WordsWithoutSpaces => "refused words without spaces",
+    }
+}
+
+priv fn read_case(text: str) -> Case fails { Wrong } {
+    let lines = text.lines()
+    let first = lines[0].split("\t")
+    if first.len() != 2 { fail Wrong { what: lines[0].clone() } }
+    let case = Case { content: breact.text.Content.new(white_space(first[0])?), align: align(first[1])? }
+    for i in 1..lines.len() {
+        let fields = lines[i].split("\t")
+        if fields[0] == "span" {
+            case.spans.push(read_span(fields)?)
+        } else if fields[0] == "text" {
+            read_text(mut case, fields)?
+        } else if fields[0] == "width" {
+            case.questions.push(.Width(number(fields[1])?))
+        } else if fields[0] == "point" {
+            case.questions.push(.Point(number(fields[1])?, number(fields[2])?))
+        } else {
+            fail Wrong { what: lines[i].clone() }
+        }
+    }
+    case
+}
+
+priv fn number(text: str) -> i64 fails { Wrong } { std.num.parse_i64(text) ?? { fail Wrong { what: text.clone() } } }
+
+priv fn white_space(name: str) -> breact.text.WhiteSpace fails { Wrong } {
+    if name == "normal" { .Normal } else if name == "nowrap" { .Nowrap } else if name == "pre" { .Pre } else if name == "pre-wrap" { .PreWrap } else if name == "pre-line" { .PreLine } else if name == "break-spaces" { .BreakSpaces } else { fail Wrong { what: name.clone() } }
+}
+
+priv fn align(name: str) -> breact.text.Align fails { Wrong } {
+    if name == "left" { .Left } else if name == "center" { .Center } else if name == "right" { .Right } else { fail Wrong { what: name.clone() } }
+}
+
+/// A line height of -1 is `normal`.
+priv fn read_span(fields: Vec<str>) -> breact.text.Span fails { Wrong } {
+    let values: Vec<i32> = []
+    for i in 1..fields.len() { values.push(number(fields[i])?.to_i32()) }
+    if values.len() != 8 { fail Wrong { what: "a span" } }
+    breact.text.Span {
+        parent: values[0].to_u32(),
+        ascent: values[1],
+        descent: values[2],
+        line_gap: values[3],
+        line_height: if values[4] < 0 { .Normal } else { .Px(values[4]) },
+        space: values[5],
+        least_tab: values[6],
+        hyphen: values[7],
+    }
+}
+
+/// The span, the text and the advances with the length of each in UTF-16.
+priv fn read_text(mut case: Case, fields: Vec<str>) fails { Wrong } {
+    let text = fields[2].replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\s", "\\")
+    let start = case.original.len()
+    let units: u64 = 0
+    for pair in fields[3].split(" ") {
+        if pair.is_empty() { continue }
+        let (length, advance) = read_advance(pair)?
+        case.advances.push((start + breact.text.utf8_offset(text, units), advance.to_i32()))
+        units += length.to_u64()
+    }
+    case.original.push(text)
+    case.content.push(number(fields[1])?.to_u32(), text)
+}
+
+priv fn read_advance(pair: str) -> (i64, i64) fails { Wrong } {
+    let comma = pair.find(",") ?? { fail Wrong { what: pair.clone() } }
+    (number(pair[0..comma].clone())?, number(pair[comma + 1..pair.len()].clone())?)
+}
+
+/// The advances of what is left after the white-space rules.
+priv fn clusters_of(case: Case) -> Vec<breact.text.Cluster> {
+    let clusters: Vec<breact.text.Cluster> = []
+    let last: i64 = -1
+    let run: u64 = 0
+    for (source, advance) in case.advances {
+        let from = case.content.text_offset(source)
+        if from.to_i64() == last || from >= case.content.text.len() || case.content.source_offset(from) != source { continue }
+        while run + 1 < case.content.runs.len() && case.content.runs[run + 1].from.to_u64() <= from { run += 1 }
+        // A line end or a tab can have become a space.
+        let is_space = case.content.text.byte(from) == 32
+        clusters.push(breact.text.Cluster { from: from.to_u32(), advance: if is_space { case.spans[case.content.runs[run].span.to_u64()].space } else { advance } })
+        last = from.to_i64()
+    }
+    clusters
+}
+
+priv fn answer(move case: Case) -> str fails { breact.text.Refused } {
+    let align = case.align
+    let original = case.original.clone()
+    let clusters = clusters_of(case)
+    let questions = case.questions.clone()
+    let Case { content, spans, .. } = move case
+    let paragraph = breact.text.Paragraph.new(move content, move spans, clusters)?
+    let (min, max) = paragraph.widths()
+    let out = "$min $max"
+    let lines = paragraph.lines(0)
+    for question in questions {
+        match question {
+            .Width(width) => {
+                lines = paragraph.lines(width)
+                out.push("|${lines.height}${lines_of(paragraph, lines, align, original)}")
+            }
+            .Point(x, y) => {
+                let at = paragraph.offset_at(lines, align, x, y)?
+                out.push(" @${breact.text.utf16_offset(original, paragraph.content.source_offset(at))}")
+            }
+        }
+    }
+    out
+}
+
+/// For each line its first offset in UTF-16, its left, its width and its baseline. The left of a line with
+/// Arabic or Hebrew is a dash.
+priv fn lines_of(paragraph: breact.text.Paragraph, lines: breact.text.Lines, align: breact.text.Align, original: str) -> str {
+    let out = ""
+    let fragments: Vec<breact.text.Fragment> = []
+    let is_refused = try {
+        fragments = paragraph.fragments(lines, align)?
+        false
+    } catch {
+        breact.text.Refused.RightToLeft | breact.text.Refused.WordsWithoutSpaces => true
+    }
+    let next: u64 = 0
+    for i in 0..lines.lines.len() {
+        let line = lines.lines[i]
+        let (from, _) = paragraph.line_range(line)
+        let start = breact.text.utf16_offset(original, paragraph.content.source_offset(from))
+        if is_refused {
+            out.push(";$start,-,${line.width - line.hyphen},${line.baseline}")
+            continue
+        }
+        let left: i64 = 0
+        let width: i64 = 0
+        if next < fragments.len() && fragments[next].line.to_u64() == i { left = fragments[next].x }
+        while next < fragments.len() && fragments[next].line.to_u64() == i {
+            width += fragments[next].width
+            next += 1
+        }
+        out.push(";$start,$left,$width,${line.baseline}")
+    }
+    out
+}

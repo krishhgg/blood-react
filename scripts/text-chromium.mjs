@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+/**
+ * Asks Chromium how it breaks the test texts into lines. The answers are kept in `text/v1/chromium.json`
+ * with the advances of the characters, and `scripts/compare-text.mjs` compares them with `pkg/text`.
+ *
+ * Usage:
+ *   node scripts/text-chromium.mjs CHROMIUM          # ask again and write the answers
+ *   node scripts/text-chromium.mjs CHROMIUM --check  # compare this Chromium with the record, write nothing
+ *
+ * It needs the fonts of `FONTS`. They are in the packages fonts-dejavu-core and blender-data of Ubuntu.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { REPO_ROOT } from './style-contract.mjs';
+import { htmlOf, loadCases, randomCase, spansOf, styleOf } from './text-cases.mjs';
+
+const RECORD_PATH = 'text/v1/chromium.json';
+const DEJAVU = '/usr/share/fonts/truetype/dejavu';
+const NOTO = '/usr/share/blender/datafiles/fonts';
+
+/** The first font of a list that has a character is used. */
+export const FONTS = [
+  ['Sans', `${DEJAVU}/DejaVuSans.ttf`, 'ae7b7855'],
+  ['Mono', `${DEJAVU}/DejaVuSansMono.ttf`, 'c805f943'],
+  ['Devanagari', `${NOTO}/NotoSansDevanagari-Regular.woff2`, 'f77f8a5b'],
+  ['CJK', `${NOTO}/Noto Sans CJK Regular.woff2`, '264ed928'],
+  ['Emoji', `${NOTO}/NotoEmoji-VariableFont_wght.woff2`, 'b74c9b37'],
+];
+const FALLBACK = ['Devanagari', 'CJK', 'Emoji'];
+
+/** The seeds of the random texts in the record. */
+const SEEDS = Array.from({ length: 300 }, (_, i) => i + 1);
+
+/** All texts of the record: the cases by name, then random ones by seed. */
+export function recordedCases() {
+  return [...loadCases(), ...SEEDS.map((seed) => ({ name: `random ${seed}`, ...randomCase(seed) }))];
+}
+
+export function loadRecord() {
+  return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, RECORD_PATH), 'utf8'));
+}
+
+function checkFonts() {
+  for (const [name, file, hash] of FONTS) {
+    const found = createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 8);
+    if (found !== hash) throw new Error(`${file} is another version of ${name}: ${found}`);
+  }
+}
+
+/** Advances are measured in letters this many times larger, because Chromium gives places in 1/64 px. */
+const ENLARGED = 64;
+
+/**
+ * The style of a span. Kerning and the spacing of CJK punctuation depend on both sides of a line break. They
+ * are the shaper's part, so this record is without them.
+ */
+const cssOf = (enlarged) => (style) => {
+  const px = (value) => `${parseFloat(value) * enlarged}px`;
+  return `font-family:${style['font-family']},${FALLBACK.join()};font-size:${px(style['font-size'])};font-kerning:none;text-spacing-trim:space-all;` +
+    `text-rendering:geometricPrecision;font-variant-ligatures:${parseFloat(style['letter-spacing']) === 0 ? 'normal' : 'none'};` +
+    `letter-spacing:${px(style['letter-spacing'])};line-height:${enlarged === 1 ? style['line-height'] : 'normal'}`;
+};
+
+/** What the page is asked for a case. */
+const questionOf = (test) => ({
+  css: `${cssOf(1)(styleOf(test))};white-space:${styleOf(test)['white-space']};text-align:${styleOf(test)['text-align']}`,
+  html: htmlOf(test, cssOf(1)),
+  largeCss: `${cssOf(ENLARGED)(styleOf(test))};white-space:pre;width:max-content`,
+  largeHtml: htmlOf(test, cssOf(ENLARGED)),
+  spans: spansOf(test).map(({ style }) => [cssOf(1)(style), cssOf(ENLARGED)(style)]),
+  widths: test.widths,
+});
+
+/** Runs in the page. All lengths are in 1/1000 px, but `width`, `left` and `points` are in px. */
+function ask(questions, enlarged) {
+  const host = document.getElementById('host');
+  const milli = (px) => Math.round(px * 1000);
+  const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+  const show = (css, html) => {
+    host.innerHTML = '<div></div>';
+    host.firstChild.style.cssText = css;
+    host.firstChild.innerHTML = html;
+    return host.firstChild;
+  };
+  /** Each text node with the characters in it: from and to in the node, and the offset of the node. */
+  const nodesOf = (root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let base = 0;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      nodes.push({ node, base, parts: [...segmenter.segment(node.data)].map(({ index, segment }) => [index, index + segment.length]) });
+      base += node.data.length;
+    }
+    return nodes;
+  };
+  const rangeOf = (node, from, to) => {
+    const range = document.createRange();
+    range.setStart(node, from);
+    range.setEnd(node, to);
+    return range;
+  };
+  const widthOf = (css, text) => milli(show(`${css};white-space:pre;width:max-content`, text).getBoundingClientRect().width / enlarged);
+  /** Half a zero, as the draft and Firefox have it. Chromium 161 does too, but Chromium 159 took half a space. */
+  const leastTab = (css) => {
+    const [space, zero] = [widthOf(css, ' '), widthOf(css, '0')];
+    const room = (8 * space - 0.45 * zero) * enlarged / 1000;
+    const root = show(`${css};white-space:pre`, `<span style="display:inline-block;width:${room}px"></span><span>\t</span>`);
+    const isSkipped = root.lastChild.getBoundingClientRect().width * 1000 / enlarged > zero;
+    return Math.round((isSkipped ? zero : space) / 2);
+  };
+  const fontOf = ([css, largeCss]) => {
+    const root = show(`${css};line-height:normal`, 'x<span style="display:inline-block;width:0;height:0"></span>');
+    const letter = rangeOf(root.firstChild, 0, 1).getBoundingClientRect();
+    const baseline = root.lastChild.getBoundingClientRect().bottom;
+    const ascent = milli(baseline - letter.top);
+    const descent = milli(letter.bottom - baseline);
+    const gap = milli(root.getBoundingClientRect().height) - ascent - descent;
+    const plain = `${largeCss};letter-spacing:0`;
+    return { ascent, descent, gap, space: widthOf(largeCss, ' '), least_tab: leastTab(plain), hyphen: widthOf(plain, '\u2010') };
+  };
+  return questions.map(({ css, html, largeCss, largeHtml, spans, widths }) => {
+    const fonts = spans.map(fontOf);
+    const advances = nodesOf(show(largeCss, largeHtml)).map(({ node, parts }) =>
+      parts.map(([from, to]) => [to - from, milli(rangeOf(node, from, to).getBoundingClientRect().width / enlarged)]));
+    const widest = ['min-content', 'max-content'].map((width) => milli(show(`${css};width:${width}`, html).getBoundingClientRect().width));
+    return { fonts, advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts)) };
+  });
+
+  /** The offset at a point, or null. */
+  function placeAt(nodes, x, y) {
+    const found = document.caretPositionFromPoint(x, y);
+    const place = nodes.find(({ node }) => node === found?.offsetNode);
+    // Chromium can put a caret inside of a Devanagari syllable that is one character in UAX 29.
+    return place?.parts.some((part) => part.includes(found.offset)) ? place.base + found.offset : null;
+  }
+
+  function answer(root, width, fonts) {
+    const elements = [root, ...root.querySelectorAll('span')];
+    const lines = [];
+    const nodes = nodesOf(root);
+    for (const { node, base, parts } of nodes) {
+      const { ascent } = fonts[elements.indexOf(node.parentElement)];
+      for (const [from, to] of parts) {
+        if (node.data.slice(from, to) === '\u00ad') continue;
+        const box = [...rangeOf(node, from, to).getClientRects()].filter((each) => each.width > 0).at(-1);
+        if (!box) continue;
+        const baseline = milli(box.top) + ascent;
+        if (lines.length === 0 || Math.abs(lines.at(-1).baseline - baseline) > 40) lines.push({ from: base + from, left: box.left, right: box.right, baseline });
+        const line = lines.at(-1);
+        line.left = Math.min(line.left, box.left);
+        line.right = Math.max(line.right, box.right);
+      }
+    }
+    const { height } = root.getBoundingClientRect();
+    // Where the letters of a line reach into another one, Chromium takes the one that is drawn last.
+    const isApart = elements.length === 1 && parseFloat(getComputedStyle(root).lineHeight) * 1000 >= fonts[0].ascent + fonts[0].descent;
+    const points = !isApart ? [] : lines.slice(0, 3).flatMap(({ baseline }, i) => [0.13, 0.48, 0.91].map((part) => {
+      const [x, y] = [Math.round((width * part + i) * 10) / 10, Math.round(baseline / 1000) - 2];
+      // Not where the nearest place changes, because Chromium rounds.
+      const [at, before, after] = [x, x - 0.1, x + 0.1].map((each) => placeAt(nodes, each, y));
+      return at !== null && at === before && at === after ? [x, y, at] : null;
+    })).filter(Boolean);
+    return { width, height: milli(height), lines: lines.map(({ from, left, right, baseline }) => [from, milli(left), milli(right - left), baseline]), points };
+  }
+}
+
+/** The answers for each case, in the order of `questionOf`. */
+export function askChromium(executable, cases) {
+  checkFonts();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'text-chromium-'));
+  try {
+    const file = path.join(dir, 'page.html');
+    const faces = FONTS.map(([name, font]) => `@font-face { font-family: ${name}; src: url("${pathToFileURL(font).href}") }`).join('\n');
+    const questions = JSON.stringify(cases.map(questionOf)).replace(/</g, '\\u003c');
+    fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>
+${faces}
+body { margin: 0 }
+</style><body><div id="host"></div><script>
+${ask}
+const answer = (value) => { document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(value)) + ':end'; };
+Promise.all(${JSON.stringify(FONTS.map(([name]) => `20px ${name}`))}.map((font) => document.fonts.load(font)))
+  .then((fonts) => answer(fonts.every(({ length }) => length === 1) ? ask(${questions}, ${ENLARGED}) : 'a font is missing'))
+  .catch((error) => answer(String(error.stack)));
+</script>`);
+    const html = execFileSync(executable, [
+      '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', '--allow-file-access-from-files',
+      `--user-data-dir=${path.join(dir, 'profile')}`, '--virtual-time-budget=10000', '--dump-dom', pathToFileURL(file).href,
+    ], { encoding: 'utf8', timeout: 55_000, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+    const match = html.match(/answers:([^\s']*(?:'[^\s]*)*):end/);
+    if (!match) throw new Error('Chromium gave no answers');
+    const answers = JSON.parse(decodeURIComponent(match[1]));
+    if (typeof answers === 'string') throw new Error(`Chromium failed: ${answers}`);
+    return answers;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+/** One line for each text, so that a change is easy to read. */
+const format = ({ browser, texts }) => `{
+  "browser": ${JSON.stringify(browser)},
+  "texts": [
+${texts.map((text) => `    ${JSON.stringify(text)}`).join(',\n')}
+  ]
+}
+`;
+
+function main() {
+  const [executable, ...rest] = process.argv.slice(2);
+  if (executable === undefined || executable.startsWith('--') || rest.some((arg) => arg !== '--check')) {
+    console.error('Usage: node scripts/text-chromium.mjs CHROMIUM [--check]');
+    process.exit(2);
+  }
+  const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
+  const cases = recordedCases();
+  const answers = askChromium(executable, cases);
+  const record = { browser, texts: cases.map((test, i) => ({ ...test, ...answers[i] })) };
+  if (!rest.includes('--check')) {
+    fs.writeFileSync(path.join(REPO_ROOT, RECORD_PATH), format(record));
+    console.log(`ok: recorded ${cases.length} texts from ${browser}`);
+    return;
+  }
+  const recorded = loadRecord();
+  const wrong = record.texts.filter((text, i) => JSON.stringify(text) !== JSON.stringify(recorded.texts[i]));
+  if (wrong.length > 0 || recorded.texts.length !== cases.length) {
+    console.error(`FAIL: ${browser} and the record of ${recorded.browser} disagree on ${wrong.map(({ name }) => name).join(', ')}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`ok: ${browser} agrees with the record of ${recorded.browser} on ${cases.length} texts`);
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main();

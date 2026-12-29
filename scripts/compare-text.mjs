@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+/**
+ * Compares the lines of `pkg/text` with the ones of Chromium.
+ *
+ *   node scripts/compare-text.mjs [--write]                                   # the recorded texts, no browser needed
+ *   node scripts/compare-text.mjs --chromium PATH [--first SEED] [--seeds N]  # more random texts
+ *
+ * It needs `blood` on PATH. The first form also checks that `texts_fixture.blood` has the exact lines that the
+ * program gave. The tests of pkg/text_check compare them on native and the VM. --write updates the file.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { REPO_ROOT } from './style-contract.mjs';
+import { encodeCase, isRightToLeft, randomCase, styleOf, textsOf } from './text-cases.mjs';
+import { askChromium, loadRecord, recordedCases } from './text-chromium.mjs';
+
+const FIXTURE_PATH = 'pkg/text_check/src/texts_fixture.blood';
+
+/** In 1/1000 px. Chromium rounds the width of each part of a line to 1/64 px, and a long line has more parts. */
+const TOLERANCE = 100;
+const toleranceOf = (width) => TOLERANCE + width / 10_000;
+
+/** It cuts each line height to 1/64 px as well, and those of the lines above add up. */
+const TOLERANCE_OF_LINE = 16;
+
+/** The same for a text in one line, which can have many parts. */
+const TOLERANCE_OF_ALL = 250;
+
+export function buildProgram(dir) {
+  const out = path.join(dir, 'text-check');
+  const built = spawnSync('blood', ['build', 'breact.text_check.main', '-o', out, '--release'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  if (built.status !== 0) throw new Error(`the build failed:\n${built.error ?? built.stdout + built.stderr}`);
+  return out;
+}
+
+/** One line for each text. */
+export function runProgram(program, inputs) {
+  const run = spawnSync(program, [], { input: inputs.join(''), encoding: 'utf8', maxBuffer: 1 << 28 });
+  const lines = run.stdout.split('\n').slice(0, -1);
+  if (run.status !== 0 || lines.length !== inputs.length) {
+    throw new Error(`the program ended with ${run.status ?? run.signal} on text ${lines.length}:\n${inputs[lines.length]}\n${run.stderr}`);
+  }
+  return lines;
+}
+
+const numbers = (text, separator) => text.split(separator).map((each) => (each === '-' ? null : Number(each)));
+
+function parseAnswer(line) {
+  const [widest, ...widths] = line.split('|');
+  return {
+    widest: numbers(widest, ' '),
+    answers: widths.map((each) => {
+      const [lines, ...points] = each.split(' @');
+      const [height, ...rest] = lines.split(';');
+      return { height: Number(height), lines: rest.map((fields) => numbers(fields, ',')), points: points.map(Number) };
+    }),
+  };
+}
+
+/** The first character with a width at or after an offset. A browser says nothing of the place of others. */
+function visibleFrom({ advances }, offset) {
+  let at = 0;
+  for (const [length, advance] of advances.flat()) {
+    if (at >= offset && advance > 0) return at;
+    at += length;
+  }
+  return at;
+}
+
+const isNear = (a, b, tolerance = TOLERANCE) => a === null || Math.abs(a - b) <= tolerance;
+
+/** White space that is dropped before a newline has the same place on both sides. */
+function isSamePlace(text, a, b) {
+  const all = textsOf(text).map((each) => each.text).join('');
+  const between = all.slice(Math.min(a, b), Math.max(a, b));
+  return between === '' || (styleOf(text)['white-space'] === 'pre-line' && /^[ \t]*$/.test(between) && all[Math.max(a, b)] === '\n');
+}
+
+/** What differs from the lines of Chromium, or null. */
+export function differenceOf(text, line) {
+  if (/^[a-z]/.test(line)) return line;
+  const found = parseAnswer(line);
+  // Where scripts of both directions meet, Chromium gives a larger smallest width than its own lines need.
+  const isMixed = text.name.startsWith('random') && isRightToLeft(text);
+  const wrongWidth = found.widest.findIndex((width, i) => !(i === 0 && isMixed) && !isNear(width, text.widest[i], TOLERANCE_OF_ALL));
+  if (wrongWidth >= 0) return `${['min', 'max'][wrongWidth]}-content: expected ${text.widest[wrongWidth]}, found ${found.widest[wrongWidth]}`;
+  for (const [i, { width, height, lines, points }] of text.answers.entries()) {
+    // Lines without anything visible have no place in a browser.
+    const all = found.answers[i].lines.map(([from, ...rest]) => [visibleFrom(text, from), ...rest]);
+    const seen = all.filter(([, left, size], j) => size > 0 || (left === null && all[j + 1]?.[0] !== all[j][0]));
+    const isSame = seen.length === lines.length && lines.every((expected, j) => seen[j][0] === expected[0]
+      && [1, 2].every((k) => isNear(seen[j][k], expected[k], toleranceOf(expected[2])))
+      && isNear(seen[j][3], expected[3], TOLERANCE + j * TOLERANCE_OF_LINE));
+    if (!isSame) return `at ${width} px: expected ${JSON.stringify(lines)}, found ${JSON.stringify(seen)}`;
+    if (!isNear(found.answers[i].height, height, TOLERANCE + lines.length * TOLERANCE_OF_LINE)) return `height at ${width} px: expected ${height}, found ${found.answers[i].height}`;
+    const wrong = isRightToLeft(text) ? -1 : found.answers[i].points.findIndex((at, j) => !isSamePlace(text, at, points[j][2]));
+    if (wrong >= 0) return `at ${width} px, point ${points[wrong].slice(0, 2)}: expected ${points[wrong][2]}, found ${found.answers[i].points[wrong]}`;
+  }
+  return null;
+}
+
+const encode = (text) => encodeCase(text, text, text.answers);
+
+/** Whether a line of one side is as wide as its space, so that rounding decides what fits. */
+const isAtEdge = ({ answers }, line) => [answers, parseAnswer(line).answers].some((sides) => sides
+  .some(({ lines }, i) => lines.some(([,, size]) => Math.abs(size - answers[i].width * 1000) <= 1000 / 32)));
+
+/** Compares texts with the lines they should have. Returns whether all agree. */
+function compare(texts, lines) {
+  let failed = 0;
+  for (const [i, text] of texts.entries()) {
+    const difference = differenceOf(text, lines[i]);
+    if ((text.refused ?? null) !== null ? difference === `refused ${text.refused}` : difference === null) continue;
+    if (!/^[a-z]/.test(lines[i]) && isAtEdge(text, lines[i])) {
+      console.log(`not compared, a line is exactly as wide as its space: ${text.name}: ${difference}`);
+      continue;
+    }
+    failed++;
+    if (failed <= 10) console.error(`FAIL: ${text.name}: ${difference}\n  ${JSON.stringify(text.style)} ${JSON.stringify(text.content)}`);
+  }
+  if (failed > 0) console.error(`FAIL: ${failed} of ${texts.length} texts differ`);
+  return failed === 0;
+}
+
+/** The recorded texts, if they are still the ones that `text-cases.mjs` gives. */
+function expectedTexts() {
+  const { texts } = loadRecord();
+  const cases = recordedCases();
+  const isSame = texts.length === cases.length && cases.every((test, i) => Object.keys(test).every((key) => JSON.stringify(test[key]) === JSON.stringify(texts[i][key])));
+  if (!isSame) throw new Error('the record has other texts; run scripts/text-chromium.mjs');
+  return texts;
+}
+
+/** The cases, and enough random texts for a test that runs in the VM as well. */
+function fixtureSource(texts, lines) {
+  const kept = texts.map((text, i) => ({ text, line: lines[i] }))
+    .filter(({ text: { name } }) => !name.startsWith('random') || Number(name.split(' ')[1]) <= 60);
+  const quoted = (text) => JSON.stringify(text).replaceAll('$', '$$$$');
+  return [
+    '/// Generated by `scripts/compare-text.mjs --write`. Do not edit manually.',
+    '///',
+    '/// The recorded texts and the exact lines that pkg/text gives. The script has compared them with the',
+    '/// ones of Chromium.',
+    'namespace breact.text_check',
+    '',
+    'priv fn recorded_texts() -> Vec<(str, str, str)> {',
+    '    let texts: Vec<(str, str, str)> = []',
+    ...kept.map(({ text, line }) => `    texts.push((${quoted(text.name)}, ${quoted(encode(text).slice(0, -2))}, ${quoted(line)}))`),
+    '    texts',
+    '}',
+    '',
+  ].join('\n');
+}
+
+const countOf = (texts) => {
+  const lines = texts.flatMap(({ answers }) => answers).reduce((sum, answer) => sum + answer.lines.length, 0);
+  return `${texts.length} texts with ${lines} lines`;
+};
+
+function compareRecorded(program, write) {
+  const texts = expectedTexts();
+  const lines = runProgram(program, texts.map(encode));
+  if (!compare(texts, lines)) return false;
+  const source = fixtureSource(texts, lines);
+  const file = path.join(REPO_ROOT, FIXTURE_PATH);
+  if (write) {
+    fs.writeFileSync(file, source);
+  } else if (fs.readFileSync(file, 'utf8') !== source) {
+    console.error(`FAIL: ${FIXTURE_PATH} is out of date; run scripts/compare-text.mjs --write`);
+    return false;
+  }
+  console.log(`ok: ${countOf(texts)} agree with the record within ${TOLERANCE / 1000} px, ` +
+    `${texts.filter(({ refused }) => refused).length} are refused by name`);
+  return true;
+}
+
+function compareLive(program, chromium, first, seeds) {
+  const cases = Array.from({ length: seeds }, (_, i) => ({ name: `random ${first + i}`, ...randomCase(first + i) }));
+  const answers = askChromium(chromium, cases);
+  const texts = cases.map((test, i) => ({ ...test, ...answers[i] }));
+  if (!compare(texts, runProgram(program, texts.map(encode)))) return false;
+  console.log(`ok: ${countOf(texts)} from seed ${first} agree with Chromium within ${TOLERANCE / 1000} px`);
+  return true;
+}
+
+function main() {
+  const { values } = parseArgs({ options: {
+    write: { type: 'boolean', default: false },
+    chromium: { type: 'string' },
+    first: { type: 'string', default: '1001' },
+    seeds: { type: 'string', default: '1000' },
+  } });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'text-check-'));
+  try {
+    const program = buildProgram(dir);
+    const agrees = values.chromium === undefined ? compareRecorded(program, values.write)
+      : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
+    if (!agrees) process.exitCode = 1;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`) main();
