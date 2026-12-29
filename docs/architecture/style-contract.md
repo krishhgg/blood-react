@@ -14,9 +14,9 @@ A property accepts the value kinds in its row of section 8, within the given ran
 - **`opacity` clamps.** A finite number below 0 counts as 0 and one above 1 counts as 1, as in CSS.
 - **Keywords** are `ENUM` values, numbered from 1 for each property. 0 is never a keyword. The first row of section 8 has two more that work for every property. The compiler turns `unset` into one of them. A number never changes its meaning. It belongs to one property, and equal numbers in two properties mean nothing. A new keyword takes the next number and needs no change of the wire.
 - **Numbers too large for the wire** are moved to the nearest one that fits by the compiler, as CSS allows. `rounded-full` is `calc(infinity * 1px)` and becomes 2,147,483,647 milli-px. In a `calc()`, NaN becomes 0, and a result outside the range of the property becomes the nearest value in it.
-- **Arithmetic** on lengths and percentages uses `i64` or wider, so that no step overflows. Only a length that is stored is cut to the `i32` range.
+- **Arithmetic** on lengths and percentages uses `i64` or wider, so that no step overflows. Only a length that is stored is limited to the `i32` range.
 - **Rounding.** The compiler rounds lengths to the nearest milli-px, halves away from zero. It cuts percentages toward zero, so `w-1/6` is 16666. Rounded up, six of them would be 100.002% wide and the last would wrap. The layout engine also cuts the length that a percentage gives toward zero.
-- **Colors** are sRGB with straight alpha, not premultiplied. `transparent` is `[0, 0, 0, 0]` and not a keyword. The compiler converts other color spaces to sRGB, clamps each channel to 0..1 and rounds it to 8 bits.
+- **Colors** are sRGB with straight alpha, not premultiplied. `transparent` is `[0, 0, 0, 0]` and not a keyword. The compiler converts other color spaces to sRGB, clamps each channel to 0..1 and rounds it to 8 bits, halves up. So an alpha of 0.3 is 77.
 - **Font families** are a comma-separated CSS list. A name is a quoted string without escapes or line breaks, or identifiers with spaces between them. `""` is a valid name that no font has. Unquoted, `inherit`, `initial`, `unset`, `revert`, `revert-layer`, `revert-rule` and `default` are not names, and a longer name cannot start with `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy`, `system-ui` or `math`. The compiler resolves escapes and writes such names in quotes.
 - **1rem is 16px**, fixed when compiling, also in breakpoints. A changed root font size has no effect, which section 10 lists as a gap.
 
@@ -65,7 +65,7 @@ What the conditions mean:
 - Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows.
   - Each has the size that CSS gives it. It does not grow or shrink, flex properties and gaps do nothing, and `auto` margins are 0.
   - A box that does not fit into the row starts a new one.
-  - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others. An `inline-block` without lines, or whose `overflow` is `hidden`, `scroll` or `auto`, stands on its bottom margin edge.
+  - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others. An `inline-block` without lines stands on its bottom margin edge, and so does one whose `overflow-y` is `hidden`, `scroll` or `auto`, also where `visible` becomes `auto`. An empty `inline-flex` or `inline-grid` does the same.
   - `text-align` places each row. A row that is too wide starts at the left edge.
   - Children that are `none`, hidden, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
 - A root lays out its children like a `block`.
@@ -82,13 +82,15 @@ The table of section 8 names the size that a percentage refers to. It is the sam
 
 - The **containing block** is the content box of the parent, or the grid area of a grid item.
 - For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none. Its height is always known, because such a box is placed after that ancestor has its size.
-- For `fixed` it is the viewport, or the padding box of the nearest ancestor with a `transform`. For `sticky`, `top` and the others refer to the box that scrolls.
+- For `fixed` it is the viewport, or the padding box of the nearest ancestor with a `transform`.
+- For `sticky`, `top` and `bottom` refer to the content box of the nearest ancestor whose `overflow-y` is `hidden`, `scroll` or `auto`, and `left` and `right` to that of the nearest one whose `overflow-x` is. Without such an ancestor they refer to the viewport. The box sticks at that distance from the edge of the same content box, so the padding of the ancestor counts as well.
 - Margins and paddings refer to its **width**, also at the top and bottom.
 - A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. CSS makes the height of some items known although they have none of their own:
   - A stretched item of a flex row or a grid, as soon as its row has a height. The container's height can be unknown.
   - A flex item in a column of known height.
   - A flex item in any column whose `flex-basis` is known, or its `height` if `flex-basis` is `auto`. The known height is the one after growing and shrinking.
-- While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width` and as `none` for `max-width`. They are resolved once the width is known.
+- The height of a **grid area** is known as soon as its row has a height, also in a grid of unknown height and for items that are not stretched. Only while the height of the row is being found, percentages of the area act as the table says. The row does not change when they are resolved.
+- While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width`, as `content` for `flex-basis` and as `none` for `max-width`. They are resolved once the width is known.
 
 ## 6. Stacking
 
@@ -96,7 +98,7 @@ The table of section 8 names the size that a percentage refers to. It is the sam
 
 ## 7. Text
 
-- `font-size: 0` is valid. Such text has no width and is not measured, because Wire V1 asks for sizes above 0. Its lines keep the height that a `line-height` in px gives them. There is no smallest font size.
+- `font-size: 0` is valid. Such text has no width, whatever its `letter-spacing`, and is not measured, because Wire V1 asks for sizes above 0. Its lines keep the height that a `line-height` in px gives them. There is no smallest font size.
 - `letter-spacing` percentages carry Tailwind's `em`: `tracking-wide` is 0.025em, which is 2500.
 - `max-lines` is `-webkit-line-clamp`. In a browser that needs `display: -webkit-box`. Here it does not, so the compiler drops the `display` and `-webkit-box-orient` of `line-clamp-*`.
 
@@ -210,6 +212,9 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 - `visibility: collapse` acts as `hidden`. CSS Flexbox removes the item but keeps its height, and Chromium does not do that either.
 - Margins do not collapse.
 - Rows of `inline-block` and the like have no space between the boxes and no height of their own, and text cannot stand in them. CSS places the boxes in a line of text.
+- Text with `font-size: 0` has no width. CSS still adds a `letter-spacing` in px between its letters.
+- `sticky` measures from the content box of the box that scrolls. The [CSS Position draft](https://drafts.csswg.org/css-position-3/#stickypos-insets) says the padding box, but Chromium 159 and 161 use the content box.
+- A grid has at most 10,000 columns and 10,000 rows. CSS Grid lets an implementation set such a limit.
 - Font names in the wire have no escapes, and only spaces separate their words.
 
 Values without a form in V1 are in sections 8 and 10.
