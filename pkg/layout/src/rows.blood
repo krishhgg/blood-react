@@ -91,7 +91,8 @@ priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: 
         let margin = source.style(item.at).margin
         let top = y + above - item.shared_baseline + margin_of(margin[TOP], space.width)
         x += margin_of(margin[LEFT], space.width)
-        layout.cells[item.at.to_u64()].rect = Rect { x: stored(x), y: stored(top), width: stored(item.hypothetical), height: stored(item.cross) }
+        let rect = Rect { x: stored(x), y: stored(top), width: stored(item.hypothetical), height: stored(item.cross) }
+        set_box(mut layout, source.style(item.at), item.at, rect, space.width, space.height)
         x += item.hypothetical + margin_of(margin[RIGHT], space.width)
     }
     row

@@ -126,9 +126,11 @@ export const LEFT_OUT = {
 
 const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
 
-/** A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. */
+/** A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. Only odd seeds have a `position`. */
 export function randomPage(seed) {
   const random = randomFrom(seed);
+  // Separate, so that the rest of a page does not depend on it.
+  const placing = randomFrom(seed + 1_000_000_007);
   const px = () => `${random.pick(PX)}px`;
   const percent = () => `${random.pick([10, 25, 30, 50, 75, 100, 120])}%`;
   let left = 4 + random.below(22);
@@ -155,6 +157,14 @@ export function randomPage(seed) {
     if (random.chance(0.2)) add('overflow:hidden');
   }
 
+  function position(add) {
+    if (placing.chance(0.8)) return;
+    add('position:relative');
+    for (const side of SIDES) {
+      if (placing.chance(0.35)) add(`${side}:${placing.chance(0.6) ? `${placing.pick([0, 0, 5, 10, 30, 80, -15])}px` : `${placing.pick([0, 10, 50, 100, -20])}%`}`);
+    }
+  }
+
   function box(depth, parent) {
     left--;
     const declarations = [];
@@ -178,6 +188,7 @@ export function randomPage(seed) {
       add(`margin-${side}:${random.chance(0.7) ? px() : random.chance(0.5) ? '-10px' : percent()}`);
     }
     if (isInline && !isFlex && !isGrid) add('display:inline-block');
+    if (seed % 2 === 1) position(add);
     if (isInline && random.chance(0.15)) add('overflow:hidden');
     if (depth > 1 && !isGrid && (left <= 0 || random.chance(0.3))) {
       if (random.chance(0.15)) add(`align-content:${random.pick(DISTRIBUTE)}`);

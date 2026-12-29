@@ -72,7 +72,8 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
                 let placed = ask_place(mut layout, source, child, child_across, height)
                 placed.baselines.inline = inline_baseline(child_style, placed, margin_of(child_style.margin[BOTTOM], width))
                 let x = left + block_offset(child_style, width, child_width)
-                layout.cells[child.to_u64()].rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
+                let rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
+                set_box(mut layout, child_style, child, rect, width, known)
                 baselines = joined(baselines, moved(placed.baselines, y))
                 y += placed.height
             } else if own is .Some(height) {

@@ -1,0 +1,16 @@
+/// Boxes that do not stand where the flow puts them. So far this is `position: relative`.
+namespace breact.layout
+
+/// Stores the box of a child. `relative` moves it, and its neighbors don't see that. Percentages refer to `width` and
+/// `height`.
+priv fn set_box(mut layout: Layout, style: Style, at: u32, rect: Rect, width: i64, height: Option<i64>) {
+    if !(style.position is .Relative) {
+        layout.cells[at.to_u64()].rect = rect
+        return
+    }
+    let right = given_height(style.inset[RIGHT], .Some(width)) ?? 0
+    let bottom = given_height(style.inset[BOTTOM], height) ?? 0
+    let x = given_height(style.inset[LEFT], .Some(width)) ?? 0 - right
+    let y = given_height(style.inset[TOP], height) ?? 0 - bottom
+    layout.cells[at.to_u64()].rect = Rect { x: stored(rect.x.to_i64() + x), y: stored(rect.y.to_i64() + y), ..rect }
+}

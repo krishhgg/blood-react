@@ -27,6 +27,9 @@ const LARGEST_FACTOR: i64 = 4_398_046_511_104
 pub enum Display { None, Block, Flex, Grid, InlineBlock, InlineFlex, InlineGrid }
 
 @derive(Copy, Eq, Show)
+pub enum Position { Static, Relative }
+
+@derive(Copy, Eq, Show)
 pub enum TextAlign { Left, Center, Right }
 
 @derive(Copy, Eq, Show)
@@ -35,7 +38,7 @@ pub enum Direction { Row, RowReverse, Column, ColumnReverse }
 @derive(Copy, Eq, Show)
 pub enum Wrap { No, Yes, Reverse }
 
-/// A width, a height, a limit of them, a flex basis or a margin. Compare with `is`: a call of `==` for each
+/// A width, a height, a limit of them, a flex basis, a margin or an inset. Compare with `is`: a call of `==` for each
 /// comparison made layout 6% slower.
 @derive(Copy, Eq, Show)
 pub enum Size {
@@ -80,6 +83,9 @@ pub enum Distribute {
 @derive(Eq, Show)
 pub struct Style {
     pub display: Display = .Block
+    pub position: Position = .Static
+    /// `top`, `right`, `bottom` and `left`: `auto`, a length or a percentage.
+    pub inset: [Size; 4] = [.Auto, .Auto, .Auto, .Auto]
     pub direction: Direction = .Row
     pub wrap: Wrap = .No
     pub justify_content: Distribute = .Stretch
