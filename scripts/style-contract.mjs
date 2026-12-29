@@ -38,8 +38,8 @@ export function wireKinds(schema) {
     [entry.name.replace('STYLE_VAL_', '').toLowerCase(), entry.value]));
 }
 
-const IDENT = String.raw`-?(?:[A-Za-z_]|[^\0-\x7f])(?:[\w-]|[^\0-\x7f])*`;
-const FAMILY = String.raw`(?:"[^"\\\n]+"|'[^'\\\n]+'|${IDENT}(?: +${IDENT})*)`;
+const IDENT = String.raw`(?:--|-?(?:[A-Za-z_]|[^\0-\x7f]))(?:[\w-]|[^\0-\x7f])*`;
+const FAMILY = String.raw`(?:"[^"\\\n\r\f]*"|'[^'\\\n\r\f]*'|${IDENT}(?: +${IDENT})*)`;
 const FAMILY_LIST = new RegExp(`^ *${FAMILY} *(?:, *${FAMILY} *)*$`);
 const NAMES = new RegExp(FAMILY, 'g');
 const NOT_A_FAMILY = /^(?:inherit|initial|unset|revert|revert-layer|default)$/i;
@@ -93,7 +93,8 @@ function checkProperty(contract, property, kinds, fail) {
   }
   if (typeof property.inherits !== 'boolean') fail('inherits must be true or false');
 
-  const wide = Object.entries(contract.wide_keywords);
+  const { int32, float64 } = property.accepts;
+  if (int32 && float64) fail('int32 and float64 share one range, so only one of them can be accepted');
   for (const [kind, rule] of Object.entries(property.accepts)) {
     if (!(kind in kinds) || kind === 'unset') {
       fail(`unknown value kind ${kind}`);
@@ -101,8 +102,8 @@ function checkProperty(contract, property, kinds, fail) {
       const numbers = Object.values(rule);
       if (new Set(numbers).size !== numbers.length) fail('two keywords have the same number');
       if (!numbers.every((number, i) => number === i + 1)) fail('keywords must be numbered 1, 2, 3 and so on');
-      for (const [name, number] of wide) {
-        if (name in rule || numbers.includes(number)) fail(`${name} is a keyword of every property`);
+      for (const [name, number] of Object.entries(contract.wide_keywords)) {
+        if (name in rule || !(number > numbers.length)) fail(`${name} is a keyword of every property`);
       }
       for (const name of property.omitted ?? []) {
         if (name in rule) fail(`${name} is both accepted and omitted`);
@@ -119,7 +120,7 @@ function checkProperty(contract, property, kinds, fail) {
           fail(`${kind} has a bound that the kind cannot hold`);
         }
       }
-      if (min > max) fail(`${kind} has min above max`);
+      if (min >= max) fail(`${kind} has min not below max`);
       if (rule.clamp && (min === undefined || max === undefined)) fail('clamp needs min and max');
     }
   }
@@ -139,7 +140,7 @@ function checkProperty(contract, property, kinds, fail) {
     fail('exactly one initial value is needed');
   } else {
     const { kind, value } = initialValue(property);
-    if (!accepts(contract, property, kind, value) || Object.values(contract.wide_keywords).includes(value)) {
+    if (!accepts(contract, property, kind, value)) {
       fail('the initial value breaks the rule of its own property');
     }
   }
@@ -160,15 +161,19 @@ export function checkContract(contract, schema) {
     .map(entry => [cssName(entry.name), entry.value]));
 
   if (contract.schema_version !== 1) problems.push('schema_version must be 1');
-  const wide = Object.values(contract.wide_keywords);
-  if (new Set(wide).size !== wide.length) problems.push('two wide keywords have the same number');
+  const { inherit, initial } = contract.wide_keywords;
+  if (Object.keys(contract.wide_keywords).length !== 2 || inherit === initial ||
+      ![inherit, initial].every(number => Number.isInteger(number) && number > 0 && number < 2 ** 32)) {
+    problems.push('wide_keywords must number inherit and initial');
+  }
 
   const seen = new Set();
-  for (const property of contract.properties) {
+  for (const [i, property] of contract.properties.entries()) {
     const fail = problem => problems.push(`${property.css}: ${problem}`);
     if (seen.has(property.css)) fail('listed twice');
     seen.add(property.css);
     if (numbers.get(property.css) !== property.id) fail(`number ${property.id} is not the one in the wire schema`);
+    if (property.id !== i + 1) fail('out of order: the generated rules are found by position');
     checkProperty(contract, property, kinds, fail);
   }
   for (const css of numbers.keys()) {
@@ -192,16 +197,9 @@ export function checkContract(contract, schema) {
 
   const names = contract.conditions.map(condition => condition.name);
   if (new Set(names).size !== names.length) problems.push('conditions: a name is listed twice');
-  let lastKind = 'state';
-  let lastWidth = 0;
   for (const { name, kind, min_width_px: width } of contract.conditions) {
     if (kind !== 'state' && kind !== 'media') problems.push(`conditions: ${name} has unknown kind ${kind}`);
-    if (kind === 'state' && lastKind === 'media') problems.push(`conditions: ${name} must come before the media conditions`);
-    lastKind = kind;
-    if (width !== undefined) {
-      if (!(width > lastWidth)) problems.push(`conditions: ${name} must be wider than the one before`);
-      lastWidth = width;
-    }
+    if (width !== undefined && !(Number.isInteger(width) && width > 0)) problems.push(`conditions: ${name} has a bad width`);
   }
   return problems;
 }

@@ -58,6 +58,12 @@ test('values are accepted or ignored', () => {
     ['font-family', 'string', 'Arial , inherit ', false],
     ['font-family', 'string', '"Noto Sans', false],
     ['font-family', 'string', '', false],
+    ['font-family', 'string', '"", Arial', true],
+    ['font-family', 'string', '--brand, Arial', true],
+    ['font-family', 'string', '-', false],
+    ['font-family', 'string', '"a\nb"', false],
+    ['font-family', 'string', '"a\rb"', false],
+    ['font-family', 'string', "'a\fb'", false],
     ['transform', 'string', 'rotate(10deg)', false],
     ['width', 'unset', undefined, false],
   ];
@@ -90,13 +96,25 @@ test('every style in the committed vectors and traces is accepted', () => {
   assert.equal(display.value, property('display').accepts.enum.flex);
 });
 
+test('a wide keyword number is an ordinary number in other kinds', () => {
+  const changed = structuredClone(contract);
+  property('border-top-width', changed).initial = { milli_px: contract.wide_keywords.inherit };
+  assert.deepEqual(checkContract(changed, schema), []);
+});
+
 const breaks = {
   'a property is missing': c => c.properties.splice(5, 1),
   'a property is listed twice': c => c.properties.push(property('width', c)),
+  'two properties are out of order': c => c.properties.splice(1, 2, c.properties[2], c.properties[1]),
   'a property has the number of another': c => { property('width', c).id = 14; },
   'a property is not in the wire schema': c => { property('width', c).css = 'order'; },
   'two keywords have the same number': c => { property('display', c).accepts.enum.grid = 2; },
   'a keyword number is skipped': c => { property('overflow-x', c).accepts.enum.auto = 6; },
+  'the keywords of every property are missing': c => { c.wide_keywords = {}; },
+  'a keyword of every property has a negative number': c => { c.wide_keywords.initial = -5; },
+  'a keyword of every property does not fit the wire': c => { c.wide_keywords.initial = 2 ** 32; },
+  'a keyword of every property has the number of another': c => { c.wide_keywords.initial = 7; },
+  'an initial value is a keyword of every property': c => { property('width', c).initial = { enum: 'inherit' }; },
   'a keyword takes the place of inherit': c => { property('color', c).accepts.enum = { inherit: 1 }; },
   'a value kind is unknown': c => { property('width', c).accepts.pixels = {}; },
   'a rule has a misspelled field': c => { property('width', c).accepts.milli_px = { minimum: 0 }; },
@@ -104,13 +122,16 @@ const breaks = {
   'an initial value is out of range': c => { property('font-weight', c).initial = { int32: 0 }; },
   'an initial value has a kind that is not accepted': c => { property('flex-grow', c).initial = { int32: 0 }; },
   'a range is upside down': c => { Object.assign(property('font-weight', c).accepts.int32, { min: 1000, max: 1 }); },
+  'a range holds a single number': c => { property('font-weight', c).accepts.int32.min = 1000; },
+  'a property takes two kinds of number': c => { property('z-index', c).accepts.float64 = { min: 0 }; },
   'a bound does not fit the wire': c => { property('width', c).accepts.milli_px.min = -(2 ** 40); },
   'a percentage of an unknown size has no rule': c => { delete property('height', c).accepts.percent_milli.unknown; },
   'a gap is one of the 60': c => c.gaps.push({ css: ['z-index'], add: '' }),
   'a gap is also unsupported': c => c.unsupported.push('order'),
   'an alias stands for a gap': c => { c.aliases.flex.push('order'); },
-  'a media condition comes before a state': c => c.conditions.unshift(c.conditions.pop()),
-  'breakpoints are out of order': c => { c.conditions.find(({ name }) => name === 'sm').min_width_px = 800; },
+  'a condition has an unknown kind': c => { c.conditions[0].kind = 'stat'; },
+  'a condition is listed twice': c => c.conditions.push(c.conditions[0]),
+  'a breakpoint has no width': c => { c.conditions.find(({ name }) => name === 'sm').min_width_px = 0; },
 };
 
 for (const [name, damage] of Object.entries(breaks)) {

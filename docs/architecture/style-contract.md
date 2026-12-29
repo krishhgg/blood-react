@@ -10,13 +10,14 @@
 
 A property accepts the value kinds in its row of section 8, within the given range.
 
-- **A value outside the contract is ignored**, as CSS ignores a bad declaration. The next layer of section 2 then applies. The commit is still valid, because Wire V1 allows the bytes. This covers a kind that the property does not take, an unknown keyword number, a number out of range, NaN and infinity. The compiler should report such a value instead of sending it. An ignored override has still replaced the earlier override of that property.
+- **A value outside the contract is ignored.** The next layer of section 2 then applies. The commit is still valid, because Wire V1 allows the bytes. This covers a kind that the property does not take, an unknown keyword number, a number out of range, NaN and infinity. The compiler should report such a value instead of sending it. An ignored inline override has still replaced the earlier one, so the earlier value does not come back. CSS would keep it.
 - **`opacity` clamps.** A finite number below 0 counts as 0 and one above 1 counts as 1, as in CSS.
-- **Keywords** are `ENUM` values, numbered from 1 for each property. 0 is never a keyword. Two keywords work for every property: `inherit` is 1000 and `initial` is 1001. The compiler turns `unset` into one of them. A number never changes its meaning. A new keyword takes the next number and needs no change of the wire.
-- **Numbers too large for the wire** are moved to the nearest one that fits by the compiler, as CSS allows. `rounded-full` is `calc(infinity * 1px)` and becomes 2,147,483,647 milli-px. In a `calc()`, NaN becomes 0. When arithmetic on lengths leaves the `i32` range, the result is its nearest end.
+- **Keywords** are `ENUM` values, numbered from 1 for each property. 0 is never a keyword. The first row of section 8 has two more that work for every property. The compiler turns `unset` into one of them. A number never changes its meaning. It belongs to one property, and equal numbers in two properties mean nothing. A new keyword takes the next number and needs no change of the wire.
+- **Numbers too large for the wire** are moved to the nearest one that fits by the compiler, as CSS allows. `rounded-full` is `calc(infinity * 1px)` and becomes 2,147,483,647 milli-px. In a `calc()`, NaN becomes 0.
+- **Arithmetic** on lengths and percentages uses `i64` or wider, so that no step overflows. Only a length that is stored is cut to the `i32` range.
 - **Rounding.** The compiler rounds lengths to the nearest milli-px, halves away from zero. It cuts percentages toward zero, so `w-1/6` is 16666. Rounded up, six of them would be 100.002% wide and the last would wrap. The layout engine also cuts the length that a percentage gives toward zero.
 - **Colors** are sRGB with straight alpha, not premultiplied. `transparent` is `[0, 0, 0, 0]` and not a keyword. The compiler converts other color spaces to sRGB, clamps each channel to 0..1 and rounds it to 8 bits.
-- **Font families** are a comma-separated CSS list. A name is a quoted string without escapes, or identifiers with spaces between them. `inherit`, `initial`, `unset`, `revert`, `revert-layer` and `default` are not names unless quoted.
+- **Font families** are a comma-separated CSS list. A name is a quoted string without escapes or line breaks, or identifiers with spaces between them. `""` is a valid name that no font has. `inherit`, `initial`, `unset`, `revert`, `revert-layer` and `default` are not names unless quoted.
 - **1rem is 16px**, fixed when compiling, also in breakpoints. A changed root font size has no effect, which section 10 lists as a gap.
 
 ## 2. Where a value comes from
@@ -24,51 +25,28 @@ A property accepts the value kinds in its row of section 8, within the given ran
 For each property, the first layer with an accepted value wins:
 
 1. **Inline:** an override from `OP_SET_STYLE`.
-2. **Variants:** the rules of the style table whose conditions all hold, strongest first (section 3).
+2. **Variants:** the rules of the style table whose conditions all hold, in the order of section 3.
 3. **Base:** the entry of the style table without conditions.
 4. **Inherited:** the computed value of the parent, for properties that inherit.
 5. **Initial.**
 
 `STYLE_VAL_UNSET` removes the inline override, so the layers below apply again. It is not the `unset` of CSS and has no meaning in a style table. The keywords `inherit` and `initial` are values, so they stop the search in whichever layer they are.
 
-A child inherits the computed value. Keywords and numbers are inherited as they are, and a percentage as the length it gives. This is why `line-height: 1.5` follows the font size of each child, while 150% and 24px do not. `normal` also stays `normal` and uses the font of each child. `visibility` is inherited and a child can become visible again. `opacity` is not inherited: it fades the box together with its children.
+A child inherits the computed value. Keywords and numbers are inherited as they are. A percentage of `font-size`, `line-height` or `letter-spacing` is inherited as the length it gives. Every other percentage stays one: `width: inherit` in a parent of 50% is 50% of that parent. This is why `line-height: 1.5` follows the font size of each child, while 150% and 24px do not. `normal` also stays `normal` and uses the font of each child. `visibility` is inherited and a child can become visible again. `opacity` is not inherited: it fades the box together with its children.
 
 A root inherits from nothing, so `inherit` gives it the initial value. Preflight's rules for `html`, such as `line-height: 1.5`, are ordinary styles that the root has to be given.
 
 ## 3. Variant conditions
 
-From weakest to strongest:
-
 <!-- generated: conditions -->
-1. `group-checked` (state)
-2. `group-hover` (state)
-3. `group-focus` (state)
-4. `group-focus-visible` (state)
-5. `group-active` (state)
-6. `group-disabled` (state)
-7. `group-aria-*` (state)
-8. `group-data-*` (state)
-9. `checked` (state)
-10. `hover` (state)
-11. `focus` (state)
-12. `focus-visible` (state)
-13. `active` (state)
-14. `disabled` (state)
-15. `aria-*` (state)
-16. `data-*` (state)
-17. `sm` (media, at least 640px wide)
-18. `md` (media, at least 768px wide)
-19. `lg` (media, at least 1024px wide)
-20. `xl` (media, at least 1280px wide)
-21. `2xl` (media, at least 1536px wide)
-22. `dark` (media)
+- **state:** `group-checked`, `group-hover`, `group-focus`, `group-focus-visible`, `group-active`, `group-disabled`, `group-aria-*`, `group-data-*`, `checked`, `hover`, `focus`, `focus-visible`, `active`, `disabled`, `aria-*`, `data-*`
+- **media:** `sm` (640px), `md` (768px), `lg` (1024px), `xl` (1280px), `2xl` (1536px), `dark`
 <!-- end -->
 
 A rule with several conditions, such as `dark:hover:`, applies when all of them hold. Of the rules that apply:
 
 1. The rule with more **state** conditions wins. A state adds to the specificity of a CSS selector and a media query does not. So `hover:` beats `dark:` and `md:`, although Tailwind writes those later.
-2. Otherwise compare their strongest conditions, then the next strongest, and so on. The rule with the stronger one wins, or the one with conditions left over.
-3. Otherwise the later rule in the table wins. The compiler keeps Tailwind's order, in which `px-*` follows `p-*`, and sorts `aria-*` and `data-*` by name.
+2. Otherwise the later rule in the table wins. The compiler writes the rules in the order of Tailwind's CSS, in which `px-*` follows `p-*`.
 
 What the conditions mean:
 
@@ -77,38 +55,41 @@ What the conditions mean:
 - `disabled` and `checked` read the properties of a control, not its `aria-*` attributes.
 - `data-*` and `aria-*` read properties of the node. `data-[x]` holds when the attribute is there, `data-[x=y]` when it has that value, and `aria-checked` when it is `true`.
 - `group-*` holds when any ancestor marked `group` meets the condition, not only the nearest. `group/name` limits it to ancestors with that name.
-- A breakpoint holds when the viewport is at least that wide.
+- A breakpoint holds when the viewport is at least as wide as the number above.
 - `dark` follows the host's color scheme.
 
 ## 4. Boxes
 
-- Every box is `border-box`: width and height include padding and border. Content is never narrower than 0.
-- `block` stacks its children. Their margins do not collapse, which [the limits document](../compatibility/browser-and-platform-limits.md) rules out.
+- Every box is `border-box`: width and height include padding and border. If they need more than that, the box grows, so its content is never smaller than 0 in either direction.
+- `block` stacks its children, and their margins do not collapse. [The limits document](../compatibility/browser-and-platform-limits.md) rules that out.
+- Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` sit side by side. They are laid out like the children of one `flex` box with `flex-wrap: wrap` and `align-items: baseline`, whose `justify-content` follows the `text-align` of the block.
 - A child of a flex or grid container becomes block-level: `inline-block`, `inline-flex` and `inline-grid` act as `block`, `flex` and `grid`.
 - `none` removes the box and its children from layout, drawing, input and accessibility. `OP_SET_HIDDEN` does the same without touching the style, and wins over any `display`.
 - A box can scroll in one direction and clip in the other: `overflow-x: clip` stays `clip` next to `overflow-y: auto`. The current [CSS Overflow draft](https://drafts.csswg.org/css-overflow-3/#overflow-properties) and Chromium 159 say so. Older versions of the draft turned that `clip` into `hidden`.
 - Borders are solid. Their width takes up space and is a whole number of device pixels: rounded down, but at least 1 if it is above 0.
-- Where the corners of `border-radius` would overlap, all radii shrink by the same factor, as in CSS Backgrounds.
+- Where the corners of `border-radius` would overlap, all radii shrink by the same factor, as in CSS Backgrounds. So `rounded-full` on a box of 100px gives 50px.
 - There is no writing direction yet, so `start` in `text-align` is left. Logical names such as `padding-inline-start` become sides when compiling (`aliases` in the data).
 
 ## 5. Percentages
 
 The table of section 8 names the size that a percentage refers to. It is the same in block and flex containers.
 
-- The **containing block** is the content box of the parent. For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and for `fixed` the viewport, or such an ancestor with a `transform`. For `sticky`, `top` and the others refer to the box that scrolls.
+- The **containing block** is the content box of the parent, or the grid area of a grid item.
+- For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none. Its height is always known, because such a box is placed after that ancestor has its size.
+- For `fixed` it is the viewport, or the nearest ancestor with a `transform`. For `sticky`, `top` and the others refer to the box that scrolls.
 - Margins and paddings refer to its **width**, also at the top and bottom.
-- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. A flex item stretched to a known height counts as known, as in section 9.8 of CSS Flexbox.
+- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. The height of a flex item is known, as in section 9.8 of CSS Flexbox, when it is stretched, when it was flexed in a column of known height, and when it has a fixed `flex-basis` in a column and neither grows nor shrinks.
 - While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width` and as `none` for `max-width`. They are resolved once the width is known.
 
 ## 6. Stacking
 
-`z-index` works on positioned boxes and on children of flex and grid containers. `auto` paints at level 0 but does not start a stacking context, so the children can go above or below boxes outside it. A number, also 0, starts one. So do `fixed`, `sticky`, an `opacity` below 1 and a `transform`.
+`z-index` works on positioned boxes and on children of flex and grid containers. `auto` paints at level 0 but does not start a stacking context, so the children can go above or below boxes outside it. On those boxes a number, also 0, starts one. On other boxes `z-index` does nothing. A stacking context also starts with `fixed`, `sticky`, an `opacity` below 1 and a `transform`.
 
 ## 7. Text
 
-- `font-size: 0` is valid. Such text takes no space and is not measured, because Wire V1 asks for sizes above 0. There is no smallest font size.
+- `font-size: 0` is valid. Such text has no width and is not measured, because Wire V1 asks for sizes above 0. Its lines keep the height that a `line-height` in px gives them. There is no smallest font size.
 - `letter-spacing` percentages carry Tailwind's `em`: `tracking-wide` is 0.025em, which is 2500.
-- `max-lines` is `-webkit-line-clamp`. In a browser that needs `display: -webkit-box`. Here it does not, so the compiler drops the `display` of `line-clamp-*`.
+- `max-lines` is `-webkit-line-clamp`. In a browser that needs `display: -webkit-box`. Here it does not, so the compiler drops the `display` and `-webkit-box-orient` of `line-clamp-*`.
 
 ## 8. The 60 properties
 
@@ -117,6 +98,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 <!-- generated: properties -->
 | # | Property | Accepts | Initial | Inherits | A percentage refers to | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
+|  | every property | `inherit` 1000, `initial` 1001 |  |  |  |  |
 | 1 | `display` | `none` 1, `flex` 2, `block` 3, `grid` 4, `inline-block` 5, `inline-flex` 6, `inline-grid` 7 | `block` | no |  |  |
 | 2 | `flex-direction` | `row` 1, `row-reverse` 2, `column` 3, `column-reverse` 4 | `row` | no |  |  |
 | 3 | `flex-wrap` | `nowrap` 1, `wrap` 2, `wrap-reverse` 3 | `nowrap` | no |  |  |
@@ -131,8 +113,8 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 12 | `column-gap` | `normal` 1; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `normal` | no | own content width | normal is 0 in flex and grid containers. |
 | 13 | `width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width |  |
 | 14 | `height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `auto` |  |
-| 15 | `min-width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width | auto is the automatic minimum for flex and grid items that do not scroll, and 0 elsewhere. |
-| 16 | `min-height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `0px` | auto as for min-width. |
+| 15 | `min-width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width | For flex and grid items auto is the automatic minimum, unless overflow-x is hidden, scroll or auto. Elsewhere it is 0. |
+| 16 | `min-height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `0px` | auto as for min-width, but with overflow-y. |
 | 17 | `max-width` | `none` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `none` | no | containing block width |  |
 | 18 | `max-height` | `none` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `none` | no | containing block height; if unknown, `none` |  |
 | 19 | `margin-top` | `auto` 1; MILLI_PX; PERCENT_MILLI | 0px | no | containing block width |  |
@@ -161,7 +143,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 42 | `left` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block width |  |
 | 43 | `z-index` | `auto` 1; INT32 | `auto` | no |  | auto and 0 paint at the same level, but only 0 starts a stacking context. |
 | 44 | `font-family` | STRING, a font family list | sans-serif | yes |  |  |
-| 45 | `font-size` | MILLI_PX >= 0; PERCENT_MILLI >= 0 | 16px | yes | parent font size | A percentage is inherited as the length it gives. 0 is valid, and such text is never measured. |
+| 45 | `font-size` | MILLI_PX >= 0; PERCENT_MILLI >= 0 | 16px | yes | parent font size | A percentage is inherited as the length it gives. 0 is valid. |
 | 46 | `font-weight` | INT32 1..1000 | 400 | yes |  |  |
 | 47 | `line-height` | `normal` 1; MILLI_PX >= 0; PERCENT_MILLI >= 0; FLOAT64 >= 0 | `normal` | yes | own font size | normal and a number are inherited as they are, so each element applies them to its own font. A percentage is inherited as the length it gives. |
 | 48 | `letter-spacing` | `normal` 1; MILLI_PX; PERCENT_MILLI | `normal` | yes | own font size | normal is 0. A percentage means em / 100 and is inherited as the length it gives. |
@@ -184,10 +166,11 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 <!-- generated: omitted -->
 | Property | CSS keywords left out |
 | --- | --- |
-| `display` | `inline`, `contents`, `flow-root`, `list-item`, `table`, `inline-table` |
+| `display` | `inline`, `contents`, `flow-root`, `list-item`, `table`, `inline-table`, `table-caption`, `table-cell`, `table-column`, `table-column-group`, `table-footer-group`, `table-header-group`, `table-row`, `table-row-group` |
 | `justify-content` | `left`, `right` |
 | `align-items` | `self-start`, `self-end` |
 | `align-self` | `self-start`, `self-end` |
+| `flex-basis` | `stretch` |
 | `width` | `stretch` |
 | `height` | `stretch` |
 | `min-width` | `stretch` |
@@ -208,12 +191,22 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 
 ## 9. Chosen differences from CSS
 
+- `display` starts as `block`, not `inline`. There is no inline layout and no browser style sheet that turns containers into blocks.
+- `border-*-width` starts as 0, not `medium`. CSS hides that width behind `border-style: none`, which V1 cannot say. Tailwind's Preflight sets 0 too.
+- `font-family` starts as `sans-serif`. CSS leaves it to the browser.
+- `letter-spacing` percentages are inherited as a length, not as a percentage. Tailwind writes tracking in `em`, which is inherited that way. V1 has no `em`, so the percentage takes its place.
+- Every box is `border-box`, and every border is solid. CSS starts with `content-box` and `none`.
+- `max-lines` works with every `display` and without `overflow: hidden`. The last line ends in an ellipsis whatever `text-overflow` says.
+- An ignored inline override has replaced the earlier one. CSS keeps the earlier declaration.
 - `visibility: collapse` acts as `hidden`. CSS Flexbox removes the item but keeps its height, and Chromium does not do that either.
 - Margins do not collapse.
+- Side by side, `inline-block` and the like have no space between them, their lines have no height of their own, and `auto` margins take up free space. CSS places them in a line of text.
+
+Values without a form in V1 are in sections 8 and 10.
 
 ## 10. What V1 cannot carry
 
-Wire V1 is frozen, so a new property needs a number above 60. It can start in the style table, whose form is not fixed yet, and become an inline override in the next wire version. The list was compared with all properties that Tailwind 4.3.5 sets.
+Wire V1 is frozen: its 60 numbers, its value kinds and its reserved byte. A new property needs a number above 60. It, a new kind, a mark or a flag can start in the style table, whose form is not fixed yet, and become an inline override in the next wire version. The list was compared with all properties that the utilities of Tailwind 4.3.5 set. Names with a `-webkit-` prefix are left out when the plain name is listed.
 
 <!-- generated: gaps -->
 | CSS | How to add it |
@@ -254,7 +247,8 @@ Wire V1 is frozen, so a new property needs a number above 60. It can start in th
 | `transition-property`, `transition-duration`, `transition-timing-function`, `transition-delay`, `transition-behavior` | an entry of the style table that names properties, times and a curve |
 | `backdrop-filter`, `filter` | one float64 or milli_px property for each function, such as blur |
 | `overscroll-behavior`, `overscroll-behavior-x`, `overscroll-behavior-y`, `scroll-behavior`, `scrollbar-gutter`, `scrollbar-width`, `scrollbar-color`, `touch-action` | enum, two colors for scrollbar-color |
-| `scroll-snap-align`, `scroll-snap-stop`, `scroll-snap-type`, `scroll-margin`, `scroll-padding` | enum, and milli_px for each side, which have names of their own |
+| `scroll-snap-align`, `scroll-snap-stop`, `scroll-snap-type` | enum |
+| `scroll-margin`, `scroll-margin-inline`, `scroll-margin-block`, `scroll-margin-inline-start`, `scroll-margin-inline-end`, `scroll-margin-block-start`, `scroll-margin-block-end`, `scroll-margin-top`, `scroll-margin-right`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-padding`, `scroll-padding-inline`, `scroll-padding-block`, `scroll-padding-inline-start`, `scroll-padding-inline-end`, `scroll-padding-block-start`, `scroll-padding-block-end`, `scroll-padding-top`, `scroll-padding-right`, `scroll-padding-bottom`, `scroll-padding-left` | milli_px for each side |
 | `appearance`, `field-sizing`, `resize` | enum, if native-looking controls are wanted |
 | vw, vh and the svh, lvh and dvh family | a new kind with a unit and an amount, resolved in layout. w-screen and h-screen need it |
 | em, ex, ch, lh | the same new kind. em works today only where a percentage refers to the font size: font-size, line-height and letter-spacing |
@@ -264,16 +258,16 @@ Wire V1 is frozen, so a new property needs a number above 60. It can start in th
 | lengths over 2,147,483.647 px | a 64-bit length. A million rows of 32 px in one box are 15 times too tall, so such lists need virtual scrolling |
 | root font scaling | a scale that the host applies to lengths written in rem, which needs a mark on those lengths |
 | !important, as in p-4! | a layer above inline in the style table |
-| letter-spacing percentages that each descendant resolves | a keyword-like flag. Tailwind only uses em |
+| letter-spacing percentages that each descendant resolves | a flag. Tailwind only uses em |
 | rules for children, as in space-*, divide-* and the variants * and ** | a mark in the style table for rules that apply to the children of a node |
-| variants outside the list of conditions, such as peer-*, first, odd, max-md and container queries | new names in the list, placed as Tailwind orders them |
+| variants outside the list of conditions, such as peer-*, first, odd, max-md and container queries | new names in the list |
 | CSS variables | not decided. Until then the compiler replaces theme variables by their values |
 <!-- end -->
 
 Tailwind also sets these, which are not planned:
 
 <!-- generated: unsupported -->
-`animation`, `backface-visibility`, `background-attachment`, `background-blend-mode`, `background-clip`, `background-origin`, `border-collapse`, `border-spacing`, `box-decoration-break`, `break-after`, `break-before`, `break-inside`, `caption-side`, `clear`, `clip-path`, `columns`, `contain`, `container-type`, `content`, `float`, `forced-color-adjust`, `list-style-image`, `list-style-position`, `list-style-type`, `mask-clip`, `mask-composite`, `mask-image`, `mask-mode`, `mask-origin`, `mask-position`, `mask-repeat`, `mask-size`, `mask-type`, `mix-blend-mode`, `perspective`, `perspective-origin`, `table-layout`, `transform-box`, `transform-style`, `will-change`, `zoom`.
+`-moz-osx-font-smoothing`, `-webkit-box-orient`, `-webkit-font-smoothing`, `animation`, `backface-visibility`, `background-attachment`, `background-blend-mode`, `background-clip`, `background-origin`, `border-collapse`, `border-spacing`, `box-decoration-break`, `break-after`, `break-before`, `break-inside`, `caption-side`, `clear`, `clip-path`, `columns`, `contain`, `container-name`, `container-type`, `content`, `float`, `forced-color-adjust`, `list-style-image`, `list-style-position`, `list-style-type`, `mask-clip`, `mask-composite`, `mask-image`, `mask-mode`, `mask-origin`, `mask-position`, `mask-repeat`, `mask-size`, `mask-type`, `mix-blend-mode`, `perspective`, `perspective-origin`, `table-layout`, `transform-box`, `transform-style`, `will-change`, `zoom`.
 <!-- end -->
 
 ## 11. Not decided here

@@ -1,13 +1,11 @@
 {
   "schema_version": 1,
-  "wire_schema": "wire/v1/schema.json",
-  "rem_px": 16,
   "wide_keywords": { "inherit": 1000, "initial": 1001 },
   "properties": [
     {
       "id": 1, "css": "display", "inherits": false,
       "accepts": { "enum": { "none": 1, "flex": 2, "block": 3, "grid": 4, "inline-block": 5, "inline-flex": 6, "inline-grid": 7 } },
-      "omitted": ["inline", "contents", "flow-root", "list-item", "table", "inline-table"],
+      "omitted": ["inline", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group"],
       "initial": { "enum": "block" }
     },
     {
@@ -61,6 +59,7 @@
         "milli_px": { "min": 0 },
         "percent_milli": { "min": 0, "of": "flex_container_main_size", "unknown": "content" }
       },
+      "omitted": ["stretch"],
       "initial": { "enum": "auto" },
       "note": "auto takes width or height, whichever is the main size."
     },
@@ -113,7 +112,7 @@
       },
       "omitted": ["stretch"],
       "initial": { "enum": "auto" },
-      "note": "auto is the automatic minimum for flex and grid items that do not scroll, and 0 elsewhere."
+      "note": "For flex and grid items auto is the automatic minimum, unless overflow-x is hidden, scroll or auto. Elsewhere it is 0."
     },
     {
       "id": 16, "css": "min-height", "inherits": false,
@@ -124,7 +123,7 @@
       },
       "omitted": ["stretch"],
       "initial": { "enum": "auto" },
-      "note": "auto as for min-width."
+      "note": "auto as for min-width, but with overflow-y."
     },
     {
       "id": 17, "css": "max-width", "inherits": false,
@@ -297,7 +296,7 @@
       "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "parent_font_size" } },
       "omitted": ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "smaller", "larger"],
       "initial": { "milli_px": 16000 },
-      "note": "A percentage is inherited as the length it gives. 0 is valid, and such text is never measured."
+      "note": "A percentage is inherited as the length it gives. 0 is valid."
     },
     {
       "id": 46, "css": "font-weight", "inherits": true,
@@ -482,7 +481,8 @@
     { "css": ["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"], "add": "an entry of the style table that names properties, times and a curve" },
     { "css": ["backdrop-filter", "filter"], "add": "one float64 or milli_px property for each function, such as blur" },
     { "css": ["overscroll-behavior", "overscroll-behavior-x", "overscroll-behavior-y", "scroll-behavior", "scrollbar-gutter", "scrollbar-width", "scrollbar-color", "touch-action"], "add": "enum, two colors for scrollbar-color" },
-    { "css": ["scroll-snap-align", "scroll-snap-stop", "scroll-snap-type", "scroll-margin", "scroll-padding"], "add": "enum, and milli_px for each side, which have names of their own" },
+    { "css": ["scroll-snap-align", "scroll-snap-stop", "scroll-snap-type"], "add": "enum" },
+    { "css": ["scroll-margin", "scroll-margin-inline", "scroll-margin-block", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-padding", "scroll-padding-inline", "scroll-padding-block", "scroll-padding-inline-start", "scroll-padding-inline-end", "scroll-padding-block-start", "scroll-padding-block-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"], "add": "milli_px for each side" },
     { "css": ["appearance", "field-sizing", "resize"], "add": "enum, if native-looking controls are wanted" }
   ],
   "value_gaps": [
@@ -494,12 +494,12 @@
     { "value": "lengths over 2,147,483.647 px", "add": "a 64-bit length. A million rows of 32 px in one box are 15 times too tall, so such lists need virtual scrolling" },
     { "value": "root font scaling", "add": "a scale that the host applies to lengths written in rem, which needs a mark on those lengths" },
     { "value": "!important, as in p-4!", "add": "a layer above inline in the style table" },
-    { "value": "letter-spacing percentages that each descendant resolves", "add": "a keyword-like flag. Tailwind only uses em" },
+    { "value": "letter-spacing percentages that each descendant resolves", "add": "a flag. Tailwind only uses em" },
     { "value": "rules for children, as in space-*, divide-* and the variants * and **", "add": "a mark in the style table for rules that apply to the children of a node" },
-    { "value": "variants outside the list of conditions, such as peer-*, first, odd, max-md and container queries", "add": "new names in the list, placed as Tailwind orders them" },
+    { "value": "variants outside the list of conditions, such as peer-*, first, odd, max-md and container queries", "add": "new names in the list" },
     { "value": "CSS variables", "add": "not decided. Until then the compiler replaces theme variables by their values" }
   ],
   "unsupported": [
-    "animation", "backface-visibility", "background-attachment", "background-blend-mode", "background-clip", "background-origin", "border-collapse", "border-spacing", "box-decoration-break", "break-after", "break-before", "break-inside", "caption-side", "clear", "clip-path", "columns", "contain", "container-type", "content", "float", "forced-color-adjust", "list-style-image", "list-style-position", "list-style-type", "mask-clip", "mask-composite", "mask-image", "mask-mode", "mask-origin", "mask-position", "mask-repeat", "mask-size", "mask-type", "mix-blend-mode", "perspective", "perspective-origin", "table-layout", "transform-box", "transform-style", "will-change", "zoom"
+    "-moz-osx-font-smoothing", "-webkit-box-orient", "-webkit-font-smoothing", "animation", "backface-visibility", "background-attachment", "background-blend-mode", "background-clip", "background-origin", "border-collapse", "border-spacing", "box-decoration-break", "break-after", "break-before", "break-inside", "caption-side", "clear", "clip-path", "columns", "contain", "container-name", "container-type", "content", "float", "forced-color-adjust", "list-style-image", "list-style-position", "list-style-type", "mask-clip", "mask-composite", "mask-image", "mask-mode", "mask-origin", "mask-position", "mask-repeat", "mask-size", "mask-type", "mix-blend-mode", "perspective", "perspective-origin", "table-layout", "transform-box", "transform-style", "will-change", "zoom"
   ]
 }

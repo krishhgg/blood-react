@@ -107,8 +107,6 @@ function generateTs(contract) {
     '// Do not edit manually; run `node scripts/gen-style-contract.mjs`.',
     '// The rules are explained in `docs/architecture/style-contract.md`.',
     '',
-    `export const STYLE_REM_PX = ${contract.rem_px};`,
-    '',
     '/** Keywords of every property. */',
     'export const STYLE_WIDE_KEYWORDS = {',
     ...entries(contract.wide_keywords),
@@ -124,7 +122,7 @@ function generateTs(contract) {
     ...entries(contract.aliases),
     '} as const;',
     '',
-    '/** Variant conditions, weakest first. */',
+    '/** Variant conditions. More state conditions win, then the later rule. */',
     'export const STYLE_CONDITIONS = [',
     ...contract.conditions.map(condition => `  ${JSON.stringify(condition)},`),
     '] as const;',
@@ -135,11 +133,13 @@ function generateTs(contract) {
 const words = name => name.replaceAll('_', ' ');
 const px = milli => `${milli / 1000}px`;
 
+const keywordsText = keywords => Object.entries(keywords).map(([name, number]) => `\`${name}\` ${number}`).join(', ');
+
 function acceptsText({ accepts }) {
   const range = ({ min, max, clamp }) =>
     clamp ? `, clamped to ${min}..${max}` : max !== undefined ? ` ${min}..${max}` : min !== undefined ? ` >= ${min}` : '';
   const parts = [];
-  if (accepts.enum) parts.push(Object.entries(accepts.enum).map(([name, number]) => `\`${name}\` ${number}`).join(', '));
+  if (accepts.enum) parts.push(keywordsText(accepts.enum));
   if (accepts.milli_px) parts.push(`MILLI_PX${range(accepts.milli_px)}`);
   if (accepts.percent_milli) parts.push(`PERCENT_MILLI${range(accepts.percent_milli)}`);
   if (accepts.float64) parts.push(`FLOAT64${range(accepts.float64)}`);
@@ -168,6 +168,7 @@ function specTables(contract) {
     properties: [
       row(['#', 'Property', 'Accepts', 'Initial', 'Inherits', 'A percentage refers to', 'Notes']),
       row(['---', '---', '---', '---', '---', '---', '---']),
+      row(['', 'every property', keywordsText(contract.wide_keywords), '', '', '', '']),
       ...contract.properties.map(property => row([
         property.id, `\`${property.css}\``, acceptsText(property), initialText(property),
         property.inherits ? 'yes' : 'no', percentText(property), property.note ?? '',
@@ -179,8 +180,8 @@ function specTables(contract) {
       ...contract.properties.filter(property => property.omitted)
         .map(property => row([`\`${property.css}\``, code(property.omitted)])),
     ],
-    conditions: contract.conditions.map(({ name, kind, min_width_px: width }, i) =>
-      `${i + 1}. \`${name}\` (${kind}${width === undefined ? '' : `, at least ${width}px wide`})`),
+    conditions: ['state', 'media'].map(kind => `- **${kind}:** ${contract.conditions.filter(condition => condition.kind === kind)
+      .map(({ name, min_width_px: width }) => `\`${name}\`${width === undefined ? '' : ` (${width}px)`}`).join(', ')}`),
     gaps: [
       row(['CSS', 'How to add it']),
       row(['---', '---']),

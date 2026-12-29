@@ -2,8 +2,6 @@
 // Do not edit manually; run `node scripts/gen-style-contract.mjs`.
 // The rules are explained in `docs/architecture/style-contract.md`.
 
-export const STYLE_REM_PX = 16;
-
 /** Keywords of every property. */
 export const STYLE_WIDE_KEYWORDS = {
   "inherit": 1000,
@@ -12,7 +10,7 @@ export const STYLE_WIDE_KEYWORDS = {
 
 /** Properties by CSS name. `id` is the `STYLE_PROP_*` number, and `accepts` has the wire kinds with their rules. */
 export const STYLE_PROPERTIES = {
-  "display": {"id":1,"inherits":false,"accepts":{"enum":{"none":1,"flex":2,"block":3,"grid":4,"inline-block":5,"inline-flex":6,"inline-grid":7}},"omitted":["inline","contents","flow-root","list-item","table","inline-table"],"initial":{"enum":"block"}},
+  "display": {"id":1,"inherits":false,"accepts":{"enum":{"none":1,"flex":2,"block":3,"grid":4,"inline-block":5,"inline-flex":6,"inline-grid":7}},"omitted":["inline","contents","flow-root","list-item","table","inline-table","table-caption","table-cell","table-column","table-column-group","table-footer-group","table-header-group","table-row","table-row-group"],"initial":{"enum":"block"}},
   "flex-direction": {"id":2,"inherits":false,"accepts":{"enum":{"row":1,"row-reverse":2,"column":3,"column-reverse":4}},"initial":{"enum":"row"}},
   "flex-wrap": {"id":3,"inherits":false,"accepts":{"enum":{"nowrap":1,"wrap":2,"wrap-reverse":3}},"initial":{"enum":"nowrap"}},
   "justify-content": {"id":4,"inherits":false,"accepts":{"enum":{"normal":1,"stretch":2,"flex-start":3,"flex-end":4,"center":5,"start":6,"end":7,"safe center":8,"safe flex-end":9,"space-between":10,"space-around":11,"space-evenly":12}},"omitted":["left","right"],"initial":{"enum":"normal"}},
@@ -21,7 +19,7 @@ export const STYLE_PROPERTIES = {
   "align-content": {"id":7,"inherits":false,"accepts":{"enum":{"normal":1,"stretch":2,"flex-start":3,"flex-end":4,"center":5,"start":6,"end":7,"safe center":8,"safe flex-end":9,"space-between":10,"space-around":11,"space-evenly":12,"baseline":13}},"initial":{"enum":"normal"}},
   "flex-grow": {"id":8,"inherits":false,"accepts":{"float64":{"min":0}},"initial":{"float64":0}},
   "flex-shrink": {"id":9,"inherits":false,"accepts":{"float64":{"min":0}},"initial":{"float64":1}},
-  "flex-basis": {"id":10,"inherits":false,"accepts":{"enum":{"auto":1,"min-content":2,"max-content":3,"fit-content":4,"content":5},"milli_px":{"min":0},"percent_milli":{"min":0,"of":"flex_container_main_size","unknown":"content"}},"initial":{"enum":"auto"}},
+  "flex-basis": {"id":10,"inherits":false,"accepts":{"enum":{"auto":1,"min-content":2,"max-content":3,"fit-content":4,"content":5},"milli_px":{"min":0},"percent_milli":{"min":0,"of":"flex_container_main_size","unknown":"content"}},"omitted":["stretch"],"initial":{"enum":"auto"}},
   "row-gap": {"id":11,"inherits":false,"accepts":{"enum":{"normal":1},"milli_px":{"min":0},"percent_milli":{"min":0,"of":"own_content_height","unknown":"0px"}},"initial":{"enum":"normal"}},
   "column-gap": {"id":12,"inherits":false,"accepts":{"enum":{"normal":1},"milli_px":{"min":0},"percent_milli":{"min":0,"of":"own_content_width"}},"initial":{"enum":"normal"}},
   "width": {"id":13,"inherits":false,"accepts":{"enum":{"auto":1,"min-content":2,"max-content":3,"fit-content":4},"milli_px":{"min":0},"percent_milli":{"min":0,"of":"containing_block_width"}},"omitted":["stretch"],"initial":{"enum":"auto"}},
@@ -116,7 +114,7 @@ export const STYLE_ALIASES = {
   "-webkit-line-clamp": ["max-lines"],
 } as const;
 
-/** Variant conditions, weakest first. */
+/** Variant conditions. More state conditions win, then the later rule. */
 export const STYLE_CONDITIONS = [
   {"name":"group-checked","kind":"state"},
   {"name":"group-hover","kind":"state"},
