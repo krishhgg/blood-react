@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
     0
 }
 
-/// The boxes, after making sure that delays lead to the same ones.
+/// The boxes, after making sure that delays and changes lead to the same ones.
 priv fn check_page(text: str) -> str fails { Refused } {
     let page = read_page(text)?
     let layout = breact.layout.Layout.new()
@@ -26,5 +26,9 @@ priv fn check_page(text: str) -> str fails { Refused } {
     let _ = lay_out(mut slow, mut slow_layout)
     assert boxes_of(slow, slow_layout) == boxes
 
+    let wrong = check_edits(mut page, mut layout, false, page.nodes.len(), KINDS)
+    if !wrong.is_empty() { return "wrong $wrong" }
+    let slow_wrong = check_edits(mut slow, mut slow_layout, true, slow.nodes.len(), KINDS)
+    if !slow_wrong.is_empty() { return "wrong with delays $slow_wrong" }
     boxes
 }

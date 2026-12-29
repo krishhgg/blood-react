@@ -5,7 +5,7 @@
  *   node scripts/compare-layout.mjs [--write]                             # the recorded pages, no browser needed
  *   node scripts/compare-layout.mjs --chromium PATH [--first SEED] [--seeds N]  # more random pages
  *
- * The program also lays out each page with delayed text, and checks that
+ * The program also lays out each page with delayed text and after random changes, and checks that
  * the boxes are the same. It needs `blood` on PATH.
  *
  * The first form also checks that `pages_fixture.blood` has the exact boxes that the program gave. The
