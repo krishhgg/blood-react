@@ -623,6 +623,53 @@ test "each changed position is noted once, and none of a commit that is rolled b
     assert take_changes(mut tree) == ""
 }
 
+test "the parent of a deleted node is noted, and nothing is left to read at its position" {
+    let tree = Tree.new()
+    let first: Vec<u8> = []
+    for index in 1u32..=4 { push_create(mut first, index, breact.wire.NODE_KIND_INPUT) }
+    for index in 1u32..=4 { push_append(mut first, index - 1, index) }
+    assert run(mut tree, first, 8, 1) is .Applied(_)
+    let _ = take_changes(mut tree)
+
+    // Node 4 changes, and then 2 goes with all that is below it.
+    let second: Vec<u8> = []
+    push_op(mut second, breact.wire.OP_SET_TEXT, 4)
+    second.push_u32_le(0)
+    second.push_u64_le(0)
+    push_long_text(mut second)
+    push_op(mut second, breact.wire.OP_DELETE_SUBTREE, 2)
+    assert run(mut tree, second, 2, 2) is .Applied(_)
+    assert take_changes(mut tree) == "1:$CHANGED_CHILDREN 4:$CHANGED_CONTENT"
+    for at in 2u32..=4 {
+        assert tree.position(tree.id_at(at)).is_none() && tree.text_at(at) == ""
+        assert tree.parent_at(at) == NONE && tree.first_child_at(at) == NONE && tree.next_at(at) == NONE
+    }
+
+    // One commit can't use a position again, but two can come before the host looks.
+    let third: Vec<u8> = []
+    push_op(mut third, breact.wire.OP_DELETE_SUBTREE, 1)
+    push_create_again(mut third, 1)
+    assert run(mut tree, third, 2, 3) is .Rejected(error) && error.code == breact.wire.ERR_REUSE_BEFORE_ACK
+    let fourth: Vec<u8> = []
+    push_op(mut fourth, breact.wire.OP_DELETE_SUBTREE, 1)
+    assert run(mut tree, fourth, 1, 3) is .Applied(_)
+    let fifth: Vec<u8> = []
+    push_create_again(mut fifth, 1)
+    assert run(mut tree, fifth, 1, 4) is .Applied(_)
+    assert take_changes(mut tree) == "0:$CHANGED_CHILDREN 1:$CHANGED_NODE"
+    assert tree.position(breact.wire.NodeId { index: 1, gen: 1 }).is_none()
+}
+
+/// The second node of a slot.
+priv fn push_create_again(mut out: Vec<u8>, index: u32) {
+    out.push_byte(breact.wire.OP_CREATE_NODE)
+    out.push_u32_le(index)
+    out.push_u32_le(2)
+    out.push_byte(breact.wire.NODE_KIND_VIEW)
+    out.push_byte(0)
+    out.push_u16_le(0)
+}
+
 test "layout reads the nodes of a tree by position" {
     let tree = Tree.new()
     assert tree.position(breact.wire.NULL_NODE_ID).is_none()
