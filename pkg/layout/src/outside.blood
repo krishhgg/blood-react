@@ -1,9 +1,20 @@
 /// Boxes outside of the flow: `position: absolute` and `fixed`.
 ///
-/// The flow leaves them out. `Place` of the parent only notes that they are there. After the flow, each box that is due
-/// gets its place in its containing block, the outer ones first. Such a box is asked the same questions as any other. A
-/// change in it climbs no higher than the box.
+/// The flow leaves them out. `Place` of the parent only notes the spot where such a box would stand. After the flow, each
+/// box that is due gets its place in its containing block, the outer ones first. Such a box is asked the same questions
+/// as any other. A change in it climbs no higher than the box.
 namespace breact.layout
+
+/// Where a box would stand in the flow, from the border box of its parent. In a flex container or a grid this is the
+/// content box. In a block, `x` and `y` are for a box that starts a line of its own, and the others for one with
+/// `display: inline-block` and the like.
+@derive(Copy, Eq)
+priv struct Spot {
+    x: i32 = 0
+    y: i32 = 0
+    other_x: i32 = 0
+    other_y: i32 = 0
+}
 
 /// What only few nodes need: boxes outside of the flow, their containing blocks, and the nodes between those.
 @derive(Copy)
@@ -11,6 +22,9 @@ priv struct Extra {
     at: u32
     /// Whether the node is a box outside of the flow. The next fields are only for those.
     is_box: bool = false
+    spot: Spot = Spot {}
+    /// Whether the last place came from the spot, on at least one axis.
+    uses_spot: bool = false
     is_due: bool = false
     /// The run in which something in it still waited for text.
     blocked_run: u32 = 0
@@ -22,8 +36,9 @@ priv struct Extra {
     after: u32 = 0xFFFF_FFFF
     /// The first box that this node contains.
     first: u32 = 0xFFFF_FFFF
-    /// The last sweep that came by.
+    /// The last sweep that came by, and whether it took all boxes.
     sweep: u32 = 0
+    swept_all: bool = false
     /// Whether the node is between a box and its containing block.
     is_between: bool = false
     /// Hidden, or not in the tree, while a box below it was due.
@@ -32,6 +47,7 @@ priv struct Extra {
 
 @derive(Copy, Eq)
 priv enum Change {
+    Moved
     Resized
     /// Another style: boxes below can have another containing block.
     Restyled
@@ -105,15 +121,21 @@ priv fn unlink(mut layout: Layout, box: u64) {
     layout.extras[box].after = NONE
 }
 
-/// Finds the boxes among the children while their parent is placed.
-priv fn note_boxes<S: Source>(mut layout: Layout, source: S, at: u32) {
+/// Notes the spot of a box while its parent is placed.
+priv fn note_box<S: Source>(mut layout: Layout, source: S, at: u32, spot: Spot) {
+    let i = extra_of(mut layout, at)
+    let is_new = !layout.extras[i].is_box
+    let is_moved = layout.extras[i].spot != spot
+    layout.extras[i].is_box = true
+    layout.extras[i].spot = spot
+    if is_new || (is_moved && layout.extras[i].uses_spot) { make_due(mut layout, source, i) }
+}
+
+/// The boxes among the children of a flex container or a grid.
+priv fn note_boxes<S: Source>(mut layout: Layout, source: S, at: u32, content: Spot) {
     let child = source.first_child(at)
     while child != NONE {
-        if is_out(source.style(child)) && !is_box(layout, child) {
-            let i = extra_of(mut layout, child)
-            layout.extras[i].is_box = true
-            make_due(mut layout, source, i)
-        }
+        if is_out(source.style(child)) { note_box(mut layout, source, child, content) }
         child = source.next(child)
     }
 }
@@ -172,12 +194,13 @@ priv fn hide<S: Source>(mut layout: Layout, source: S, at: u32, top: u32) {
     layout.extras[extra].hides = true
 }
 
-/// Stores a border box. Boxes outside of the flow can depend on its size.
+/// Stores a border box. Boxes outside of the flow can depend on it.
 priv fn set_rect(mut layout: Layout, at: u32, rect: Rect) {
     let i = at.to_u64()
     if layout.cells[i].extra != NONE {
         let old = layout.cells[i].rect
-        if old.width != rect.width || old.height != rect.height { layout.changed.push(Changed { at, change: .Resized }) }
+        let change = if old.width != rect.width || old.height != rect.height { Change.Resized } else { Change.Moved }
+        if old != rect { layout.changed.push(Changed { at, change }) }
     }
     layout.cells[i].rect = rect
 }
@@ -237,29 +260,30 @@ priv fn follow_changes<S: Source>(mut layout: Layout, source: S) {
     while (try layout.changed.pop()).ok() is .Some(changed) {
         let extra = layout.cells[changed.at.to_u64()].extra
         if extra == NONE { continue }
-        sweep(mut layout, source, extra.to_u64())
-        if !layout.extras[extra.to_u64()].is_between || changed.change != .Restyled { continue }
+        if changed.change != .Moved { sweep(mut layout, source, extra.to_u64(), true) }
+        if !layout.extras[extra.to_u64()].is_between { continue }
         let above = changed.at
-        // The node can be the first one that holds them now.
-        while above != ROOT && (above == changed.at || !source.style(above).holds_placed) {
+        // With another style, the node can be the first one that holds them.
+        while above != ROOT && ((above == changed.at && changed.change is .Restyled) || !source.style(above).holds_placed) {
             above = source.parent(above)
             if above == NONE { break }
             let outer = layout.cells[above.to_u64()].extra
-            if outer != NONE { sweep(mut layout, source, outer.to_u64()) }
+            if outer != NONE { sweep(mut layout, source, outer.to_u64(), changed.change is .Restyled) }
         }
     }
 }
 
-/// Makes the boxes in a containing block due.
-priv fn sweep<S: Source>(mut layout: Layout, source: S, holder: u64) {
-    if layout.extras[holder].sweep == layout.sweep { return }
+/// Makes the boxes in a containing block due: all, or the ones that stand at their spot.
+priv fn sweep<S: Source>(mut layout: Layout, source: S, holder: u64, all: bool) {
+    if layout.extras[holder].sweep == layout.sweep && (layout.extras[holder].swept_all || !all) { return }
     layout.extras[holder].sweep = layout.sweep
+    layout.extras[holder].swept_all = all
     let box = layout.extras[holder].first
     while box != NONE {
         let i = box.to_u64()
         // Its containing block can become another one, and with it the list.
         box = layout.extras[i].after
-        make_due(mut layout, source, i)
+        if all || layout.extras[i].uses_spot { make_due(mut layout, source, i) }
     }
 }
 
@@ -342,6 +366,16 @@ priv struct Room {
     side: Side
 }
 
+/// Where the flow would put a box on one axis: at which side of which place.
+@derive(Copy)
+priv struct Anchor {
+    from: i64 = 0
+    to: i64 = 0
+    side: Side = .Start
+    /// A box that does not fit in there stands at its start.
+    is_safe: bool = false
+}
+
 /// The place that a box gets in its containing block (Position 3, sections 3.5 and 4). The answer means nothing
 /// while others are missing.
 priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
@@ -354,8 +388,11 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     let height = std.num.max(outer.height.to_i64() - border[TOP].to_i64() - border[BOTTOM].to_i64(), 0)
     let (left, right) = (given_height(style.inset[LEFT], .Some(width)), given_height(style.inset[RIGHT], .Some(width)))
     let (top, bottom) = (given_height(style.inset[TOP], .Some(height)), given_height(style.inset[BOTTOM], .Some(height)))
-    let across_room = room_of(left, right, width)
-    let down_room = room_of(top, bottom, height)
+    let uses_spot = (left is .None && right is .None) || (top is .None && bottom is .None)
+    layout.extras[box].uses_spot = uses_spot
+    let (anchor_x, anchor_y) = if uses_spot { anchors_of(layout, source, box, holder) } else { (Anchor {}, Anchor {}) }
+    let across_room = room_of(left, right, width, anchor_x)
+    let down_room = room_of(top, bottom, height, anchor_y)
 
     let is_image = source.kind(at) == .Image
     let has_width = left is .Some(_) && right is .Some(_)
@@ -384,7 +421,7 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     let x = if has_width {
         across_room.from + auto_margin(style, LEFT, RIGHT, across_room.to - across_room.from - across_size, true)
     } else {
-        place_in(across_room, across_size)
+        place_in(across_room, anchor_x, uses_spot && left is .None && right is .None, across_size)
     }
     let down_size = placed.height + margins(style, TOP, BOTTOM, width)
     let y = if has_height {
@@ -395,7 +432,7 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
             align_in(down_room, align, height, down_size)
         }
     } else {
-        place_in(down_room, down_size)
+        place_in(down_room, anchor_y, uses_spot && top is .None && bottom is .None, down_size)
     }
     set_rect(mut layout, at, Rect {
         x: stored(border[LEFT].to_i64() + x + margin_of(style.margin[LEFT], width)),
@@ -405,15 +442,25 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     })
 }
 
-/// The room between two insets, from the start if both are `auto`. If there is less than nothing, the start counts.
-priv fn room_of(start: Option<i64>, end: Option<i64>, whole: i64) -> Room {
-    if start is .None && end is .Some(inset) { return Room { from: std.num.min(0, whole - inset), to: whole - inset, side: .End } }
-    let from = start ?? 0
-    Room { from, to: std.num.max(whole - (end ?? 0), from), side: .Start }
+/// The room between two insets. If both are `auto`, the box stands at the spot of the flow. If there is less than
+/// nothing, the start counts.
+priv fn room_of(start: Option<i64>, end: Option<i64>, whole: i64, anchor: Anchor) -> Room {
+    if start is .Some(from) { return Room { from, to: std.num.max(whole - (end ?? 0), from), side: .Start } }
+    if end is .Some(inset) { return Room { from: std.num.min(0, whole - inset), to: whole - inset, side: .End } }
+    match anchor.side {
+        .Start => Room { from: anchor.from, to: std.num.max(whole, anchor.from), side: .Start },
+        .End => Room { from: std.num.min(0, anchor.to), to: anchor.to, side: .End },
+        .Center => {
+            let middle = anchor.from + (anchor.to - anchor.from) / 2
+            let half = std.num.max(std.num.min(middle, whole - middle), 0)
+            Room { from: middle - half, to: middle + half, side: .Center }
+        }
+    }
 }
 
 /// Where a box of this size starts, with its margins.
-priv fn place_in(room: Room, size: i64) -> i64 {
+priv fn place_in(room: Room, anchor: Anchor, is_at_spot: bool, size: i64) -> i64 {
+    if is_at_spot && anchor.is_safe && size > anchor.to - anchor.from { return anchor.from }
     match room.side {
         .Start => room.from,
         .End => room.to - size,
@@ -427,7 +474,7 @@ priv fn align_in(room: Room, align: Align, whole: i64, size: i64) -> i64 {
     let (side, is_safe) = side_of(align, false)
     let overflows = size > room.to - room.from
     if align == .Normal || (overflows && is_safe) { return room.from }
-    let start = place_in(Room { side, ..room }, size)
+    let start = place_in(Room { side, ..room }, Anchor {}, false, size)
     if !overflows { return start }
     std.num.max(std.num.min(start, std.num.max(whole, room.to) - size), std.num.min(0, room.from))
 }
@@ -451,5 +498,62 @@ priv fn side_of(align: Align, is_reversed: bool) -> (Side, bool) {
         .SafeCenter => (.Center, true),
         .Start | .Baseline => (.Start, false),
         .End | .LastBaseline => (.End, false),
+    }
+}
+
+/// The same for `justify-content` with the box as the only item. As in browsers, `safe` changes nothing here.
+priv fn side_of_line(justify: Distribute, is_reversed: bool) -> Side {
+    let (start, end) = if is_reversed { (Side.End, Side.Start) } else { (Side.Start, Side.End) }
+    match justify {
+        .Stretch | .FlexStart | .SpaceBetween => start,
+        .FlexEnd | .SafeFlexEnd => end,
+        .Start => .Start,
+        .End => .End,
+        .Center | .SafeCenter | .SpaceAround | .SpaceEvenly => .Center,
+    }
+}
+
+/// Where the flow would put a box, from the padding box of its containing block.
+priv fn anchors_of<S: Source>(layout: Layout, source: S, box: u64, holder: u32) -> (Anchor, Anchor) {
+    let extra = layout.extras[box]
+    let parent = source.parent(extra.at)
+    let border = source.style(holder).border
+    let (x, y) = (0 - border[LEFT].to_i64(), 0 - border[TOP].to_i64())
+    let above = parent
+    while above != holder {
+        let rect = layout.cells[above.to_u64()].rect
+        x += rect.x.to_i64()
+        y += rect.y.to_i64()
+        // The place of a box outside of the flow is from its containing block, which is not above `holder`.
+        above = if is_out(source.style(above)) { layout.container(above) } else { source.parent(above) }
+    }
+    let spot = extra.spot
+    let (style, parent_style) = (source.style(extra.at), source.style(parent))
+    let start_x = Anchor { from: x + spot.x.to_i64(), to: x + spot.x.to_i64() }
+    if !is_flex(parent_style) && !is_grid(parent_style) {
+        if is_inline(style) {
+            let (inline_x, line) = (x + spot.other_x.to_i64(), y + spot.other_y.to_i64())
+            return (Anchor { from: inline_x, to: inline_x }, Anchor { from: line, to: line })
+        }
+        let line = y + spot.y.to_i64()
+        // Only its own `align-self` counts in a block.
+        let (side, is_safe) = side_of(style.align_self ?? .Normal, false)
+        return (start_x, Anchor { from: line, to: line, side, is_safe })
+    }
+    let across = Anchor { to: x + spot.other_x.to_i64(), ..start_x }
+    let down = Anchor { from: y + spot.y.to_i64(), to: y + spot.other_y.to_i64() }
+    if is_grid(parent_style) && parent == holder {
+        // A grid gives its own boxes all of its padding box as their cell.
+        let rect = layout.cells[holder.to_u64()].rect
+        across = Anchor { to: rect.width.to_i64() - border[LEFT].to_i64() - border[RIGHT].to_i64() }
+        down = Anchor { to: rect.height.to_i64() - border[TOP].to_i64() - border[BOTTOM].to_i64() }
+    }
+    let axes = if is_flex(parent_style) { axes_of(parent_style) } else { ROW_AXES }
+    let (side, is_safe) = side_of(style.align_self ?? parent_style.align_items, axes.is_wrap_reversed)
+    let main = if is_flex(parent_style) { side_of_line(parent_style.justify_content, axes.is_reversed) } else { Side.Start }
+    if axes.is_row {
+        (Anchor { side: main, ..across }, Anchor { side, is_safe, ..down })
+    } else {
+        (Anchor { side, is_safe, ..across }, Anchor { side: main, ..down })
     }
 }

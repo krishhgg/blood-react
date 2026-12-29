@@ -105,15 +105,7 @@ priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style
         let colon = declaration.find(":") ?? 0
         set(mut style, declaration[0..colon], declaration[colon + 1..declaration.len()])?
     }
-    let is_out = style.position is .Absolute | .Fixed
-    if is_out && (has_no_inset(style, breact.layout.TOP, breact.layout.BOTTOM) || has_no_inset(style, breact.layout.LEFT, breact.layout.RIGHT)) {
-        fail Refused { what: "a box that stands where the flow would put it" }
-    }
     style
-}
-
-priv fn has_no_inset(style: breact.layout.Style, start: u64, end: u64) -> bool {
-    style.inset[start] is .Auto && style.inset[end] is .Auto
 }
 
 priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {

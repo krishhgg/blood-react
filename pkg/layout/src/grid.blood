@@ -67,7 +67,7 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     }
     place_items(mut layout, source, grid, columns, free, std.num.max(explicit, layout.lines.len()))
     if is_missing(layout) { return Placed {} }
-    if has_boxes { note_boxes(mut layout, source, at) }
+    if has_boxes { note_boxes(mut layout, source, at, content_spot(grid, grid.width, grid.height ?? 0)) }
     let height = height_of(given.height, content + ends)
     Placed { height, baselines: container_baselines(layout, grid.axes) }
 }

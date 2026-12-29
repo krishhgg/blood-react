@@ -52,10 +52,19 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
     let ends = edges(style, TOP, BOTTOM, containing)
     let known = definite_content(given.height, ends)
     let baselines = Baselines {}
-    let child = in_flow(source, source.first_child(at))
+    let child = source.first_child(at)
+    let first = in_flow(source, child)
+    // Boxes outside of the flow before the first row stand in it.
+    let starts_row = first != NONE && is_inline(source.style(first))
     while child != NONE {
         let child_style = source.style(child)
-        if is_inline(child_style) {
+        if !starts_row && is_left_out(child_style) {
+            if is_out(child_style) && !(given.height is .Unknown) { note_box(mut layout, source, child, spot_in_block(style, left, width, y)) }
+            child = source.next(child)
+            continue
+        }
+        if starts_row || is_inline(child_style) {
+            starts_row = false
             let (next, rows) = place_rows(mut layout, source, style, child, RowSpace { left, width, height: known }, y)
             baselines = joined(baselines, rows.baselines)
             y += rows.height
@@ -81,15 +90,19 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
             }
         }
         y += margin_of(child_style.margin[BOTTOM], width)
-        child = in_flow(source, source.next(child))
+        child = source.next(child)
     }
     let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
-    if !(given.height is .Unknown) { note_boxes(mut layout, source, at) }
     if given.height is .Unknown | .Content { return Placed { height, baselines } }
     let given_height = height_of(given.height, height)
     let shift = content_shift(style, given_height - height)
     if shift != 0 { shift_children(mut layout, source, at, shift) }
     Placed { height: given_height, baselines: moved(baselines, shift) }
+}
+
+/// The spot at `y`, where nothing stands beside it. An inline box starts where `text-align` puts an empty row.
+priv fn spot_in_block(style: Style, left: i64, width: i64, y: i64) -> Spot {
+    Spot { x: stored(left), y: stored(y), other_x: stored(left + row_start(style.text_align, width)), other_y: stored(y) }
 }
 
 /// How far `align-content` moves the content of a block or of a text down. Too much content stays at the top,
@@ -108,11 +121,16 @@ priv fn line_of(line: i32, other: i32) -> i32 { if line == NO_BASELINE { other }
 
 /// `align-content` moves all children of a block together.
 priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift: i64) {
-    let child = in_flow(source, source.first_child(at))
+    let child = source.first_child(at)
     while child != NONE {
-        let y = layout.cells[child.to_u64()].rect.y
-        layout.cells[child.to_u64()].rect.y = stored(y.to_i64() + shift)
-        child = in_flow(source, source.next(child))
+        if is_box(layout, child) && is_out(source.style(child)) {
+            let spot = layout.extras[extra_of(mut layout, child)].spot
+            note_box(mut layout, source, child, Spot { y: stored(spot.y.to_i64() + shift), other_y: stored(spot.other_y.to_i64() + shift), ..spot })
+        } else {
+            let rect = layout.cells[child.to_u64()].rect
+            set_rect(mut layout, child, Rect { y: stored(rect.y.to_i64() + shift), ..rect })
+        }
+        child = source.next(child)
     }
 }
 

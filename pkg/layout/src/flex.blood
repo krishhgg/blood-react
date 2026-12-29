@@ -179,9 +179,22 @@ priv fn flex_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     if is_missing(layout) { return Placed {} }
 
     set_rects(mut layout, source, container, main_size, cross_size)
-    if has_boxes { note_boxes(mut layout, source, at) }
+    if has_boxes {
+        let (width, height) = if is_row { (main_size, cross_size) } else { (cross_size, main_size) }
+        note_boxes(mut layout, source, at, content_spot(container, width, height))
+    }
     let height = height_of(given.height, (if is_row { cross_size } else { main_size }) + ends)
     Placed { height, baselines: container_baselines(layout, container.axes) }
+}
+
+/// The content box, as the spot of the boxes in it that are outside of the flow.
+priv fn content_spot(container: Container, width: i64, height: i64) -> Spot {
+    Spot {
+        x: stored(container.left),
+        y: stored(container.top),
+        other_x: stored(container.left + width),
+        other_y: stored(container.top + height),
+    }
 }
 
 priv fn rank_of(order: i64, position: u64) -> i64 { order * 4_294_967_296 + position.to_i64() }
