@@ -3,6 +3,7 @@ Workspace {
         "pkg/core",
         "pkg/tree_check",
         "pkg/wire",
+        "pkg/style",
         "pkg/host",
         "pkg/web_text_probe",
         "pkg/js",

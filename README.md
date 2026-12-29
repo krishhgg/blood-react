@@ -67,8 +67,10 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 blood check
 blood lint
 blood test
-blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/
+blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/
 node scripts/gen-wire-constants.mjs --check
+node scripts/gen-style-contract.mjs --check
+node --test scripts/style-contract.test.mjs
 node scripts/verify-wire-vectors.mjs
 node scripts/verify-wire-vectors.mjs --blood
 node scripts/compare-tree.mjs
@@ -129,6 +131,7 @@ node benchmarks/harness/run-startup.mjs --runs 10 -- node -e "process.exit(0)"
 ## Documentation
 
 - [Wire Protocol V1 Canonical Specification](docs/architecture/wire-v1-spec.md)
+- [Style Value Contract](docs/architecture/style-contract.md)
 - [Pre-Lock Architecture Research](docs/architecture/research.md)
 - [Phase 0 Feasibility Decision (Linux GPU & Windows WARP)](docs/architecture/phase0-feasibility.md)
 - [Phase 0 WindowHost Capability & Resource-Lifetime Spike](docs/architecture/phase0-windowhost-spike.md)

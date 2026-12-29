@@ -1,0 +1,47 @@
+/// Checks that the generated constants and the generated rules agree with each other and the wire.
+namespace breact.style
+
+priv fn rule_of(prop_id: u16) -> Rule {
+    RULES[prop_id.to_u64() - 1u64]
+}
+
+priv fn takes(rule: Rule, kind: u8) -> bool {
+    (rule.kinds >> kind.to_u32()) & 1u32 == 1u32
+}
+
+test "there is one rule for each property of the wire" {
+    assert RULES.len() == breact.wire.STYLE_PROP_MAX_V1.to_u64()
+    for rule in RULES {
+        assert takes(rule, breact.wire.STYLE_VAL_ENUM)
+        assert !takes(rule, breact.wire.STYLE_VAL_UNSET)
+        assert rule.keywords < KEYWORD_INHERIT
+        assert rule.number_min < rule.number_max
+        assert !(takes(rule, breact.wire.STYLE_VAL_INT32) && takes(rule, breact.wire.STYLE_VAL_FLOAT64))
+    }
+}
+
+test "the styles of the committed wire vector are accepted" {
+    let width = rule_of(breact.wire.STYLE_PROP_WIDTH)
+    assert takes(width, breact.wire.STYLE_VAL_MILLI_PX) && width.milli_px_min == 0i32
+    let height = rule_of(breact.wire.STYLE_PROP_HEIGHT)
+    assert takes(height, breact.wire.STYLE_VAL_PERCENT_MILLI) && height.percent_milli_min == 0i32
+    assert DISPLAY_FLEX == 2u32 && rule_of(breact.wire.STYLE_PROP_DISPLAY).keywords >= DISPLAY_FLEX
+    assert takes(rule_of(breact.wire.STYLE_PROP_BACKGROUND_COLOR), breact.wire.STYLE_VAL_COLOR_RGBA8)
+    let opacity = rule_of(breact.wire.STYLE_PROP_OPACITY)
+    assert takes(opacity, breact.wire.STYLE_VAL_FLOAT64) && opacity.clamp
+    assert opacity.number_min == 0.0 && opacity.number_max == 1.0
+    assert takes(rule_of(breact.wire.STYLE_PROP_Z_INDEX), breact.wire.STYLE_VAL_INT32)
+    assert takes(rule_of(breact.wire.STYLE_PROP_FONT_FAMILY), breact.wire.STYLE_VAL_STRING)
+}
+
+test "initial values and inheritance match the rules" {
+    assert INITIAL_DISPLAY <= rule_of(breact.wire.STYLE_PROP_DISPLAY).keywords
+    assert INITIAL_ALIGN_SELF == rule_of(breact.wire.STYLE_PROP_ALIGN_SELF).keywords
+    assert INITIAL_FLEX_SHRINK == 1.0
+    assert INITIAL_COLOR == [0u8, 0u8, 0u8, 255u8]
+    assert INITIAL_FONT_FAMILY == "sans-serif"
+    let weight = rule_of(breact.wire.STYLE_PROP_FONT_WEIGHT)
+    assert INITIAL_FONT_WEIGHT.to_f64() >= weight.number_min && INITIAL_FONT_WEIGHT.to_f64() <= weight.number_max
+    assert rule_of(breact.wire.STYLE_PROP_VISIBILITY).inherits
+    assert !rule_of(breact.wire.STYLE_PROP_OPACITY).inherits
+}

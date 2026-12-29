@@ -1,0 +1,400 @@
+/// Generated from `style/v1/contract.json` by `scripts/gen-style-contract.mjs`.
+/// Do not edit manually; run `node scripts/gen-style-contract.mjs`.
+/// The rules are explained in `docs/architecture/style-contract.md`.
+namespace breact.style
+
+// --- Keywords of every property ---
+
+pub const KEYWORD_INHERIT: u32 = 1000u32
+pub const KEYWORD_INITIAL: u32 = 1001u32
+
+// --- Keywords ---
+
+pub const DISPLAY_NONE: u32 = 1u32
+pub const DISPLAY_FLEX: u32 = 2u32
+pub const DISPLAY_BLOCK: u32 = 3u32
+pub const DISPLAY_GRID: u32 = 4u32
+pub const DISPLAY_INLINE_BLOCK: u32 = 5u32
+pub const DISPLAY_INLINE_FLEX: u32 = 6u32
+pub const DISPLAY_INLINE_GRID: u32 = 7u32
+pub const FLEX_DIRECTION_ROW: u32 = 1u32
+pub const FLEX_DIRECTION_ROW_REVERSE: u32 = 2u32
+pub const FLEX_DIRECTION_COLUMN: u32 = 3u32
+pub const FLEX_DIRECTION_COLUMN_REVERSE: u32 = 4u32
+pub const FLEX_WRAP_NOWRAP: u32 = 1u32
+pub const FLEX_WRAP_WRAP: u32 = 2u32
+pub const FLEX_WRAP_WRAP_REVERSE: u32 = 3u32
+pub const JUSTIFY_CONTENT_NORMAL: u32 = 1u32
+pub const JUSTIFY_CONTENT_STRETCH: u32 = 2u32
+pub const JUSTIFY_CONTENT_FLEX_START: u32 = 3u32
+pub const JUSTIFY_CONTENT_FLEX_END: u32 = 4u32
+pub const JUSTIFY_CONTENT_CENTER: u32 = 5u32
+pub const JUSTIFY_CONTENT_START: u32 = 6u32
+pub const JUSTIFY_CONTENT_END: u32 = 7u32
+pub const JUSTIFY_CONTENT_SAFE_CENTER: u32 = 8u32
+pub const JUSTIFY_CONTENT_SAFE_FLEX_END: u32 = 9u32
+pub const JUSTIFY_CONTENT_SPACE_BETWEEN: u32 = 10u32
+pub const JUSTIFY_CONTENT_SPACE_AROUND: u32 = 11u32
+pub const JUSTIFY_CONTENT_SPACE_EVENLY: u32 = 12u32
+pub const ALIGN_ITEMS_NORMAL: u32 = 1u32
+pub const ALIGN_ITEMS_STRETCH: u32 = 2u32
+pub const ALIGN_ITEMS_FLEX_START: u32 = 3u32
+pub const ALIGN_ITEMS_FLEX_END: u32 = 4u32
+pub const ALIGN_ITEMS_CENTER: u32 = 5u32
+pub const ALIGN_ITEMS_START: u32 = 6u32
+pub const ALIGN_ITEMS_END: u32 = 7u32
+pub const ALIGN_ITEMS_SAFE_CENTER: u32 = 8u32
+pub const ALIGN_ITEMS_SAFE_FLEX_END: u32 = 9u32
+pub const ALIGN_ITEMS_BASELINE: u32 = 10u32
+pub const ALIGN_ITEMS_LAST_BASELINE: u32 = 11u32
+pub const ALIGN_SELF_NORMAL: u32 = 1u32
+pub const ALIGN_SELF_STRETCH: u32 = 2u32
+pub const ALIGN_SELF_FLEX_START: u32 = 3u32
+pub const ALIGN_SELF_FLEX_END: u32 = 4u32
+pub const ALIGN_SELF_CENTER: u32 = 5u32
+pub const ALIGN_SELF_START: u32 = 6u32
+pub const ALIGN_SELF_END: u32 = 7u32
+pub const ALIGN_SELF_SAFE_CENTER: u32 = 8u32
+pub const ALIGN_SELF_SAFE_FLEX_END: u32 = 9u32
+pub const ALIGN_SELF_BASELINE: u32 = 10u32
+pub const ALIGN_SELF_LAST_BASELINE: u32 = 11u32
+pub const ALIGN_SELF_AUTO: u32 = 12u32
+pub const ALIGN_CONTENT_NORMAL: u32 = 1u32
+pub const ALIGN_CONTENT_STRETCH: u32 = 2u32
+pub const ALIGN_CONTENT_FLEX_START: u32 = 3u32
+pub const ALIGN_CONTENT_FLEX_END: u32 = 4u32
+pub const ALIGN_CONTENT_CENTER: u32 = 5u32
+pub const ALIGN_CONTENT_START: u32 = 6u32
+pub const ALIGN_CONTENT_END: u32 = 7u32
+pub const ALIGN_CONTENT_SAFE_CENTER: u32 = 8u32
+pub const ALIGN_CONTENT_SAFE_FLEX_END: u32 = 9u32
+pub const ALIGN_CONTENT_SPACE_BETWEEN: u32 = 10u32
+pub const ALIGN_CONTENT_SPACE_AROUND: u32 = 11u32
+pub const ALIGN_CONTENT_SPACE_EVENLY: u32 = 12u32
+pub const ALIGN_CONTENT_BASELINE: u32 = 13u32
+pub const FLEX_BASIS_AUTO: u32 = 1u32
+pub const FLEX_BASIS_MIN_CONTENT: u32 = 2u32
+pub const FLEX_BASIS_MAX_CONTENT: u32 = 3u32
+pub const FLEX_BASIS_FIT_CONTENT: u32 = 4u32
+pub const FLEX_BASIS_CONTENT: u32 = 5u32
+pub const ROW_GAP_NORMAL: u32 = 1u32
+pub const COLUMN_GAP_NORMAL: u32 = 1u32
+pub const WIDTH_AUTO: u32 = 1u32
+pub const WIDTH_MIN_CONTENT: u32 = 2u32
+pub const WIDTH_MAX_CONTENT: u32 = 3u32
+pub const WIDTH_FIT_CONTENT: u32 = 4u32
+pub const HEIGHT_AUTO: u32 = 1u32
+pub const HEIGHT_MIN_CONTENT: u32 = 2u32
+pub const HEIGHT_MAX_CONTENT: u32 = 3u32
+pub const HEIGHT_FIT_CONTENT: u32 = 4u32
+pub const MIN_WIDTH_AUTO: u32 = 1u32
+pub const MIN_WIDTH_MIN_CONTENT: u32 = 2u32
+pub const MIN_WIDTH_MAX_CONTENT: u32 = 3u32
+pub const MIN_WIDTH_FIT_CONTENT: u32 = 4u32
+pub const MIN_HEIGHT_AUTO: u32 = 1u32
+pub const MIN_HEIGHT_MIN_CONTENT: u32 = 2u32
+pub const MIN_HEIGHT_MAX_CONTENT: u32 = 3u32
+pub const MIN_HEIGHT_FIT_CONTENT: u32 = 4u32
+pub const MAX_WIDTH_NONE: u32 = 1u32
+pub const MAX_WIDTH_MIN_CONTENT: u32 = 2u32
+pub const MAX_WIDTH_MAX_CONTENT: u32 = 3u32
+pub const MAX_WIDTH_FIT_CONTENT: u32 = 4u32
+pub const MAX_HEIGHT_NONE: u32 = 1u32
+pub const MAX_HEIGHT_MIN_CONTENT: u32 = 2u32
+pub const MAX_HEIGHT_MAX_CONTENT: u32 = 3u32
+pub const MAX_HEIGHT_FIT_CONTENT: u32 = 4u32
+pub const MARGIN_TOP_AUTO: u32 = 1u32
+pub const MARGIN_RIGHT_AUTO: u32 = 1u32
+pub const MARGIN_BOTTOM_AUTO: u32 = 1u32
+pub const MARGIN_LEFT_AUTO: u32 = 1u32
+pub const BORDER_COLOR_CURRENTCOLOR: u32 = 1u32
+pub const BACKGROUND_COLOR_CURRENTCOLOR: u32 = 1u32
+pub const COLOR_CURRENTCOLOR: u32 = 1u32
+pub const OVERFLOW_X_VISIBLE: u32 = 1u32
+pub const OVERFLOW_X_HIDDEN: u32 = 2u32
+pub const OVERFLOW_X_CLIP: u32 = 3u32
+pub const OVERFLOW_X_SCROLL: u32 = 4u32
+pub const OVERFLOW_X_AUTO: u32 = 5u32
+pub const OVERFLOW_Y_VISIBLE: u32 = 1u32
+pub const OVERFLOW_Y_HIDDEN: u32 = 2u32
+pub const OVERFLOW_Y_CLIP: u32 = 3u32
+pub const OVERFLOW_Y_SCROLL: u32 = 4u32
+pub const OVERFLOW_Y_AUTO: u32 = 5u32
+pub const POSITION_STATIC: u32 = 1u32
+pub const POSITION_RELATIVE: u32 = 2u32
+pub const POSITION_ABSOLUTE: u32 = 3u32
+pub const POSITION_FIXED: u32 = 4u32
+pub const POSITION_STICKY: u32 = 5u32
+pub const TOP_AUTO: u32 = 1u32
+pub const RIGHT_AUTO: u32 = 1u32
+pub const BOTTOM_AUTO: u32 = 1u32
+pub const LEFT_AUTO: u32 = 1u32
+pub const Z_INDEX_AUTO: u32 = 1u32
+pub const LINE_HEIGHT_NORMAL: u32 = 1u32
+pub const LETTER_SPACING_NORMAL: u32 = 1u32
+pub const TEXT_ALIGN_START: u32 = 1u32
+pub const TEXT_ALIGN_END: u32 = 2u32
+pub const TEXT_ALIGN_LEFT: u32 = 3u32
+pub const TEXT_ALIGN_RIGHT: u32 = 4u32
+pub const TEXT_ALIGN_CENTER: u32 = 5u32
+pub const WHITE_SPACE_NORMAL: u32 = 1u32
+pub const WHITE_SPACE_NOWRAP: u32 = 2u32
+pub const WHITE_SPACE_PRE: u32 = 3u32
+pub const WHITE_SPACE_PRE_WRAP: u32 = 4u32
+pub const WHITE_SPACE_PRE_LINE: u32 = 5u32
+pub const WHITE_SPACE_BREAK_SPACES: u32 = 6u32
+pub const TEXT_OVERFLOW_CLIP: u32 = 1u32
+pub const TEXT_OVERFLOW_ELLIPSIS: u32 = 2u32
+pub const MAX_LINES_NONE: u32 = 1u32
+pub const GRID_TEMPLATE_COLUMNS_NONE: u32 = 1u32
+pub const GRID_TEMPLATE_ROWS_NONE: u32 = 1u32
+pub const GRID_COLUMN_AUTO: u32 = 1u32
+pub const GRID_ROW_AUTO: u32 = 1u32
+pub const VISIBILITY_VISIBLE: u32 = 1u32
+pub const VISIBILITY_HIDDEN: u32 = 2u32
+pub const VISIBILITY_COLLAPSE: u32 = 3u32
+pub const CURSOR_AUTO: u32 = 1u32
+pub const CURSOR_DEFAULT: u32 = 2u32
+pub const CURSOR_NONE: u32 = 3u32
+pub const CURSOR_CONTEXT_MENU: u32 = 4u32
+pub const CURSOR_HELP: u32 = 5u32
+pub const CURSOR_POINTER: u32 = 6u32
+pub const CURSOR_PROGRESS: u32 = 7u32
+pub const CURSOR_WAIT: u32 = 8u32
+pub const CURSOR_CELL: u32 = 9u32
+pub const CURSOR_CROSSHAIR: u32 = 10u32
+pub const CURSOR_TEXT: u32 = 11u32
+pub const CURSOR_VERTICAL_TEXT: u32 = 12u32
+pub const CURSOR_ALIAS: u32 = 13u32
+pub const CURSOR_COPY: u32 = 14u32
+pub const CURSOR_MOVE: u32 = 15u32
+pub const CURSOR_NO_DROP: u32 = 16u32
+pub const CURSOR_NOT_ALLOWED: u32 = 17u32
+pub const CURSOR_GRAB: u32 = 18u32
+pub const CURSOR_GRABBING: u32 = 19u32
+pub const CURSOR_ALL_SCROLL: u32 = 20u32
+pub const CURSOR_COL_RESIZE: u32 = 21u32
+pub const CURSOR_ROW_RESIZE: u32 = 22u32
+pub const CURSOR_N_RESIZE: u32 = 23u32
+pub const CURSOR_E_RESIZE: u32 = 24u32
+pub const CURSOR_S_RESIZE: u32 = 25u32
+pub const CURSOR_W_RESIZE: u32 = 26u32
+pub const CURSOR_NE_RESIZE: u32 = 27u32
+pub const CURSOR_NW_RESIZE: u32 = 28u32
+pub const CURSOR_SE_RESIZE: u32 = 29u32
+pub const CURSOR_SW_RESIZE: u32 = 30u32
+pub const CURSOR_EW_RESIZE: u32 = 31u32
+pub const CURSOR_NS_RESIZE: u32 = 32u32
+pub const CURSOR_NESW_RESIZE: u32 = 33u32
+pub const CURSOR_NWSE_RESIZE: u32 = 34u32
+pub const CURSOR_ZOOM_IN: u32 = 35u32
+pub const CURSOR_ZOOM_OUT: u32 = 36u32
+pub const POINTER_EVENTS_AUTO: u32 = 1u32
+pub const POINTER_EVENTS_NONE: u32 = 2u32
+pub const TRANSFORM_NONE: u32 = 1u32
+
+// --- Initial values ---
+
+pub const INITIAL_DISPLAY: u32 = DISPLAY_BLOCK
+pub const INITIAL_FLEX_DIRECTION: u32 = FLEX_DIRECTION_ROW
+pub const INITIAL_FLEX_WRAP: u32 = FLEX_WRAP_NOWRAP
+pub const INITIAL_JUSTIFY_CONTENT: u32 = JUSTIFY_CONTENT_NORMAL
+pub const INITIAL_ALIGN_ITEMS: u32 = ALIGN_ITEMS_NORMAL
+pub const INITIAL_ALIGN_SELF: u32 = ALIGN_SELF_AUTO
+pub const INITIAL_ALIGN_CONTENT: u32 = ALIGN_CONTENT_NORMAL
+pub const INITIAL_FLEX_GROW: f64 = 0.0
+pub const INITIAL_FLEX_SHRINK: f64 = 1.0
+pub const INITIAL_FLEX_BASIS: u32 = FLEX_BASIS_AUTO
+pub const INITIAL_ROW_GAP: u32 = ROW_GAP_NORMAL
+pub const INITIAL_COLUMN_GAP: u32 = COLUMN_GAP_NORMAL
+pub const INITIAL_WIDTH: u32 = WIDTH_AUTO
+pub const INITIAL_HEIGHT: u32 = HEIGHT_AUTO
+pub const INITIAL_MIN_WIDTH: u32 = MIN_WIDTH_AUTO
+pub const INITIAL_MIN_HEIGHT: u32 = MIN_HEIGHT_AUTO
+pub const INITIAL_MAX_WIDTH: u32 = MAX_WIDTH_NONE
+pub const INITIAL_MAX_HEIGHT: u32 = MAX_HEIGHT_NONE
+pub const INITIAL_MARGIN_TOP: i32 = 0i32
+pub const INITIAL_MARGIN_RIGHT: i32 = 0i32
+pub const INITIAL_MARGIN_BOTTOM: i32 = 0i32
+pub const INITIAL_MARGIN_LEFT: i32 = 0i32
+pub const INITIAL_PADDING_TOP: i32 = 0i32
+pub const INITIAL_PADDING_RIGHT: i32 = 0i32
+pub const INITIAL_PADDING_BOTTOM: i32 = 0i32
+pub const INITIAL_PADDING_LEFT: i32 = 0i32
+pub const INITIAL_BORDER_TOP_WIDTH: i32 = 0i32
+pub const INITIAL_BORDER_RIGHT_WIDTH: i32 = 0i32
+pub const INITIAL_BORDER_BOTTOM_WIDTH: i32 = 0i32
+pub const INITIAL_BORDER_LEFT_WIDTH: i32 = 0i32
+pub const INITIAL_BORDER_RADIUS: i32 = 0i32
+pub const INITIAL_BORDER_COLOR: u32 = BORDER_COLOR_CURRENTCOLOR
+pub const INITIAL_BACKGROUND_COLOR: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+pub const INITIAL_COLOR: [u8; 4] = [0u8, 0u8, 0u8, 255u8]
+pub const INITIAL_OPACITY: f64 = 1.0
+pub const INITIAL_OVERFLOW_X: u32 = OVERFLOW_X_VISIBLE
+pub const INITIAL_OVERFLOW_Y: u32 = OVERFLOW_Y_VISIBLE
+pub const INITIAL_POSITION: u32 = POSITION_STATIC
+pub const INITIAL_TOP: u32 = TOP_AUTO
+pub const INITIAL_RIGHT: u32 = RIGHT_AUTO
+pub const INITIAL_BOTTOM: u32 = BOTTOM_AUTO
+pub const INITIAL_LEFT: u32 = LEFT_AUTO
+pub const INITIAL_Z_INDEX: u32 = Z_INDEX_AUTO
+pub const INITIAL_FONT_FAMILY: str = "sans-serif"
+pub const INITIAL_FONT_SIZE: i32 = 16000i32
+pub const INITIAL_FONT_WEIGHT: i32 = 400i32
+pub const INITIAL_LINE_HEIGHT: u32 = LINE_HEIGHT_NORMAL
+pub const INITIAL_LETTER_SPACING: u32 = LETTER_SPACING_NORMAL
+pub const INITIAL_TEXT_ALIGN: u32 = TEXT_ALIGN_START
+pub const INITIAL_WHITE_SPACE: u32 = WHITE_SPACE_NORMAL
+pub const INITIAL_TEXT_OVERFLOW: u32 = TEXT_OVERFLOW_CLIP
+pub const INITIAL_MAX_LINES: u32 = MAX_LINES_NONE
+pub const INITIAL_GRID_TEMPLATE_COLUMNS: u32 = GRID_TEMPLATE_COLUMNS_NONE
+pub const INITIAL_GRID_TEMPLATE_ROWS: u32 = GRID_TEMPLATE_ROWS_NONE
+pub const INITIAL_GRID_COLUMN: u32 = GRID_COLUMN_AUTO
+pub const INITIAL_GRID_ROW: u32 = GRID_ROW_AUTO
+pub const INITIAL_VISIBILITY: u32 = VISIBILITY_VISIBLE
+pub const INITIAL_CURSOR: u32 = CURSOR_AUTO
+pub const INITIAL_POINTER_EVENTS: u32 = POINTER_EVENTS_AUTO
+pub const INITIAL_TRANSFORM: u32 = TRANSFORM_NONE
+
+// --- Rules ---
+
+/// What one property accepts. A value that breaks its rule is ignored.
+@derive(Copy, Eq, Show)
+pub struct Rule {
+    pub inherits: bool
+    /// Bit `1 << STYLE_VAL_*` for each accepted kind. `ENUM` is always set, for the keywords of every property.
+    pub kinds: u32
+    /// The property's own keywords are `1 ..= keywords`.
+    pub keywords: u32
+    pub milli_px_min: i32
+    pub percent_milli_min: i32
+    /// Range of `INT32` or `FLOAT64`. No property accepts both.
+    pub number_min: f64
+    pub number_max: f64
+    /// A finite number outside the range is moved to its nearest end instead of being ignored.
+    pub clamp: bool
+}
+
+/// The rule of `prop_id` is at index `prop_id - 1`.
+pub const RULES: [Rule; 60] = [
+    // display
+    Rule { inherits: false, kinds: 8u32, keywords: 7u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // flex-direction
+    Rule { inherits: false, kinds: 8u32, keywords: 4u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // flex-wrap
+    Rule { inherits: false, kinds: 8u32, keywords: 3u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // justify-content
+    Rule { inherits: false, kinds: 8u32, keywords: 12u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // align-items
+    Rule { inherits: false, kinds: 8u32, keywords: 11u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // align-self
+    Rule { inherits: false, kinds: 8u32, keywords: 12u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // align-content
+    Rule { inherits: false, kinds: 8u32, keywords: 13u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // flex-grow
+    Rule { inherits: false, kinds: 40u32, keywords: 0u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 0.0, number_max: 1.7976931348623157e308, clamp: false },
+    // flex-shrink
+    Rule { inherits: false, kinds: 40u32, keywords: 0u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 0.0, number_max: 1.7976931348623157e308, clamp: false },
+    // flex-basis
+    Rule { inherits: false, kinds: 14u32, keywords: 5u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // row-gap
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // column-gap
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // width
+    Rule { inherits: false, kinds: 14u32, keywords: 4u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // height
+    Rule { inherits: false, kinds: 14u32, keywords: 4u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // min-width
+    Rule { inherits: false, kinds: 14u32, keywords: 4u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // min-height
+    Rule { inherits: false, kinds: 14u32, keywords: 4u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // max-width
+    Rule { inherits: false, kinds: 14u32, keywords: 4u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // max-height
+    Rule { inherits: false, kinds: 14u32, keywords: 4u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // margin-top
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // margin-right
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // margin-bottom
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // margin-left
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // padding-top
+    Rule { inherits: false, kinds: 14u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // padding-right
+    Rule { inherits: false, kinds: 14u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // padding-bottom
+    Rule { inherits: false, kinds: 14u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // padding-left
+    Rule { inherits: false, kinds: 14u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // border-top-width
+    Rule { inherits: false, kinds: 10u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // border-right-width
+    Rule { inherits: false, kinds: 10u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // border-bottom-width
+    Rule { inherits: false, kinds: 10u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // border-left-width
+    Rule { inherits: false, kinds: 10u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // border-radius
+    Rule { inherits: false, kinds: 14u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // border-color
+    Rule { inherits: false, kinds: 24u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // background-color
+    Rule { inherits: false, kinds: 24u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // color
+    Rule { inherits: true, kinds: 24u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // opacity
+    Rule { inherits: false, kinds: 40u32, keywords: 0u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 0.0, number_max: 1.0, clamp: true },
+    // overflow-x
+    Rule { inherits: false, kinds: 8u32, keywords: 5u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // overflow-y
+    Rule { inherits: false, kinds: 8u32, keywords: 5u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // position
+    Rule { inherits: false, kinds: 8u32, keywords: 5u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // top
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // right
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // bottom
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // left
+    Rule { inherits: false, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // z-index
+    Rule { inherits: false, kinds: 72u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // font-family
+    Rule { inherits: true, kinds: 136u32, keywords: 0u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // font-size
+    Rule { inherits: true, kinds: 14u32, keywords: 0u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // font-weight
+    Rule { inherits: true, kinds: 72u32, keywords: 0u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 1.0, number_max: 1000.0, clamp: false },
+    // line-height
+    Rule { inherits: true, kinds: 46u32, keywords: 1u32, milli_px_min: 0i32, percent_milli_min: 0i32, number_min: 0.0, number_max: 1.7976931348623157e308, clamp: false },
+    // letter-spacing
+    Rule { inherits: true, kinds: 14u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // text-align
+    Rule { inherits: true, kinds: 8u32, keywords: 5u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // white-space
+    Rule { inherits: true, kinds: 8u32, keywords: 6u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // text-overflow
+    Rule { inherits: false, kinds: 8u32, keywords: 2u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // max-lines
+    Rule { inherits: false, kinds: 72u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 1.0, number_max: 1.7976931348623157e308, clamp: false },
+    // grid-template-columns
+    Rule { inherits: false, kinds: 72u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 1.0, number_max: 10000.0, clamp: false },
+    // grid-template-rows
+    Rule { inherits: false, kinds: 72u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: 1.0, number_max: 10000.0, clamp: false },
+    // grid-column
+    Rule { inherits: false, kinds: 8u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // grid-row
+    Rule { inherits: false, kinds: 8u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // visibility
+    Rule { inherits: true, kinds: 8u32, keywords: 3u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // cursor
+    Rule { inherits: true, kinds: 8u32, keywords: 36u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // pointer-events
+    Rule { inherits: true, kinds: 8u32, keywords: 2u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+    // transform
+    Rule { inherits: false, kinds: 8u32, keywords: 1u32, milli_px_min: -2147483648i32, percent_milli_min: -2147483648i32, number_min: -1.7976931348623157e308, number_max: 1.7976931348623157e308, clamp: false },
+]
