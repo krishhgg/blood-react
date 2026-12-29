@@ -167,9 +167,14 @@ priv fn sample(mut tree: breact.core.Tree, nodes: u32, kind: Change, mut seq: u6
 }
 
 priv fn apply_timed(mut tree: breact.core.Tree, payload: Vec<u8>, op_count: u32, seq: u64, applies: bool) -> u64 {
-    assert breact.wire.validate_commit_ops(payload, op_count) is .Ok(_)
+    let ops = breact.wire.check_commit_ops(payload, op_count) catch {
+        breact.wire.Error { .. } => {
+            assert false
+            return 0
+        }
+    }
     let start = std.perf.now_ns()
-    let result = tree.apply(payload, op_count, seq)
+    let result = tree.apply(ops, seq)
     let elapsed = std.perf.now_ns() - start
     assert (result is .Applied(_)) == applies
     elapsed

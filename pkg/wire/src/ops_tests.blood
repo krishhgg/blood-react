@@ -7,10 +7,11 @@ priv fn read_golden(name: str) -> Vec<str> {
     for vector in valid_vector_fixtures() {
         if vector.name != name { continue }
         let frame = hex_to_bytes(vector.hex)
-        let .Ok(valid) = validate_frame(frame) else { continue }
-        let ops = read_commit_ops(frame.view_of()[valid.payload_offset..], valid.op_count)
+        let parsed = read_commit_frame(frame) catch { Error { .. } => continue }
+        let .Some(valid) = parsed.ops else { continue }
+        let ops = valid.reader()
         while ops.next() is .Some(op) { found.push(describe_op(op)) }
-        assert ops.pos == valid.payload_len.to_u64()
+        assert ops.pos == parsed.payload.len()
     }
     found
 }

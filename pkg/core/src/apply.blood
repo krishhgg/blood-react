@@ -32,16 +32,15 @@ priv struct Commit {
     outcome: Applied
 }
 
-/// Applies a payload that `breact.wire.validate_commit_ops` accepted. The caller has already
-/// checked that `commit_seq` is the next one.
-pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64) -> ApplyResult {
+/// The caller has already checked that `commit_seq` is the next one.
+pub fn Tree.apply(mut tree: Tree, valid: breact.wire.ValidatedCommitOps, commit_seq: u64) -> ApplyResult {
     let high_water_index = tree.high_water_index
     let commit = new_commit(commit_seq)
     add_container(mut tree)
-    let ops = breact.wire.read_commit_ops(payload, op_count)
-    for i in 0..op_count {
+    let ops = valid.reader()
+    for i in 0..valid.len() {
         let .Some(op) = ops.next() else { break }
-        make_room(mut commit, op, op_count - i)
+        make_room(mut commit, op, valid.len() - i)
         let refused = (try apply_op(mut tree, mut commit, op)).err()
         if refused is .Some(why) {
             roll_back(mut tree, move commit.journal, high_water_index)

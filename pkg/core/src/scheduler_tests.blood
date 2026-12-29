@@ -181,11 +181,11 @@ test "the tree of a closed root is empty and still works" {
     push_create(mut payload, 1, breact.wire.NODE_KIND_VIEW)
     push_append(mut payload, 0, 1)
     let full = Tree.new()
-    assert full.apply(payload, 2, 1) is .Applied(_)
+    assert run(mut full, payload, 2, 1) is .Applied(_)
 
     let tree = root.tree().to_owned()
     assert tree.canonical_bytes(header) == Tree.new().canonical_bytes(header)
-    assert tree.apply(payload, 2, 1) is .Applied(_)
+    assert run(mut tree, payload, 2, 1) is .Applied(_)
     assert tree.canonical_bytes(header) == full.canonical_bytes(header)
     let tree = root.tree().to_owned()
     tree.clear_for_resync()
@@ -227,7 +227,7 @@ test "the buffer for a commit never grows past its chunks" {
     let chunk = Vec.filled<u8>(breact.wire.MAX_CHUNK_PAYLOAD_BYTES.to_u64(), 0)
     for chunk_index in 0u32..3 {
         let header = breact.wire.CommitHeader { epoch: current_epoch(root), commit_seq: 1, chunk_index, chunk_count: 3, op_count: 1 }
-        stage(mut root, 1, breact.wire.CommitFrame { header, payload: chunk })
+        stage(mut root, 1, breact.wire.CommitFrame { header, payload: chunk, ops: .None })
     }
     assert root.staged() is .Some(staged) && staged.payload.len() == 3 * chunk.len() && staged.payload.cap() == 3 * chunk.len()
 }
