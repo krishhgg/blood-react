@@ -139,6 +139,8 @@ priv struct Cell {
     blocked: u8 = 0
 
     rect: Rect = Rect {}
+    /// The position in `Layout.extras`, or `NONE`.
+    extra: u32 = 0xFFFF_FFFF
 
     /// Has stale answers that no ancestor knows of.
     dirty: bool = false
@@ -150,7 +152,8 @@ priv struct Cell {
     climbed: u32 = 0
 }
 
-/// A border box, relative to the border box of the parent.
+/// A border box, relative to the border box of the parent. The one of a box with `absolute` or `fixed` is relative to the
+/// border box of its containing block.
 @derive(Copy, Eq, Show)
 pub struct Rect {
     pub x: i32 = 0

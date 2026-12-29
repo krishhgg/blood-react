@@ -8,7 +8,7 @@ priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: 
     let (min, max) = (0i64, 0i64)
     let (row_min, row_max) = (0i64, 0i64)
     let is_in_row = false
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         let (narrow, wide) = contributed_widths(mut layout, source, child, Known { containing: height })
         let continues = is_in_row && is_inline(source.style(child))
@@ -23,7 +23,7 @@ priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: 
         row_min += narrow
         row_max += wide
         is_in_row = is_inline(source.style(child))
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     (std.num.max(min, row_min), std.num.max(max, row_max))
 }
@@ -31,12 +31,12 @@ priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: 
 /// The items of a column stand below each other, whatever their `display`.
 priv fn column_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
     let (min, max) = (0i64, 0i64)
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         let (narrow, wide) = contributed_widths(mut layout, source, child, Known { containing: height })
         min = std.num.max(min, narrow)
         max = std.num.max(max, wide)
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     (min, max)
 }
@@ -52,7 +52,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
     let ends = edges(style, TOP, BOTTOM, containing)
     let known = definite_content(given.height, ends)
     let baselines = Baselines {}
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         let child_style = source.style(child)
         if is_inline(child_style) {
@@ -81,9 +81,10 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
             }
         }
         y += margin_of(child_style.margin[BOTTOM], width)
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
+    if !(given.height is .Unknown) { note_boxes(mut layout, source, at) }
     if given.height is .Unknown | .Content { return Placed { height, baselines } }
     let given_height = height_of(given.height, height)
     let shift = content_shift(style, given_height - height)
@@ -107,11 +108,11 @@ priv fn line_of(line: i32, other: i32) -> i32 { if line == NO_BASELINE { other }
 
 /// `align-content` moves all children of a block together.
 priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift: i64) {
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         let y = layout.cells[child.to_u64()].rect.y
         layout.cells[child.to_u64()].rect.y = stored(y.to_i64() + shift)
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
 }
 

@@ -39,7 +39,7 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     let style = source.style(at)
     let ends = edges(style, TOP, BOTTOM, given.across.containing.to_i64())
     let grid = container_of(style, ROW_AXES, given.across, given.height)
-    collect_items(mut layout, source, at)
+    let has_boxes = collect_items(mut layout, source, at)
     let columns = columns_of(mut layout, source, style, grid, false)
     if is_missing(layout) { return Placed {} }
     measure_items(mut layout, source, grid, columns)
@@ -67,22 +67,30 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     }
     place_items(mut layout, source, grid, columns, free, std.num.max(explicit, layout.lines.len()))
     if is_missing(layout) { return Placed {} }
+    if has_boxes { note_boxes(mut layout, source, at) }
     let height = height_of(given.height, content + ends)
     Placed { height, baselines: container_baselines(layout, grid.axes) }
 }
 
-/// The children in the order of `order`.
-priv fn collect_items<S: Source>(mut layout: Layout, source: S, at: u32) {
+/// The children in the order of `order`. Returns whether there are others outside of the flow.
+priv fn collect_items<S: Source>(mut layout: Layout, source: S, at: u32) -> bool {
     layout.items.clear()
     let has_order = false
-    let child = displayed(source, source.first_child(at))
+    let has_boxes = false
+    let child = source.first_child(at)
     while child != NONE {
+        if is_left_out(source.style(child)) {
+            has_boxes = has_boxes || is_out(source.style(child))
+            child = source.next(child)
+            continue
+        }
         let order = source.style(child).order.to_i64()
         layout.items.push(Item { at: child, rank: rank_of(order, layout.items.len()) })
         has_order = has_order || order != 0
-        child = displayed(source, source.next(child))
+        child = source.next(child)
     }
     if has_order { layout.items.sort_by { a, b => a.rank.cmp(b.rank) } }
+    has_boxes
 }
 
 /// `width` is the one of all columns with their gaps, which start at `left`.
@@ -446,12 +454,12 @@ priv fn grid_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: O
     let style = source.style(at)
     let (min, max) = (0i64, 0i64)
     let row = cell_height(mut layout, source, at, style, height)
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         let (narrow, wide) = least_and_most(mut layout, source, child, style.align_items, row)
         min = std.num.max(min, narrow)
         max = std.num.max(max, wide)
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     if row is .None && layout.follows_height { note(mut layout, .GridWidth) }
     if style.grid_columns == 0 { return (min, max) }
@@ -466,11 +474,11 @@ priv fn cell_height<S: Source>(mut layout: Layout, source: S, at: u32, style: St
     let .Some(whole) = height else { return .None }
     let count: i64 = 0
     let highest: i64 = 0
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         count += 1
         if style.grid_rows == 0 && source.kind(child) == .Image { highest = std.num.max(highest, least_of_image(mut layout, source, child)) }
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     let rows = style.grid_rows.to_i64()
     let columns = std.num.max(style.grid_columns.to_i64(), 1)

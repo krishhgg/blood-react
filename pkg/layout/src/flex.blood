@@ -129,14 +129,20 @@ priv fn flex_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
 
     layout.items.clear()
     let has_order = false
-    let child = displayed(source, source.first_child(at))
+    let has_boxes = false
+    let child = source.first_child(at)
     while child != NONE {
+        if is_left_out(source.style(child)) {
+            has_boxes = has_boxes || is_out(source.style(child))
+            child = source.next(child)
+            continue
+        }
         let item = if is_row { row_item(mut layout, source, child, container) } else { column_item(mut layout, source, child, container) }
         let order = source.style(child).order.to_i64()
         item.rank = rank_of(order, layout.items.len())
         has_order = has_order || order != 0
         layout.items.push(item)
-        child = displayed(source, source.next(child))
+        child = source.next(child)
     }
     if is_missing(layout) { return Placed {} }
     if has_order { layout.items.sort_by { a, b => a.rank.cmp(b.rank) } }
@@ -173,6 +179,7 @@ priv fn flex_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     if is_missing(layout) { return Placed {} }
 
     set_rects(mut layout, source, container, main_size, cross_size)
+    if has_boxes { note_boxes(mut layout, source, at) }
     let height = height_of(given.height, (if is_row { cross_size } else { main_size }) + ends)
     Placed { height, baselines: container_baselines(layout, container.axes) }
 }
@@ -533,14 +540,14 @@ priv fn flex_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: O
     let max: i64 = 0
     let gap = length_of(style.column_gap, 0)
     let is_first = true
-    let child = displayed(source, source.first_child(at))
+    let child = in_flow(source, source.first_child(at))
     while child != NONE {
         let (narrow, wide) = item_widths(mut layout, source, child, style, height)
         let space = if is_first { 0 } else { gap }
         min = if style.wrap == .No { min + space + narrow } else { std.num.max(min, narrow) }
         max += space + wide
         is_first = false
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     min = std.num.max(min, 0)
     // With a negative margin, one item can need more than all together.

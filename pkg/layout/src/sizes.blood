@@ -155,9 +155,22 @@ priv fn image_height(own: (i64, i64), width: i64) -> i64 {
 /// The width of a box in a container of known width, or `.None` while an answer is missing. `fills` says what
 /// `auto` means: all the space, or as much of it as the content can use.
 priv fn width_in<S: Source>(mut layout: Layout, source: S, at: u32, containing: i64, fills: bool, known: Known) -> Option<i64> {
+    let space = containing - margins(source.style(at), LEFT, RIGHT, containing)
+    width_within(mut layout, source, at, containing, space, fills, known)
+}
+
+/// The same for a box that has another space than the width that percentages refer to.
+priv fn width_within<S: Source>(
+    mut layout: Layout,
+    source: S,
+    at: u32,
+    containing: i64,
+    space: i64,
+    fills: bool,
+    known: Known,
+) -> Option<i64> {
     let style = source.style(at)
     let sides = edges(style, LEFT, RIGHT, containing)
-    let space = containing - margins(style, LEFT, RIGHT, containing)
     let needs = needs_widths(style) || (style.width is .Auto && !fills)
     let (min, max) = if needs { content_widths(mut layout, source, at, known, containing)? } else { (0i64, 0i64) }
     let content = Content { min: min + sides, max: max + sides, space }

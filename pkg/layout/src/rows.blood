@@ -20,7 +20,7 @@ priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first
     let child = first
     while child != NONE && is_inline(source.style(child)) {
         layout.items.push(inline_item(mut layout, source, child, space))
-        child = displayed(source, source.next(child))
+        child = in_flow(source, source.next(child))
     }
     if is_missing(layout) { return (child, Placed {}) }
     find_lines(mut layout, source, Breaks {

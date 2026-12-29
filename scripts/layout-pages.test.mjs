@@ -18,7 +18,7 @@ const NEVER_MADE = {
   'max-height': ['min-content', 'max-content', 'fit-content'],
   'overflow-x': ['clip', 'scroll', 'auto'],
   'overflow-y': ['clip', 'scroll', 'auto'],
-  'position': ['absolute', 'fixed', 'sticky'],
+  'position': ['sticky'],
   'text-align': ['end'],
   'white-space': ['pre', 'pre-line', 'break-spaces'],
 };
@@ -47,6 +47,7 @@ function* withParents(boxes, parent = { style: [] }) {
       style: longhands(box[0]).split(';'),
       isImage: box[1]?.image !== undefined,
       isInGrid: parent.isInGrid || /display:(inline-)?grid/.test(parent.style.join(';')),
+      isInScroller: parent.isInScroller || /overflow/.test(parent.style.join(';')),
     };
     yield [own, parent];
     if (Array.isArray(box[1])) yield* withParents(box.slice(1), own);
