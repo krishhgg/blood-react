@@ -1,7 +1,7 @@
 /// Test program: applies the commands on standard input to a tree of `breact.core` and writes one
 /// line for each. `scripts/compare-tree.mjs` sends the commands and compares the lines with the
 /// reference model. Integers are little-endian. The first byte can also ask for the scheduler
-/// (scheduler.blood) or for a measurement.
+/// and the lane (scheduler.blood and lane.blood) or for a measurement.
 namespace breact.tree_check
 
 const NEW_ROOT: u8 = 1
@@ -16,6 +16,7 @@ const SCHEDULER_SEARCH: u8 = 9
 const MEASURE_SCHEDULER: u8 = 10
 /// With the number of samples.
 const MEASURE_LARGEST: u8 = 11
+const MEASURE_LANE: u8 = 12
 
 @derive(Copy)
 priv struct Input {
@@ -36,6 +37,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     }
     if bytes == [MEASURE_SCHEDULER] {
         measure_scheduler()?
+        return 0
+    }
+    if bytes == [MEASURE_LANE] {
+        measure_lane()?
         return 0
     }
     if bytes.len() == 2 && bytes.byte(0) == MEASURE_LARGEST {

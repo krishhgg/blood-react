@@ -1,0 +1,239 @@
+/// Runs the commands of `scripts/mirrored-lane.mjs` on the lane of `breact.core`. A line has the result,
+/// the message that JavaScript read, and the state of the lane and all its roots.
+namespace breact.tree_check
+
+const FIRST_LANE_COMMAND: u8 = 32
+const NEW_LANE: u8 = 32
+const LANE_MOUNT: u8 = 33
+const SEND_CHUNK: u8 = 34
+const LANE_ABORT: u8 = 35
+const LANE_RESYNC: u8 = 36
+/// A presentation or a measure, as its frame says.
+const SEND_REQUEST: u8 = 37
+const LANE_CLOSE: u8 = 38
+const LANE_READ: u8 = 39
+const TAKE_REPLY: u8 = 40
+const STEP: u8 = 41
+const LANE_RESIZE: u8 = 42
+const LANE_FONT: u8 = 43
+const DISPATCH: u8 = 44
+const RETRY: u8 = 45
+const CLOSE_ROOT: u8 = 46
+
+priv fn run_lane(mut session: Session, command: u8, mut input: Input) -> str {
+    if command == NEW_LANE {
+        session.is_direct = next_u8(mut input) == 1
+        let slots = next_u32(mut input)
+        let events = next_u32(mut input)
+        let part_commit_bytes = next_u32(mut input)
+        let font_epoch = next_u64(mut input)
+        session.lane = .Some(breact.core.Lane.new(breact.core.LaneConfig { slots, events, part_commit_bytes, font_epoch }))
+        return "lane"
+    }
+    let .Some(lane) = session.lane.take() else {
+        assert false
+        return ""
+    }
+    let reply = if command <= TAKE_REPLY {
+        let from_javascript = ask(mut lane, command, mut input)
+        if session.is_direct { from_javascript.outcome.push(run_entries(mut lane)) }
+        from_javascript
+    } else {
+        host(mut lane, command, mut input)
+    }
+    let line = "${reply.outcome} frames=${describe_frames(reply.frames)} ${describe_lane(lane)}"
+    session.lane = .Some(move lane)
+    line
+}
+
+priv fn queued(is_queued: bool) -> Reply {
+    Reply { outcome: if is_queued { "queued" } else { "closed" } }
+}
+
+/// The calls of JavaScript's thread.
+priv fn ask(mut lane: breact.core.Lane, command: u8, mut input: Input) -> Reply {
+    match command {
+        LANE_MOUNT => {
+            let root = breact.core.Root.restore(next_state(mut input))
+            for _ in 0..next_u32(mut input) {
+                let id = next_node_id(mut input)
+                root.preset_slot(id, next_u8(mut input))
+            }
+            assert lane.mount(move root)
+            Reply { outcome: "mounted" }
+        }
+        SEND_CHUNK => {
+            let binding = next_binding(mut input)
+            match lane.send_chunk(binding, next_bytes(mut input)) {
+                .Queued => queued(true),
+                .Wait => Reply { outcome: "wait" },
+                .Closed => queued(false),
+            }
+        }
+        LANE_ABORT => queued(lane.abort(next_binding(mut input))),
+        LANE_RESYNC => queued(lane.resync(next_epoch(mut input))),
+        SEND_REQUEST => match (try breact.wire.read_request(next_bytes(mut input))) {
+            .Ok(.Present(request)) => queued(lane.present(request)),
+            .Ok(.Measure(request)) => queued(lane.measure(request)),
+            .Err(error) => refused(error.code),
+        },
+        LANE_CLOSE => queued(lane.close(next_mount(mut input))),
+        LANE_READ => Reply { outcome: "read", frames: message_frames(lane.read(next_mount(mut input))) },
+        _ => {
+            assert command == TAKE_REPLY && lane.take_measure_reply().is_some()
+            Reply { outcome: "taken" }
+        }
+    }
+}
+
+/// The calls of the host's thread.
+priv fn host(mut lane: breact.core.Lane, command: u8, mut input: Input) -> Reply {
+    match command {
+        STEP => Reply { outcome: step(mut lane) },
+        LANE_RESIZE => {
+            let mount = next_mount(mut input)
+            // The lane has already answered the measures that this closed.
+            Reply { outcome: size_reply(lane.resize(mount, next_size(mut input), next_u64(mut input))).outcome }
+        }
+        LANE_FONT => Reply { outcome: describe_font_result(lane.change_font(next_u32(mut input), next_u64(mut input))) },
+        DISPATCH => match (try breact.wire.read_event(next_bytes(mut input))) {
+            .Ok(.Tree(event)) => event_reply(lane.dispatch(event.epoch, event.timestamp_us, event.target, event.input)),
+            _ => refused(0),
+        },
+        RETRY => match lane.retry(next_mount(mut input)) {
+            .Some(result) => event_reply(result),
+            .None => Reply { outcome: "ignored" },
+        },
+        _ => {
+            assert command == CLOSE_ROOT
+            let mount = next_mount(mut input)
+            Reply { outcome: if lane.close_root(mount, next_u8(mut input)) { "closed" } else { "ignored" } }
+        }
+    }
+}
+
+/// What a browser does before a call returns.
+priv fn run_entries(mut lane: breact.core.Lane) -> str {
+    let out = ""
+    while !lane.entries().is_empty() { out.push(" ${step(mut lane)}") }
+    out
+}
+
+priv fn step(mut lane: breact.core.Lane) -> str {
+    let has_started = if lane.entries().is_empty() { false } else { lane.entries()[0] is .Measure { started: true, .. } }
+    match lane.step() {
+        .Idle => "idle",
+        .Measure(request) => {
+            if !has_started { return "measure" }
+            let rect = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 120_000, height_milli: 40_000 }
+            // An answer to another request must not end this one.
+            assert !lane.finish_measure(breact.wire.MeasureRequest { request_id: request.request_id + 1, ..request }, rect)
+            assert lane.finish_measure(request, rect)
+            "answered"
+        }
+        .Answered => "answered",
+        .Commit { result, .. } => commit_outcome(result),
+        .Present { result, .. } => match result {
+            .Authorized => "authorized",
+            .Refused(code) => "refused $code",
+        },
+        .Resync { result, .. } => match result {
+            .Resynced => "resynced",
+            .Ignored => "ignored",
+            .Exhausted => "exhausted",
+        },
+        .Closed { .. } => "close",
+    }
+}
+
+priv fn commit_outcome(result: breact.core.CommitResult) -> str {
+    match result {
+        .Staged { chunk_index, chunk_count } => "staged $chunk_index/$chunk_count",
+        .Accepted(accepted) => {
+            assert accepted.ready_measures.is_empty()
+            "accepted acks=${describe_acks(accepted.event_acks)}"
+        }
+        .Rejected(rejected) => {
+            assert rejected.closed_measures.is_empty()
+            "rejected ${rejected.reply.error.code} ${rejected.root_closed}"
+        }
+        .Refused(code) => "refused $code",
+    }
+}
+
+priv fn event_reply(result: breact.core.EventResult) -> Reply {
+    match result {
+        .Delivered(needs_ack) => Reply { outcome: "delivered $needs_ack" },
+        .Refused(code) => refused(code),
+        .Exhausted { .. } => Reply { outcome: "exhausted" },
+    }
+}
+
+priv fn describe_lane(lane: breact.core.Lane) -> str {
+    let entries = std.text.join([describe_entry(entry) for entry in lane.entries()], ",")
+    let reply = if lane.measure_reply() is .Some(reply) { describe_answer(reply.answer) } else { "" }
+    let thread = lane.thread()
+    // Only the order of events within a root matters.
+    let events = std.text.join([describe_events(lane, each.root.state().mount) for each in thread.roots()], ";")
+    let roots = std.text.join([
+        "${describe_records(lane.records()[at])} ${describe_root(thread.roots()[at].root)}"
+        for at in 0..thread.roots().len()
+    ], " ")
+    "slots=${lane.free_slots()} lane=$entries events=$events reply=$reply ${describe_thread(thread)} $roots"
+}
+
+priv fn describe_events(lane: breact.core.Lane, mount: breact.wire.Mount) -> str {
+    std.text.join([event_hex(event) for event in lane.unread_events() if event.epoch.mount == mount], ",")
+}
+
+priv fn event_hex(event: breact.wire.TreeEvent) -> str {
+    let frame: Vec<u8> = []
+    breact.wire.push_tree_event(mut frame, event)
+    std.enc.hex_str(frame)
+}
+
+priv fn describe_answer(answer: breact.wire.MeasureAnswer) -> str {
+    match answer {
+        .Ok(rect) => "ok:${rect.x_milli}:${rect.y_milli}:${rect.width_milli}:${rect.height_milli}",
+        .Closed => "closed",
+        .InvalidNode => "invalid",
+    }
+}
+
+priv fn describe_records(records: breact.core.Records) -> str {
+    let accepted: Vec<u8> = []
+    if records.accepted is .Some(reply) { breact.wire.push_commit_accepted(mut accepted, reply) }
+    let rejected: Vec<u8> = []
+    if records.rejected is .Some(reply) { breact.wire.push_commit_rejected(mut rejected, reply) }
+    let closed: Vec<u8> = []
+    if records.closed is .Some(event) { breact.wire.push_close_event(mut closed, event) }
+    "done=${records.done}:${std.enc.hex_str(accepted)}:${std.enc.hex_str(rejected)}:${std.enc.hex_str(closed)}"
+}
+
+priv fn describe_entry(entry: breact.core.Entry) -> str {
+    match entry {
+        .Chunk { binding, frame, len } => "chunk:${describe_binding(binding)}:$len:${breact.wire.fnv1a_64(frame)}",
+        .Abort(binding) => "abort:${describe_binding(binding)}",
+        .Resync(epoch) => "resync:${describe_epoch(epoch)}",
+        .Present(request) => "present:${describe_epoch(request.epoch)}:${request.resize_epoch}:${request.commit_seq}:${request.settled}",
+        .Measure { request, started } => {
+            let node = request.node_id
+            "measure:${describe_epoch(request.epoch)}:${request.resize_epoch}:${request.commit_seq}:${request.request_id}:${node.index}:${node.gen}:$started"
+        }
+        .Close(mount) => "close:${mount.root_id}/${mount.root_incarnation}",
+    }
+}
+
+priv fn describe_epoch(epoch: breact.wire.Epoch) -> str {
+    "${epoch.mount.root_id}/${epoch.mount.root_incarnation}/${epoch.structural_epoch}"
+}
+
+priv fn describe_binding(binding: breact.core.Binding) -> str {
+    let seq = if binding.commit_seq is .Some(seq) { "$seq" } else { "none" }
+    "${describe_epoch(binding.epoch)}:$seq"
+}
+
+priv fn next_mount(mut input: Input) -> breact.wire.Mount {
+    let root_id = next_u32(mut input)
+    breact.wire.Mount { root_id, root_incarnation: next_u64(mut input) }
+}

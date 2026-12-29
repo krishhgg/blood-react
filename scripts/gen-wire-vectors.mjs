@@ -3117,8 +3117,8 @@ export function buildAllArtifacts() {
     laneTracesJson: JSON.stringify(laneTraces, null, 2) + '\n',
     bloodFixtureSource: bloodLines.join('\n'),
     treeFixtureSource: treeFixtureSource({ golden, oversized: 'commit_multichunk', schedulerTraces: traces, laneTraces }),
-    // The scheduler of one root, on the same traces (`pkg/tree_check/src/scheduler_fixture_tests.blood`).
-    schedulerFixtureSource: schedulerFixtureSource(traces),
+    // The scheduler and the lane, on the same traces (`pkg/tree_check/src/scheduler_fixture_tests.blood`).
+    schedulerFixtureSource: schedulerFixtureSource(traces, laneTraces),
   };
 }
 

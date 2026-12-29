@@ -65,6 +65,15 @@ pub enum Event {
     Close(CloseEvent)
 }
 
+/// What JavaScript reads from the lane (spec §9.7).
+@derive(Eq, Show)
+pub enum Message {
+    FontEpoch(FontEpoch)
+    CommitAccepted(CommitAccepted)
+    CommitRejected(CommitRejected)
+    Event(Event)
+}
+
 /// The bit that `prevent_default_mask` has for this input, or 0 if nothing can prevent it.
 pub fn TreeInput.mask_bit(input: TreeInput) -> u32 {
     match input {
@@ -159,6 +168,15 @@ priv fn read_scroll(bytes: [u8], mut pos: u64) -> Scroll {
     let viewport_w_milli = next_i32(bytes, mut pos)
     let viewport_h_milli = next_i32(bytes, mut pos)
     Scroll { x_milli, y_milli, delta_x_milli, delta_y_milli, phase, viewport_w_milli, viewport_h_milli }
+}
+
+pub fn push_message(mut out: Vec<u8>, message: Message) {
+    match message {
+        .FontEpoch(font) => push_font_epoch(mut out, font),
+        .CommitAccepted(accepted) => push_commit_accepted(mut out, accepted),
+        .CommitRejected(rejected) => push_commit_rejected(mut out, rejected),
+        .Event(event) => push_event(mut out, event),
+    }
 }
 
 pub fn push_event(mut out: Vec<u8>, event: Event) {

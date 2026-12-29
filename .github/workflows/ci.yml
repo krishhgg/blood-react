@@ -178,13 +178,16 @@ jobs:
       - name: Scheduler of one root against the reference model
         run: node scripts/compare-scheduler.mjs
 
-      - name: Scheduler of one root in every state of the verifier's searches
+      - name: Lane of several roots against the reference model
+        run: node scripts/compare-lane.mjs
+
+      - name: Scheduler and lane in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood
 
       - name: Retained tree with 100,000 levels
         run: node scripts/compare-tree.mjs --measure
 
-      - name: Retained tree, scheduler and frame readers under the address sanitizer
+      - name: Retained tree, scheduler, lane and frame readers under the address sanitizer
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -197,6 +200,7 @@ jobs:
           blood test --asan pkg/core/ pkg/wire/ pkg/tree_check/
           node scripts/compare-tree.mjs --asan
           node scripts/compare-scheduler.mjs --asan --seeds 200
+          node scripts/compare-lane.mjs --asan --seeds 420
 
       - name: No-webview audit self-test
         shell: bash

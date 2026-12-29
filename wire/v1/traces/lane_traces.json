@@ -1460,6 +1460,500 @@
       ]
     },
     {
+      "id": "an_unfinished_commit_ends_with_its_epoch",
+      "description": "The second part names a later epoch, so it does not belong to the commit. The host rejects the unfinished commit first, and the part that would have finished it comes too late.",
+      "slots": 3,
+      "events": 1,
+      "steps": [
+        {
+          "action": "mount",
+          "key": "1/1"
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            2
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "2",
+          "commit_seq": "1",
+          "chunk": [
+            1,
+            2
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            1,
+            2
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "staged"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "rejected"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "rejected"
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 2,
+              "structural_epoch": "1",
+              "commit_seq": "1",
+              "error_code": 1,
+              "requires_resync": 1
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "a_font_changes_after_the_entry_that_ends_a_rebuild",
+      "description": "A font waits for a root that has measured and now rebuilds. The rest of the rebuild never comes, and the next entry presents another root. The failed rebuild closes its root, but the font changes only after the presentation. Before it, the presentation would name an old size and be refused.",
+      "slots": 1,
+      "events": 1,
+      "steps": [
+        {
+          "action": "mount",
+          "key": "1/1"
+        },
+        {
+          "action": "mount",
+          "key": "2/1"
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 1,
+              "structural_epoch": "1",
+              "commit_seq": "1",
+              "acked_delete_seq": "1",
+              "released_node_count": 0,
+              "released_image_count": 0
+            }
+          }
+        },
+        {
+          "action": "measure",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "request_id": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "2/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "read",
+          "key": "2/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 1,
+              "structural_epoch": "1",
+              "commit_seq": "1",
+              "acked_delete_seq": "1",
+              "released_node_count": 0,
+              "released_image_count": 0
+            }
+          }
+        },
+        {
+          "action": "measure",
+          "key": "2/1",
+          "structural_epoch": "1",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "request_id": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "2/1",
+          "structural_epoch": "1",
+          "commit_seq": "2",
+          "frame_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "rejected",
+            "error_code": 2
+          }
+        },
+        {
+          "action": "read",
+          "key": "2/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 2,
+              "structural_epoch": "1",
+              "commit_seq": "2",
+              "error_code": 2,
+              "requires_resync": 1
+            }
+          }
+        },
+        {
+          "action": "resync",
+          "key": "2/1",
+          "structural_epoch": "1",
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "resynced"
+          }
+        },
+        {
+          "action": "font",
+          "dpi_scale_milli": 3000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "2/1",
+          "structural_epoch": "2",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            2
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "staged"
+          }
+        },
+        {
+          "action": "present",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "ctrl_flags": 1,
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "authorized",
+            "presented": {
+              "1/1": [
+                "1/1/1"
+              ]
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "notice": {
+              "ctrl_kind": 6,
+              "font_epoch": "2",
+              "dpi_scale_milli": 3000
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "event_kind": 7,
+              "new_resize_epoch": "2"
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "a_closed_root_takes_nothing",
       "description": "JavaScript has closed a root. A late call for it does not take the place of an entry that is still in the lane, and a late read does not take the font notice, which the other root needs.",
       "slots": 2,

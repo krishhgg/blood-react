@@ -15,7 +15,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +28,7 @@ import {
 } from './wire-v1-codec.mjs';
 import { describeAcks, describePending, describeTree } from './mirrored-root.mjs';
 import { EVENT_BITS, PRESET, TEXTS, randomCommit, randomFrom } from './random-commits.mjs';
-import { buildProgram, count, reportFailure, runProgram } from './tree-check.mjs';
+import { buildProgram, count, reportFailure, runMeasurement, runProgram } from './tree-check.mjs';
 
 // Every error the apply step can return.
 const APPLY_ERRORS = [C.ERR_NODE_ALREADY_EXISTS, C.ERR_NODE_NOT_FOUND, C.ERR_GENERATION_MISMATCH, C.ERR_SLOT_RETIRED,
@@ -197,7 +196,7 @@ function main() {
   try {
     const program = buildProgram(dir, values.asan);
     if (values.measure) {
-      execFileSync(program, { input: Buffer.of(MEASURE), stdio: ['pipe', 'inherit', 'inherit'] });
+      runMeasurement(program, Buffer.of(MEASURE));
       return;
     }
     for (let seed = first; seed < first + seeds; seed++) {

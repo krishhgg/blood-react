@@ -15,12 +15,10 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import {
   C,
   REPO_ROOT,
@@ -31,7 +29,8 @@ import {
 } from './wire-v1-codec.mjs';
 import { MirroredRoot, Recorder } from './mirrored-root.mjs';
 import { NULL_ID, PRESET, randomCommit, randomFrom } from './random-commits.mjs';
-import { buildProgram, count, reportFailure, runProgram } from './tree-check.mjs';
+import { compareRandom, compareSeeds } from './random-comparison.mjs';
+import { runMeasurement, spawnWithInput, withProgram } from './tree-check.mjs';
 
 const LAST = C.U64_MAX_SENTINEL;
 const FULL = C.MAX_PENDING_EVENT_ACKS;
@@ -65,7 +64,7 @@ class Player {
     this.random = randomFrom(seed);
     this.shape = ['mixed', 'deep', 'wide'][seed % 3];
     this.nearLast = seed % 4 === 0;
-    this.floods = seed % 5 === 0;
+    this.floods = seed % 3 === 0;
     this.incarnation = 5n;
     this.requests = 0n;
     this.mount();
@@ -184,6 +183,8 @@ class Player {
       () => send({ ...frames[at], chunk_index: 0, chunk_count: 1 }),
       // The frame and what it was sent as agree, but skip a commit.
       () => { if (next < LAST) send({ ...frames[at], commit_seq: next + 1n }, { ...binding, commit_seq: next + 1n }); },
+      () => send({ ...frames[at], commit_seq: next - 1n }),
+      () => send({ ...frames[at], commit_seq: within(next + 1n) }),
       () => sim.applyCommitFrameBytes(random.pick(MALFORMED_COMMITS).bytes, binding),
       () => sim.applyCommitFrameBytes(random.pick(MALFORMED).bytes, binding),
     ])();
@@ -318,8 +319,11 @@ class Player {
   /** Fills the table of acknowledgments, so that an event has to wait. */
   flood() {
     const { sim } = this;
+    const { size: acks } = sim.pending_event_acks;
+    // It is worth its steps from the start, or if little is missing.
+    const isPartlyFull = acks > 0 && acks < FULL - 10;
     const target = [...sim.nodes.values()].find((node) => node.prevent_default_mask & C.EVENT_MASK_KEY_DOWN);
-    if (!target || sim.pending_event_acks.size > 0 || sim.last_tree_event_seq > LAST - 1000n) return;
+    if (!target || isPartlyFull || sim.last_tree_event_seq > LAST - 1000n) return;
     for (let i = 0; i <= FULL && sim.alive && !sim.blocked_tree_event; i++) {
       const event = { ...this.label(), event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, target_node: target.id, timestamp_us: 0n,
         event_seq: sim.last_tree_event_seq + 1n, key: 'a', code: 'KeyA' };
@@ -327,7 +331,29 @@ class Player {
     }
   }
 
+  /** Lets go of an answered event or of the waiting event's node, and offers the event again. */
+  unblock() {
+    const { sim, random } = this;
+    const { blocked_tree_event: blocked, latest_applied_commit: applied } = sim;
+    const [oldest] = sim.pending_event_acks;
+    if (sim.requires_resync || !oldest || applied === LAST) return this.event();
+    const [event_seq, ack] = oldest;
+    const op = random.chance(0.5) ? { opcode: C.OP_EVENT_ACK, ...ack, event_seq, prevented: true } : { opcode: C.OP_DELETE_SUBTREE, node_id: blocked.target_node };
+    const binding = { ...this.label(), commit_seq: applied + 1n };
+    sim.bindCommit(binding);
+    sim.applyCommitFrameBytes(encodeCommitChunkRawForTesting({ ...binding, chunk_index: 0, chunk_count: 1, op_count: 1, payload: encodeOpsPayload([op]) }), binding);
+    if (sim.alive) this.send(C.FRAME_KIND_EVENT, blocked);
+  }
+
   broken() {
+    if (this.random.chance(0.1)) {
+      // No golden frame has this error.
+      const bytes = encodeEventFrame({ ...this.label(), event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, target_node: { index: 1, gen: 1 }, timestamp_us: 0n,
+        event_seq: 1n, key: 'a', code: 'KeyA' });
+      bytes[bytes.lastIndexOf('K'.charCodeAt(0))] = 0xff;
+      this.sim.receive(bytes, C.FRAME_KIND_EVENT);
+      return;
+    }
     const { bytes, kind } = this.random.pick(MALFORMED_REQUESTS);
     this.sim.receive(bytes, kind === C.FRAME_KIND_EVENT ? kind : C.FRAME_KIND_CONTROL);
   }
@@ -340,7 +366,16 @@ class Player {
     const { sim, random } = this;
     if (!sim.alive && random.chance(0.3)) return this.mount();
     if (sim.requires_resync && random.chance(0.3)) return this.resync();
-    if (this.floods && random.chance(0.02)) return this.flood();
+    if (this.floods && random.chance(0.02)) {
+      this.flood();
+      // The table is still almost full, so the next event soon waits as well.
+      while (sim.blocked_tree_event && random.chance(0.9)) {
+        this.unblock();
+        this.flood();
+      }
+      return;
+    }
+    if (sim.blocked_tree_event && random.chance(0.1)) return this.unblock();
     if (sim.blocked_tree_event && random.chance(0.4)) return random.chance(0.5) ? this.event() : this.deliver();
     if (sim.rebuilding && sim.latest_applied_commit > 0n && random.chance(0.4)) return this.present();
     let roll = random.below(ACTIONS_TOTAL);
@@ -414,43 +449,12 @@ function checkCoverage(seen) {
 
 // --- Running ---
 
-const WORKERS = 4;
-
-/** Runs every `WORKERS`th seed. Returns what happened, up to the first difference. */
-function compareSeeds({ program, first, end, length }) {
-  const seen = new Map();
-  let total = 0;
-  for (let seed = first; seed < end; seed += WORKERS) {
-    const recorder = MirroredRoot.recorder = new Recorder();
-    const player = new Player(seed);
-    while (recorder.steps.length < length) player.step();
-    const { steps } = recorder;
-    const run = runProgram(program, steps);
-    const wrong = steps.findIndex(({ line }, i) => line !== run.lines[i]);
-    if (wrong >= 0 || run.status !== 0 || run.lines.length !== steps.length) {
-      return { seen, total, failure: [seed, steps, wrong < 0 ? steps.length : wrong, run] };
-    }
-    total += steps.length;
-    for (const [name, times] of recorder.seen) count(seen, name, times);
-  }
-  return { seen, total };
-}
-
-function startWorker(work) {
-  return new Promise((resolve, reject) => {
-    new Worker(new URL(import.meta.url), { workerData: work })
-      .on('message', resolve)
-      .on('error', reject)
-      .on('exit', () => reject(new Error('a worker ended without a result')));
-  });
-}
-
 const [MEASURE_SCHEDULER, MEASURE_LARGEST, LARGEST_SAMPLES] = [10, 11, 20];
 
 function measure(program) {
-  execFileSync(program, { input: Buffer.of(MEASURE_SCHEDULER), stdio: ['pipe', 'inherit', 'inherit'] });
-  execFileSync(program, { input: Buffer.of(MEASURE_LARGEST, LARGEST_SAMPLES), stdio: ['pipe', 'inherit', 'inherit'] });
-  const peak = (samples) => Number(spawnSync('/usr/bin/time', ['-f', '%M', program], { input: Buffer.of(MEASURE_LARGEST, samples), encoding: 'utf8' }).stderr);
+  runMeasurement(program, Buffer.of(MEASURE_SCHEDULER));
+  runMeasurement(program, Buffer.of(MEASURE_LARGEST, LARGEST_SAMPLES));
+  const peak = (samples) => Number(spawnWithInput('/usr/bin/time', ['-f', '%M', program], Buffer.of(MEASURE_LARGEST, samples)).stderr);
   console.log(`peak memory: ${peak(0)} KiB with the tree alone, ${peak(1)} KiB with one of the largest commits`);
 }
 
@@ -463,34 +467,18 @@ async function main() {
     measure: { type: 'boolean', default: false },
   } });
   const [seeds, first, length] = [values.seeds, values.first, values.steps].map(Number);
-  const started = performance.now();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scheduler-check-'));
-  let results;
-  try {
-    const program = buildProgram(dir, values.asan);
-    if (values.measure) return void measure(program);
-    const starts = Array.from({ length: Math.min(WORKERS, seeds) }, (_, i) => first + i);
-    results = await Promise.all(starts.map((start) => startWorker({ program, first: start, end: first + seeds, length })));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  const [failure] = results.flatMap((result) => (result.failure ? [result.failure] : [])).sort(([a], [b]) => a - b);
-  if (failure) {
-    reportFailure('compare-scheduler.mjs', `--steps ${length}`, ...failure);
-    process.exitCode = 1;
-    return;
-  }
-  const seen = new Map();
-  for (const result of results) for (const [name, times] of result.seen) count(seen, name, times);
-  const total = results.reduce((sum, result) => sum + result.total, 0);
-  // A short run can't meet every case.
-  const cases = total >= 200000 ? `, with all ${checkCoverage(seen)} outcomes` : '';
-  console.log(`ok: ${total} steps from ${seeds} seeds match the model in ${((performance.now() - started) / 1000).toFixed(1)} s${cases}`);
-  for (const name of Object.keys(EXPECTED)) {
-    const times = [...seen].filter(([key]) => key.startsWith(`${name}: `)).map(([key, n]) => `${key.slice(name.length + 2)} ${n}`);
-    console.log(`  ${name}: ${times.join('; ')}`);
-  }
+  await withProgram(values.asan, async (program) => {
+    if (values.measure) return measure(program);
+    await compareRandom({ url: import.meta.url, program, seeds, first, length, groups: Object.keys(EXPECTED), checkCoverage });
+  });
+}
+
+function play(seed, length) {
+  const recorder = MirroredRoot.recorder = new Recorder();
+  const player = new Player(seed);
+  while (recorder.steps.length < length) player.step();
+  return recorder;
 }
 
 if (isMainThread) await main();
-else parentPort.postMessage(compareSeeds(workerData));
+else parentPort.postMessage(compareSeeds(workerData, play));

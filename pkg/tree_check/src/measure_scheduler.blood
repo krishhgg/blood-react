@@ -5,7 +5,7 @@ namespace breact.tree_check
 priv fn measure_scheduler() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("nodes\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
     for nodes in [1_000u32, 100_000] {
-        let root = filled_root(nodes)
+        let root = filled_root(1, nodes)
         let times: [Vec<u64>; 3] = [[], [], []]
         for i in 0..SAMPLES {
             let payload: Vec<u8> = []
@@ -24,7 +24,7 @@ priv fn measure_scheduler() needs { std.sys.Stdio } fails { std.sys.IoError } {
 /// Every part of the largest commit is full: 65,536 operations that set a text, in 256 chunks.
 /// Without samples only the tree is built, which gives the peak memory to compare with.
 priv fn measure_largest(samples: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let root = filled_root(1_000)
+    let root = filled_root(1, 1_000)
     let staging: Vec<u64> = []
     let last: Vec<u64> = []
     let whole: Vec<u64> = []
@@ -41,7 +41,7 @@ priv fn measure_largest(samples: u32) needs { std.sys.Stdio } fails { std.sys.Io
                 push_text_of(mut ops, 2 + written % 999, if written < 50_176 { 231 } else { 230 })
                 written += 1
             }
-            let frame = commit_frame(root, chunk_index, breact.wire.MAX_CHUNKS_PER_COMMIT, breact.wire.MAX_OPS_PER_COMMIT, ops.view_of()[..len])
+            let frame = commit_frame(binding.epoch, root.state().bound_commit, chunk_index, breact.wire.MAX_CHUNKS_PER_COMMIT, breact.wire.MAX_OPS_PER_COMMIT, ops.view_of()[..len])
             ops = ops.view_of()[len..].to_vec()
             let start = std.perf.now_ns()
             let result = root.deliver_commit(binding, frame)
@@ -71,8 +71,8 @@ priv fn write_times(name: str, mut times: Vec<u64>) needs { std.sys.Stdio } fail
 }
 
 /// Slot 1 is under the root and the other slots are its children.
-priv fn filled_root(nodes: u32) -> breact.core.Root {
-    let mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+priv fn filled_root(root_id: u32, nodes: u32) -> breact.core.Root {
+    let mount = breact.wire.Mount { root_id, root_incarnation: 1 }
     let root = breact.core.Root.new(mount, breact.wire.Size { width_milli: 1, height_milli: 1, dpi_scale_milli: 1000 })
     for index in 1..=nodes {
         let parent: u32 = if index == 1 { 0 } else { 1 }
@@ -101,7 +101,7 @@ priv fn commit_and_present(mut root: breact.core.Root, payload: [u8], op_count: 
     let bound = root.bind_commit(binding)
     let bound_at = std.perf.now_ns()
     assert bound is .Bound
-    let frame = commit_frame(root, 0, 1, op_count, payload)
+    let frame = commit_frame(binding.epoch, commit_seq, 0, 1, op_count, payload)
     let sent_at = std.perf.now_ns()
     let result = root.deliver_commit(binding, frame)
     let applied_at = std.perf.now_ns()
@@ -113,15 +113,13 @@ priv fn commit_and_present(mut root: breact.core.Root, payload: [u8], op_count: 
     (bound_at - start, applied_at - sent_at, shown_at - asked_at)
 }
 
-/// A chunk of the last bound commit.
-priv fn commit_frame(root: breact.core.Root, chunk_index: u32, chunk_count: u32, op_count: u32, payload: [u8]) -> Vec<u8> {
-    let state = root.state()
+priv fn commit_frame(epoch: breact.wire.Epoch, commit_seq: u64, chunk_index: u32, chunk_count: u32, op_count: u32, payload: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(breact.wire.COMMIT_HEADER_BYTES.to_u64() + payload.len())
     out.push_u32_le(breact.wire.WIRE_MAGIC_U32)
     out.push_u16_le(breact.wire.WIRE_VERSION)
     out.push_u16_le(breact.wire.FRAME_KIND_COMMIT)
-    out.push_u32_le(state.mount.root_id)
-    for counter in [state.mount.root_incarnation, state.structural_epoch, state.bound_commit, 0] { out.push_u64_le(counter) }
+    out.push_u32_le(epoch.mount.root_id)
+    for counter in [epoch.mount.root_incarnation, epoch.structural_epoch, commit_seq, 0] { out.push_u64_le(counter) }
     for field in [chunk_index, chunk_count, op_count, payload.len().to_u32()] { out.push_u32_le(field) }
     out.push_bytes(payload)
     out

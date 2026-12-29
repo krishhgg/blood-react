@@ -1,0 +1,193 @@
+/// The calls that the host's thread makes on the lane (spec §9.7).
+///
+/// The lane answers every measure itself, so the host does nothing with the closed measures of a result.
+/// After any call, also one of JavaScript's thread, the font epoch, the sizes and the open roots may be
+/// new. The host looks at them in `Lane.thread` before it handles the next entry.
+namespace breact.core
+
+/// What the host did, or must do, for the first entry.
+pub enum LaneStep {
+    Idle
+    /// Lay the node out with the current font and size, then call `finish_measure`. Until then the
+    /// lane stays here, and `step` says the same again.
+    Measure(breact.wire.MeasureRequest)
+    /// `take_measure_reply` already has the answer.
+    Answered
+    Commit { mount: breact.wire.Mount, result: CommitResult }
+    Present { mount: breact.wire.Mount, result: PresentResult }
+    Resync { mount: breact.wire.Mount, result: ResyncResult }
+    Closed { mount: breact.wire.Mount }
+}
+
+/// Handles the first entry.
+pub fn Lane.step(mut lane: Lane) -> LaneStep {
+    if lane.entries.is_empty() { return .Idle }
+    end_part_commit(mut lane)
+    if lane.entries[0] is .Measure { request, .. } { return start_measure(mut lane, request) }
+    let .Some(entry) = lane.entries.try_remove(0) else { return .Idle }
+    let .Some(at) = find_root(lane.thread, entry.mount()) else { return .Idle }
+    let step = handle(mut lane, at, move entry)
+    settle(mut lane)
+    step
+}
+
+/// Answers the measure that `step` asked for. Returns `false` if its wait has already ended.
+pub fn Lane.finish_measure(mut lane: Lane, request: breact.wire.MeasureRequest, rect: breact.wire.Rect) -> bool {
+    if lane.entries.is_empty() { return false }
+    if !(lane.entries[0] is .Measure { request: open, started: true } && open == request) { return false }
+    let .Some(at) = find_root(lane.thread, request.epoch.mount) else { return false }
+    let .Answered { answer, .. } = lane.thread.roots[at].root.finish_measure(request, rect) else { return false }
+    let _ = lane.entries.try_remove(0)
+    lane.measure_reply = .Some(MeasureReply { request, answer })
+    settle(mut lane)
+    true
+}
+
+pub fn Lane.resize(mut lane: Lane, mount: breact.wire.Mount, size: breact.wire.Size, timestamp_us: u64) -> SizeResult {
+    let result = match lane.thread.resize(mount, size, timestamp_us) {
+        .Resized(closed_measures) => {
+            keep_measure_room(mut lane.thread, mount, closed_measures)
+            .Resized([])
+        }
+        other => other,
+    }
+    settle(mut lane)
+    result
+}
+
+pub fn Lane.change_font(mut lane: Lane, dpi_scale_milli: u32, timestamp_us: u64) -> FontResult {
+    let result = lane.thread.change_font(dpi_scale_milli, timestamp_us)
+    settle(mut lane)
+    result
+}
+
+/// Sends an event to JavaScript. `epoch` is the one of the frame that it was aimed at. It takes room
+/// before the root sees it, so an event that JavaScript can't be told about has no effect.
+pub fn Lane.dispatch(
+    mut lane: Lane,
+    epoch: breact.wire.Epoch,
+    timestamp_us: u64,
+    target: breact.wire.NodeId,
+    move input: breact.wire.TreeInput,
+) -> EventResult {
+    let .Some(at) = find_active(lane, epoch.mount) else { return .Refused(breact.wire.ERR_ROOT_CLOSED) }
+    let event_seq = next_event_seq(lane.thread.roots[at])
+    deliver(mut lane, at, breact.wire.TreeEvent { epoch, event_seq, timestamp_us, target, input })
+}
+
+/// Offers the event that waits for acknowledgments again. `.None` means that there is none.
+pub fn Lane.retry(mut lane: Lane, mount: breact.wire.Mount) -> Option<EventResult> {
+    let .Some(at) = find_active(lane, mount) else { return .None }
+    let .Some(event) = lane.thread.roots[at].root.blocked_event.clone() else { return .None }
+    .Some(deliver(mut lane, at, move event))
+}
+
+/// Closes a root at once and tells JavaScript why. Returns `false` if it is already closed.
+pub fn Lane.close_root(mut lane: Lane, mount: breact.wire.Mount, reason: u8) -> bool {
+    let .Some(at) = find_active(lane, mount) else { return false }
+    let _ = lane.thread.roots[at].root.close(mount)
+    lane.records[at].closed = .Some(close_event(mount, reason))
+    settle(mut lane)
+    true
+}
+
+priv fn deliver(mut lane: Lane, at: u64, move event: breact.wire.TreeEvent) -> EventResult {
+    if lane.events.len() >= lane.config.events.to_u64() { return .Refused(breact.wire.ERR_LIMIT_EXCEEDED) }
+    let result = lane.thread.roots[at].root.admit_event(event)
+    if result is .Delivered { .. } { lane.events.push(move event) }
+    settle(mut lane)
+    result
+}
+
+/// JavaScript sends the chunks of a commit together. Anything else in between means that the rest will not come.
+priv fn end_part_commit(mut lane: Lane) {
+    let next: Option<Binding> = if lane.entries[0] is .Chunk { binding, .. } { .Some(binding) } else { .None }
+    for at in 0..lane.records.len() {
+        let root: view Root = lane.thread.roots[at].root
+        let .Some(staged) = root.staged() else { continue }
+        let part = Binding { epoch: current_epoch(root), commit_seq: .Some(staged.bound_seq) }
+        if next is .Some(chunk) && chunk == part { continue }
+        let result = lane.thread.roots[at].root.abort_commit(part)
+        report(mut lane.records[at], result)
+    }
+}
+
+/// The lane is ordered and JavaScript waits, so no commit is open and no other measure either.
+/// A request is therefore ready or closed.
+priv fn start_measure(mut lane: Lane, request: breact.wire.MeasureRequest) -> LaneStep {
+    let .Some(at) = find_root(lane.thread, request.epoch.mount) else { return .Idle }
+    let is_open = !lane.thread.roots[at].root.measures.is_empty()
+    if is_open || lane.thread.roots[at].root.request_measure(request) is .Ready {
+        lane.entries[0] = .Measure { request, started: true }
+        // An unfinished commit may just have closed a root.
+        settle(mut lane)
+        return .Measure(request)
+    }
+    let _ = lane.entries.try_remove(0)
+    lane.measure_reply = .Some(MeasureReply { request, answer: .Closed })
+    settle(mut lane)
+    .Answered
+}
+
+priv fn handle(mut lane: Lane, at: u64, move entry: Entry) -> LaneStep {
+    match move entry {
+        .Chunk { binding, frame, len } => {
+            // This does nothing after the attempt's first chunk.
+            let _ = lane.thread.roots[at].root.bind_commit(binding)
+            let result = if has_room(lane, at, frame, len) {
+                lane.thread.roots[at].root.deliver_commit(binding, frame)
+            } else {
+                lane.thread.roots[at].root.abort_commit(binding)
+            }
+            report(mut lane.records[at], result)
+            frame.clear()
+            lane.free_slots.push(move frame)
+            .Commit { mount: binding.epoch.mount, result }
+        }
+        .Abort(binding) => {
+            let _ = lane.thread.roots[at].root.bind_commit(binding)
+            let result = lane.thread.roots[at].root.abort_commit(binding)
+            report(mut lane.records[at], result)
+            .Commit { mount: binding.epoch.mount, result }
+        }
+        .Resync(epoch) => .Resync { mount: epoch.mount, result: lane.thread.roots[at].root.resync(epoch) },
+        .Present(request) => .Present { mount: request.epoch.mount, result: lane.thread.roots[at].root.present(request) },
+        .Close(mount) => {
+            let _ = lane.thread.roots[at].root.close(mount)
+            .Closed(mount)
+        }
+        .Measure { .. } => .Idle,
+    }
+}
+
+/// Only a commit in parts is copied. There must be room for the whole frame before the root sees it.
+priv fn has_room(lane: Lane, at: u64, frame: [u8], len: u64) -> bool {
+    if len < breact.wire.COMMIT_HEADER_BYTES.to_u64() { return true }
+    if std.bytes.load_u32_le(frame, breact.wire.COMMIT_OFF_CHUNK_COUNT.to_u64()) <= 1 { return true }
+    let staged = if lane.thread.roots[at].root.staged() is .Some(part) { part.payload.len() } else { 0u64 }
+    staged + len <= lane.config.part_commit_bytes.to_u64()
+}
+
+/// Keeps what the root decided about a commit until JavaScript reads it.
+priv fn report(mut records: Records, result: CommitResult) {
+    match result {
+        .Accepted(accepted) => {
+            let (nodes, images) = if records.accepted is .Some(old) { (old.released_nodes, old.released_images) } else { (0u32, 0u32) }
+            records.accepted = .Some(breact.wire.CommitAccepted {
+                released_nodes: accepted.reply.released_nodes.saturating_add(nodes),
+                released_images: accepted.reply.released_images.saturating_add(images),
+                ..accepted.reply
+            })
+        }
+        .Rejected(rejected) => { records.rejected = .Some(rejected.reply) }
+        .Staged { .. } | .Refused { .. } => {}
+    }
+}
+
+/// A new size took the open measure with its room, which the next measure needs.
+priv fn keep_measure_room(mut thread: Thread, mount: breact.wire.Mount, move closed_measures: Vec<breact.wire.MeasureRequest>) {
+    if closed_measures.is_empty() { return }
+    let .Some(at) = find_open_root(thread, mount) else { return }
+    closed_measures.clear()
+    thread.roots[at].root.measures = closed_measures
+}

@@ -1,0 +1,108 @@
+/// The calls that JavaScript's thread makes on the lane (spec §9.7).
+///
+/// Each returns at once. Those that return a `bool` need no slot, and return `false` if the root is
+/// closed. In a browser both sides share a thread, so the caller then runs `Lane.step`
+/// until it is `Idle`, and one slot is enough.
+namespace breact.core
+
+@derive(Copy, Eq, Show)
+pub enum SendResult {
+    Queued
+    /// Every slot is in use, and nothing changed. Try again after the host has handled a chunk or closed the root.
+    Wait
+    /// The root is closed, and nothing changed.
+    Closed
+}
+
+/// A valid frame fits. One more byte shows that a longer frame is too long, so the rest is never needed.
+const SLOT_BYTES: u64 = breact.wire.MAX_CHUNK_FRAME_BYTES.to_u64() + 1
+
+/// Copies one frame of a commit into a transfer slot. All chunks of a commit go one after the other,
+/// or the commit is aborted.
+pub fn Lane.send_chunk(mut lane: Lane, binding: Binding, frame: [u8]) -> SendResult {
+    if find_active(lane, binding.epoch.mount).is_none() { return .Closed }
+    let buffer = lane.free_slots.pop() catch { std.NotFound { .. } => return .Wait }
+    buffer.push_bytes(frame[..std.num.min(frame.len(), SLOT_BYTES)])
+    assert push(mut lane, .Chunk { binding, frame: move buffer, len: frame.len() })
+    .Queued
+}
+
+/// JavaScript aborts once per epoch, and only starts an epoch after the last one was rejected. So an
+/// abort still in the lane is for an epoch that has ended, and has nothing left to do.
+pub fn Lane.abort(mut lane: Lane, binding: Binding) -> bool {
+    if find_active(lane, binding.epoch.mount).is_none() { return false }
+    lane.entries.retain { entry => !(entry is .Abort(old) && old.epoch.mount == binding.epoch.mount) }
+    push(mut lane, .Abort(binding))
+}
+
+/// JavaScript resyncs once for each rejection, after it has read it.
+pub fn Lane.resync(mut lane: Lane, epoch: breact.wire.Epoch) -> bool {
+    push(mut lane, .Resync(epoch))
+}
+
+/// The first request that waits keeps its place, so newer ones can't keep a frame from being drawn.
+/// Only the second is replaced. The newest goes last, after the commit it needs.
+pub fn Lane.present(mut lane: Lane, request: breact.wire.PresentRequest) -> bool {
+    if find_active(lane, request.epoch.mount).is_none() { return false }
+    let waiting: u64 = 0
+    for at in 0..lane.entries.len() {
+        if !(lane.entries[at] is .Present(old) && old.epoch.mount == request.epoch.mount) { continue }
+        waiting += 1
+        if waiting == 2 {
+            let _ = lane.entries.try_remove(at)
+            break
+        }
+    }
+    push(mut lane, .Present(request))
+}
+
+/// JavaScript does nothing else until `take_measure_reply` has an answer. A closed root has one at once.
+pub fn Lane.measure(mut lane: Lane, request: breact.wire.MeasureRequest) -> bool {
+    let is_queued = push(mut lane, .Measure { request, started: false })
+    if !is_queued { lane.measure_reply = .Some(MeasureReply { request, answer: .Closed }) }
+    is_queued
+}
+
+pub fn Lane.take_measure_reply(mut lane: Lane) -> Option<MeasureReply> {
+    lane.measure_reply.take()
+}
+
+/// JavaScript is done with the root at once, and hears nothing more about it. The host follows in the lane's order.
+pub fn Lane.close(mut lane: Lane, mount: breact.wire.Mount) -> bool {
+    let is_queued = push(mut lane, .Close(mount))
+    if find_root(lane.thread, mount) is .Some(at) { finish_root(mut lane, at) }
+    settle(mut lane)
+    is_queued
+}
+
+/// The next message for this root. It hears which commits were applied before it hears that one failed,
+/// and that one failed before it hears that the root closed. The font notice is for the whole thread.
+pub fn Lane.read(mut lane: Lane, mount: breact.wire.Mount) -> Option<breact.wire.Message> {
+    let message = next_message(mut lane, mount)
+    settle(mut lane)
+    message
+}
+
+priv fn next_message(mut lane: Lane, mount: breact.wire.Mount) -> Option<breact.wire.Message> {
+    let .Some(at) = find_root(lane.thread, mount) else { return .None }
+    if lane.records[at].done { return .None }
+    if lane.thread.unread_font.is_some() { return lane.thread.read(mount) }
+    if lane.records[at].accepted.take() is .Some(accepted) { return .Some(.CommitAccepted(accepted)) }
+    if lane.records[at].rejected.take() is .Some(rejected) { return .Some(.CommitRejected(rejected)) }
+    if lane.records[at].closed.take() is .Some(closed) {
+        finish_root(mut lane, at)
+        return .Some(.Event(.Close(closed)))
+    }
+    let .Some(first) = lane.events.find_index { event => event.epoch.mount == mount } else { return lane.thread.read(mount) }
+    if lane.thread.roots[at].sizes.unread is .Some(resize) && resize.event_seq < lane.events[first].event_seq {
+        return lane.thread.read(mount)
+    }
+    let .Some(event) = lane.events.try_remove(first) else { return .None }
+    .Some(.Event(.Tree(event)))
+}
+
+priv fn push(mut lane: Lane, move entry: Entry) -> bool {
+    if find_active(lane, entry.mount()).is_none() { return false }
+    lane.entries.push(move entry)
+    true
+}

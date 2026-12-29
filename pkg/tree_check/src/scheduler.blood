@@ -20,10 +20,21 @@ const SAVE: u8 = 14
 const LOAD: u8 = 15
 
 priv struct Session {
-    /// At most one for each root ID.
-    roots: Vec<breact.core.Root> = []
+    /// At most one root for each ID.
+    thread: breact.core.Thread
+    /// Trades places with the root that makes a transition.
+    outside: breact.core.Root
+    lane: Option<breact.core.Lane> = .None
+    /// Every call on the lane also runs its entries, as in a browser.
+    is_direct: bool = false
     /// Copies that a search over all states comes back to.
-    saved: Vec<Vec<breact.core.Root>> = []
+    saved: Vec<(breact.core.Thread, Option<breact.core.Lane>)> = []
+}
+
+priv fn new_session() -> Session {
+    let mount = breact.wire.Mount { root_id: 0, root_incarnation: 0 }
+    let size = breact.wire.Size { width_milli: 0, height_milli: 0, dpi_scale_milli: 0 }
+    Session { thread: breact.core.Thread.new(1), outside: breact.core.Root.new(mount, size) }
 }
 
 /// What a transition did, in words, with the frames that go to JavaScript.
@@ -35,7 +46,7 @@ priv struct Reply {
 /// Writes a line for each command. A search over many states has too many lines for that, so there
 /// each command comes after the hash of its line, and only the number of the first wrong one is written.
 priv fn run_all(mut input: Input, writes_lines: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let session = Session {}
+    let session = new_session()
     let done: u64 = 0
     while input.pos < input.bytes.len() {
         let expected = if writes_lines { 0u64 } else { next_u64(mut input) }
@@ -65,26 +76,43 @@ priv fn line_hash(line: str) -> u64 {
 priv fn run_scheduler(mut session: Session, mut input: Input) -> str {
     let command = next_u8(mut input)
     if command == SAVE {
-        session.saved.push(session.roots.clone())
+        session.saved.push((session.thread.clone(), session.lane.clone()))
         return "saved"
     }
     if command == LOAD {
-        session.roots = session.saved[next_u32(mut input).to_u64()].clone()
+        let (thread, lane) = session.saved[next_u32(mut input).to_u64()].clone()
+        session.thread = thread
+        session.lane = lane
         return "loaded"
     }
+    if command >= FIRST_LANE_COMMAND { return run_lane(mut session, command, mut input) }
+    if command >= FIRST_THREAD_COMMAND { return run_thread(mut session, command, mut input) }
     if command == OPEN {
         let root = breact.core.Root.restore(next_state(mut input))
-        let root_id = root.state().mount.root_id
-        session.roots.retain { other => other.state().mount.root_id != root_id }
+        if root_at(session.thread, root.state().mount.root_id) is .Some(at) {
+            let last = session.thread.roots()[at].root.state().mount
+            session.thread.remove(last)
+        }
         let line = "open ${describe_root(root)}"
-        session.roots.push(move root)
+        session.thread.mount(move root)
         return line
     }
-    let root_id = next_u32(mut input)
-    let at = session.roots.find_index { root => root.state().mount.root_id == root_id } ?? 0
-    let reply = transition(mut session.roots[at], command, mut input)
-    let frames = std.text.join([std.enc.hex_str(frame) for frame in reply.frames], ",")
-    "${reply.outcome} frames=$frames ${describe_root(session.roots[at])}"
+    let at = root_at(session.thread, next_u32(mut input)) ?? 0
+    session.thread.swap_root(at, mut session.outside)
+    let reply = transition(mut session.outside, command, mut input)
+    session.thread.swap_root(at, mut session.outside)
+    "${reply.outcome} frames=${describe_frames(reply.frames)} ${describe_root(session.thread.roots()[at].root)}"
+}
+
+priv fn root_at(thread: breact.core.Thread, root_id: u32) -> Option<u64> {
+    for at in 0..thread.roots().len() {
+        if thread.roots()[at].root.state().mount.root_id == root_id { return .Some(at) }
+    }
+    .None
+}
+
+priv fn describe_frames(frames: [Vec<u8>]) -> str {
+    std.text.join([std.enc.hex_str(frame) for frame in frames], ",")
 }
 
 priv fn transition(mut root: breact.core.Root, command: u8, mut input: Input) -> Reply {

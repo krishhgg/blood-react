@@ -72,6 +72,7 @@ node scripts/verify-wire-vectors.mjs
 node scripts/verify-wire-vectors.mjs --blood
 node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
+node scripts/compare-lane.mjs
 ```
 
 Use Node 22 with Corepack to compare TypeScript commits and control frames with the committed Wire V1 examples. The package pins pnpm and TypeScript. Its test command also type-checks [example callers](packages/reconciler/test/consumer.ts) without emitting test code.

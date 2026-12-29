@@ -1,0 +1,83 @@
+/// Runs the commands of `scripts/mirrored-thread.mjs` on the sizes and fonts of one JavaScript thread.
+/// A line has the result, the frames, and the state of the thread and all its open roots.
+namespace breact.tree_check
+
+const FIRST_THREAD_COMMAND: u8 = 16
+const NEW_THREAD: u8 = 16
+const THREAD_RESIZE: u8 = 17
+const THREAD_FONT: u8 = 18
+const THREAD_READ: u8 = 19
+const AFTER_ENTRY: u8 = 20
+
+priv fn run_thread(mut session: Session, command: u8, mut input: Input) -> str {
+    if command == NEW_THREAD {
+        session.thread = breact.core.Thread.new(next_u64(mut input))
+        return "thread"
+    }
+    let reply = if command == THREAD_FONT {
+        Reply { outcome: describe_font_result(session.thread.change_font(next_u32(mut input), next_u64(mut input))) }
+    } else {
+        let at = root_at(session.thread, next_u32(mut input))
+        let mount = if at is .Some(i) { session.thread.roots()[i].root.state().mount } else { breact.wire.Mount { root_id: 0, root_incarnation: 0 } }
+        match command {
+            THREAD_RESIZE => size_reply(session.thread.resize(mount, next_size(mut input), next_u64(mut input))),
+            THREAD_READ => Reply { outcome: "read", frames: message_frames(session.thread.read(mount)) },
+            _ => {
+                assert command == AFTER_ENTRY
+                Reply { outcome: "admitted", frames: closed_replies(session.thread.after_entry(mount)) }
+            }
+        }
+    }
+    let roots = std.text.join([
+        describe_root(each.root)
+        for each in session.thread.roots() if !(each.root.state().phase is .Closed)
+    ], " ")
+    "${reply.outcome} frames=${describe_frames(reply.frames)} ${describe_thread(session.thread)} $roots"
+}
+
+priv fn describe_font_result(result: breact.core.FontResult) -> str {
+    match result {
+        .Changed => "changed",
+        .Held => "held",
+        .Exhausted => "exhausted",
+    }
+}
+
+priv fn size_reply(result: breact.core.SizeResult) -> Reply {
+    match result {
+        .Ignored => Reply { outcome: "ignored" },
+        .Replaced => Reply { outcome: "replaced" },
+        .Held => Reply { outcome: "held" },
+        .Resized(closed_measures) => Reply { outcome: "resized", frames: closed_replies(closed_measures) },
+        .Exhausted(closed_measures) => Reply { outcome: "exhausted", frames: closed_replies(closed_measures) },
+    }
+}
+
+priv fn message_frames(message: Option<breact.wire.Message>) -> Vec<Vec<u8>> {
+    match message {
+        .Some(found) => {
+            let frame: Vec<u8> = []
+            breact.wire.push_message(mut frame, found)
+            [frame]
+        }
+        .None => [],
+    }
+}
+
+priv fn describe_thread(thread: breact.core.Thread) -> str {
+    let waiting = if thread.waiting_font() is .Some(font) { "${font.dpi_scale_milli}@${font.timestamp_us}" } else { "" }
+    let unread = if thread.unread_font() is .Some(font) { "${font.font_epoch}:${font.dpi_scale_milli}" } else { "" }
+    let sizes = std.text.join([
+        describe_sizes(each)
+        for each in thread.roots() if !(each.root.state().phase is .Closed)
+    ], ",")
+    "font=${thread.font_epoch()}/$waiting/$unread sizes=$sizes"
+}
+
+priv fn describe_sizes(each: breact.core.ThreadRoot) -> str {
+    let mount = each.root.state().mount
+    let unread: Vec<u8> = []
+    if each.sizes.unread is .Some(event) { breact.wire.push_resize_event(mut unread, event) }
+    let held = if each.sizes.held is .Some(new) { "${new.size.width_milli}x${new.size.height_milli}@${new.size.dpi_scale_milli}@${new.timestamp_us}" } else { "" }
+    "${mount.root_id}/${mount.root_incarnation}:${each.sizes.last_event_seq}:${std.enc.hex_str(unread)}:$held:${each.sizes.font_ready}"
+}
