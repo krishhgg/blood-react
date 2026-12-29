@@ -12,7 +12,7 @@ A node never decides its own size. Its parent asks it questions, and there are o
 | --- | --- |
 | `Widths` | The smallest and the largest useful width of the content |
 | `Height(width)` | The height that the content gives at this width |
-| `Place(width, height)` | Places the children. The height |
+| `Place(width, height)` | Places the children. The height and the baselines |
 
 An answer depends on nothing but the question, the style of the node and what is below it. Each node keeps its widths and two more answers. Everything else on this page follows from this:
 
@@ -26,9 +26,21 @@ The height in `Place` says how percentages of children see it: `Content` (from t
 
 `Layout.run` puts `Place` of the root on a list of tasks. To work on the last task, a node goes over its children and looks for their answers. If some are missing, it puts those questions on the list and stops. When they are answered, the node starts again from the beginning. When nothing is missing, it stores its answer.
 
-Starting again sounds wasteful, but it is bounded. A container asks in at most three steps: widths, heights at the final widths, and places. So it starts at most four times, and each start is one pass over its children. A container keeps no state between starts, so there is none that could be wrong.
+Starting again sounds wasteful, but it is bounded. A flex container asks in at most four steps: widths, heights at the final widths, baselines, and places. So it starts at most five times, and each start is one pass over its children. A container keeps no state between starts, so there is none that could be wrong.
 
 A flex container follows the steps of Flexbox 9 in their order, in [`flex.blood`](../../pkg/layout/src/flex.blood) and [`flex_space.blood`](../../pkg/layout/src/flex_space.blood). A row asks `Widths`, finds the main sizes, then asks `Height`, then `Place` with the stretched heights. A column asks `Height` at the final widths and then `Place`.
+
+### Baselines
+
+`Place` answers with two baselines:
+
+- **The first and the last one** are for `baseline` and `last baseline` of a flex container around the box. A flex container takes them from the first and the last line that one sees. In a row, items that are aligned at a baseline come before the others there. In a column, a baseline is the left border edge of an item.
+
+A box without a baseline stands on its bottom border edge.
+
+### Text with room
+
+`align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift.
 
 ## Numbers
 
@@ -71,7 +83,7 @@ The engine copies nothing from the tree and does not change it. Its own data is 
 
 ## Pending text
 
-`measure` returns `Ready` with a size, or `Pending`. In a browser JavaScript measures text, and the answer comes later.
+`measure` returns `Ready` with a size and the baselines of the first and the last line, or `Pending`. In a browser JavaScript measures text, and the answer comes later.
 
 A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again.
 
@@ -103,7 +115,9 @@ Where Chromium and Firefox agree with each other but not with the drafts, we do 
 - **The width that a row takes from its items:** An item adds what it would add to a block: its `width` if it has one, else its content, within its limits. There is one exception. If its basis is a length, and it can't grow or shrink from there to that width, it adds the basis within its limits. `width` is the basis if `flex-basis` is `auto`. Any other basis, such as a percentage or `content`, changes nothing.
 - **The smallest width of a row that wraps** does not have this exception.
 
-The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice.
+The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice. They also differ here:
+
+- **A line with both `baseline` and `last baseline` items in a container with `wrap-reverse`:** As the first baseline of the container, Chromium takes the one of the `last baseline` items, and Firefox the one of the others. The draft does not say which.
 
 ## How it is checked
 
@@ -126,6 +140,6 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## What is missing
 
-In this order: baselines in flex containers, laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
 
 **Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.

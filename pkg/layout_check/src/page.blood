@@ -1,9 +1,10 @@
 /// A tree of boxes and text for tests. Text uses a font in which every character is 10px wide and a
-/// line 20px high. It wraps at spaces.
+/// line 20px high, with the baseline at 16px. It wraps at spaces.
 namespace breact.layout_check
 
 const ADVANCE: i64 = 10_000
 const LINE_HEIGHT: i64 = 20_000
+const ASCENT: i64 = 16_000
 
 /// Position 0 is the container of the page.
 priv struct Page {
@@ -84,7 +85,7 @@ priv fn measure_text(text: [u8], space: breact.layout.Space) -> breact.layout.Me
         widest = std.num.max(widest, line)
         start = end + 1
     }
-    .Ready { width: widest, height: lines * LINE_HEIGHT }
+    .Ready { width: widest, height: lines * LINE_HEIGHT, baseline: ASCENT, last_baseline: (lines - 1) * LINE_HEIGHT + ASCENT }
 }
 
 priv fn new_page(width: i32, height: i32) -> Page {

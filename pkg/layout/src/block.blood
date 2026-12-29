@@ -24,6 +24,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
     let y = edge(style, TOP, containing)
     let ends = edges(style, TOP, BOTTOM, containing)
     let known = definite_content(given.height, ends)
+    let baselines = Baselines {}
     let child = displayed(source, source.first_child(at))
     while child != NONE {
         let child_style = source.style(child)
@@ -37,6 +38,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
                 let placed = ask_place(mut layout, source, child, child_across, height)
                 let x = left + block_offset(child_style, width, child_width)
                 layout.cells[child.to_u64()].rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
+                baselines = joined(baselines, moved(placed.baselines, y))
                 y += placed.height
             } else if own is .Some(height) {
                 y += number_of(mut layout, source, child, child_across, height)
@@ -46,19 +48,26 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
         child = displayed(source, source.next(child))
     }
     let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
-    if given.height is .Unknown | .Content { return Placed { height } }
+    if given.height is .Unknown | .Content { return Placed { height, baselines } }
     let given_height = height_of(given.height, height)
     let shift = content_shift(style, given_height - height)
     if shift != 0 { shift_children(mut layout, source, at, shift) }
-    Placed { height: given_height }
+    Placed { height: given_height, baselines: moved(baselines, shift) }
 }
 
-/// How far `align-content` moves the content of a block down. Too much content stays at the top,
+/// How far `align-content` moves the content of a block or of a text down. Too much content stays at the top,
 /// whatever the alignment.
 priv fn content_shift(style: Style, free: i64) -> i64 {
     let space = std.num.max(free, 0)
     space_before(settled(style.align_content, false, space), space, 0, 1)
 }
+
+/// `below` is of a box under the ones before.
+priv fn joined(above: Baselines, below: Baselines) -> Baselines {
+    Baselines { first: line_of(above.first, below.first), last: line_of(below.last, above.last) }
+}
+
+priv fn line_of(line: i32, other: i32) -> i32 { if line == NO_BASELINE { other } else { line } }
 
 /// `align-content` moves all children of a block together.
 priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift: i64) {

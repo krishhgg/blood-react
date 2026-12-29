@@ -77,7 +77,7 @@ const WORDS = ['a', 'on', 'the', 'some', 'words', 'longer', 'content'];
 const CONTENT_SIZES = ['min-content', 'max-content', 'fit-content'];
 const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end',
   'space-between', 'space-around', 'space-evenly', 'stretch', 'normal'];
-const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end'];
+const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end', 'baseline', 'last baseline'];
 
 /** A page made from a seed. It has no column that wraps. */
 export function randomPage(seed) {

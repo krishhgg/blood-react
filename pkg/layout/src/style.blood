@@ -54,7 +54,7 @@ pub enum Length { Px(i32), Percent(i32) }
 
 /// `Stretch` is also `normal`.
 @derive(Copy, Eq, Show)
-pub enum Align { Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd }
+pub enum Align { Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd, Baseline, LastBaseline }
 
 /// `justify-content` and `align-content`. `Stretch` is also `normal`, and `baseline` is `FlexStart`.
 @derive(Copy, Eq, Show)
@@ -115,7 +115,8 @@ pub enum Space { MinContent, MaxContent, Width(i64) }
 
 @derive(Copy, Eq, Show)
 pub enum Measured {
-    Ready { width: i64, height: i64 }
+    /// The baselines are the distances from the top to the one of the first and of the last line.
+    Ready { width: i64, height: i64, baseline: i64, last_baseline: i64 }
     /// The answer comes from outside. Run layout again when it is there.
     Pending
 }
