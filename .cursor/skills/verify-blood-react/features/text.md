@@ -8,6 +8,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-live` compares more random texts with a live Chromium.
 - `text-refused` expects Thai, Lao, Khmer and Burmese to be refused by name, and places in Arabic and Hebrew texts. Lines and widths of the latter are compared.
 - `text-blood` checks exact lines, carets, offsets, refusals and kept words on native and VM targets.
+- `text-shaping` compares widths of HarfBuzz with Chromium for the same fonts, and times a layout with real shaping. It is an experiment for Linux.
 
 ## How to get to it (user POV)
 
@@ -21,6 +22,7 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 - **Live Chromium:** Set `CHROMIUM` to a `chrome-headless-shell` executable. Run `node scripts/text-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-text.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. Use `--first` for other seeds. Texts where a line is exactly as wide as its space are listed and not compared.
 - **New cases:** Add them to `text/v1/cases.json`. Run `node scripts/text-chromium.mjs "$CHROMIUM"` and `node scripts/compare-text.mjs --write`, and review the changed lines.
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/text/ pkg/text_check/` and the same with `--engine vm`. Expect all tests to pass on each, with zero skips and refusals.
+- **Shaping on Linux:** Run `node spikes/text-shaping/compare.mjs "$CHROMIUM"` for widths and `node spikes/text-shaping/compare.mjs --measure` for times and memory.
 
 ## Gotchas
 

@@ -10,6 +10,7 @@ Workspace {
         "pkg/text_check",
         "pkg/js",
         "pkg/js/spike",
+        "spikes/text-shaping",
     ]
     toolchain: "0.0.23"
 }

@@ -1,0 +1,18 @@
+Package {
+    name: "breact.text_shaping"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.text_shaping.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "breact.text" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["breact_shape_*"]
+        linux: Link {
+            c_sources: ["c/shape.c"]
+            c_flags: ["-std=c11", "-D_GNU_SOURCE"]
+            libs: ["dl"]
+        }
+    } }
+}

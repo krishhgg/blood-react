@@ -1,0 +1,90 @@
+/// Shapes words with HarfBuzz, and with the next font of a list what a font does not have.
+namespace breact.text_shaping
+
+pub extern service Harfbuzz {
+    fn open(path: [u8]) -> u64 = "breact_shape_open"
+    fn extents(font: u64, scale: i32, mut out: [i32]) = "breact_shape_extents"
+    fn run(font: u64, scale: i32, has_kerning: u32, text: [u8], mut out: [i32]) -> i64 = "breact_shape_run"
+    fn memory() -> u64 = "breact_shape_memory"
+}
+
+/// HarfBuzz rounds each glyph. With parts this small, a word is rounded once.
+const PARTS_OF_MILLI: i32 = 64
+
+@derive(Eq, Show)
+pub struct NoFont {
+    path: str
+}
+
+pub struct Shaper {
+    /// The first font that has a character is used.
+    priv fonts: Vec<u64> = []
+    /// In 1/1000 px.
+    pub size: i32
+    pub has_kerning: bool = true
+}
+
+pub fn Shaper.add_font(mut shaper: Shaper, path: str) needs { Harfbuzz } fails { NoFont } {
+    let font = Harfbuzz.open(std.bytes.of_str(path))
+    if font == 0 { fail NoFont { path: path.clone() } }
+    shaper.fonts.push(font)
+}
+
+/// The metrics of the first font, in whole px as in browsers.
+pub fn Shaper.span(shaper: Shaper) -> breact.text.Span needs { Harfbuzz } {
+    let extents: Vec<i32> = [0, 0, 0]
+    Harfbuzz.extents(shaper.fonts[0], shaper.size, mut extents)
+    breact.text.Span {
+        ascent: whole_px(extents[0]),
+        descent: whole_px(extents[1]),
+        line_gap: whole_px(extents[2]),
+        space: shaper.width_of(" "),
+        least_tab: shaper.width_of("0") / 2,
+        hyphen: shaper.width_of("\u{2010}"),
+    }
+}
+
+priv fn whole_px(length: i32) -> i32 { (length + 500) / 1_000 * 1_000 }
+
+pub fn Shaper.width_of(shaper: Shaper, text: str) -> i32 needs { Harfbuzz } {
+    let width: i32 = 0
+    for cluster in shaper.shape(text) { width += cluster.advance }
+    width
+}
+
+/// The clusters of a word or a longer run of one direction. Advances come from the rounded total before and
+/// after each one, so the word as a whole is off by at most half a thousandth.
+pub fn Shaper.shape(shaper: Shaper, text: str) -> Vec<breact.text.Cluster> needs { Harfbuzz } {
+    let found: Vec<(u32, i32)> = []
+    shape_with(shaper, 0, text, 0, mut found)
+    let clusters: Vec<breact.text.Cluster> = Vec.with_capacity(found.len())
+    let (total, given) = (0i64, 0i64)
+    for (from, advance) in found {
+        total += advance.to_i64()
+        let rounded = (total + PARTS_OF_MILLI.to_i64() / 2) / PARTS_OF_MILLI.to_i64()
+        clusters.push(breact.text.Cluster { from, advance: (rounded - given).to_i32() })
+        given = rounded
+    }
+    clusters
+}
+
+/// Shapes with one font. What it does not have goes to the next one, neighbors together.
+priv fn shape_with(shaper: Shaper, font: u64, text: str, start: u64, mut found: Vec<(u32, i32)>) needs { Harfbuzz } {
+    let out: Vec<i32> = Vec.filled(text.len() * 3, 0)
+    let count = Harfbuzz.run(shaper.fonts[font], shaper.size * PARTS_OF_MILLI, if shaper.has_kerning { 1 } else { 0 }, std.bytes.of_str(text), mut out).to_u64()
+    let is_last = font + 1 == shaper.fonts.len()
+    let i: u64 = 0
+    while i < count {
+        let from = out[i * 3].to_u64()
+        if out[i * 3 + 2] == 1 || is_last {
+            found.push(((start + from).to_u32(), out[i * 3 + 1]))
+            i += 1
+            continue
+        }
+        while i < count && out[i * 3 + 2] == 0 { i += 1 }
+        let end = if i < count { out[i * 3].to_u64() } else { text.len() }
+        shape_with(shaper, font + 1, text[from..end].clone(), start + from, mut found)
+    }
+}
+
+pub fn memory() -> u64 needs { Harfbuzz } { Harfbuzz.memory() }
