@@ -270,6 +270,22 @@ priv fn roll_back_without_allocating(mut tree: Tree, move journal: Vec<Undo>, hi
     roll_back(mut tree, move journal, high_water_index)
 }
 
+/// Applies valid operations as `Tree.apply` does, but not to the end. No operation may need more
+/// room than there was before it.
+priv fn apply_all(mut tree: Tree, payload: [u8], op_count: u32, seq: u64) -> Commit {
+    let commit = new_commit(seq)
+    let ops = breact.wire.read_commit_ops(payload, op_count)
+    for i in 0..op_count {
+        let .Some(op) = ops.next() else { break }
+        make_room(mut commit, op, op_count - i)
+        let (used, room, acks) = (commit.journal.len(), commit.journal.cap(), commit.outcome.event_acks.cap())
+        assert (try apply_op(mut tree, mut commit, op)).is_ok()
+        assert commit.journal.len() - used <= undo_entries(op)
+        assert (commit.journal.cap() == room && commit.outcome.event_acks.cap() == acks) || !engine_reserves_room()
+    }
+    commit
+}
+
 test "rolling back every kind of change allocates nothing, and the journal had room for all of it" {
     let setup: Vec<u8> = []
     push_create(mut setup, 1, breact.wire.NODE_KIND_INPUT)
@@ -300,20 +316,35 @@ test "rolling back every kind of change allocates nothing, and the journal had r
 
     let bytes = tree.canonical_bytes(first_header(1))
     let slots = tree.allocator_snapshot()
-    let state = begin(payload, op_count, 2)
-    let room = state.journal.cap()
-    let ops = breact.wire.read_commit_ops(payload, op_count)
-    while ops.next() is .Some(op) {
-        let used = state.journal.len()
-        assert (try apply_op(mut tree, mut state, op)).is_ok()
-        assert state.journal.len() - used <= undo_entries(op)
-    }
-    assert state.journal.cap() == room || !engine_reserves_room()
+    let state = apply_all(mut tree, payload, op_count, 2)
     assert tree.canonical_bytes(first_header(1)) != bytes
     roll_back_without_allocating(mut tree, move state.journal, 2)
     assert tree.canonical_bytes(first_header(1)) == bytes
     assert tree.allocator_snapshot() == slots
     assert tree.pending_acks().len() == 1 && !tree.pending_acks()[0].settled
+}
+
+/// The one allocation is the journal.
+@budget(max_heap_allocs: 1)
+priv fn apply_reserving_once(mut tree: Tree, payload: [u8], op_count: u32, seq: u64) -> ApplyResult {
+    tree.apply(payload, op_count, seq)
+}
+
+test "the journal of a commit with two changes in each operation is reserved once" {
+    let setup: Vec<u8> = []
+    push_create(mut setup, 1, breact.wire.NODE_KIND_INPUT)
+    let tree = Tree.new()
+    assert run(mut tree, setup, 1, 1) is .Applied(_)
+    let payload: Vec<u8> = []
+    for rev in 1u64..=50 {
+        push_op(mut payload, breact.wire.OP_SET_TEXT, 1)
+        payload.push_u32_le(breact.wire.SET_TEXT_FLAG_HAS_ACK_EDIT_REV.to_u32())
+        payload.push_u64_le(rev)
+        payload.push_u32_le(1)
+        payload.push_byte(0x61)
+    }
+    assert breact.wire.validate_commit_ops(payload, 50) is .Ok(_)
+    assert apply_reserving_once(mut tree, payload, 50, 2) is .Applied(_)
 }
 
 /// Removes the accessibility record of a node.
@@ -361,9 +392,7 @@ test "rolling back a reused slot and a cleared accessibility record allocates no
     payload.push_u64_le(0)
     push_long_text(mut payload)
     assert breact.wire.validate_commit_ops(payload, 4) is .Ok(_)
-    let state = begin(payload, 4, 3)
-    let ops = breact.wire.read_commit_ops(payload, 4)
-    while ops.next() is .Some(op) { assert (try apply_op(mut tree, mut state, op)).is_ok() }
+    let state = apply_all(mut tree, payload, 4, 3)
     assert state.journal[0] is .A11yReplaced { a11y, .. } && a11y.len() == 1
     assert state.journal[1] is .Reused { .. }
     assert tree.slots[1].content.a11y.is_empty() && tree.slots[2].state == breact.wire.SLOT_STATE_LIVE

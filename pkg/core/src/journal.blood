@@ -1,7 +1,8 @@
 /// The undo journal of one commit.
 ///
 /// Every change saves what it replaces first, so rolling back only moves saved values home. It needs
-/// no allocation: a removed list entry goes back into the space it left.
+/// no allocation: a removed list entry goes back into the space it left. `make_room` reserves the
+/// journal's own room before each operation.
 namespace breact.core
 
 /// How to take back one change. `at` is the position of the slot.

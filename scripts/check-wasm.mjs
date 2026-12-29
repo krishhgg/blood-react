@@ -3,8 +3,8 @@
  * Checks `pkg/core` as a WebAssembly module, as a browser would run it.
  *
  * It replays all golden scheduler and lane traces, and then tests what differs from native: lengths
- * near 2^32, addresses above 2 GiB, memory that grows between two calls, traps, memory that runs out,
- * and a tree that is deeper than the stack. It also prints the size of the module.
+ * near 2^32, addresses above 2 GiB, memory that grows between two calls, the memory that a refused
+ * commit takes, traps, memory that runs out, and a tree that is deeper than the stack. It also prints the size of the module.
  *
  *   node scripts/check-wasm.mjs
  *
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { C, REPO_ROOT, encodeCommitChunk, encodeOpsPayload } from './wire-v1-codec.mjs';
-import { MirroredRoot, Recorder } from './mirrored-root.mjs';
+import { MirroredRoot, Recorder, command } from './mirrored-root.mjs';
 import { goldenSteps } from './scheduler-fixture.mjs';
 import { runProgram, withProgram } from './tree-check.mjs';
 import { traceSize } from './trace-player.mjs';
@@ -124,6 +124,29 @@ function checkGrowth(program) {
   return { chunks: chunk_count, grown };
 }
 
+/** The commit that could change the most entries, of a node that isn't there. Undoing nothing must not take much memory. */
+function checkRefusedCommit(program) {
+  const opBytes = 21 + 4 * C.MAX_STYLE_OVERRIDES_PER_OP;
+  const op_count = Math.floor(C.MAX_COMMIT_PAYLOAD_BYTES / opBytes);
+  const op = encodeOpsPayload([{ opcode: C.OP_SET_STYLE, node_id: { index: 1, gen: 1 }, style_flags: 0,
+    overrides: Array(C.MAX_STYLE_OVERRIDES_PER_OP).fill({ prop_id: 1, val_kind: C.STYLE_VAL_UNSET }) }]);
+  assert.equal(op.length, opBytes);
+  const payload = Buffer.concat(Array(op_count).fill(op));
+  const commit = (count, bytes) => command((w) => { w.u8(6); w.u64(1n); w.u32(count); w.u32(bytes.length); w.bytes(bytes); });
+  const root = command((w) => { w.u8(1); w.u32(1); w.u64(1n); w.u64(1n); });
+  const module = new WasmProgram(program);
+  const sizes = [];
+  // The first commit fails too, once the module holds all commands.
+  for (const line of module.lines(Buffer.concat([root, commit(1, op), commit(op_count, payload)]))) {
+    assert.match(line, new RegExp(`^rejected ${C.ERR_NODE_NOT_FOUND} 0 `));
+    sizes.push(module.view({ at: 0, size: undefined }).length);
+  }
+  assert.equal(sizes.length, 2);
+  const grown = sizes[1] - sizes[0];
+  assert.ok(grown <= 16 * 2 ** 20, `a refused commit took ${grown} bytes`);
+  return { overrides: op_count * C.MAX_STYLE_OVERRIDES_PER_OP, grown };
+}
+
 /** The rounds that `compare-lane.mjs --measure --wasm` measures. */
 function checkRounds(program) {
   for (const roots of [1, 32]) {
@@ -172,6 +195,8 @@ await withProgram({ wasm: true }, async (program) => {
   console.log(`ok: the golden traces match at addresses above 2 GiB, in a memory of ${checkHighAddresses(program)} bytes`);
   const { chunks, grown } = checkGrowth(program);
   console.log(`ok: a commit of the largest text in ${chunks} parts matches, and the memory grew ${grown} times between two lines`);
+  const refused = checkRefusedCommit(program);
+  console.log(`ok: a refused commit of ${refused.overrides} overrides made the memory grow by ${refused.grown} bytes`);
   checkRounds(program);
   console.log(`ok: ${ROUNDS} rounds with 1 and with 32 roots went as expected`);
   checkTraps(program);

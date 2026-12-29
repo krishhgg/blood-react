@@ -36,11 +36,12 @@ priv struct Commit {
 /// checked that `commit_seq` is the next one.
 pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64) -> ApplyResult {
     let high_water_index = tree.high_water_index
-    let commit = begin(payload, op_count, commit_seq)
+    let commit = new_commit(commit_seq)
     add_container(mut tree)
     let ops = breact.wire.read_commit_ops(payload, op_count)
     for i in 0..op_count {
         let .Some(op) = ops.next() else { break }
+        make_room(mut commit, op, op_count - i)
         let refused = (try apply_op(mut tree, mut commit, op)).err()
         if refused is .Some(why) {
             roll_back(mut tree, move commit.journal, high_water_index)
@@ -51,17 +52,19 @@ pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64)
     .Applied(move commit.outcome)
 }
 
-/// Reserves all the room that rolling back and reporting need, before anything changes.
-priv fn begin(payload: [u8], op_count: u32, seq: u64) -> Commit {
-    let entries: u64 = 0
-    let acks: u64 = 0
-    let ops = breact.wire.read_commit_ops(payload, op_count)
-    while ops.next() is .Some(op) {
-        entries += undo_entries(op)
-        if op is .EventAck { .. } { acks += 1 }
-    }
-    let event_acks = Vec.with_capacity(std.num.min(acks, breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()))
-    Commit { seq, journal: Vec.with_capacity(entries), outcome: Applied { event_acks } }
+priv fn new_commit(seq: u64) -> Commit {
+    Commit { seq, journal: [], outcome: Applied { event_acks: [] } }
+}
+
+/// Reserves all that taking back and reporting one operation need, before it changes anything. So
+/// memory can only run out while everything done so far can still be taken back.
+///
+/// Most operations add one or two entries. With room for two for each that is `left`, a usual commit
+/// reserves once, and a large one takes memory for what it changes and not for what it could.
+priv fn make_room(mut commit: Commit, op: breact.wire.Op, left: u32) {
+    let needed = undo_entries(op)
+    if commit.journal.cap() - commit.journal.len() < needed { commit.journal.reserve(needed + 2 * (left - 1).to_u64()) }
+    if op is .EventAck { .. } { commit.outcome.event_acks.reserve(1) }
 }
 
 /// Frees what the commit deleted. Only now can nothing bring it back.
