@@ -4,6 +4,8 @@
 
 **Generated:** [`pkg/style/src/constants.blood`](../../pkg/style/src/constants.blood), [`style/v1/constants.ts`](../../style/v1/constants.ts) and the tables in this file (`node scripts/gen-style-contract.mjs --check`)
 
+**Answers of Chromium:** [`style/v1/chromium.json`](../../style/v1/chromium.json) (`node scripts/style-chromium.mjs CHROMIUM`)
+
 [Wire V1](./wire-v1-spec.md#57-op_set_style-7--21--overrides-bytes) numbers 60 style properties and the kinds of their values. This contract says what the values mean, so that the layout engine and the Tailwind compiler agree. It follows CSS, and section 9 lists each place where it does not. "The compiler" below is whatever turns CSS or class names into wire values.
 
 This page says what is special here and repeats little of CSS. What it does not say is as in the specifications, and where they leave a choice, as in Chromium 159: [CSS 2](https://drafts.csswg.org/css2/), [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Display](https://drafts.csswg.org/css-display-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/), [Position](https://drafts.csswg.org/css-position-3/), [Overflow](https://drafts.csswg.org/css-overflow-3/), [Backgrounds](https://drafts.csswg.org/css-backgrounds-3/), [Text](https://drafts.csswg.org/css-text-4/), [Fonts](https://drafts.csswg.org/css-fonts-4/), [Color](https://drafts.csswg.org/css-color-4/), [Values](https://drafts.csswg.org/css-values-4/), [Cascade](https://drafts.csswg.org/css-cascade-5/) and [Basic User Interface](https://drafts.csswg.org/css-ui-4/).
@@ -190,10 +192,25 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 
 ## 9. Chosen differences from CSS
 
-- `display` starts as `block`, not `inline`. There is no inline layout and no browser style sheet that turns containers into blocks.
-- `border-*-width` starts as 0, not `medium`. CSS hides that width behind `border-style: none`, which V1 cannot say. Tailwind's Preflight sets 0 too.
-- `font-family` starts as `sans-serif`. CSS leaves it to the browser.
-- `letter-spacing` percentages are inherited as a length, not as a percentage. Tailwind writes tracking in `em`, which is inherited that way. V1 has no `em`, so the percentage takes its place.
+`scripts/style-chromium.mjs` asks Chromium for the initial value, inheritance and accepted values of each property and records the answers. A test compares them with the contract, and fails on any difference that is not in this table:
+
+<!-- generated: differences -->
+| Property | Question | Chromium | Why we differ |
+| --- | --- | --- | --- |
+| `display` | `initial` | `inline` | There is no inline layout and no browser style sheet that turns containers into blocks, so a box starts as block. |
+| `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | `initial` | `3px` | CSS hides this width behind border-style: none, which V1 cannot say. Tailwind's Preflight sets 0 too. |
+| `font-family` | `initial` | `"Times New Roman"` | CSS leaves it to the browser. |
+| `letter-spacing` | `10% inherited` | `10%` | Tailwind writes tracking in em, which is inherited as a length. V1 has no em, so the percentage takes its place. |
+| `opacity` | `-0.001%`, `0%`, `5%` | accepts it | The compiler writes 5% as 0.05. |
+| `font-weight` | `1.5` | accepts it | The wire kind for weights holds whole numbers, and Tailwind's weights are whole. |
+| `grid-template-columns`, `grid-template-rows` | `0px`, `5px`, `0%`, `5%` | accepts it | Track lists have no form yet. |
+| `grid-template-columns`, `grid-template-rows` | `repeat(10001, minmax(0, 1fr))` | accepts it | CSS Grid lets an implementation limit a grid, but asks for 10,000 lines. |
+| `grid-column`, `grid-row` | `nonsense`, `-1`, `1`, `1000`, `1001`, `10000`, `10001` | accepts it | Lines and spans have no form yet. |
+| `transform` | `rotate(10deg)` | accepts it | Transform functions have no form yet. |
+<!-- end -->
+
+The test does not cover these:
+
 - Every box is `border-box`, and every border is solid. CSS starts with `content-box` and `none`.
 - `max-lines` works with every `display` and without `overflow: hidden`. The last line ends in an ellipsis whatever `text-overflow` says.
 - An ignored inline override has replaced the earlier one. CSS keeps the earlier declaration.
@@ -202,7 +219,6 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 - Rows of `inline-block` and the like have no space between the boxes and no height of their own, and text cannot stand in them. CSS places the boxes in a line of text.
 - Text with `font-size: 0` has no width. CSS still adds a `letter-spacing` in px between its letters.
 - `sticky` measures from the content box of the box that scrolls: a percentage in `top` refers to the height of that content box, and the box sticks at this distance from its top edge. The same goes for the other sides. The [CSS Position draft](https://drafts.csswg.org/css-position-3/#stickypos-insets) says the padding box, but Chromium 159 and 161 use the content box.
-- A grid has at most 10,000 columns and 10,000 rows. CSS Grid lets an implementation set such a limit.
 - Font names in the wire have no escapes, and only spaces separate their words.
 
 Values without a form in V1 are in sections 8 and 10.
@@ -231,7 +247,7 @@ Wire V1 is frozen: its 60 numbers, its value kinds and its reserved byte. A new 
 | `border-style`, `border-top-style`, `border-right-style`, `border-bottom-style`, `border-left-style`, `border-inline-style`, `border-block-style`, `border-inline-start-style`, `border-inline-end-style`, `border-block-start-style`, `border-block-end-style` | four enums with initial solid. Until then borders are solid, and the compiler turns none and hidden into width 0 |
 | `outline`, `outline-width`, `outline-style`, `outline-color`, `outline-offset` | milli_px, enum, color and milli_px |
 | `box-shadow` | a list, as a new kind or an entry of the style table. Tailwind's ring and inset ring are shadows too |
-| `text-shadow` | the form of box-shadow |
+| `text-shadow` | the form of box-shadow, inherited |
 | `background-image` | a gradient: angle, stops and color space, as a new kind or an entry of the style table |
 | `background-size`, `background-repeat` | enum, once images can be backgrounds |
 | `font-style` | enum, inherited |
@@ -249,7 +265,7 @@ Wire V1 is frozen: its 60 numbers, its value kinds and its reserved byte. A new 
 | `translate`, `scale`, `rotate` | x and y as milli_px or percent_milli, x and y as float64, degrees as float64. Tailwind v4 sets these, not transform |
 | `transition-property`, `transition-duration`, `transition-timing-function`, `transition-delay`, `transition-behavior` | an entry of the style table that names properties, times and a curve |
 | `backdrop-filter`, `filter` | one float64 or milli_px property for each function, such as blur |
-| `overscroll-behavior`, `overscroll-behavior-x`, `overscroll-behavior-y`, `scroll-behavior`, `scrollbar-gutter`, `scrollbar-width`, `scrollbar-color`, `touch-action` | enum, two colors for scrollbar-color |
+| `overscroll-behavior`, `overscroll-behavior-x`, `overscroll-behavior-y`, `scroll-behavior`, `scrollbar-gutter`, `scrollbar-width`, `scrollbar-color`, `touch-action` | enum, and two colors for scrollbar-color, which is inherited |
 | `scroll-snap-align`, `scroll-snap-stop`, `scroll-snap-type` | enum |
 | `scroll-margin`, `scroll-margin-inline`, `scroll-margin-block`, `scroll-margin-inline-start`, `scroll-margin-inline-end`, `scroll-margin-block-start`, `scroll-margin-block-end`, `scroll-margin-top`, `scroll-margin-right`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-padding`, `scroll-padding-inline`, `scroll-padding-block`, `scroll-padding-inline-start`, `scroll-padding-inline-end`, `scroll-padding-block-start`, `scroll-padding-block-end`, `scroll-padding-top`, `scroll-padding-right`, `scroll-padding-bottom`, `scroll-padding-left` | milli_px for each side |
 | `appearance`, `field-sizing`, `resize` | enum, if native-looking controls are wanted |

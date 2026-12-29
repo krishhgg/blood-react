@@ -174,6 +174,12 @@ function specTables(contract) {
         property.inherits ? 'yes' : 'no', percentText(property), property.note ?? '',
       ])),
     ],
+    differences: [
+      row(['Property', 'Question', 'Chromium', 'Why we differ']),
+      row(['---', '---', '---', '---']),
+      ...contract.differences.map(({ css, values, chromium, why }) =>
+        row([code(css), code(values), chromium === null ? 'rejects it' : chromium === true ? 'accepts it' : `\`${chromium}\``, why])),
+    ],
     omitted: [
       row(['Property', 'CSS keywords left out']),
       row(['---', '---']),
