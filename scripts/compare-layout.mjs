@@ -33,9 +33,10 @@ const EXACT = 0.02;
  */
 const ROUNDED = 0.04;
 const ROUNDED_PAGES = {
-  'random 107': 'an image whose width Chromium takes from its cut height',
-  'random 187': '120% of 75% of a width, both cut',
-  'random 296': 'a place after two shares of missing space, each of them cut',
+  'random 2': 'a width that is left over after three others, each of them cut',
+  'random 41': 'a margin of 120% of a width of 10%, both cut',
+  'random 125': 'places after two shares of free space beside a margin of 25%, all cut',
+  'random 152': '120% of 120% of a width, both cut',
 };
 
 /** In a live comparison a page with a larger difference fails. The ones above `EXACT` are counted. */

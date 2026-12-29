@@ -5,7 +5,7 @@ namespace breact.layout_check
 const STEPS: u32 = 24
 
 /// How many kinds of edits there are. New ones come last, so that a seed keeps its edits with a smaller number.
-const KINDS: u64 = 21
+const KINDS: u64 = 23
 
 @derive(Copy)
 priv struct Random {
@@ -109,6 +109,11 @@ priv fn change_style(mut style: breact.layout.Style, kind: u64, mut random: Rand
         14 => { style.text_align = [breact.layout.TextAlign.Left, .Center, .Right][random.below(3)] }
         15 => { style.rows_wrap = !style.rows_wrap }
         18 => { style.order = random.below(3).to_i32() - 1 }
+        21 => { style.display = [breact.layout.Display.Grid, .InlineGrid][random.below(2)] }
+        22 => {
+            style.grid_columns = random.below(4).to_u32()
+            style.grid_rows = random.below(3).to_u32()
+        }
         19 => { style.align_content = [breact.layout.Distribute.Stretch, .Center, .End][random.below(3)] }
         _ => { style.display = [breact.layout.Display.None, .Flex, .Block, .InlineBlock, .InlineFlex][random.below(5)] }
     }

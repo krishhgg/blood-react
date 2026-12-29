@@ -23,6 +23,7 @@ priv fn check_page(text: str) -> str fails { Refused } {
     let layout = breact.layout.Layout.new()
     let _ = lay_out(mut page, mut layout)
     let boxes = boxes_of(page, layout)
+    refuse_gaps(layout)?
     let too_much = check_counts(page, layout)
     if !too_much.is_empty() { return "too much work: $too_much" }
 
@@ -95,8 +96,8 @@ priv fn heights_from(style: breact.layout.Style, child: breact.layout.Style, cou
     let has_percent = child.height is .Percent(_) || child.min_height is .Percent(_) || child.max_height is .Percent(_)
     let is_block = style.display is .Block | .InlineBlock
     let is_row = !is_block && !(is_flex(style) && is_column(style))
-    let follows = has_percent || (!is_block && (!is_row || align == .Stretch))
-    let is_inline = is_block && child.display is .InlineBlock | .InlineFlex
+    let follows = has_percent || (!is_block && (!is_row || align is .Normal | .Stretch))
+    let is_inline = is_block && child.display is .InlineBlock | .InlineFlex | .InlineGrid
     let is_baseline = is_inline || (is_row && align is .Baseline | .LastBaseline)
     (if follows { count } else { 1 }) * (if is_baseline { 2 } else { 1 })
 }

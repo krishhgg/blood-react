@@ -24,7 +24,7 @@ pub const FACTOR_ONE: i64 = 1_048_576
 const LARGEST_FACTOR: i64 = 4_398_046_511_104
 
 @derive(Copy, Eq, Show)
-pub enum Display { None, Block, Flex, InlineBlock, InlineFlex }
+pub enum Display { None, Block, Flex, Grid, InlineBlock, InlineFlex, InlineGrid }
 
 @derive(Copy, Eq, Show)
 pub enum TextAlign { Left, Center, Right }
@@ -55,9 +55,9 @@ pub enum Size {
 @derive(Copy, Eq, Show)
 pub enum Length { Px(i32), Percent(i32) }
 
-/// `Stretch` is also `normal`.
+/// `Normal` is `Stretch`, but not for images in a grid.
 @derive(Copy, Eq, Show)
-pub enum Align { Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd, Baseline, LastBaseline }
+pub enum Align { Normal, Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd, Baseline, LastBaseline }
 
 /// `justify-content` and `align-content`. `Stretch` is also `normal`, and `baseline` is `FlexStart`.
 @derive(Copy, Eq, Show)
@@ -83,7 +83,7 @@ pub struct Style {
     pub direction: Direction = .Row
     pub wrap: Wrap = .No
     pub justify_content: Distribute = .Stretch
-    pub align_items: Align = .Stretch
+    pub align_items: Align = .Normal
     pub align_self: Option<Align> = .None
     pub align_content: Distribute = .Stretch
     /// From `flex_factor`.
@@ -91,6 +91,9 @@ pub struct Style {
     pub shrink: i64 = 1_048_576
     pub basis: Size = .Auto
     pub order: i32 = 0
+    /// The N of `repeat(N, minmax(0, 1fr))`, or 0 for `none`.
+    pub grid_columns: u32 = 0
+    pub grid_rows: u32 = 0
     pub row_gap: Length = .Px(0)
     pub column_gap: Length = .Px(0)
     pub width: Size = .Auto

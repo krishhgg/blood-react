@@ -21,6 +21,7 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let rest = line[std.num.min(space + 1, line.len())..line.len()]
         let tab = rest.find("\t") ?? rest.len()
         let parent = open[depth - 1]
+        if tab < rest.len() && rest[tab + 1..rest.len()].starts_with("\t") && is_in_grid(page, parent) { fail Refused { what: "an image in a grid" } }
         let style = read_style(rest[0..tab], page.nodes[parent.to_u64()].style)?
         let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
         let image: Option<(i64, i64)> = if content is .Some(size) && size.starts_with("\t") { .Some(image_size(size[1..size.len()])?) } else { .None }
@@ -32,6 +33,23 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         open.push(at)
     }
     page
+}
+
+priv fn is_in_grid(page: Page, at: u32) -> bool {
+    let above = at
+    while above != breact.layout.NONE {
+        if page.nodes[above.to_u64()].style.display is .Grid | .InlineGrid { return true }
+        above = page.nodes[above.to_u64()].parent
+    }
+    false
+}
+
+/// The style contract has only equal tracks.
+priv fn tracks(name: str, value: str) -> u32 fails { Refused } {
+    if value == "none" { return 0 }
+    let (start, end) = ("repeat(", ",minmax(0,1fr))")
+    if !value.starts_with(start) || !value.ends_with(end) { fail refused(name, value) }
+    (std.num.parse_u64(value[start.len()..value.len() - end.len()]) ?? { fail refused(name, value) }).to_u32()
 }
 
 priv fn image_size(text: str) -> (i64, i64) fails { Refused } {
@@ -52,6 +70,16 @@ priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
     }
 }
 
+/// The gaps that layout itself finds.
+priv fn refuse_gaps(layout: breact.layout.Layout) fails { Refused } {
+    for gap in layout.gaps() {
+        let what = match gap {
+            .BaselineInLimit => "a baseline in a grid item whose limits and percentages change its height",
+        }
+        fail Refused { what: what.clone() }
+    }
+}
+
 priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style fails { Refused } {
     let style = breact.layout.Style { text_align: parent.text_align, rows_wrap: parent.rows_wrap }
     for declaration in css.split(";") {
@@ -64,7 +92,7 @@ priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style
 
 priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
     if name == "display" {
-        style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else if value == "inline-block" { .InlineBlock } else if value == "inline-flex" { .InlineFlex } else { fail refused(name, value) }
+        style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else if value == "grid" { .Grid } else if value == "inline-grid" { .InlineGrid } else if value == "inline-block" { .InlineBlock } else if value == "inline-flex" { .InlineFlex } else { fail refused(name, value) }
     } else if name == "flex-direction" {
         style.direction = if value == "row" { .Row } else if value == "row-reverse" { .RowReverse } else if value == "column" { .Column } else if value == "column-reverse" { .ColumnReverse } else { fail refused(name, value) }
     } else if name == "flex-wrap" {
@@ -83,6 +111,10 @@ priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refus
         style.shrink = breact.layout.flex_factor(number(name, value)?)
     } else if name == "flex-basis" {
         style.basis = if value == "content" { .Content } else { size(name, value)? }
+    } else if name == "grid-template-columns" {
+        style.grid_columns = tracks(name, value)?
+    } else if name == "grid-template-rows" {
+        style.grid_rows = tracks(name, value)?
     } else if name == "order" {
         style.order = (std.num.parse_i64(value) ?? { fail refused(name, value) }).to_i32()
     } else if name == "row-gap" {
@@ -157,7 +189,8 @@ priv fn distribute(name: str, value: str) -> breact.layout.Distribute fails { Re
 }
 
 priv fn align(name: str, value: str) -> breact.layout.Align fails { Refused } {
-    if value == "normal" || value == "stretch" { return .Stretch }
+    if value == "normal" { return .Normal }
+    if value == "stretch" { return .Stretch }
     if value == "flex-start" { return .FlexStart }
     if value == "flex-end" { return .FlexEnd }
     if value == "center" { return .Center }

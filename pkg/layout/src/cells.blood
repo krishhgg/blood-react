@@ -57,11 +57,13 @@ priv enum Height {
     Definite(i32)
     /// Given, for example by `min-height`, but percentages of children still see an unknown height.
     Loose(i32)
+    /// The same, but from a container that shares its space. Rows of a grid shrink to fit in it.
+    Flexed(i32)
 }
 
 /// `content` is the height if none is given.
 priv fn height_of(height: Height, content: i64) -> i64 {
-    if height is .Definite(size) | .Loose(size) { size.to_i64() } else { content }
+    if height is .Definite(size) | .Loose(size) | .Flexed(size) { size.to_i64() } else { content }
 }
 
 @derive(Copy, Eq)

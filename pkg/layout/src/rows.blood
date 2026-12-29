@@ -1,5 +1,5 @@
-/// Rows of `inline-block` and `inline-flex` boxes in a block. A row is a line of CSS with nothing else in it,
-/// so it has no height of its own. Its baseline always lies inside of it.
+/// Rows of `inline-block`, `inline-flex` and `inline-grid` boxes in a block. A row is a line of CSS with
+/// nothing else in it, so it has no height of its own. Its baseline always lies inside of it.
 namespace breact.layout
 
 /// What a block gives to its rows. `left` and `width` are of its content box.
@@ -11,7 +11,7 @@ priv struct RowSpace {
     height: Option<i64>
 }
 
-priv fn is_inline(style: Style) -> bool { style.display is .InlineBlock | .InlineFlex }
+priv fn is_inline(style: Style) -> bool { style.display is .InlineBlock | .InlineFlex | .InlineGrid }
 
 /// Places the inline boxes from `first` on, up to the next other box. Returns that one and the height of all
 /// rows, with the baselines of the first and the last one.

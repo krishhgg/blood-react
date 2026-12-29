@@ -220,7 +220,7 @@ priv fn cross_offset(item: Item, margin: [Size; 4], container: Container, line: 
         if free < 0 { start } else if has_auto_start && has_auto_end { free / 2 } else if has_auto_start { free } else { 0 }
     } else {
         match item.align {
-            .Stretch | .FlexStart => 0,
+            .Normal | .Stretch | .FlexStart => 0,
             .FlexEnd => free,
             .Center => free / 2,
             .Start => start,
