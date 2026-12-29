@@ -39,7 +39,7 @@ function ask(pages) {
   const host = document.getElementById('host');
   return pages.map((html) => {
     host.innerHTML = html;
-    return [...host.querySelectorAll('div')].map((element) => {
+    return [...host.querySelectorAll('div, canvas')].map((element) => {
       if (element.getClientRects().length === 0) return null;
       const [box, parent] = [element, element.parentElement].map((each) => each.getBoundingClientRect());
       return [box.x - parent.x, box.y - parent.y, box.width, box.height];
@@ -58,7 +58,7 @@ export function askChromium(executable, pages) {
 body { margin: 0 }
 #host { width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px }
 #host { display: flow-root; font-size: 0; line-height: 0 }
-#host div { font: 20px/20px Test; display: flow-root; box-sizing: border-box; border: 0 solid; scrollbar-width: none }
+#host div, #host canvas { font: 20px/20px Test; display: flow-root; box-sizing: border-box; border: 0 solid; scrollbar-width: none }
 </style><body><div id="host"></div><script>
 ${ask}
 const answer = (value) => { document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(value)) + ':end'; };

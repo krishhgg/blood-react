@@ -23,6 +23,8 @@ priv struct Node {
     style: breact.layout.Style
     /// Text has no children.
     text: Option<str> = .None
+    /// The width and the height of an image. It has no children either.
+    image: Option<(i64, i64)> = .None
     parent: u32 = 0xFFFF_FFFF
     first_child: u32 = 0xFFFF_FFFF
     next: u32 = 0xFFFF_FFFF
@@ -44,12 +46,14 @@ impl breact.layout.Source for Page {
     fn next(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].next }
     fn style(source: Page, at: u32) -> view breact.layout.Style { source.nodes[at.to_u64()].style }
     fn kind(source: Page, at: u32) -> breact.layout.Kind {
-        if source.nodes[at.to_u64()].text is .Some(_) { .Text } else { .Box }
+        let node = source.nodes[at.to_u64()]
+        if node.text is .Some(_) { .Text } else if node.image is .Some(_) { .Image } else { .Box }
     }
     fn measure(mut source: Page, at: u32, space: breact.layout.Space) -> breact.layout.Measured {
         if !is_displayed(source, at) { source.asked_hidden = true }
         if source.delays && !was_asked(mut source, at, space) { return .Pending }
         source.nodes[at.to_u64()].measured += 1
+        if source.nodes[at.to_u64()].image is .Some((width, height)) { return .Ready { width, height, baseline: 0, last_baseline: 0 } }
         let text = source.nodes[at.to_u64()].text ?? ""
         measure_text(text, if source.nodes[at.to_u64()].style.rows_wrap { space } else { .MaxContent })
     }

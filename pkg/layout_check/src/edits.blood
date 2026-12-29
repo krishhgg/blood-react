@@ -4,8 +4,8 @@ namespace breact.layout_check
 
 const STEPS: u32 = 24
 
-/// How many kinds of edits there are.
-const KINDS: u64 = 20
+/// How many kinds of edits there are. New ones come last, so that a seed keeps its edits with a smaller number.
+const KINDS: u64 = 21
 
 @derive(Copy)
 priv struct Random {
@@ -69,6 +69,12 @@ priv fn edit(mut page: Page, mut layout: breact.layout.Layout, mut random: Rando
     let at = random.pick(page)
     let i = at.to_u64()
     let kind = random.below(kinds)
+    if kind == 20 && page.nodes[i].image is .Some(_) {
+        page.nodes[i].image = .Some([(80_000i64, 40_000i64), (30_000, 90_000), (0, 0)][random.below(3)])
+        page.asked.clear()
+        layout.mark_content(at)
+        return " image $at"
+    }
     if kind == 0 && page.nodes[i].text is .Some(_) {
         page.nodes[i].text = .Some(if random.below(2) == 0 { "a few words more" } else { "x" })
         page.asked.clear()
@@ -135,6 +141,7 @@ priv fn use_again(mut page: Page, mut layout: breact.layout.Layout, mut random: 
     }
     page.nodes[at.to_u64()].style = breact.layout.Style {}
     page.nodes[at.to_u64()].text = if random.below(2) == 0 { .Some("new words") } else { .None }
+    page.nodes[at.to_u64()].image = .None
     page.asked.clear()
     put_first(mut page, to, at)
     layout.forget(at)
@@ -144,7 +151,7 @@ priv fn use_again(mut page: Page, mut layout: breact.layout.Layout, mut random: 
 
 /// Whether `at` can become a child of `to`.
 priv fn can_hold(page: Page, to: u32, at: u32) -> bool {
-    if to == breact.layout.NONE || page.nodes[to.to_u64()].text is .Some(_) { return false }
+    if to == breact.layout.NONE || page.nodes[to.to_u64()].text is .Some(_) || page.nodes[to.to_u64()].image is .Some(_) { return false }
     let above = to
     while above != breact.layout.NONE {
         if above == at { return false }

@@ -7,7 +7,8 @@ priv struct Refused {
     what: str
 }
 
-/// Each line is the depth of a node, a space and its declarations. Then follow a tab and the text.
+/// Each line is the depth of a node, a space and its declarations. Then follow a tab and the text, or two tabs
+/// and the width and height of an image.
 priv fn read_page(text: str) -> Page fails { Refused } {
     let lines = text.lines()
     let page = new_page(400_000, 300_000)
@@ -22,14 +23,24 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let parent = open[depth - 1]
         let style = read_style(rest[0..tab], page.nodes[parent.to_u64()].style)?
         let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
+        let image: Option<(i64, i64)> = if content is .Some(size) && size.starts_with("\t") { .Some(image_size(size[1..size.len()])?) } else { .None }
         refuse_missing(style)?
         let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
-        let at = add_node(mut page, parent, last, move style, content)
+        let at = add_node(mut page, parent, last, move style, if image is .None { content } else { .None })
+        page.nodes[at.to_u64()].image = image
         open.truncate(depth)
         open.push(at)
     }
     page
 }
+
+priv fn image_size(text: str) -> (i64, i64) fails { Refused } {
+    let space = text.find(" ") ?? { fail refused("image", text) }
+    (px("image", text[0..space])?, px("image", text[space + 1..text.len()])?)
+}
+
+/// In thousandths.
+priv fn px(name: str, text: str) -> i64 fails { Refused } { (std.num.parse_i64(text) ?? { fail refused(name, text) }) * 1_000 }
 
 /// Combinations that need a part of layout that is not there.
 priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {

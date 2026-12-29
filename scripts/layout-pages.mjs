@@ -1,7 +1,8 @@
 // The test pages of layout: `layout/v1/cases.json`, and pages made at random from a seed.
 //
 // A page is a list of boxes. A box is a list too: its style, then its children, or one string if it
-// holds text. In styles, `margin`, `padding`, `border-width`, `gap` and `flex` stand for the properties they set.
+// holds text, or `{"image": [width, height]}`. In styles, `margin`, `padding`, `border-width`, `gap` and `flex` stand for the
+// properties they set.
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT } from './style-contract.mjs';
@@ -35,7 +36,8 @@ export function longhands(style) {
 }
 
 const isText = ([, content]) => typeof content === 'string';
-const hasBoxes = (box) => !isText(box);
+const imageOf = ([, content]) => content?.image;
+const hasBoxes = (box) => !isText(box) && !imageOf(box);
 
 /** All boxes of a page in order, with their depth from 1. */
 export function boxesOf(page, depth = 1) {
@@ -45,7 +47,7 @@ export function boxesOf(page, depth = 1) {
 /** A page as pkg/layout_check reads it. */
 export function encodePage(page) {
   return `${boxesOf(page).map(({ box, depth }) =>
-    `${depth} ${longhands(box[0])}${isText(box) ? `\t${box[1]}` : ''}\n`).join('')}\n`;
+    `${depth} ${longhands(box[0])}${isText(box) ? `\t${box[1]}` : imageOf(box) ? `\t\t${imageOf(box).join(' ')}` : ''}\n`).join('')}\n`;
 }
 
 /**
@@ -63,12 +65,18 @@ const isHidden = hasDisplay('none');
 /** In the contract a row of inline boxes has no text, no spaces and no height of its own. */
 const ROW = 'font-size:0;line-height:0;';
 
+/** A canvas has a size and a ratio like an image, and nothing to load. */
+function imageHtml(box) {
+  const [width, height] = imageOf(box);
+  return `<canvas style="${longhands(box[0])}" width="${width}" height="${height}"></canvas>`;
+}
+
 export function htmlOf(page, areItems = false) {
   let last = null;
   return page.map((box) => {
-    const content = isText(box) ? box[1] : htmlOf(box.slice(1), hasItems(box));
+    const content = isText(box) ? box[1] : hasBoxes(box) ? htmlOf(box.slice(1), hasItems(box)) : '';
     const hasRows = hasBoxes(box) && !hasItems(box) && box.slice(1).some(isInline);
-    const html = `<div style="${hasRows ? ROW : ''}${longhands(box[0])}">${content}</div>`;
+    const html = imageOf(box) ? imageHtml(box) : `<div style="${hasRows ? ROW : ''}${longhands(box[0])}">${content}</div>`;
     if (isHidden(box)) return html;
     const isApart = !areItems && last !== null && !(isInline(last) && isInline(box));
     last = box;
@@ -81,6 +89,7 @@ export function htmlOf(page, areItems = false) {
 const PX = [0, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250];
 const WORDS = ['a', 'on', 'the', 'some', 'words', 'longer', 'content'];
 const CONTENT_SIZES = ['min-content', 'max-content', 'fit-content'];
+const IMAGES = [[80, 40], [30, 90], [50, 50], [300, 100], [0, 0]];
 const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end',
   'space-between', 'space-around', 'space-evenly', 'stretch', 'normal'];
 const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end', 'baseline', 'last baseline'];
@@ -152,6 +161,9 @@ export function randomPage(seed) {
       if (random.chance(0.15)) add(`align-content:${random.pick(DISTRIBUTE)}`);
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');
       return [style(), words];
+    }
+    if (depth > 1 && !isFlex && random.chance(0.15)) {
+      return [style(), { image: random.pick(IMAGES) }];
     }
     const own = { style: declarations, hasItems: false, hasRows: random.chance(0.4) };
     if (random.chance(0.1)) add(`text-align:${random.pick(['left', 'center', 'right'])}`);

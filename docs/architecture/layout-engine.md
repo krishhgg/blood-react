@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes and flex containers, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers and images, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/) and [Sizing](https://drafts.csswg.org/css-sizing-3/). This page only says how the engine gets there.
 
@@ -10,11 +10,11 @@ A node never decides its own size. Its parent asks it questions, and there are o
 
 | Question | Answer |
 | --- | --- |
-| `Widths` | The smallest and the largest useful width of the content |
+| `Widths(height)` | The smallest and the largest useful width of the content. The height may be unknown |
 | `Height(width)` | The height that the content gives at this width |
 | `Place(width, height)` | Places the children. The height and the baselines |
 
-An answer depends on nothing but the question, the style of the node and what is below it. Each node keeps its widths and two more answers. Everything else on this page follows from this:
+An answer depends on nothing but the question, the style of the node and what is below it. Each node keeps two answers for widths and two more. Everything else on this page follows from this:
 
 - **Speed:** An answer is looked up instead of computed again, so nesting does not multiply the work.
 - **Relayout:** If a node gives the same answers as before, nothing above it can change.
@@ -50,11 +50,19 @@ A row has nothing in it but these boxes, so no font gives it a height. Text besi
 
 `align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift.
 
+### Images
+
+An image has a size of its own and keeps its ratio. So its width can come from its height, and that from a container: with `height: 50%` or when a row stretches it. The image itself always answers with its own size, and its parent does the rest, in [`sizes.blood`](../../pkg/layout/src/sizes.blood).
+
+This is why `Widths` has a height. A container passes the height of its content on, if it knows it. Each node notes whether something in it follows that height. If not, one answer is good for all heights, so trees without images never answer twice. A node that follows keeps the widths for two heights, because a column can need both for one answer: the ones without a height to find out how high the content is, and then the ones for its final height.
+
+The source gives an image that has not loaded a size of 0 and marks it when the real one is there. `aspect-ratio` for other boxes is not in the style contract yet.
+
 ### The bound
 
 For a layout from nothing, each node computes `Widths` once, because they depend on no size from above. In most containers it also computes `Height` and `Place` once: the parent asks for the height only at the final width, and for the places only with the final height. Text is then measured three times: for the smallest width, the largest, and the lines at the final width. All of this together is linear.
 
-Three containers ask a child twice. A row that aligns baselines needs them before the final heights. A block with rows of inline boxes needs them to know its own height. A column with several lines needs heights before the final widths. This adds up or multiplies:
+Three containers ask a child twice. A row that aligns baselines needs them before the final heights. A block with rows of inline boxes needs them to know its own height. A column with several lines needs heights before the final widths. Around images, a height that becomes known can also lead to other widths, and those to other lines of text. This adds up or multiplies:
 
 - If the height of the child does not depend on its container, one more answer is all. 60 rows with baselines inside each other stay linear.
 - If each one hands its height on, for example with `height: 100%`, the work can double with each such container inside another. A review measured this on the version with one kept answer: 14 wrapping columns and 14 rows with baselines, inside each other, took 26,100 places for 30 nodes and 9 ms.
@@ -74,7 +82,7 @@ CSS needs fractions in few places:
 - **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a px of the space for each item.
 - **Percentages** are cut toward zero, as the contract says.
 
-Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal.
+Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal. In random pages many of them can add up. The most we saw is 0.06 px, and [`compare-layout.mjs`](../../scripts/compare-layout.mjs) names each recorded page above 0.02 px with the reason.
 
 **Line breaks** are the one place where such a difference is visible: three items of 33.34px fit in 100px in Chromium, because each counts as 33.328px. So for this decision alone, `find_lines` cuts sizes, margins and gaps to 1/64 px too. What fits exactly never breaks. In a sweep of 8,612 rows whose items nearly fill them, with sizes in px and percent, gaps and margins, 15 break elsewhere than in Chromium 159 and 161. Without the cut it was 1,202. The rest are percentages that lost their last digits before. For text, `measure` has to do what Chromium does: a line fits if its length, rounded up to 1/64 px, is at most 1/64 px longer than the width, cut to 1/64 px. Otherwise a text of 40px breaks in 30% of a third of 400px, which is 39.999px here.
 
@@ -89,7 +97,7 @@ Layout reads everything through one trait, [`Source`](../../pkg/layout/src/style
 ```text
 count, parent, first_child, next    the tree, by position
 style(at) -> view Style             the resolved style
-kind(at), measure(at, space)        text
+kind(at), measure(at, space) text and images
 ```
 
 `Style` has the values that count, after layers, inheritance, `inherit` and `initial`. It has only what layout needs. It keeps `auto`, percentages and content sizes, because only layout can resolve those. A node hidden by `OP_SET_HIDDEN` has `display: none`. How style tables look and who resolves them can change without a change here. The step before can keep a `Style` for each node, or share one between all nodes with the same table entry, because `style` returns a view.
@@ -105,6 +113,8 @@ The engine copies nothing from the tree and does not change it. Its own data is 
 The layer that resolves styles calls `mark_style`, not the undo journal of a commit. An inherited value, a moved subtree, a hover, an attribute or a breakpoint changes styles far from the node that the journal names. Only that layer knows which values became others, and whether layout reads them: a new color marks nothing. After a resync, a new `Layout` starts from nothing.
 
 **What is in the tree.** A text node and its spans are one thing for layout. If a span changes, the text node is marked. Fragments and portals have no box: `Source` shows the children of a fragment as children of the node above, and those of a portal as children of its target.
+
+**What `measure` gives for an image:** its own size. The ratio follows from that.
 
 **What `rect` means:** the border box, relative to the border box of the parent. It contains padding, border and later the offset of `position: relative`. It does not contain margins, scroll offsets, the shift of `sticky` or transforms. Whoever needs a place in the window, such as `measure()` in JavaScript, adds up the way to the root with those.
 
@@ -152,7 +162,7 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 
 | List | Grows with | When |
 | --- | --- | --- |
-| Cells | Positions in the tree | At the start of `run`, and when a new position is marked |
+| Cells, 140 bytes each | Positions in the tree | At the start of `run`, and when a new position is marked |
 | Tasks | Open questions | In `run` |
 | Items and lines | Children of the largest flex container | In `run` |
 | Nodes to do again | Changed nodes and those above them | When a node is marked, and in `run` |
@@ -176,7 +186,7 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
 - Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about:
   - A negative margin on the left or right of an inline box.
 - For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change may cost at most four answers, or none if it is not displayed.
@@ -218,6 +228,6 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## What is missing
 
-In this order: images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
 
 **Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.
