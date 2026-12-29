@@ -17,10 +17,18 @@ priv fn is_inline(style: Style) -> bool { style.display is .InlineBlock | .Inlin
 /// rows, with the baselines of the first and the last one.
 priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first: u32, space: RowSpace, y: i64) -> (u32, Placed) {
     layout.items.clear()
+    let has_boxes = false
     let child = first
-    while child != NONE && is_inline(source.style(child)) {
-        layout.items.push(inline_item(mut layout, source, child, space))
-        child = in_flow(source, source.next(child))
+    while child != NONE {
+        let style = source.style(child)
+        if is_out(style) {
+            has_boxes = true
+        } else if is_inline(style) {
+            layout.items.push(inline_item(mut layout, source, child, space))
+        } else if !(style.display is .None) {
+            break
+        }
+        child = source.next(child)
     }
     if is_missing(layout) { return (child, Placed {}) }
     find_lines(mut layout, source, Breaks {
@@ -34,9 +42,43 @@ priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first
     for i in 0..layout.lines.len() {
         let row = place_row(mut layout, source, block, layout.lines[i], space, y + rows.height)
         rows.baselines = joined(rows.baselines, row.baselines)
+        layout.lines[i].cross = row.height
         rows.height += row.height
     }
+    if has_boxes && layout.places { note_in_rows(mut layout, source, first, child, block, space, y) }
     (child, rows)
+}
+
+/// A box outside of the flow has its spot behind the inline box before it, or below the row of that one. As in Chromium, a
+/// row that is too long does not take it, and it starts the next one.
+priv fn note_in_rows<S: Source>(mut layout: Layout, source: S, first: u32, end: u32, block: Style, space: RowSpace, y: i64) {
+    let (line, seen) = (0u64, 0u64)
+    let (row_top, top, bottom) = (y, y, y)
+    let x = layout.items[0].main
+    let child = first
+    while child != end {
+        let style = source.style(child)
+        if is_out(style) {
+            note_box(mut layout, source, child, Spot { x: stored(space.left), y: stored(bottom), other_x: stored(x), other_y: stored(top) })
+        } else if !(style.display is .None) {
+            if seen == layout.lines[line].to {
+                row_top += layout.lines[line].cross
+                line += 1
+            }
+            let row = layout.lines[line]
+            let item = layout.items[seen]
+            seen += 1
+            x = item.main + item.hypothetical + item.main_margins
+            top = row_top
+            bottom = top + row.cross
+            let is_too_long = browser_units(x - layout.items[row.from].main) > browser_units(space.width)
+            if seen == row.to && block.rows_wrap && is_too_long {
+                top = bottom
+                x = if seen < layout.items.len() { layout.items[seen].main } else { space.left + row_start(block.text_align, space.width) }
+            }
+        }
+        child = source.next(child)
+    }
 }
 
 /// `auto` margins are 0 here.
@@ -81,21 +123,26 @@ priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: 
     let row = Placed { height: above + below, baselines: or_bottom(Baselines {}, y + above) }
     // The places of an earlier answer still count when only the height is asked for.
     if !layout.places { return row }
-    let x = space.left + (match block.text_align {
-        .Left => 0,
-        .Center => std.num.max(free, 0) / 2,
-        .Right => std.num.max(free, 0),
-    })
+    let x = space.left + row_start(block.text_align, free)
     for i in line.from..line.to {
         let item = layout.items[i]
         let margin = source.style(item.at).margin
         let top = y + above - item.shared_baseline + margin_of(margin[TOP], space.width)
+        layout.items[i].main = x
         x += margin_of(margin[LEFT], space.width)
         let rect = Rect { x: stored(x), y: stored(top), width: stored(item.hypothetical), height: stored(item.cross) }
         set_box(mut layout, source.style(item.at), item.at, rect, space.width, space.height)
         x += item.hypothetical + margin_of(margin[RIGHT], space.width)
     }
     row
+}
+
+priv fn row_start(align: TextAlign, free: i64) -> i64 {
+    match align {
+        .Left => 0,
+        .Center => std.num.max(free, 0) / 2,
+        .Right => std.num.max(free, 0),
+    }
 }
 
 /// A block that scrolls has the bottom edge of its margin in place of its lines (CSS 2, 10.8.1).

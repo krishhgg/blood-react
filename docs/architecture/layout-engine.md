@@ -179,7 +179,7 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 | List | Grows with | When |
 | --- | --- | --- |
 | Cells, 144 bytes each | Positions in the tree | At the start of `run`, and when a new position is marked |
-| Data for boxes outside of the flow, 40 bytes each | Those boxes, their containing blocks and the nodes between them | In `run` |
+| Data for boxes outside of the flow, 60 bytes each | Those boxes, their containing blocks and the nodes between them | In `run` |
 | Tasks | Open questions | In `run` |
 | Items and lines | Children of the largest flex container | In `run` |
 | Nodes to do again | Changed nodes and those above them | When a node is marked, and in `run` |
@@ -210,13 +210,16 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 
 And for boxes with `absolute` and `fixed`:
 
-- **The room for the content between insets with less than no room:** As in Chromium and the draft. Firefox gives other widths. The same holds for an image with `align-self: stretch`.
+- **`safe` with a box that is too large for its spot:** It stands at the start, as in Firefox and the draft. Chromium ignores `safe` there. In `justify-content` both ignore it, and so do we.
+- **`align-self` at a spot in a block:** The draft aligns the box to a line without height. We do that, and so does Chromium, but it takes the line of the row for an inline box. Firefox ignores `align-self` there, and so do we for an inline box.
+- **An inline box after a row that is too long:** It stands at the start of the next row, as in Chromium. In Firefox it stays behind the last box. The draft leaves that open.
+- **The room for the content at a centered spot, or between insets with less than no room:** As in Chromium and the draft. Firefox gives other widths. The same holds for an image with `align-self: stretch`.
 - **A box that is too high between two insets, in a containing block that scrolls:** An `align-self` moves it into the containing block, as in Firefox and the draft. Chromium lets it stand outside where one can scroll to it.
 
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for four random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
 - Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
   - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
@@ -227,8 +230,11 @@ And for boxes with `absolute` and `fixed`:
   - A smallest height on a grid item that is aligned at a baseline.
   - A smallest size on the main axis of a flex container, on a grid that has no tracks on that axis.
   - An `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls.
+  - `absolute` or `fixed` with a `safe` alignment, unless all four insets are set.
+  - An `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set.
 - For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change must not climb.
 - To see what these random edits are worth, we broke the rules for relayout, for asking and for naming doubtful grids in 43 ways, one at a time, such as leaving out one comparison or not telling the parent of a new node. The tests notice each of them. Some need rare edits, so the tests also change four pages made for this: one whose containers are laid out in two ways, one with rows of inline boxes, one with images and one with grids. Of 1,200 seeds for each, the tests keep the ones that notice the rarest mistakes.
+- For boxes outside of the flow we broke 42 more rules, such as the order of the lists or one side of an alignment. The tests or the recorded pages notice each of them.
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
 
@@ -276,20 +282,19 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 **`relative`** moves a box after `Place` of its parent has put it there. Its neighbors and the baselines don't see that. Percentages refer to the containing block, and `top: 50%` is `auto` if that height is unknown.
 
-**`absolute` and `fixed`** affect no size around them, so the flow leaves them out. `Place` of the parent only notes that they are there. A pass of its own places them afterwards, in [`outside.blood`](../../pkg/layout/src/outside.blood), with the same three questions.
+**`absolute` and `fixed`** affect no size around them, so the flow leaves them out. A pass of its own places them afterwards, in [`outside.blood`](../../pkg/layout/src/outside.blood), with the same three questions.
 
+- **The spot:** `Place` of the parent only notes where the flow would put the box. A block notes two such spots, because a box with `display: inline-block` would stand in a row. With both insets of an axis `auto`, the box stands there, aligned as in its parent.
 - **The containing block** is found on the way up from the box: the first node with a `position`, or with a transform (`holds_placed`), which is the only one that counts for `fixed`. Each containing block has a list of its boxes.
-- **What makes a box due:** a change in it, a containing block of another size, or another style above it. The nodes between it and its containing block are marked, so that such a style is noticed.
+- **What makes a box due:** a change in it, a containing block of another size, another spot, or another style above it. A box that uses its spot also moves with all nodes between it and its containing block. Those are marked, so a rect that changes says which lists to go over.
 - **Order:** Outer boxes come first, because they can contain others.
 - **Changes stop at the box.** One inside it climbs no higher. In a canvas with 2,000 such boxes, one that moves takes no answer from the others or the flow.
 - **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While the flow waits for text, the boxes that are known already ask for their widths.
 - **Hidden boxes** are due when the hidden part appears. Until then nothing in them is measured.
 
-Only nodes that take part in this have the data for it, 40 bytes: such a box, its containing block and what is between them. All others have an index that says that there is none.
+Only nodes that take part in this have the data for it, 60 bytes: such a box, its containing block and what is between them. All others have an index that says that there is none.
 
-The rest is a plan. None of it is built.
-
-**A box without an inset** on one axis stands where the flow would put it. `Place` of the parent has to note this spot, and the box moves with everything between it and its containing block.
+The next two parts are a plan. None of it is built.
 
 **What overflows.** `scrollWidth` and `scrollHeight` need the extent of everything inside, up to the next box that clips. It can change although a box between gives the same answers, so it can't be part of those. A last small pass goes up from each box whose rect or extent changed, and takes the extents of the children together, until nothing differs or a box clips. It asks no questions.
 
@@ -300,7 +305,7 @@ The rest is a plan. None of it is built.
 In this order. Until then the test driver refuses each by its name.
 
 1. **The connection** to the retained tree and to resolved styles.
-2. **Boxes that stand where the flow would put them, what overflows, and `sticky`**, as [above](#boxes-outside-of-the-flow).
+2. **What overflows, and `sticky`**, as [above](#boxes-outside-of-the-flow).
 3. **Full grid tracks.** Automatic placement is kept between runs, because it depends on the list of children and their styles but on no size.
 
 **Gaps in grids.** An image can turn the height of its row into a width, and then browsers size columns and rows again. Layout does that only in part. It notices the cases in which its boxes can be wrong, and `Layout.gaps` returns them. The test driver refuses such a page by the name of the gap:

@@ -128,6 +128,11 @@ export const LEFT_OUT = {
   },
   'an `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls': (declaration, box) =>
     /^align-self/.test(declaration) && box.isInScroller && has(box, /^position:(absolute|fixed)/) && has(box, /^top:/) && has(box, /^bottom:/),
+  '`absolute` or `fixed` with a `safe` alignment, unless all four insets are set': (declaration, box, parent) =>
+    /^position:(absolute|fixed)/.test(declaration) && /safe/.test(alignOf(box, parent)) && !SIDES.every((side) => has(box, new RegExp(`^${side}:`))),
+  'an `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set': (declaration, box, parent) =>
+    /^align-self/.test(declaration) && has(box, /^position:(absolute|fixed)/) && !has(parent, /^display:(inline-)?(flex|grid)/)
+      && !(has(box, /^top:/) && has(box, /^bottom:/)),
 };
 
 const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
@@ -166,12 +171,9 @@ export function randomPage(seed) {
   function position(add) {
     if (placing.chance(0.04)) add('translate:0px');
     if (placing.chance(0.65)) return;
-    const kind = placing.pick(['relative', 'absolute', 'absolute', 'fixed']);
-    add(`position:${kind}`);
-    // Without an inset on one axis, layout refuses a box outside of the flow.
-    const needed = kind === 'relative' ? [] : [placing.pick(['top', 'bottom']), placing.pick(['left', 'right'])];
+    add(`position:${placing.pick(['relative', 'absolute', 'absolute', 'fixed'])}`);
     for (const side of SIDES) {
-      if (placing.chance(0.35) || needed.includes(side)) add(`${side}:${placing.chance(0.6) ? `${placing.pick([0, 0, 5, 10, 30, 80, -15])}px` : `${placing.pick([0, 10, 50, 100, -20])}%`}`);
+      if (placing.chance(0.35)) add(`${side}:${placing.chance(0.6) ? `${placing.pick([0, 0, 5, 10, 30, 80, -15])}px` : `${placing.pick([0, 10, 50, 100, -20])}%`}`);
     }
     if (placing.chance(0.2)) add(`align-self:${placing.pick(ALIGN)}`);
     if (placing.chance(0.2)) add(`margin-${placing.pick(SIDES)}:auto`);
@@ -182,9 +184,15 @@ export function randomPage(seed) {
     const declarations = [];
     const isInScroller = parent.isInScroller || has(parent, /^overflow/);
     const style = (isImage = false) => {
-      const own = { style: declarations, isImage, isInGrid: parent.isInGrid, isInScroller };
       const reasons = Object.values(LEFT_OUT);
-      return declarations.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent))).join(';');
+      let kept = declarations;
+      // Without one declaration, another one can become one to leave out.
+      for (let count = -1; count !== kept.length;) {
+        const own = { style: kept, isImage, isInGrid: parent.isInGrid, isInScroller };
+        count = kept.length;
+        kept = kept.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent)));
+      }
+      return kept.join(';');
     };
     const add = (declaration) => declarations.push(declaration);
     const isHidden = random.chance(0.04);
