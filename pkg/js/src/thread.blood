@@ -87,7 +87,7 @@ pub fn Runtime.with_tree<R>(runtime: Runtime, mount: breact.wire.Mount, work: (m
     let waiting = Option<breact.core.Tree>.Some(move tree)
     // The tree of a closed root is freed here, without the lock.
     let _ = enter(runtime.line) { mut port =>
-        if waiting.take() is .Some(tree) { port.lane.return_tree(mount, move tree) } else { .None }
+        if waiting.take() is .Some(tree) { port.lane.return_tree(mount, move tree) } else { Option<breact.core.Tree>.None }
     }
     .Some(result)
 }

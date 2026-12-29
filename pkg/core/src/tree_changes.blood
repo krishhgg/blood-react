@@ -11,8 +11,11 @@ pub const CHANGED_NODE: u8 = 1
 /// The node has other children, or the same ones in another order.
 pub const CHANGED_CHILDREN: u8 = 2
 
+/// The node came into the tree or was moved in it.
+pub const CHANGED_PLACE: u8 = 4
+
 /// Anything else about the node.
-pub const CHANGED_CONTENT: u8 = 4
+pub const CHANGED_CONTENT: u8 = 8
 
 /// In no order. Some of the nodes may be gone.
 pub fn Tree.changed_positions(tree: Tree) -> [u32] { tree.changed.view_of() }
@@ -51,7 +54,9 @@ priv fn note_undone(mut tree: Tree, entry: Undo) {
         .Placed { at, parent, .. } => {
             if parent != NONE { note_change(mut tree, parent, CHANGED_CHILDREN) }
             let now = tree.slots[at.to_u64()].parent
-            if now != NONE { note_change(mut tree, now, CHANGED_CHILDREN) }
+            if now == NONE { return }
+            note_change(mut tree, at, CHANGED_PLACE)
+            note_change(mut tree, now, CHANGED_CHILDREN)
         }
         .Deleted { .. } => {}
         .AckSettled { .. } => {}

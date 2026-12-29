@@ -595,8 +595,8 @@ test "each changed position is noted once, and none of a commit that is rolled b
     push_append(mut first, 1, 2)
     push_append(mut first, 1, 3)
     assert run(mut tree, first, 6, 1) is .Applied(_)
-    let both = CHANGED_NODE | CHANGED_CHILDREN
-    assert take_changes(mut tree) == "0:$CHANGED_CHILDREN 1:$both 2:$CHANGED_NODE 3:$CHANGED_NODE"
+    let new = CHANGED_NODE | CHANGED_PLACE
+    assert take_changes(mut tree) == "0:$CHANGED_CHILDREN 1:${new | CHANGED_CHILDREN} 2:$new 3:$new"
 
     // Node 9 does not exist.
     let second: Vec<u8> = []
@@ -616,7 +616,7 @@ test "each changed position is noted once, and none of a commit that is rolled b
     let id = breact.wire.NodeId { index: 1, gen: 1 }
     assert tree.record_local_edit(id, 1, "a", selection) && tree.record_local_edit(id, 2, "ab", selection)
     let rest = CHANGED_CHILDREN | CHANGED_CONTENT
-    assert take_changes(mut tree) == "1:$rest 2:$CHANGED_CHILDREN 4:$CHANGED_NODE"
+    assert take_changes(mut tree) == "1:$rest 2:$CHANGED_CHILDREN 4:$new"
 
     assert tree.record_local_edit(id, 3, "abc", selection)
     tree.clear_for_resync()
