@@ -1,0 +1,21 @@
+namespace breact.layout
+
+test "percentages are cut toward zero" {
+    assert percent_of(16_666, 100_000) == 16_666
+    assert percent_of(33_333, 10) == 3
+    assert percent_of(-33_333, 10) == -3
+    assert percent_of(2_147_483_647, LARGEST) > LARGEST
+}
+
+test "a minimum wins over a maximum" {
+    let limits = Limits { low: 50, high: 30 }
+    assert clamp_height(limits, 10, 0) == 50 && clamp_height(limits, 90, 0) == 50
+    assert clamp_height(Limits { high_is_content: true }, 90, 40) == 40
+    let style = Style { min_width: .Px(200), max_width: .MinContent }
+    let content = Content { min: 120, max: 300, space: 250 }
+    assert limit_width(content, 400, style, 1_000, 0) == 200
+    style.min_width = .Auto
+    assert limit_width(content, 400, style, 1_000, 0) == 120
+    assert limit_width(content, 100, style, 1_000, 150) == 150
+    assert width_of(content, .FitContent, 0) == 250
+}
