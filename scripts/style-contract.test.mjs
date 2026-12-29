@@ -1,0 +1,120 @@
+/**
+ * Checks the style value contract: the values it accepts, every style in the committed wire
+ * vectors and traces, and that broken data is noticed.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { REPO_ROOT, accepts, checkContract, loadContract, loadSchema, readJson, wireKinds } from './style-contract.mjs';
+import { C, decodeFrame } from './wire-v1-codec.mjs';
+
+const contract = loadContract();
+const schema = loadSchema();
+const property = (css, from = contract) => from.properties.find(entry => entry.css === css);
+const kindNames = Object.fromEntries(Object.entries(wireKinds(schema)).map(([name, number]) => [number, name]));
+
+test('the contract is sound', () => {
+  assert.deepEqual(checkContract(contract, schema), []);
+});
+
+test('values are accepted or ignored', () => {
+  const cases = [
+    ['width', 'milli_px', 0, true],
+    ['width', 'milli_px', -1, false],
+    ['width', 'milli_px', 2 ** 31 - 1, true],
+    ['width', 'milli_px', 2 ** 31, false],
+    ['width', 'milli_px', 1.5, false],
+    ['width', 'enum', 1, true],
+    ['width', 'enum', 0, false],
+    ['width', 'enum', 5, false],
+    ['width', 'float64', 1, false],
+    ['margin-top', 'milli_px', -(2 ** 31), true],
+    ['margin-top', 'percent_milli', -100000, true],
+    ['padding-top', 'percent_milli', -1, false],
+    ['padding-top', 'enum', 1, false],
+    ['flex-grow', 'float64', -0, true],
+    ['flex-grow', 'float64', -0.5, false],
+    ['flex-grow', 'float64', Number.MAX_VALUE, true],
+    ['flex-grow', 'float64', NaN, false],
+    ['flex-grow', 'float64', Infinity, false],
+    ['flex-grow', 'int32', 1, false],
+    ['opacity', 'float64', 1.5, true],
+    ['opacity', 'float64', -3, true],
+    ['opacity', 'float64', NaN, false],
+    ['opacity', 'float64', -Infinity, false],
+    ['z-index', 'int32', -5, true],
+    ['font-weight', 'int32', 1000, true],
+    ['font-weight', 'int32', 1001, false],
+    ['max-lines', 'int32', 0, false],
+    ['grid-template-columns', 'int32', 10001, false],
+    ['color', 'color_rgba8', [1, 2, 3, 4], true],
+    ['color', 'color_rgba8', [1, 2, 3], false],
+    ['color', 'string', 'red', false],
+    ['font-family', 'string', '"Noto Sans", sans-serif', true],
+    ['font-family', 'string', 'inherit', false],
+    ['font-family', 'string', '"Noto Sans', false],
+    ['font-family', 'string', '', false],
+    ['transform', 'string', 'rotate(10deg)', false],
+    ['width', 'unset', undefined, false],
+  ];
+  for (const [css, kind, value, expected] of cases) {
+    assert.equal(accepts(contract, property(css), kind, value), expected, `${css} ${kind} ${value}`);
+  }
+  for (const entry of contract.properties) {
+    for (const number of Object.values(contract.wide_keywords)) assert(accepts(contract, entry, 'enum', number), entry.css);
+  }
+});
+
+test('every style in the committed vectors and traces is accepted', () => {
+  const overrides = [];
+  const collect = node => {
+    if (Array.isArray(node?.overrides)) overrides.push(...node.overrides);
+    if (node !== null && typeof node === 'object') Object.values(node).forEach(collect);
+  };
+  for (const { relPath } of readJson('wire/v1/vectors/manifest.json').valid) {
+    const frame = decodeFrame(new Uint8Array(fs.readFileSync(path.join(REPO_ROOT, 'wire/v1/vectors', relPath))));
+    if (frame.frame_kind === C.FRAME_KIND_COMMIT) collect(frame.ops);
+  }
+  const inVectors = overrides.length;
+  collect(readJson('wire/v1/traces/scheduler_traces.json'));
+  assert(inVectors >= 8 && overrides.length > inVectors, 'styles were found in both');
+  for (const { prop_id, val_kind, value } of overrides) {
+    const entry = contract.properties.find(({ id }) => id === prop_id);
+    assert(val_kind === C.STYLE_VAL_UNSET || accepts(contract, entry, kindNames[val_kind], value), entry.css);
+  }
+  const display = overrides.find(entry => entry.prop_id === C.STYLE_PROP_DISPLAY);
+  assert.equal(display.value, property('display').accepts.enum.flex);
+});
+
+const breaks = {
+  'a property is missing': c => c.properties.splice(5, 1),
+  'a property is listed twice': c => c.properties.push(property('width', c)),
+  'a property has the number of another': c => { property('width', c).id = 14; },
+  'a property is not in the wire schema': c => { property('width', c).css = 'order'; },
+  'two keywords have the same number': c => { property('display', c).accepts.enum.grid = 2; },
+  'a keyword number is skipped': c => { property('overflow-x', c).accepts.enum.auto = 6; },
+  'a keyword takes the place of inherit': c => { property('color', c).accepts.enum = { inherit: 1 }; },
+  'a value kind is unknown': c => { property('width', c).accepts.pixels = {}; },
+  'a rule has a misspelled field': c => { property('width', c).accepts.milli_px = { minimum: 0 }; },
+  'an initial keyword does not exist': c => { property('display', c).initial = { enum: 'inline' }; },
+  'an initial value is out of range': c => { property('font-weight', c).initial = { int32: 0 }; },
+  'an initial value has a kind that is not accepted': c => { property('flex-grow', c).initial = { int32: 0 }; },
+  'a range is upside down': c => { Object.assign(property('font-weight', c).accepts.int32, { min: 1000, max: 1 }); },
+  'a bound does not fit the wire': c => { property('width', c).accepts.milli_px.min = -(2 ** 40); },
+  'a percentage of an unknown size has no rule': c => { delete property('height', c).accepts.percent_milli.unknown; },
+  'a gap is one of the 60': c => c.gaps.push({ css: ['z-index'], add: '' }),
+  'a gap is also unsupported': c => c.unsupported.push('order'),
+  'an alias stands for a gap': c => { c.aliases.flex.push('order'); },
+  'a media condition comes before a state': c => c.conditions.unshift(c.conditions.pop()),
+  'breakpoints are out of order': c => { c.conditions.find(({ name }) => name === 'sm').min_width_px = 800; },
+};
+
+for (const [name, damage] of Object.entries(breaks)) {
+  test(`noticed: ${name}`, () => {
+    const broken = structuredClone(contract);
+    damage(broken);
+    assert.notDeepEqual(checkContract(broken, schema), []);
+  });
+}

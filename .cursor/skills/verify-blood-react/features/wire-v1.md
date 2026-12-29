@@ -52,7 +52,7 @@ Preconditions: Use Node 22 and Blood 0.0.23 with locked dependencies fetched. Se
 ## Gotchas
 
 - Accessibility encoding checks the bytes. Checking that a related node exists and exposing the result to assistive technology require a live host.
-- Style encoding validates wire fields. It does not load a style table, resolve a property or render a view.
+- Style encoding validates wire fields. It does not load a style table, resolve a property or render a view. The [style contract](./style-contract.md) says what the values mean.
 - A `Null` entry stores an explicit null. A `Remove` entry deletes the key. The encoder preserves both operations without applying them to a live property map.
 - Encoding a selection does not verify that its offsets match live text.
 - A root acknowledgment can use a null target. The encoder accepts any low 16-bit event mask. Matching an acknowledgment to a pending event requires runtime state.

@@ -331,6 +331,8 @@ Each of the `override_count` dynamic inline style entries:
   - `STYLE_VAL_INT32 (6)`: `i32` (4B LE)
   - `STYLE_VAL_STRING (7)`: `Utf8Str`
 
+What each value means is in the [style value contract](./style-contract.md). A value that breaks the contract is ignored by the style layer and does not reject the commit.
+
 ### 5.8 `OP_SET_TEXT (8)` — `21 + Utf8Str` Bytes
 
 | Field | Type | Constraints |

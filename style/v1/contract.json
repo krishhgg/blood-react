@@ -1,0 +1,505 @@
+{
+  "schema_version": 1,
+  "wire_schema": "wire/v1/schema.json",
+  "rem_px": 16,
+  "wide_keywords": { "inherit": 1000, "initial": 1001 },
+  "properties": [
+    {
+      "id": 1, "css": "display", "inherits": false,
+      "accepts": { "enum": { "none": 1, "flex": 2, "block": 3, "grid": 4, "inline-block": 5, "inline-flex": 6, "inline-grid": 7 } },
+      "omitted": ["inline", "contents", "flow-root", "list-item", "table", "inline-table"],
+      "initial": { "enum": "block" }
+    },
+    {
+      "id": 2, "css": "flex-direction", "inherits": false,
+      "accepts": { "enum": { "row": 1, "row-reverse": 2, "column": 3, "column-reverse": 4 } },
+      "initial": { "enum": "row" }
+    },
+    {
+      "id": 3, "css": "flex-wrap", "inherits": false,
+      "accepts": { "enum": { "nowrap": 1, "wrap": 2, "wrap-reverse": 3 } },
+      "initial": { "enum": "nowrap" }
+    },
+    {
+      "id": 4, "css": "justify-content", "inherits": false,
+      "accepts": { "enum": { "normal": 1, "stretch": 2, "flex-start": 3, "flex-end": 4, "center": 5, "start": 6, "end": 7, "safe center": 8, "safe flex-end": 9, "space-between": 10, "space-around": 11, "space-evenly": 12 } },
+      "omitted": ["left", "right"],
+      "initial": { "enum": "normal" }
+    },
+    {
+      "id": 5, "css": "align-items", "inherits": false,
+      "accepts": { "enum": { "normal": 1, "stretch": 2, "flex-start": 3, "flex-end": 4, "center": 5, "start": 6, "end": 7, "safe center": 8, "safe flex-end": 9, "baseline": 10, "last baseline": 11 } },
+      "omitted": ["self-start", "self-end"],
+      "initial": { "enum": "normal" }
+    },
+    {
+      "id": 6, "css": "align-self", "inherits": false,
+      "accepts": { "enum": { "normal": 1, "stretch": 2, "flex-start": 3, "flex-end": 4, "center": 5, "start": 6, "end": 7, "safe center": 8, "safe flex-end": 9, "baseline": 10, "last baseline": 11, "auto": 12 } },
+      "omitted": ["self-start", "self-end"],
+      "initial": { "enum": "auto" },
+      "note": "auto takes align-items of the parent."
+    },
+    {
+      "id": 7, "css": "align-content", "inherits": false,
+      "accepts": { "enum": { "normal": 1, "stretch": 2, "flex-start": 3, "flex-end": 4, "center": 5, "start": 6, "end": 7, "safe center": 8, "safe flex-end": 9, "space-between": 10, "space-around": 11, "space-evenly": 12, "baseline": 13 } },
+      "initial": { "enum": "normal" }
+    },
+    {
+      "id": 8, "css": "flex-grow", "inherits": false,
+      "accepts": { "float64": { "min": 0 } },
+      "initial": { "float64": 0 }
+    },
+    {
+      "id": 9, "css": "flex-shrink", "inherits": false,
+      "accepts": { "float64": { "min": 0 } },
+      "initial": { "float64": 1 }
+    },
+    {
+      "id": 10, "css": "flex-basis", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1, "min-content": 2, "max-content": 3, "fit-content": 4, "content": 5 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "flex_container_main_size", "unknown": "content" }
+      },
+      "initial": { "enum": "auto" },
+      "note": "auto takes width or height, whichever is the main size."
+    },
+    {
+      "id": 11, "css": "row-gap", "inherits": false,
+      "accepts": {
+        "enum": { "normal": 1 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "own_content_height", "unknown": "0px" }
+      },
+      "initial": { "enum": "normal" },
+      "note": "normal is 0 in flex and grid containers. In a grid of unknown height a percentage is 0 only while that height is found, and then refers to it."
+    },
+    {
+      "id": 12, "css": "column-gap", "inherits": false,
+      "accepts": {
+        "enum": { "normal": 1 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "own_content_width" }
+      },
+      "initial": { "enum": "normal" },
+      "note": "normal is 0 in flex and grid containers."
+    },
+    {
+      "id": 13, "css": "width", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1, "min-content": 2, "max-content": 3, "fit-content": 4 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "containing_block_width" }
+      },
+      "omitted": ["stretch"],
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 14, "css": "height", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1, "min-content": 2, "max-content": 3, "fit-content": 4 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "containing_block_height", "unknown": "auto" }
+      },
+      "omitted": ["stretch"],
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 15, "css": "min-width", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1, "min-content": 2, "max-content": 3, "fit-content": 4 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "containing_block_width" }
+      },
+      "omitted": ["stretch"],
+      "initial": { "enum": "auto" },
+      "note": "auto is the automatic minimum for flex and grid items that do not scroll, and 0 elsewhere."
+    },
+    {
+      "id": 16, "css": "min-height", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1, "min-content": 2, "max-content": 3, "fit-content": 4 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "containing_block_height", "unknown": "0px" }
+      },
+      "omitted": ["stretch"],
+      "initial": { "enum": "auto" },
+      "note": "auto as for min-width."
+    },
+    {
+      "id": 17, "css": "max-width", "inherits": false,
+      "accepts": {
+        "enum": { "none": 1, "min-content": 2, "max-content": 3, "fit-content": 4 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "containing_block_width" }
+      },
+      "omitted": ["stretch"],
+      "initial": { "enum": "none" }
+    },
+    {
+      "id": 18, "css": "max-height", "inherits": false,
+      "accepts": {
+        "enum": { "none": 1, "min-content": 2, "max-content": 3, "fit-content": 4 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "containing_block_height", "unknown": "none" }
+      },
+      "omitted": ["stretch"],
+      "initial": { "enum": "none" }
+    },
+    {
+      "id": 19, "css": "margin-top", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "milli_px": {}, "percent_milli": { "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 20, "css": "margin-right", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "milli_px": {}, "percent_milli": { "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 21, "css": "margin-bottom", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "milli_px": {}, "percent_milli": { "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 22, "css": "margin-left", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "milli_px": {}, "percent_milli": { "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 23, "css": "padding-top", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 24, "css": "padding-right", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 25, "css": "padding-bottom", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 26, "css": "padding-left", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "containing_block_width" } },
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 27, "css": "border-top-width", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 } },
+      "omitted": ["thin", "medium", "thick"],
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 28, "css": "border-right-width", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 } },
+      "omitted": ["thin", "medium", "thick"],
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 29, "css": "border-bottom-width", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 } },
+      "omitted": ["thin", "medium", "thick"],
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 30, "css": "border-left-width", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 } },
+      "omitted": ["thin", "medium", "thick"],
+      "initial": { "milli_px": 0 }
+    },
+    {
+      "id": 31, "css": "border-radius", "inherits": false,
+      "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "own_border_box" } },
+      "initial": { "milli_px": 0 },
+      "note": "One value for all four corners. A percentage takes the width for the horizontal radius and the height for the vertical one."
+    },
+    {
+      "id": 32, "css": "border-color", "inherits": false,
+      "accepts": { "enum": { "currentcolor": 1 }, "color_rgba8": {} },
+      "initial": { "enum": "currentcolor" },
+      "note": "One color for all four sides."
+    },
+    {
+      "id": 33, "css": "background-color", "inherits": false,
+      "accepts": { "enum": { "currentcolor": 1 }, "color_rgba8": {} },
+      "initial": { "color_rgba8": [0, 0, 0, 0] }
+    },
+    {
+      "id": 34, "css": "color", "inherits": true,
+      "accepts": { "enum": { "currentcolor": 1 }, "color_rgba8": {} },
+      "initial": { "color_rgba8": [0, 0, 0, 255] },
+      "note": "currentcolor is the inherited color."
+    },
+    {
+      "id": 35, "css": "opacity", "inherits": false,
+      "accepts": { "float64": { "min": 0, "max": 1, "clamp": true } },
+      "initial": { "float64": 1 }
+    },
+    {
+      "id": 36, "css": "overflow-x", "inherits": false,
+      "accepts": { "enum": { "visible": 1, "hidden": 2, "clip": 3, "scroll": 4, "auto": 5 } },
+      "initial": { "enum": "visible" },
+      "note": "visible becomes auto when overflow-y is hidden, scroll or auto. clip stays clip."
+    },
+    {
+      "id": 37, "css": "overflow-y", "inherits": false,
+      "accepts": { "enum": { "visible": 1, "hidden": 2, "clip": 3, "scroll": 4, "auto": 5 } },
+      "initial": { "enum": "visible" },
+      "note": "visible becomes auto when overflow-x is hidden, scroll or auto. clip stays clip."
+    },
+    {
+      "id": 38, "css": "position", "inherits": false,
+      "accepts": { "enum": { "static": 1, "relative": 2, "absolute": 3, "fixed": 4, "sticky": 5 } },
+      "initial": { "enum": "static" }
+    },
+    {
+      "id": 39, "css": "top", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1 }, "milli_px": {},
+        "percent_milli": { "of": "containing_block_height", "unknown": "auto" }
+      },
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 40, "css": "right", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "milli_px": {}, "percent_milli": { "of": "containing_block_width" } },
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 41, "css": "bottom", "inherits": false,
+      "accepts": {
+        "enum": { "auto": 1 }, "milli_px": {},
+        "percent_milli": { "of": "containing_block_height", "unknown": "auto" }
+      },
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 42, "css": "left", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "milli_px": {}, "percent_milli": { "of": "containing_block_width" } },
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 43, "css": "z-index", "inherits": false,
+      "accepts": { "enum": { "auto": 1 }, "int32": {} },
+      "initial": { "enum": "auto" },
+      "note": "auto and 0 paint at the same level, but only 0 starts a stacking context."
+    },
+    {
+      "id": 44, "css": "font-family", "inherits": true,
+      "accepts": { "string": "font_family_list" },
+      "initial": { "string": "sans-serif" }
+    },
+    {
+      "id": 45, "css": "font-size", "inherits": true,
+      "accepts": { "milli_px": { "min": 0 }, "percent_milli": { "min": 0, "of": "parent_font_size" } },
+      "omitted": ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "smaller", "larger"],
+      "initial": { "milli_px": 16000 },
+      "note": "A percentage is inherited as the length it gives. 0 is valid, and such text is never measured."
+    },
+    {
+      "id": 46, "css": "font-weight", "inherits": true,
+      "accepts": { "int32": { "min": 1, "max": 1000 } },
+      "omitted": ["normal", "bold", "bolder", "lighter"],
+      "initial": { "int32": 400 }
+    },
+    {
+      "id": 47, "css": "line-height", "inherits": true,
+      "accepts": {
+        "enum": { "normal": 1 },
+        "float64": { "min": 0 },
+        "milli_px": { "min": 0 },
+        "percent_milli": { "min": 0, "of": "own_font_size" }
+      },
+      "initial": { "enum": "normal" },
+      "note": "normal and a number are inherited as they are, so each element applies them to its own font. A percentage is inherited as the length it gives."
+    },
+    {
+      "id": 48, "css": "letter-spacing", "inherits": true,
+      "accepts": { "enum": { "normal": 1 }, "milli_px": {}, "percent_milli": { "of": "own_font_size" } },
+      "initial": { "enum": "normal" },
+      "note": "normal is 0. A percentage means em / 100 and is inherited as the length it gives."
+    },
+    {
+      "id": 49, "css": "text-align", "inherits": true,
+      "accepts": { "enum": { "start": 1, "end": 2, "left": 3, "right": 4, "center": 5 } },
+      "omitted": ["justify"],
+      "initial": { "enum": "start" }
+    },
+    {
+      "id": 50, "css": "white-space", "inherits": true,
+      "accepts": { "enum": { "normal": 1, "nowrap": 2, "pre": 3, "pre-wrap": 4, "pre-line": 5, "break-spaces": 6 } },
+      "initial": { "enum": "normal" }
+    },
+    {
+      "id": 51, "css": "text-overflow", "inherits": false,
+      "accepts": { "enum": { "clip": 1, "ellipsis": 2 } },
+      "initial": { "enum": "clip" },
+      "note": "Works only when overflow-x is not visible."
+    },
+    {
+      "id": 52, "css": "max-lines", "inherits": false,
+      "accepts": { "enum": { "none": 1 }, "int32": { "min": 1 } },
+      "initial": { "enum": "none" },
+      "note": "The last line kept ends in an ellipsis when text was cut, whatever text-overflow says. It needs no special display."
+    },
+    {
+      "id": 53, "css": "grid-template-columns", "inherits": false,
+      "accepts": { "enum": { "none": 1 }, "int32": { "min": 1, "max": 10000 } },
+      "omitted": ["subgrid", "auto", "min-content", "max-content"],
+      "initial": { "enum": "none" },
+      "note": "A number N is repeat(N, minmax(0, 1fr))."
+    },
+    {
+      "id": 54, "css": "grid-template-rows", "inherits": false,
+      "accepts": { "enum": { "none": 1 }, "int32": { "min": 1, "max": 10000 } },
+      "omitted": ["subgrid", "auto", "min-content", "max-content"],
+      "initial": { "enum": "none" },
+      "note": "A number N is repeat(N, minmax(0, 1fr))."
+    },
+    {
+      "id": 55, "css": "grid-column", "inherits": false,
+      "accepts": { "enum": { "auto": 1 } },
+      "initial": { "enum": "auto" },
+      "note": "Lines and spans are a gap."
+    },
+    {
+      "id": 56, "css": "grid-row", "inherits": false,
+      "accepts": { "enum": { "auto": 1 } },
+      "initial": { "enum": "auto" },
+      "note": "Lines and spans are a gap."
+    },
+    {
+      "id": 57, "css": "visibility", "inherits": true,
+      "accepts": { "enum": { "visible": 1, "hidden": 2, "collapse": 3 } },
+      "initial": { "enum": "visible" },
+      "note": "A visible child of a hidden parent is drawn. collapse acts as hidden."
+    },
+    {
+      "id": 58, "css": "cursor", "inherits": true,
+      "accepts": { "enum": { "auto": 1, "default": 2, "none": 3, "context-menu": 4, "help": 5, "pointer": 6, "progress": 7, "wait": 8, "cell": 9, "crosshair": 10, "text": 11, "vertical-text": 12, "alias": 13, "copy": 14, "move": 15, "no-drop": 16, "not-allowed": 17, "grab": 18, "grabbing": 19, "all-scroll": 20, "col-resize": 21, "row-resize": 22, "n-resize": 23, "e-resize": 24, "s-resize": 25, "w-resize": 26, "ne-resize": 27, "nw-resize": 28, "se-resize": 29, "sw-resize": 30, "ew-resize": 31, "ns-resize": 32, "nesw-resize": 33, "nwse-resize": 34, "zoom-in": 35, "zoom-out": 36 } },
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 59, "css": "pointer-events", "inherits": true,
+      "accepts": { "enum": { "auto": 1, "none": 2 } },
+      "omitted": ["all", "fill", "stroke", "painted", "visible", "visiblefill", "visiblestroke", "visiblepainted", "bounding-box"],
+      "initial": { "enum": "auto" }
+    },
+    {
+      "id": 60, "css": "transform", "inherits": false,
+      "accepts": { "enum": { "none": 1 } },
+      "initial": { "enum": "none" },
+      "note": "Transform functions are a gap."
+    }
+  ],
+  "aliases": {
+    "inline-size": ["width"], "block-size": ["height"],
+    "min-inline-size": ["min-width"], "min-block-size": ["min-height"],
+    "max-inline-size": ["max-width"], "max-block-size": ["max-height"],
+    "inset": ["top", "right", "bottom", "left"],
+    "inset-inline": ["left", "right"], "inset-block": ["top", "bottom"],
+    "inset-inline-start": ["left"], "inset-inline-end": ["right"],
+    "inset-block-start": ["top"], "inset-block-end": ["bottom"],
+    "margin": ["margin-top", "margin-right", "margin-bottom", "margin-left"],
+    "margin-inline": ["margin-left", "margin-right"], "margin-block": ["margin-top", "margin-bottom"],
+    "margin-inline-start": ["margin-left"], "margin-inline-end": ["margin-right"],
+    "margin-block-start": ["margin-top"], "margin-block-end": ["margin-bottom"],
+    "padding": ["padding-top", "padding-right", "padding-bottom", "padding-left"],
+    "padding-inline": ["padding-left", "padding-right"], "padding-block": ["padding-top", "padding-bottom"],
+    "padding-inline-start": ["padding-left"], "padding-inline-end": ["padding-right"],
+    "padding-block-start": ["padding-top"], "padding-block-end": ["padding-bottom"],
+    "border-width": ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"],
+    "border-inline-width": ["border-left-width", "border-right-width"],
+    "border-block-width": ["border-top-width", "border-bottom-width"],
+    "border-inline-start-width": ["border-left-width"], "border-inline-end-width": ["border-right-width"],
+    "border-block-start-width": ["border-top-width"], "border-block-end-width": ["border-bottom-width"],
+    "gap": ["row-gap", "column-gap"],
+    "overflow": ["overflow-x", "overflow-y"],
+    "flex": ["flex-grow", "flex-shrink", "flex-basis"],
+    "-webkit-line-clamp": ["max-lines"]
+  },
+  "conditions": [
+    { "name": "group-checked", "kind": "state" },
+    { "name": "group-hover", "kind": "state" },
+    { "name": "group-focus", "kind": "state" },
+    { "name": "group-focus-visible", "kind": "state" },
+    { "name": "group-active", "kind": "state" },
+    { "name": "group-disabled", "kind": "state" },
+    { "name": "group-aria-*", "kind": "state" },
+    { "name": "group-data-*", "kind": "state" },
+    { "name": "checked", "kind": "state" },
+    { "name": "hover", "kind": "state" },
+    { "name": "focus", "kind": "state" },
+    { "name": "focus-visible", "kind": "state" },
+    { "name": "active", "kind": "state" },
+    { "name": "disabled", "kind": "state" },
+    { "name": "aria-*", "kind": "state" },
+    { "name": "data-*", "kind": "state" },
+    { "name": "sm", "kind": "media", "min_width_px": 640 },
+    { "name": "md", "kind": "media", "min_width_px": 768 },
+    { "name": "lg", "kind": "media", "min_width_px": 1024 },
+    { "name": "xl", "kind": "media", "min_width_px": 1280 },
+    { "name": "2xl", "kind": "media", "min_width_px": 1536 },
+    { "name": "dark", "kind": "media" }
+  ],
+  "gaps": [
+    { "css": ["order"], "add": "int32, initial 0" },
+    { "css": ["box-sizing"], "add": "enum. Until then every box is border-box" },
+    { "css": ["aspect-ratio"], "add": "enum auto, or float64 for width / height" },
+    { "css": ["justify-items", "justify-self", "place-content", "place-items", "place-self"], "add": "enum with the numbers of align-items and align-self. The place-* names are shorthands of these and align-*" },
+    { "css": ["grid-auto-columns", "grid-auto-rows"], "add": "the form of grid tracks" },
+    { "css": ["grid-auto-flow"], "add": "enum" },
+    { "css": ["grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end"], "add": "four properties: enum auto, int32 for a line, and a new kind for a span. grid-column and grid-row then set two each" },
+    { "css": ["direction"], "add": "enum, inherited. Until then start is left and logical names are turned into sides when compiling" },
+    { "css": ["object-fit"], "add": "enum" },
+    { "css": ["object-position", "background-position", "transform-origin"], "add": "two properties each, for x and y: milli_px or percent_milli" },
+    { "css": ["vertical-align"], "add": "enum, for spans in text" },
+    { "css": ["isolation"], "add": "enum" },
+    { "css": ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "border-start-start-radius", "border-start-end-radius", "border-end-end-radius", "border-end-start-radius"], "add": "four properties with the values of border-radius, which then sets all four" },
+    { "css": ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-inline-color", "border-block-color", "border-inline-start-color", "border-inline-end-color", "border-block-start-color", "border-block-end-color"], "add": "four properties with the values of border-color, which then sets all four" },
+    { "css": ["border-style", "border-top-style", "border-right-style", "border-bottom-style", "border-left-style", "border-inline-style", "border-block-style", "border-inline-start-style", "border-inline-end-style", "border-block-start-style", "border-block-end-style"], "add": "four enums with initial solid. Until then borders are solid, and the compiler turns none and hidden into width 0" },
+    { "css": ["outline", "outline-width", "outline-style", "outline-color", "outline-offset"], "add": "milli_px, enum, color and milli_px" },
+    { "css": ["box-shadow"], "add": "a list, as a new kind or an entry of the style table. Tailwind's ring and inset ring are shadows too" },
+    { "css": ["text-shadow"], "add": "the form of box-shadow" },
+    { "css": ["background-image"], "add": "a gradient: angle, stops and color space, as a new kind or an entry of the style table" },
+    { "css": ["background-size", "background-repeat"], "add": "enum, once images can be backgrounds" },
+    { "css": ["font-style"], "add": "enum, inherited" },
+    { "css": ["font-stretch"], "add": "percent_milli, inherited" },
+    { "css": ["font-variant-numeric"], "add": "int32 used as a set of bits, inherited. tabular-nums needs it" },
+    { "css": ["font-feature-settings", "font-variation-settings"], "add": "string, inherited" },
+    { "css": ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"], "add": "int32 used as a set of bits, enum, color, milli_px and milli_px. Not inherited, but drawn through descendants" },
+    { "css": ["text-transform", "hyphens", "word-break", "overflow-wrap", "text-wrap"], "add": "enum, inherited. The compiler can already turn text-wrap: nowrap into white-space when nothing else sets white-space" },
+    { "css": ["text-indent"], "add": "milli_px or percent_milli, inherited" },
+    { "css": ["tab-size"], "add": "float64, inherited. Tailwind sets 4 and CSS starts at 8" },
+    { "css": ["user-select"], "add": "enum" },
+    { "css": ["fill", "stroke", "stroke-width"], "add": "color, color and milli_px, inherited, for SVG nodes" },
+    { "css": ["caret-color", "accent-color"], "add": "enum auto or color, inherited" },
+    { "css": ["color-scheme"], "add": "enum, inherited. It picks the colors of scroll bars and controls" },
+    { "css": ["translate", "scale", "rotate"], "add": "x and y as milli_px or percent_milli, x and y as float64, degrees as float64. Tailwind v4 sets these, not transform" },
+    { "css": ["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"], "add": "an entry of the style table that names properties, times and a curve" },
+    { "css": ["backdrop-filter", "filter"], "add": "one float64 or milli_px property for each function, such as blur" },
+    { "css": ["overscroll-behavior", "overscroll-behavior-x", "overscroll-behavior-y", "scroll-behavior", "scrollbar-gutter", "scrollbar-width", "scrollbar-color", "touch-action"], "add": "enum, two colors for scrollbar-color" },
+    { "css": ["scroll-snap-align", "scroll-snap-stop", "scroll-snap-type", "scroll-margin", "scroll-padding"], "add": "enum, and milli_px for each side, which have names of their own" },
+    { "css": ["appearance", "field-sizing", "resize"], "add": "enum, if native-looking controls are wanted" }
+  ],
+  "value_gaps": [
+    { "value": "vw, vh and the svh, lvh and dvh family", "add": "a new kind with a unit and an amount, resolved in layout. w-screen and h-screen need it" },
+    { "value": "em, ex, ch, lh", "add": "the same new kind. em works today only where a percentage refers to the font size: font-size, line-height and letter-spacing" },
+    { "value": "calc() that mixes units", "add": "a pair of milli_px and percent_milli, which covers the simple linear case" },
+    { "value": "currentcolor with an alpha, as in border-current/50", "add": "a color kind that holds an alpha for currentcolor" },
+    { "value": "colors outside sRGB, or finer than 8 bits", "add": "a color kind with four floats and a color space" },
+    { "value": "lengths over 2,147,483.647 px", "add": "a 64-bit length. A million rows of 32 px in one box are 15 times too tall, so such lists need virtual scrolling" },
+    { "value": "root font scaling", "add": "a scale that the host applies to lengths written in rem, which needs a mark on those lengths" },
+    { "value": "!important, as in p-4!", "add": "a layer above inline in the style table" },
+    { "value": "letter-spacing percentages that each descendant resolves", "add": "a keyword-like flag. Tailwind only uses em" },
+    { "value": "rules for children, as in space-*, divide-* and the variants * and **", "add": "a mark in the style table for rules that apply to the children of a node" },
+    { "value": "variants outside the list of conditions, such as peer-*, first, odd, max-md and container queries", "add": "new names in the list, placed as Tailwind orders them" },
+    { "value": "CSS variables", "add": "not decided. Until then the compiler replaces theme variables by their values" }
+  ],
+  "unsupported": [
+    "animation", "backface-visibility", "background-attachment", "background-blend-mode", "background-clip", "background-origin", "border-collapse", "border-spacing", "box-decoration-break", "break-after", "break-before", "break-inside", "caption-side", "clear", "clip-path", "columns", "contain", "container-type", "content", "float", "forced-color-adjust", "list-style-image", "list-style-position", "list-style-type", "mask-clip", "mask-composite", "mask-image", "mask-mode", "mask-origin", "mask-position", "mask-repeat", "mask-size", "mask-type", "mix-blend-mode", "perspective", "perspective-origin", "table-layout", "transform-box", "transform-style", "will-change", "zoom"
+  ]
+}

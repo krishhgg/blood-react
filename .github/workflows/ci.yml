@@ -162,11 +162,19 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/
 
       - name: Wire V1 constants drift check
         shell: bash
         run: node scripts/gen-wire-constants.mjs --check
+
+      - name: Style contract drift check
+        shell: bash
+        run: node scripts/gen-style-contract.mjs --check
+
+      - name: Style contract against the wire vectors
+        shell: bash
+        run: node --test scripts/style-contract.test.mjs
 
       - name: Wire V1 golden vectors and scheduler traces check
         shell: bash
