@@ -42,7 +42,9 @@ const IDENT = String.raw`(?:--|-?(?:[A-Za-z_]|[^\0-\x7f]))(?:[\w-]|[^\0-\x7f])*`
 const FAMILY = String.raw`(?:"[^"\\\n\r\f]*"|'[^'\\\n\r\f]*'|${IDENT}(?: +${IDENT})*)`;
 const FAMILY_LIST = new RegExp(`^ *${FAMILY} *(?:, *${FAMILY} *)*$`);
 const NAMES = new RegExp(FAMILY, 'g');
-const NOT_A_FAMILY = /^(?:inherit|initial|unset|revert|revert-layer|default)$/i;
+// Of the generic names, CSS keeps these out of the start of a longer name.
+const NOT_A_FAMILY =
+  /^(?:(?:inherit|initial|unset|revert|revert-layer|revert-rule|default)$|(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math) )/i;
 
 export function isFontFamilyList(value) {
   return FAMILY_LIST.test(value) && !value.match(NAMES).some(name => NOT_A_FAMILY.test(name));
@@ -100,6 +102,7 @@ function checkProperty(contract, property, kinds, fail) {
       fail(`unknown value kind ${kind}`);
     } else if (kind === 'enum') {
       const numbers = Object.values(rule);
+      if (numbers.length === 0) fail('an enum needs keywords');
       if (new Set(numbers).size !== numbers.length) fail('two keywords have the same number');
       if (!numbers.every((number, i) => number === i + 1)) fail('keywords must be numbered 1, 2, 3 and so on');
       for (const [name, number] of Object.entries(contract.wide_keywords)) {
@@ -121,7 +124,8 @@ function checkProperty(contract, property, kinds, fail) {
         }
       }
       if (min >= max) fail(`${kind} has min not below max`);
-      if (rule.clamp && (min === undefined || max === undefined)) fail('clamp needs min and max');
+      if (max !== undefined && min === undefined) fail(`${kind} has max without min`);
+      if ('clamp' in rule && (rule.clamp !== true || max === undefined)) fail('clamp must be true, with min and max');
     }
   }
 
@@ -140,7 +144,8 @@ function checkProperty(contract, property, kinds, fail) {
     fail('exactly one initial value is needed');
   } else {
     const { kind, value } = initialValue(property);
-    if (!accepts(contract, property, kind, value)) {
+    const isOutside = typeof value === 'number' && !inRange(property.accepts[kind] ?? {}, value);
+    if (isOutside || !accepts(contract, property, kind, value)) {
       fail('the initial value breaks the rule of its own property');
     }
   }
@@ -188,6 +193,7 @@ export function checkContract(contract, schema) {
   };
   for (const [css, targets] of Object.entries(contract.aliases)) {
     place(css);
+    if (targets.length === 0 || new Set(targets).size !== targets.length) problems.push(`${css}: needs different properties`);
     for (const target of targets) {
       if (!seen.has(target)) problems.push(`${css}: stands for ${target}, which is not a property`);
     }
@@ -197,9 +203,10 @@ export function checkContract(contract, schema) {
 
   const names = contract.conditions.map(condition => condition.name);
   if (new Set(names).size !== names.length) problems.push('conditions: a name is listed twice');
-  for (const { name, kind, min_width_px: width } of contract.conditions) {
+  for (const { name, kind, min_width_px: width, ...others } of contract.conditions) {
+    if (Object.keys(others).length > 0) problems.push(`conditions: ${name} has unknown fields ${Object.keys(others)}`);
     if (kind !== 'state' && kind !== 'media') problems.push(`conditions: ${name} has unknown kind ${kind}`);
-    if (width !== undefined && !(Number.isInteger(width) && width > 0)) problems.push(`conditions: ${name} has a bad width`);
+    if (width !== undefined && !(kind === 'media' && Number.isInteger(width) && width > 0)) problems.push(`conditions: ${name} has a bad width`);
   }
   return problems;
 }

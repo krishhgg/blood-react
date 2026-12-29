@@ -13,11 +13,11 @@ A property accepts the value kinds in its row of section 8, within the given ran
 - **A value outside the contract is ignored.** The next layer of section 2 then applies. The commit is still valid, because Wire V1 allows the bytes. This covers a kind that the property does not take, an unknown keyword number, a number out of range, NaN and infinity. The compiler should report such a value instead of sending it. An ignored inline override has still replaced the earlier one, so the earlier value does not come back. CSS would keep it.
 - **`opacity` clamps.** A finite number below 0 counts as 0 and one above 1 counts as 1, as in CSS.
 - **Keywords** are `ENUM` values, numbered from 1 for each property. 0 is never a keyword. The first row of section 8 has two more that work for every property. The compiler turns `unset` into one of them. A number never changes its meaning. It belongs to one property, and equal numbers in two properties mean nothing. A new keyword takes the next number and needs no change of the wire.
-- **Numbers too large for the wire** are moved to the nearest one that fits by the compiler, as CSS allows. `rounded-full` is `calc(infinity * 1px)` and becomes 2,147,483,647 milli-px. In a `calc()`, NaN becomes 0.
+- **Numbers too large for the wire** are moved to the nearest one that fits by the compiler, as CSS allows. `rounded-full` is `calc(infinity * 1px)` and becomes 2,147,483,647 milli-px. In a `calc()`, NaN becomes 0, and a result outside the range of the property becomes the nearest value in it.
 - **Arithmetic** on lengths and percentages uses `i64` or wider, so that no step overflows. Only a length that is stored is cut to the `i32` range.
 - **Rounding.** The compiler rounds lengths to the nearest milli-px, halves away from zero. It cuts percentages toward zero, so `w-1/6` is 16666. Rounded up, six of them would be 100.002% wide and the last would wrap. The layout engine also cuts the length that a percentage gives toward zero.
 - **Colors** are sRGB with straight alpha, not premultiplied. `transparent` is `[0, 0, 0, 0]` and not a keyword. The compiler converts other color spaces to sRGB, clamps each channel to 0..1 and rounds it to 8 bits.
-- **Font families** are a comma-separated CSS list. A name is a quoted string without escapes or line breaks, or identifiers with spaces between them. `""` is a valid name that no font has. `inherit`, `initial`, `unset`, `revert`, `revert-layer` and `default` are not names unless quoted.
+- **Font families** are a comma-separated CSS list. A name is a quoted string without escapes or line breaks, or identifiers with spaces between them. `""` is a valid name that no font has. Unquoted, `inherit`, `initial`, `unset`, `revert`, `revert-layer`, `revert-rule` and `default` are not names, and a longer name cannot start with `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy`, `system-ui` or `math`. The compiler resolves escapes and writes such names in quotes.
 - **1rem is 16px**, fixed when compiling, also in breakpoints. A changed root font size has no effect, which section 10 lists as a gap.
 
 ## 2. Where a value comes from
@@ -53,7 +53,7 @@ What the conditions mean:
 - `hover` and `active` also hold on the ancestors of the node under the pointer. `hover` needs a pointer that can hover, so touch does not set it.
 - `focus` is the focused node only. `focus-visible` holds when the focus should be shown, as after a key press, and always for text inputs.
 - `disabled` and `checked` read the properties of a control, not its `aria-*` attributes.
-- `data-*` and `aria-*` read properties of the node. `data-[x]` holds when the attribute is there, `data-[x=y]` when it has that value, and `aria-checked` when it is `true`.
+- `data-*` and `aria-*` read attributes of the node. They compare the text that React would write, so `true` is `"true"`. `data-[x]` holds when the attribute is there and not null, `data-[x=y]` when it has that value, and `aria-checked` when it is `true`.
 - `group-*` holds when any ancestor marked `group` meets the condition, not only the nearest. `group/name` limits it to ancestors with that name.
 - A breakpoint holds when the viewport is at least as wide as the number above.
 - `dark` follows the host's color scheme.
@@ -62,8 +62,14 @@ What the conditions mean:
 
 - Every box is `border-box`: width and height include padding and border. If they need more than that, the box grows, so its content is never smaller than 0 in either direction.
 - `block` stacks its children, and their margins do not collapse. [The limits document](../compatibility/browser-and-platform-limits.md) rules that out.
-- Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` sit side by side. They are laid out like the children of one `flex` box with `flex-wrap: wrap` and `align-items: baseline`, whose `justify-content` follows the `text-align` of the block.
-- A child of a flex or grid container becomes block-level: `inline-block`, `inline-flex` and `inline-grid` act as `block`, `flex` and `grid`.
+- Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows.
+  - Each has the size that CSS gives it. It does not grow or shrink, flex properties and gaps do nothing, and `auto` margins are 0.
+  - A box that does not fit into the row starts a new one.
+  - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others.
+  - `text-align` places each row. A row that is too wide starts at the left edge.
+  - Children that are `none`, hidden, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
+- A root lays out its children like a `block`.
+- A child of a flex or grid container and an `absolute` or `fixed` box become block-level: `inline-block`, `inline-flex` and `inline-grid` act as `block`, `flex` and `grid`.
 - `none` removes the box and its children from layout, drawing, input and accessibility. `OP_SET_HIDDEN` does the same without touching the style, and wins over any `display`.
 - A box can scroll in one direction and clip in the other: `overflow-x: clip` stays `clip` next to `overflow-y: auto`. The current [CSS Overflow draft](https://drafts.csswg.org/css-overflow-3/#overflow-properties) and Chromium 159 say so. Older versions of the draft turned that `clip` into `hidden`.
 - Borders are solid. Their width takes up space and is a whole number of device pixels: rounded down, but at least 1 if it is above 0.
@@ -76,9 +82,9 @@ The table of section 8 names the size that a percentage refers to. It is the sam
 
 - The **containing block** is the content box of the parent, or the grid area of a grid item.
 - For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none. Its height is always known, because such a box is placed after that ancestor has its size.
-- For `fixed` it is the viewport, or the nearest ancestor with a `transform`. For `sticky`, `top` and the others refer to the box that scrolls.
+- For `fixed` it is the viewport, or the padding box of the nearest ancestor with a `transform`. For `sticky`, `top` and the others refer to the box that scrolls.
 - Margins and paddings refer to its **width**, also at the top and bottom.
-- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. The height of a flex item is known, as in section 9.8 of CSS Flexbox, when it is stretched, when it was flexed in a column of known height, and when it has a fixed `flex-basis` in a column and neither grows nor shrinks.
+- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. The height of a flex item is known, as in section 9.8 of CSS Flexbox, when it is stretched to a known height, when it is in a column of known height, and when its `flex-basis` in a column is known, or its `height` if that is `auto`. The known height is the one after growing and shrinking.
 - While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width` and as `none` for `max-width`. They are resolved once the width is known.
 
 ## 6. Stacking
@@ -200,7 +206,8 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 - An ignored inline override has replaced the earlier one. CSS keeps the earlier declaration.
 - `visibility: collapse` acts as `hidden`. CSS Flexbox removes the item but keeps its height, and Chromium does not do that either.
 - Margins do not collapse.
-- Side by side, `inline-block` and the like have no space between them, their lines have no height of their own, and `auto` margins take up free space. CSS places them in a line of text.
+- Rows of `inline-block` and the like have no space between the boxes and no height of their own, and text cannot stand in them. CSS places the boxes in a line of text.
+- Font names in the wire have no escapes, and only spaces separate their words.
 
 Values without a form in V1 are in sections 8 and 10.
 
@@ -275,3 +282,4 @@ Tailwind also sets these, which are not planned:
 - How style tables are encoded, uploaded and combined.
 - The byte form of grid tracks, `calc()`, shadows, gradients, transforms and transitions.
 - CSS variables.
+- Whether an `aria-*` condition reads the property or the accessibility field that React's attribute became.
