@@ -112,7 +112,7 @@
       },
       "omitted": ["stretch"],
       "initial": { "enum": "auto" },
-      "note": "For flex and grid items auto is the automatic minimum, unless overflow-x is hidden, scroll or auto. Elsewhere it is 0."
+      "note": "auto is 0, except for two kinds of items whose overflow-x is visible or clip: a flex item in the main axis (CSS Flexbox 4.5) and a grid item in auto tracks (CSS Grid 6.6), but not in minmax(0, 1fr)."
     },
     {
       "id": 16, "css": "min-height", "inherits": false,
@@ -319,7 +319,7 @@
       "id": 48, "css": "letter-spacing", "inherits": true,
       "accepts": { "enum": { "normal": 1 }, "milli_px": {}, "percent_milli": { "of": "own_font_size" } },
       "initial": { "enum": "normal" },
-      "note": "normal is 0. A percentage means em / 100 and is inherited as the length it gives."
+      "note": "normal is 0. 100% is 1em. A percentage is inherited as the length it gives."
     },
     {
       "id": 49, "css": "text-align", "inherits": true,

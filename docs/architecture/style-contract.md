@@ -65,7 +65,7 @@ What the conditions mean:
 - Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows.
   - Each has the size that CSS gives it. It does not grow or shrink, flex properties and gaps do nothing, and `auto` margins are 0.
   - A box that does not fit into the row starts a new one.
-  - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others.
+  - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others. An `inline-block` without lines, or whose `overflow` is `hidden`, `scroll` or `auto`, stands on its bottom margin edge.
   - `text-align` places each row. A row that is too wide starts at the left edge.
   - Children that are `none`, hidden, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
 - A root lays out its children like a `block`.
@@ -84,7 +84,10 @@ The table of section 8 names the size that a percentage refers to. It is the sam
 - For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none. Its height is always known, because such a box is placed after that ancestor has its size.
 - For `fixed` it is the viewport, or the padding box of the nearest ancestor with a `transform`. For `sticky`, `top` and the others refer to the box that scrolls.
 - Margins and paddings refer to its **width**, also at the top and bottom.
-- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. The height of a flex item is known, as in section 9.8 of CSS Flexbox, when it is stretched to a known height, when it is in a column of known height, and when its `flex-basis` in a column is known, or its `height` if that is `auto`. The known height is the one after growing and shrinking.
+- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. CSS makes the height of some items known although they have none of their own:
+  - A stretched item of a flex row or a grid, as soon as its row has a height. The container's height can be unknown.
+  - A flex item in a column of known height.
+  - A flex item in any column whose `flex-basis` is known, or its `height` if `flex-basis` is `auto`. The known height is the one after growing and shrinking.
 - While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width` and as `none` for `max-width`. They are resolved once the width is known.
 
 ## 6. Stacking
@@ -119,7 +122,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 12 | `column-gap` | `normal` 1; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `normal` | no | own content width | normal is 0 in flex and grid containers. |
 | 13 | `width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width |  |
 | 14 | `height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `auto` |  |
-| 15 | `min-width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width | For flex and grid items auto is the automatic minimum, unless overflow-x is hidden, scroll or auto. Elsewhere it is 0. |
+| 15 | `min-width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width | auto is 0, except for two kinds of items whose overflow-x is visible or clip: a flex item in the main axis (CSS Flexbox 4.5) and a grid item in auto tracks (CSS Grid 6.6), but not in minmax(0, 1fr). |
 | 16 | `min-height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `0px` | auto as for min-width, but with overflow-y. |
 | 17 | `max-width` | `none` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `none` | no | containing block width |  |
 | 18 | `max-height` | `none` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `none` | no | containing block height; if unknown, `none` |  |
@@ -152,7 +155,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 45 | `font-size` | MILLI_PX >= 0; PERCENT_MILLI >= 0 | 16px | yes | parent font size | A percentage is inherited as the length it gives. 0 is valid. |
 | 46 | `font-weight` | INT32 1..1000 | 400 | yes |  |  |
 | 47 | `line-height` | `normal` 1; MILLI_PX >= 0; PERCENT_MILLI >= 0; FLOAT64 >= 0 | `normal` | yes | own font size | normal and a number are inherited as they are, so each element applies them to its own font. A percentage is inherited as the length it gives. |
-| 48 | `letter-spacing` | `normal` 1; MILLI_PX; PERCENT_MILLI | `normal` | yes | own font size | normal is 0. A percentage means em / 100 and is inherited as the length it gives. |
+| 48 | `letter-spacing` | `normal` 1; MILLI_PX; PERCENT_MILLI | `normal` | yes | own font size | normal is 0. 100% is 1em. A percentage is inherited as the length it gives. |
 | 49 | `text-align` | `start` 1, `end` 2, `left` 3, `right` 4, `center` 5 | `start` | yes |  |  |
 | 50 | `white-space` | `normal` 1, `nowrap` 2, `pre` 3, `pre-wrap` 4, `pre-line` 5, `break-spaces` 6 | `normal` | yes |  |  |
 | 51 | `text-overflow` | `clip` 1, `ellipsis` 2 | `clip` | no |  | Works only when overflow-x is not visible. |
