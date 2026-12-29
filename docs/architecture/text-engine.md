@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments and carets are, for text from left to right. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. Nothing calls either but tests. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, carets and selections are, in both directions. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. Nothing calls either but tests. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
@@ -12,7 +12,7 @@ A text goes through three steps, and only the second one needs the system:
 | --- | --- | --- | --- |
 | `Content` | the strings of the spans, `white-space` | the text as it is shaped, and the way back to the original | `pkg/text` |
 | Shaping | words with their font | clusters and font metrics | the system |
-| `Paragraph` | text, spans, clusters | widths, lines, fragments, carets | `pkg/text` |
+| `Paragraph` | text, spans, clusters | widths, lines, fragments, carets, selections | `pkg/text` |
 
 Shaping is the slow step, and its answer does not depend on the width. So a word is shaped once and kept, and another width only adds numbers.
 
@@ -50,7 +50,7 @@ Other choices:
 
 **Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one.
 
-All this needs 19,012 bytes of tables for 106 kinds of characters, in three levels. A lookup reads three arrays. The bidirectional classes would add 1.3 KB.
+All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
 
 **Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a space that hangs, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
 
@@ -68,7 +68,15 @@ A word goes on across spans if they have the same `font`. So a color inside of a
 
 **Arabic at a line end:** A line ends only between words, so no joined letters are cut. If `overflow-wrap` comes, the letters keep their joined shapes, as CSS asks.
 
-**Bidirectional text** is not built. Lines and widths need no order, so they already work for Arabic and Hebrew. Places don't: `fragments`, `caret` and `offset_at` refuse such a text by name. The plan: UAX 9 gives each stop a level once for each paragraph. The rules L1 and L2 order the stops of each line. Fragments are cut where the level changes, and a caret has a side.
+## Right to left
+
+A text always has a base direction from left to right, because the contract has no `direction`. Inside of it, [UAX 9](https://www.unicode.org/reports/tr9/) gives each part a level: an odd one runs from right to left. `Content` does this once, and cuts the runs where the level changes. So a word has one direction, and the shaper is told which.
+
+The order of a line comes last, from its levels (rules L1 and L2). Widths and line ends need no order. A line is cut into **fragments** where the span or the direction changes, and the painter draws each from its left end. The hyphen of a soft hyphen is at the left of letters from right to left.
+
+White space at the end of a line follows the base direction, so it is at the right. With `break-spaces` it keeps its direction at the end of a wrapped line. The rules say otherwise, but Firefox does that, and Chromium most of the time.
+
+**Checked against data:** For our base direction, all 256,747 cases of `BidiTest.txt` and all 45,866 of `BidiCharacterTest.txt` are right.
 
 ## What is kept
 
@@ -93,14 +101,24 @@ A shaper that sees single words cannot kern a letter with a space. In 75 compari
 
 ## Carets and selection
 
-A **stop** is a place for a caret: the start of a cluster. The letters of a ligature share its advance. `caret(at)` gives line, x and baseline. `offset_at(x, y)` gives the nearest stop. Between two lines, an offset is at the start of the second one.
+A **stop** is a place for a caret: the start of a cluster. The letters of a ligature share its advance. `place(caret)` gives line, x and baseline. `caret_at(x, y)` gives the nearest one.
+
+A **caret** is an offset and a side, because one offset can have two places. `Before` stays with the character before it, `After` with the one after it. That decides between the end of a line and the start of the next one.
+
+Where the direction changes, browsers differ. In `ab אבג`, the offset after the space has a place right of the space and one at the far right, beside א:
+
+- **Chromium** has one place for each offset: beside the part from left to right. The ends of a line count as such a part. A click at the other place gives the offset that belongs there.
+- **Firefox** gives the offset of the clicked letter, and draws the caret beside it.
+
+The draft leaves this open, so we do as Chromium does. The side decides only between two parts that run in the same direction, such as a number and the end of the line.
 
 Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScript, and `source_offset` and `text_offset` lead through collapsed white space.
 
+**Selection:** `selection(from, to)` gives one rectangle for each fragment that has a part of it, as high as the line. A selection across a change of direction has a gap, as in browsers.
+
 What builds on these, and is not there yet:
 
-- **Selection:** one rectangle for each line, from caret to caret, as high as the line. With right-to-left text, one for each fragment.
-- **Up and down:** `offset_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: the word rules of UAX 29, which need another property.
+- **Up and down:** `caret_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: the word rules of UAX 29, which need another property.
 - **Input** is a text with `pre`, one line that scrolls. **TextArea** is one with `pre-wrap` and `overflow-wrap: break-word`. It has a last empty line after a line end.
 - **IME:** the composed text is put into the value at the selection as a span with an underline. It has the same font, so the shapes don't change. Layout sees an ordinary text.
 
@@ -172,9 +190,13 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 83 cases and 300 random texts with 4,365 lines. They agree within 0.1 px and 1/10,000 of the width, because Chromium rounds each part up to 1/64 px. 20,000 more random texts agree with Chromium 159, and 1,000 with 161. CI uses the record.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points and the boxes of selected parts. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 100 cases and 300 random texts with 4,498 lines. They agree within 0.1 px and 1/10,000 of the width, because Chromium rounds each part up to 1/64 px. 20,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record.
 
-Not compared are places in Arabic and Hebrew, and texts where up to 6/64 px more or less space gives Chromium's lines (16 of 20,000 fresh ones).
+Not compared:
+
+- Texts where up to 6/64 px more or less space gives Chromium's answer (10 of the 20,000), because a line or a tab exactly fits.
+- Places where Chromium is not consistent in text from right to left: points and single spaces where white space sticks out of a line, boxes beside a soft hyphen, and wrapped lines with `break-spaces`. There the side of the last space depends on what the next line starts with.
+- Points within 0.7 px of a change, because Chromium rounds the ends of parts to whole px.
 
 **One known difference:** in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that break. It loses sight of the letter before the span. Ours counts it, as CSS asks. The oracle leaves out the smallest width of texts where a hyphen starts a span or a part in another direction. Where we follow the draft against Chromium 159, a test in Blood holds the rule.
 
@@ -188,13 +210,13 @@ Not compared are places in Arabic and Hebrew, and texts where up to 6/64 px more
 
 ## What is missing
 
-Refused by name: places in right-to-left text, and Thai, Lao, Khmer and Burmese, which need a dictionary to find words. `text-overflow` and `max-lines` have no parameter yet, so nobody can ask for them.
+Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find words. `text-overflow` and `max-lines` have no parameter yet, so nobody can ask for them.
 
 | Step, each a pull request | Check |
 | --- | --- |
 | 1. Unicode tables and break rules | `LineBreakTest`-like samples on native and VM |
 | 2. White space, lines, carets | unit tests on both |
-| 3. The oracle | 383 recorded texts, CI |
+| 3. The oracle | 400 recorded texts, CI |
 | 4. Kept words | unit tests |
 | 5. The experiment | `compare.mjs` |
 | 6. `text-overflow` and `max-lines` | more cases for the oracle, `-webkit-line-clamp` in Chromium |
@@ -205,7 +227,7 @@ Refused by name: places in right-to-left text, and Thai, Lao, Khmer and Burmese,
 | 11. The browser as shaper | the oracle's texts, in the page |
 | 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
 
-Steps 1 to 5 exist.
+Steps 1 to 5 and 7 exist.
 
 **Open questions:**
 

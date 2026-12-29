@@ -24,7 +24,7 @@ static struct {
     void (*buffer_clear_contents)(void *);
     void (*buffer_add_utf8)(void *, const char *, int, unsigned, int);
     void (*buffer_guess_segment_properties)(void *);
-    int (*buffer_get_direction)(void *);
+    void (*buffer_set_direction)(void *, int);
     GlyphInfo *(*buffer_get_glyph_infos)(void *, unsigned *);
     GlyphPosition *(*buffer_get_glyph_positions)(void *, unsigned *);
     void (*shape)(void *, void *, const Feature *, unsigned);
@@ -38,7 +38,7 @@ static int load_harfbuzz(void) {
 #define LOAD(name) if (!(*(void **)&hb.name = dlsym(library, "hb_" #name))) return 0
     LOAD(blob_create); LOAD(blob_create_from_file); LOAD(blob_get_length); LOAD(face_create); LOAD(font_create);
     LOAD(font_set_scale); LOAD(font_get_h_extents); LOAD(buffer_create); LOAD(buffer_clear_contents);
-    LOAD(buffer_add_utf8); LOAD(buffer_guess_segment_properties); LOAD(buffer_get_direction);
+    LOAD(buffer_add_utf8); LOAD(buffer_guess_segment_properties); LOAD(buffer_set_direction);
     LOAD(buffer_get_glyph_infos); LOAD(buffer_get_glyph_positions); LOAD(shape);
 #undef LOAD
     buffer = hb.buffer_create();
@@ -90,20 +90,20 @@ void breact_shape_extents(uint64_t font, int32_t scale, int32_t *out, uint64_t l
 
 // Writes three numbers for each cluster in the order of the text: its start, its advance in units of
 // `scale` for 1 em, and whether the font has all of it. Returns the clusters, or -1 if there is no room.
-int64_t breact_shape_run(uint64_t font, int32_t scale, uint32_t has_kerning, const uint8_t *text, uint64_t length, int32_t *out, uint64_t room) {
+int64_t breact_shape_run(uint64_t font, int32_t scale, uint32_t has_kerning, uint32_t is_right_to_left, const uint8_t *text, uint64_t length, int32_t *out, uint64_t room) {
     const Feature no_kerning = {0x6b65726e /* kern */, 0, 0, (unsigned)-1};
     hb.font_set_scale((void *)(uintptr_t)font, scale, scale);
     hb.buffer_clear_contents(buffer);
     hb.buffer_add_utf8(buffer, (const char *)text, (int)length, 0, (int)length);
+    hb.buffer_set_direction(buffer, is_right_to_left ? 5 : 4);
     hb.buffer_guess_segment_properties(buffer);
     hb.shape((void *)(uintptr_t)font, buffer, has_kerning ? 0 : &no_kerning, has_kerning ? 0 : 1);
     unsigned count = 0;
     const GlyphInfo *infos = hb.buffer_get_glyph_infos(buffer, &count);
     const GlyphPosition *positions = hb.buffer_get_glyph_positions(buffer, &count);
-    int is_reversed = hb.buffer_get_direction(buffer) == 5;
     int64_t clusters = 0;
     for (unsigned i = 0; i < count; i++) {
-        unsigned at = is_reversed ? count - 1 - i : i;
+        unsigned at = is_right_to_left ? count - 1 - i : i;
         if (clusters == 0 || out[clusters * 3 - 3] != (int32_t)infos[at].cluster) {
             if ((uint64_t)(clusters + 1) * 3 > room) return -1;
             out[clusters * 3] = (int32_t)infos[at].cluster;

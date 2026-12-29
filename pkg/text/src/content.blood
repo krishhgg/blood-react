@@ -11,11 +11,13 @@ priv fn keeps_newlines(white_space: WhiteSpace) -> bool { !(white_space is .Norm
 
 const ZERO_WIDTH_SPACE: str = "\u{200B}"
 
-/// The part of the text from `from` to the next run belongs to a span.
+/// The part of the text from `from` to the next run belongs to a span and runs in one direction.
 @derive(Copy, Eq, Show)
 pub struct Run {
     pub from: u32
     pub span: u32
+    /// Of UAX 9: odd ones run from right to left.
+    pub level: u8 = 0
 }
 
 /// From `at` on, the text continues at `source` in the original.
@@ -35,10 +37,30 @@ pub struct Content {
     priv after_space: bool = true
 }
 
-pub fn Content.new(white_space: WhiteSpace) -> Content { Content { white_space } }
+/// The texts of the spans in order. Offsets in the original count through all of them.
+pub fn Content.new(white_space: WhiteSpace, texts: [(u32, str)]) -> Content {
+    let content = Content { white_space }
+    for (span, text) in texts { push(mut content, span, text) }
+    if has_right_to_left(content.text) { content.runs = cut_at_levels(content.runs, levels_of(content.text)) }
+    content
+}
 
-/// Adds the text of a span after the ones before. Offsets in the original count through all of them.
-pub fn Content.push(mut content: Content, span: u32, text: str) {
+priv fn cut_at_levels(runs: [Run], levels: [Level]) -> Vec<Run> {
+    let cut: Vec<Run> = []
+    let next: u64 = 0
+    for i in 0..runs.len() {
+        let end = if i + 1 < runs.len() { runs[i + 1].from } else { std.u32.MAX }
+        let from = runs[i].from
+        while from < end {
+            while next + 1 < levels.len() && levels[next + 1].from <= from { next += 1 }
+            cut.push(Run { from, span: runs[i].span, level: levels[next].level })
+            from = if next + 1 < levels.len() { std.num.min(levels[next + 1].from, end) } else { end }
+        }
+    }
+    cut
+}
+
+priv fn push(mut content: Content, span: u32, text: str) {
     let from = content.text.len()
     let at: u64 = 0
     while at < text.len() {

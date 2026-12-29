@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPO_ROOT } from './style-contract.mjs';
-import { htmlOf, loadCases, randomCase, spansOf, styleOf } from './text-cases.mjs';
+import { htmlOf, isRightToLeft, loadCases, randomCase, spansOf, styleOf } from './text-cases.mjs';
 
 const RECORD_PATH = 'text/v1/chromium.json';
 const DEJAVU = '/usr/share/fonts/truetype/dejavu';
@@ -74,6 +74,7 @@ const questionOf = (test) => ({
   largeHtml: htmlOf(test, cssOf(ENLARGED)),
   spans: spansOf(test).map(({ style }) => [cssOf(1)(style), cssOf(ENLARGED)(style)]),
   widths: test.widths,
+  isMixed: isRightToLeft(test),
 });
 
 /** Runs in the page. All lengths are in 1/1000 px, but `width`, `left` and `points` are in px. */
@@ -124,12 +125,12 @@ function ask(questions, enlarged) {
     const plain = `${largeCss};letter-spacing:0`;
     return { ascent, descent, gap, space: widthOf(largeCss, ' '), least_tab: leastTab(plain), hyphen: widthOf(plain, '\u2010') };
   };
-  return questions.map(({ css, html, largeCss, largeHtml, spans, widths }) => {
+  return questions.map(({ css, html, largeCss, largeHtml, spans, widths, isMixed }) => {
     const fonts = spans.map(fontOf);
     const advances = nodesOf(show(largeCss, largeHtml)).map(({ node, parts }) =>
       parts.map(([from, to]) => [to - from, milli(rangeOf(node, from, to).getBoundingClientRect().width / enlarged)]));
     const widest = ['min-content', 'max-content'].map((width) => milli(show(`${css};width:${width}`, html).getBoundingClientRect().width));
-    return { fonts, advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts)) };
+    return { fonts, advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts, isMixed)) };
   });
 
   /** The offset at a point, or null. */
@@ -140,7 +141,7 @@ function ask(questions, enlarged) {
     return place?.parts.some((part) => part.includes(found.offset)) ? place.base + found.offset : null;
   }
 
-  function answer(root, width, fonts) {
+  function answer(root, width, fonts, isMixed) {
     const elements = [root, ...root.querySelectorAll('span')];
     const lines = [];
     const nodes = nodesOf(root);
@@ -157,16 +158,50 @@ function ask(questions, enlarged) {
         line.right = Math.max(line.right, box.right);
       }
     }
+    /** The left and the width of what is selected, line by line. Parts that touch are one. */
+    const selectedIn = (from, to) => {
+      const boxes = nodes.flatMap(({ node, base }) => {
+        const [start, end] = [from, to].map((at) => Math.min(Math.max(at - base, 0), node.data.length));
+        const { ascent } = fonts[elements.indexOf(node.parentElement)];
+        return start === end ? [] : [...rangeOf(node, start, end).getClientRects()].filter((box) => box.width > 0)
+          .map((box) => ({ line: Math.round((box.top + ascent / 1000) * 4), left: box.left, right: box.right }));
+      });
+      boxes.sort((a, b) => a.line - b.line || a.left - b.left);
+      const parts = [];
+      for (const box of boxes) {
+        const last = parts.at(-1);
+        if (last && Math.abs(last.line - box.line) < 2 && box.left - last.right < 0.04) last.right = Math.max(last.right, box.right);
+        else parts.push({ ...box });
+      }
+      return parts.map(({ left, right }) => [milli(left), milli(right - left)]);
+    };
     const { height } = root.getBoundingClientRect();
     // Where the letters of a line reach into another one, Chromium takes the one that is drawn last.
     const isApart = elements.length === 1 && parseFloat(getComputedStyle(root).lineHeight) * 1000 >= fonts[0].ascent + fonts[0].descent;
-    const points = !isApart ? [] : lines.slice(0, 3).flatMap(({ baseline }, i) => [0.13, 0.48, 0.91].map((part) => {
+    // Where white space sticks out of a line, Chromium does not look for the part from left to right.
+    const { whiteSpace } = getComputedStyle(root);
+    const isOdd = isMixed && whiteSpace === 'pre-wrap';
+    // The spaces of `break-spaces` at the end of a wrapped line have no fixed side in Chromium: it depends on what
+    // the next line starts with.
+    const isTurning = isMixed && whiteSpace === 'break-spaces' && lines.length > 1;
+    const points = !isApart || isTurning ? [] : lines.slice(0, 3).filter((_, i) => !isOdd || i + 1 === lines.length).flatMap(({ baseline }, i) => [0.13, 0.48, 0.91].map((part) => {
       const [x, y] = [Math.round((width * part + i) * 10) / 10, Math.round(baseline / 1000) - 2];
-      // Not where the nearest place changes, because Chromium rounds.
-      const [at, before, after] = [x, x - 0.1, x + 0.1].map((each) => placeAt(nodes, each, y));
+      // Not where the nearest place changes, because Chromium rounds the ends of parts to whole px.
+      const [at, before, after] = [x, x - 0.7, x + 0.7].map((each) => placeAt(nodes, each, y));
       return at !== null && at === before && at === after ? [x, y, at] : null;
     })).filter(Boolean);
-    return { width, height: milli(height), lines: lines.map(({ from, left, right, baseline }) => [from, milli(left), milli(right - left), baseline]), points };
+    // Parts of the text, and in a text from right to left each character.
+    const content = nodes.map(({ node }) => node.data).join('');
+    const all = nodes.flatMap(({ base, parts }) => parts.map(([from, to]) => [base + from, base + to]));
+    // The order of several spaces that stick out is the other way around in Chromium.
+    const isBetweenSpaces = (at) => /^[ \t]{2}$/.test(content.slice(Math.max(at - 1, 0), at + 1));
+    const isUnclear = ([from, to]) => isTurning || (isOdd && (isBetweenSpaces(from) || isBetweenSpaces(to))) ||
+      // The box of a character near a soft hyphen can have the hyphen too.
+      /\u00ad/.test(isMixed ? content : content.slice(Math.max(from - 1, 0), from + 1));
+    const wanted = [[0.2, 0.6], [0.35, 0.9]].map((ends) => ends.map((part) => all[Math.floor(part * all.length)]?.[0] ?? 0)).concat(isMixed ? all : [])
+      .filter((ends) => !isUnclear(ends));
+    const ranges = wanted.map(([from, to]) => [from, to, selectedIn(from, to)]).filter(([,, found]) => found.length > 0);
+    return { width, height: milli(height), ranges, lines: lines.map(({ from, left, right, baseline }) => [from, milli(left), milli(right - left), baseline]), points };
   }
 }
 

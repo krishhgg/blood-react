@@ -4,7 +4,7 @@ namespace breact.text_shaping
 pub extern service Harfbuzz {
     fn open(path: [u8]) -> u64 = "breact_shape_open"
     fn extents(font: u64, scale: i32, mut out: [i32]) = "breact_shape_extents"
-    fn run(font: u64, scale: i32, has_kerning: u32, text: [u8], mut out: [i32]) -> i64 = "breact_shape_run"
+    fn run(font: u64, scale: i32, has_kerning: u32, is_right_to_left: u32, text: [u8], mut out: [i32]) -> i64 = "breact_shape_run"
     fn memory() -> u64 = "breact_shape_memory"
 }
 
@@ -46,17 +46,23 @@ pub fn Shaper.span(shaper: Shaper) -> breact.text.Span needs { Harfbuzz } {
 
 priv fn whole_px(length: i32) -> i32 { (length + 500) / 1_000 * 1_000 }
 
+/// The width of a text that is not cut into words.
 pub fn Shaper.width_of(shaper: Shaper, text: str) -> i32 needs { Harfbuzz } {
+    let content = breact.text.Content.new(.Pre, [(0, text.clone())])
     let width: i32 = 0
-    for cluster in shaper.shape(text) { width += cluster.advance }
+    for i in 0..content.runs.len() {
+        let from = content.runs[i].from.to_u64()
+        let to = if i + 1 < content.runs.len() { content.runs[i + 1].from.to_u64() } else { content.text.len() }
+        for cluster in shaper.shape(content.text[from..to], content.runs[i].level % 2 == 1) { width += cluster.advance }
+    }
     width
 }
 
-/// The clusters of a word or a longer run of one direction. Advances come from the rounded total before and
+/// The clusters of a text with one direction. Advances come from the rounded total before and
 /// after each one, so the word as a whole is off by at most half a thousandth.
-pub fn Shaper.shape(shaper: Shaper, text: str) -> Vec<breact.text.Cluster> needs { Harfbuzz } {
+pub fn Shaper.shape(shaper: Shaper, text: str, is_right_to_left: bool) -> Vec<breact.text.Cluster> needs { Harfbuzz } {
     let found: Vec<(u32, i32)> = []
-    shape_with(shaper, 0, text, 0, mut found)
+    shape_with(shaper, 0, text, 0, is_right_to_left, mut found)
     let clusters: Vec<breact.text.Cluster> = Vec.with_capacity(found.len())
     let (total, given) = (0i64, 0i64)
     for (from, advance) in found {
@@ -69,9 +75,9 @@ pub fn Shaper.shape(shaper: Shaper, text: str) -> Vec<breact.text.Cluster> needs
 }
 
 /// Shapes with one font. What it does not have goes to the next one, neighbors together.
-priv fn shape_with(shaper: Shaper, font: u64, text: str, start: u64, mut found: Vec<(u32, i32)>) needs { Harfbuzz } {
+priv fn shape_with(shaper: Shaper, font: u64, text: str, start: u64, is_right_to_left: bool, mut found: Vec<(u32, i32)>) needs { Harfbuzz } {
     let out: Vec<i32> = Vec.filled(text.len() * 3, 0)
-    let count = Harfbuzz.run(shaper.fonts[font], shaper.size * PARTS_OF_MILLI, if shaper.has_kerning { 1 } else { 0 }, std.bytes.of_str(text), mut out).to_u64()
+    let count = Harfbuzz.run(shaper.fonts[font], shaper.size * PARTS_OF_MILLI, if shaper.has_kerning { 1 } else { 0 }, if is_right_to_left { 1 } else { 0 }, std.bytes.of_str(text), mut out).to_u64()
     let is_last = font + 1 == shaper.fonts.len()
     let i: u64 = 0
     while i < count {
@@ -83,7 +89,7 @@ priv fn shape_with(shaper: Shaper, font: u64, text: str, start: u64, mut found: 
         }
         while i < count && out[i * 3 + 2] == 0 { i += 1 }
         let end = if i < count { out[i * 3].to_u64() } else { text.len() }
-        shape_with(shaper, font + 1, text[from..end].clone(), start + from, mut found)
+        shape_with(shaper, font + 1, text[from..end].clone(), start + from, is_right_to_left, mut found)
     }
 }
 

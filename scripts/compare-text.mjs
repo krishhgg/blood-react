@@ -47,16 +47,18 @@ export function runProgram(program, inputs) {
   return lines;
 }
 
-const numbers = (text, separator) => text.split(separator).map((each) => (each === '-' ? null : Number(each)));
+const numbers = (text, separator) => text.split(separator).map(Number);
 
 function parseAnswer(line) {
   const [widest, ...widths] = line.split('|');
   return {
     widest: numbers(widest, ' '),
     answers: widths.map((each) => {
-      const [lines, ...points] = each.split(' @');
+      const [lines, ...others] = each.split(' ');
       const [height, ...rest] = lines.split(';');
-      return { height: Number(height), lines: rest.map((fields) => numbers(fields, ',')), points: points.map(Number) };
+      const starting = (mark) => others.filter((other) => other[0] === mark).map((other) => other.slice(1));
+      const ranges = starting('=').map((parts) => (parts === '' ? [] : parts.split('/').map((part) => numbers(part, ','))));
+      return { height: Number(height), lines: rest.map((fields) => numbers(fields, ',')), points: starting('@').map(Number), ranges };
     }),
   };
 }
@@ -71,13 +73,16 @@ function visibleFrom({ advances }, offset) {
   return at;
 }
 
-const isNear = (a, b, tolerance = TOLERANCE) => a === null || Math.abs(a - b) <= tolerance;
+const isNear = (a, b, tolerance = TOLERANCE) => Math.abs(a - b) <= tolerance;
 
 /** White space that is dropped before a newline has the same place on both sides. */
 function isSamePlace(text, a, b) {
   const all = textsOf(text).map((each) => each.text).join('');
   const between = all.slice(Math.min(a, b), Math.max(a, b));
-  return between === '' || (styleOf(text)['white-space'] === 'pre-line' && /^[ \t]*$/.test(between) && all[Math.max(a, b)] === '\n');
+  const whiteSpace = styleOf(text)['white-space'];
+  // And so has white space that is dropped after other white space.
+  if (/^(normal|nowrap|pre-line)$/.test(whiteSpace) && /^[ \t\n]*$/.test(all.slice(Math.min(a, b) - 1, Math.max(a, b)))) return true;
+  return between === '' || (whiteSpace === 'pre-line' && /^[ \t]*$/.test(between) && all[Math.max(a, b)] === '\n');
 }
 
 /**
@@ -86,6 +91,10 @@ function isSamePlace(text, a, b) {
  */
 const hasHyphenAtBorder = (text) => textsOf(text).some((each) => each.text[0] === '-' || (isRightToLeft(text) && each.text.includes('-')));
 
+/** Whether the parts of a selection are the same, each with its left and its width. */
+const areNear = (found, expected) => found.length === expected.length
+  && expected.every(([left, width], i) => isNear(found[i][0], left, toleranceOf(left)) && isNear(found[i][1], width, toleranceOf(left + width)));
+
 /** What differs from the lines of Chromium, or null. */
 export function differenceOf(text, line) {
   if (/^[a-z]/.test(line)) return line;
@@ -93,17 +102,19 @@ export function differenceOf(text, line) {
   const isUnclear = hasHyphenAtBorder(text);
   const wrongWidth = found.widest.findIndex((width, i) => !(i === 0 && isUnclear) && !isNear(width, text.widest[i], TOLERANCE_OF_ALL + toleranceOf(text.widest[i]) - TOLERANCE));
   if (wrongWidth >= 0) return `${['min', 'max'][wrongWidth]}-content: expected ${text.widest[wrongWidth]}, found ${found.widest[wrongWidth]}`;
-  for (const [i, { width, height, lines, points }] of text.answers.entries()) {
+  for (const [i, { width, height, lines, points, ranges }] of text.answers.entries()) {
     // Lines without anything visible have no place in a browser.
     const all = found.answers[i].lines.map(([from, ...rest]) => [visibleFrom(text, from), ...rest]);
-    const seen = all.filter(([, left, size], j) => size > 0 || (left === null && all[j + 1]?.[0] !== all[j][0]));
+    const seen = all.filter(([,, size]) => size > 0);
     const isSame = seen.length === lines.length && lines.every((expected, j) => seen[j][0] === expected[0]
       && [1, 2].every((k) => isNear(seen[j][k], expected[k], toleranceOf(expected[2])))
       && isNear(seen[j][3], expected[3], TOLERANCE + j * TOLERANCE_OF_LINE));
     if (!isSame) return `at ${width} px: expected ${JSON.stringify(lines)}, found ${JSON.stringify(seen)}`;
     if (!isNear(found.answers[i].height, height, TOLERANCE + lines.length * TOLERANCE_OF_LINE)) return `height at ${width} px: expected ${height}, found ${found.answers[i].height}`;
-    const wrong = isRightToLeft(text) ? -1 : found.answers[i].points.findIndex((at, j) => !isSamePlace(text, at, points[j][2]));
+    const wrong = found.answers[i].points.findIndex((at, j) => !isSamePlace(text, at, points[j][2]));
     if (wrong >= 0) return `at ${width} px, point ${points[wrong].slice(0, 2)}: expected ${points[wrong][2]}, found ${found.answers[i].points[wrong]}`;
+    const wrongRange = ranges.findIndex(([,, parts], j) => !areNear(found.answers[i].ranges[j], parts));
+    if (wrongRange >= 0) return `at ${width} px, range ${JSON.stringify(ranges[wrongRange])}: found ${JSON.stringify(found.answers[i].ranges[wrongRange])}`;
   }
   return null;
 }
@@ -111,7 +122,8 @@ export function differenceOf(text, line) {
 const encode = (text) => encodeCase(text, text, text.answers);
 
 /**
- * Whether a little more or less space gives the lines of Chromium. Then a line is exactly as wide as its space.
+ * Whether a little more or less space gives the lines of Chromium. Then a line is exactly as wide as its space,
+ * or a tab has exactly the least room.
  * Chromium rounds each part of a line up to 1/64 px, so the sum is less exact with more spans.
  */
 function isAtEdge(program, text) {
@@ -120,7 +132,12 @@ function isAtEdge(program, text) {
   const shifts = Array.from({ length: 2 * most + 1 }, (_, i) => (i - most) / 64);
   return text.answers.every((answer) => {
     const single = { ...text, answers: [answer] };
-    const inputs = shifts.map((shift) => encodeCase(text, text, [{ ...answer, width: Math.max(answer.width + shift, 0) }]));
+    const widths = shifts.map((shift) => encodeCase(text, text, [{ ...answer, width: Math.max(answer.width + shift, 0) }]));
+    const tabs = [shifts[0], -shifts[0]].map((shift) => {
+      const fonts = text.fonts.map((font) => ({ ...font, least_tab: Math.round(font.least_tab + shift * 1000) }));
+      return encodeCase(text, { ...text, fonts }, [answer]);
+    });
+    const inputs = [...widths, ...tabs];
     return runProgram(program, inputs).some((line) => differenceOf(single, line) === null);
   });
 }
@@ -137,9 +154,9 @@ function compare(program, texts, lines) {
       continue;
     }
     failed++;
-    if (failed <= 10) console.error(`FAIL: ${text.name}: ${difference}\n  ${JSON.stringify(text.style)} ${JSON.stringify(text.content)}`);
+    if (failed <= 14) console.error(`FAIL: ${text.name}: ${difference}\n  ${JSON.stringify(text.style)} ${JSON.stringify(text.content)}`);
   }
-  if (edges.length > 0) console.log(`not compared, a line is exactly as wide as its space: ${edges.join(', ')}`);
+  if (edges.length > 0) console.log(`not compared, a line or a tab exactly fits its space: ${edges.join(', ')}`);
   if (failed > 0) console.error(`FAIL: ${failed} of ${texts.length} texts differ`);
   return failed === 0;
 }

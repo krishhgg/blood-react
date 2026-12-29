@@ -36,8 +36,6 @@ pub struct Cluster {
 /// What the engine cannot lay out yet.
 @derive(Copy, Eq, Show)
 pub enum Refused {
-    /// Places in a text with Arabic or Hebrew, which needs UAX 9.
-    RightToLeft
     /// Thai, Lao, Khmer and Burmese have no spaces between words. Their breaks need a dictionary.
     WordsWithoutSpaces
 }
@@ -58,6 +56,7 @@ priv struct Stop {
     advance: i32
     span: u32
     kind: StopKind
+    level: u8
     can_break: bool = false
 }
 
@@ -91,7 +90,6 @@ pub struct Paragraph {
     pub spans: Vec<Span>
     priv stops: Vec<Stop> = []
     priv segments: Vec<Segment> = []
-    priv is_right_to_left: bool = false
 }
 
 /// `clusters` start at 0 and follow each other. A cluster can hold several letters, as in a ligature.
@@ -116,13 +114,13 @@ priv fn find_stops(mut paragraph: Paragraph) fails { Refused } {
         let char = std.text.decode_char(paragraph.content.text, at)
         let found = properties(char.c)
         if line_class(found) == LINE_SA { fail Refused.WordsWithoutSpaces }
-        if is_right_to_left(found) { paragraph.is_right_to_left = true }
         let starts = starts_cluster(mut clusters, found, at == 0)
         let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
         while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at { run += 1 }
         if starts {
             let kind = kind_of(char.c, found, white_space)
-            paragraph.stops.push(Stop { at: at.to_u32(), advance: 0, span: paragraph.content.runs[run].span, kind, can_break: can_break && wraps(white_space) })
+            let Run { span, level, .. } = paragraph.content.runs[run]
+            paragraph.stops.push(Stop { at: at.to_u32(), advance: 0, span, kind, level, can_break: can_break && wraps(white_space) })
         }
         at += char.len
     }

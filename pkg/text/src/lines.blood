@@ -155,18 +155,6 @@ priv fn line_left(paragraph: Paragraph, lines: Lines, line: Line, align: Align) 
     }
 }
 
-/// A part of a line in one span, to be drawn from `x` on.
-@derive(Copy, Eq, Show)
-pub struct Fragment {
-    pub line: u32
-    pub span: u32
-    /// The part of the text.
-    pub from: u32
-    pub to: u32
-    pub x: i64
-    pub width: i64
-}
-
 /// The offsets in the text at which a line starts and ends. White space at its end belongs to it.
 pub fn Paragraph.line_range(paragraph: Paragraph, line: Line) -> (u64, u64) {
     (offset_of(paragraph, line.from.to_u64()), offset_of(paragraph, line.to.to_u64()))
@@ -174,36 +162,4 @@ pub fn Paragraph.line_range(paragraph: Paragraph, line: Line) -> (u64, u64) {
 
 priv fn offset_of(paragraph: Paragraph, stop: u64) -> u64 {
     if stop < paragraph.stops.len() { paragraph.stops[stop].at.to_u64() } else { paragraph.content.text.len() }
-}
-
-/// What to draw, from left to right.
-pub fn Paragraph.fragments(paragraph: Paragraph, lines: Lines, align: Align) -> Vec<Fragment> fails { Refused } {
-    if paragraph.is_right_to_left { fail Refused.RightToLeft }
-    let found: Vec<Fragment> = []
-    for number in 0..lines.lines.len() {
-        let line = lines.lines[number]
-        let left = line_left(paragraph, lines, line, align)
-        let x: i64 = 0
-        let end = visible_end(paragraph, line)
-        let from = line.from.to_u64()
-        while from < end {
-            let span = paragraph.stops[from].span
-            let to = from
-            let start = x
-            while to < end && paragraph.stops[to].span == span {
-                x += advance_at(paragraph, to, x)
-                to += 1
-            }
-            found.push(Fragment {
-                line: number.to_u32(),
-                span,
-                from: offset_of(paragraph, from).to_u32(),
-                to: offset_of(paragraph, to).to_u32(),
-                x: left + start,
-                width: x - start,
-            })
-            from = to
-        }
-    }
-    found
 }

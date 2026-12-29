@@ -8,12 +8,14 @@ priv struct Wrong {
 
 /// A text with all that is asked about it.
 priv struct Case {
-    content: breact.text.Content
+    white_space: breact.text.WhiteSpace
     align: breact.text.Align
     spans: Vec<breact.text.Span> = []
     /// Of each character that is one for a reader, by its offset in the original.
     advances: Vec<(u64, i32)> = []
-    original: str = ""
+    /// Of each span.
+    texts: Vec<(u32, str)> = []
+    length: u64 = 0
     questions: Vec<Question> = []
 }
 
@@ -22,16 +24,16 @@ priv enum Question {
     Width(i64)
     /// At the last width.
     Point(i64, i64)
+    Range(i64, i64)
 }
 
 /// The answers, or why there are none.
 priv fn check(text: str) -> str {
     try {
         let case = read_case(text)?
-        answer(move case)?
+        answer(case)?
     } catch {
         Wrong { what } => "wrong $what",
-        breact.text.Refused.RightToLeft => "refused right-to-left",
         breact.text.Refused.WordsWithoutSpaces => "refused words without spaces",
     }
 }
@@ -40,7 +42,7 @@ priv fn read_case(text: str) -> Case fails { Wrong } {
     let lines = text.lines()
     let first = lines[0].split("\t")
     if first.len() != 2 { fail Wrong { what: lines[0].clone() } }
-    let case = Case { content: breact.text.Content.new(white_space(first[0])?), align: align(first[1])? }
+    let case = Case { white_space: white_space(first[0])?, align: align(first[1])? }
     for i in 1..lines.len() {
         let fields = lines[i].split("\t")
         if fields[0] == "span" {
@@ -51,6 +53,8 @@ priv fn read_case(text: str) -> Case fails { Wrong } {
             case.questions.push(.Width(number(fields[1])?))
         } else if fields[0] == "point" {
             case.questions.push(.Point(number(fields[1])?, number(fields[2])?))
+        } else if fields[0] == "range" {
+            case.questions.push(.Range(number(fields[1])?, number(fields[2])?))
         } else {
             fail Wrong { what: lines[i].clone() }
         }
@@ -88,7 +92,7 @@ priv fn read_span(fields: Vec<str>) -> breact.text.Span fails { Wrong } {
 /// The span, the text and the advances with the length of each in UTF-16.
 priv fn read_text(mut case: Case, fields: Vec<str>) fails { Wrong } {
     let text = fields[2].replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\s", "\\")
-    let start = case.original.len()
+    let start = case.length
     let units: u64 = 0
     for pair in fields[3].split(" ") {
         if pair.is_empty() { continue }
@@ -96,8 +100,8 @@ priv fn read_text(mut case: Case, fields: Vec<str>) fails { Wrong } {
         case.advances.push((start + breact.text.utf8_offset(text, units), advance.to_i32()))
         units += length.to_u64()
     }
-    case.original.push(text)
-    case.content.push(number(fields[1])?.to_u32(), text)
+    case.length += text.len()
+    case.texts.push((number(fields[1])?.to_u32(), text))
 }
 
 priv fn read_advance(pair: str) -> (i64, i64) fails { Wrong } {
@@ -106,75 +110,88 @@ priv fn read_advance(pair: str) -> (i64, i64) fails { Wrong } {
 }
 
 /// The advances of what is left after the white-space rules.
-priv fn clusters_of(case: Case) -> Vec<breact.text.Cluster> {
+priv fn clusters_of(case: Case, content: breact.text.Content) -> Vec<breact.text.Cluster> {
     let clusters: Vec<breact.text.Cluster> = []
     let last: i64 = -1
     let run: u64 = 0
     for (source, advance) in case.advances {
-        let from = case.content.text_offset(source)
-        if from.to_i64() == last || from >= case.content.text.len() || case.content.source_offset(from) != source { continue }
-        while run + 1 < case.content.runs.len() && case.content.runs[run + 1].from.to_u64() <= from { run += 1 }
+        let from = content.text_offset(source)
+        if from.to_i64() == last || from >= content.text.len() || content.source_offset(from) != source { continue }
+        while run + 1 < content.runs.len() && content.runs[run + 1].from.to_u64() <= from { run += 1 }
         // A line end or a tab can have become a space.
-        let is_space = case.content.text.byte(from) == 32
-        clusters.push(breact.text.Cluster { from: from.to_u32(), advance: if is_space { case.spans[case.content.runs[run].span.to_u64()].space } else { advance } })
+        let is_space = content.text.byte(from) == 32
+        clusters.push(breact.text.Cluster { from: from.to_u32(), advance: if is_space { case.spans[content.runs[run].span.to_u64()].space } else { advance } })
         last = from.to_i64()
     }
     clusters
 }
 
-priv fn answer(move case: Case) -> str fails { breact.text.Refused } {
+priv fn answer(case: Case) -> str fails { breact.text.Refused } {
     let align = case.align
-    let original = case.original.clone()
-    let clusters = clusters_of(case)
-    let questions = case.questions.clone()
-    let Case { content, spans, .. } = move case
-    let paragraph = breact.text.Paragraph.new(move content, move spans, clusters)?
+    let original = ""
+    for (_, text) in case.texts { original.push(text) }
+    let content = breact.text.Content.new(case.white_space, case.texts)
+    let clusters = clusters_of(case, content)
+    let paragraph = breact.text.Paragraph.new(move content, case.spans.clone(), clusters)?
     let (min, max) = paragraph.widths()
     let out = "$min $max"
     let lines = paragraph.lines(0)
-    for question in questions {
+    for question in case.questions {
         match question {
             .Width(width) => {
                 lines = paragraph.lines(width)
                 out.push("|${lines.height}${lines_of(paragraph, lines, align, original)}")
             }
             .Point(x, y) => {
-                let at = paragraph.offset_at(lines, align, x, y)?
-                out.push(" @${breact.text.utf16_offset(original, paragraph.content.source_offset(at))}")
+                let caret = paragraph.caret_at(lines, align, x, y)
+                out.push(" @${breact.text.utf16_offset(original, paragraph.content.source_offset(caret.at))}")
+            }
+            .Range(from, to) => {
+                let (start, end) = (text_offset(paragraph, original, from), text_offset(paragraph, original, to))
+                out.push(" =${selected(paragraph.selection(lines, align, start, end))}")
             }
         }
     }
     out
 }
 
-/// For each line its first offset in UTF-16, its left, its width and its baseline. The left of a line with
-/// Arabic or Hebrew is a dash.
+priv fn text_offset(paragraph: breact.text.Paragraph, original: str, units: i64) -> u64 {
+    paragraph.content.text_offset(breact.text.utf8_offset(original, units.to_u64()))
+}
+
+/// The left and the width of each part. Parts that touch are one.
+priv fn selected(parts: Vec<breact.text.Selected>) -> str {
+    let shown: Vec<str> = []
+    let i: u64 = 0
+    while i < parts.len() {
+        let end = i + 1
+        while end < parts.len() && parts[end].line == parts[i].line && parts[end].x == parts[end - 1].x + parts[end - 1].width { end += 1 }
+        shown.push("${parts[i].x},${parts[end - 1].x + parts[end - 1].width - parts[i].x}")
+        i = end
+    }
+    std.text.join(shown, "/")
+}
+
+/// For each line its first offset in UTF-16, its left, its width and its baseline.
 priv fn lines_of(paragraph: breact.text.Paragraph, lines: breact.text.Lines, align: breact.text.Align, original: str) -> str {
     let out = ""
-    let fragments: Vec<breact.text.Fragment> = []
-    let is_refused = try {
-        fragments = paragraph.fragments(lines, align)?
-        false
-    } catch {
-        breact.text.Refused.RightToLeft | breact.text.Refused.WordsWithoutSpaces => true
-    }
+    let fragments = paragraph.fragments(lines, align)
     let next: u64 = 0
     for i in 0..lines.lines.len() {
         let line = lines.lines[i]
         let (from, _) = paragraph.line_range(line)
         let start = breact.text.utf16_offset(original, paragraph.content.source_offset(from))
-        if is_refused {
-            out.push(";$start,-,${line.width - line.hyphen},${line.baseline}")
-            continue
-        }
         let left: i64 = 0
-        let width: i64 = 0
-        if next < fragments.len() && fragments[next].line.to_u64() == i { left = fragments[next].x }
+        let right: i64 = 0
+        if next < fragments.len() && fragments[next].line.to_u64() == i {
+            left = fragments[next].x
+            right = left
+        }
         while next < fragments.len() && fragments[next].line.to_u64() == i {
-            width += fragments[next].width
+            right = std.num.max(right, fragments[next].x + fragments[next].width)
             next += 1
         }
-        out.push(";$start,$left,$width,${line.baseline}")
+        out.push(";$start,$left,${right - left},${line.baseline}")
     }
     out
 }

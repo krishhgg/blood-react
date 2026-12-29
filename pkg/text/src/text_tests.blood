@@ -6,8 +6,7 @@ priv fn test_span() -> Span { Span { ascent: 8_000, descent: 2_000, line_height:
 priv fn paragraph(white_space: WhiteSpace, text: str) -> Paragraph fails { Refused } { paragraph_of(white_space, [test_span()], [(0, text.clone())])? }
 
 priv fn paragraph_of(white_space: WhiteSpace, move spans: Vec<Span>, texts: Vec<(u32, str)>) -> Paragraph fails { Refused } {
-    let content = Content.new(white_space)
-    for (span, text) in texts { content.push(span, text) }
+    let content = Content.new(white_space, texts)
     let clusters: Vec<Cluster> = []
     let at: u64 = 0
     for char in content.text.chars() {
@@ -31,17 +30,13 @@ priv fn broken(white_space: WhiteSpace, text: str, width: i64) -> str fails { Re
 }
 
 test "white space collapses across spans" {
-    let content = Content.new(.Normal)
-    content.push(0, "  a \n")
-    content.push(1, " \tb ")
-    content.push(0, " c")
+    let content = Content.new(.Normal, [(0, "  a \n"), (1, " \tb "), (0, " c")])
     assert content.text == "a b c"
     assert content.runs == [Run { from: 0, span: 0 }, Run { from: 2, span: 1 }, Run { from: 4, span: 0 }]
 }
 
 test "offsets lead to the original and back" {
-    let content = Content.new(.Normal)
-    content.push(0, "  a  b")
+    let content = Content.new(.Normal, [(0, "  a  b")])
     assert content.text == "a b"
     assert content.source_offset(0) == 2 && content.source_offset(1) == 3 && content.source_offset(2) == 5
     assert content.text_offset(0) == 0 && content.text_offset(3) == 1 && content.text_offset(4) == 2 && content.text_offset(5) == 2
@@ -77,7 +72,7 @@ test "a text fits in the width that it reports" {
 
 test "the smallest width breaks where lines do" {
     // Chromium does not count the break after a hyphen that starts a span, but its lines have it.
-    let found = paragraph_of(.Normal, [span(), span()], [(0, "abcd"), (1, "-1")])?
+    let found = paragraph_of(.Normal, [test_span(), test_span()], [(0, "abcd"), (1, "-1")])?
     assert found.widths().0 == 50_000 && found.lines(0).lines.len() == 2
 }
 
@@ -95,8 +90,8 @@ test "white space at the end of a line" {
 test "white space that sticks out does not move the line" {
     let found = paragraph(.PreWrap, "ab  \t  ")?
     let lines = found.lines(40_000)
-    assert found.fragments(lines, .Right)?[0].x == 0
-    assert found.fragments(found.lines(40_000), .Center)?[0].x == 0
+    assert found.fragments(lines, .Right)[0].x == 0
+    assert found.fragments(found.lines(40_000), .Center)[0].x == 0
 }
 
 test "tabs go to the next stop with enough room" {
@@ -128,49 +123,121 @@ test "an empty text has no lines" {
     let found = paragraph(.Normal, " \n ")?
     let lines = found.lines(10_000)
     assert lines.lines.is_empty() && lines.height == 0 && found.widths() == (0, 0)
-    assert found.caret(lines, .Left, 0)?.x == 0 && found.offset_at(lines, .Left, 5, 5)? == 0
+    assert found.place(lines, .Left, Caret { at: 0, side: .After }).x == 0 && found.caret_at(lines, .Left, 5, 5).at == 0
 }
+
+/// The x of a caret in a text with one line.
+priv fn x_at(found: Paragraph, at: u64, side: Side) -> i64 { found.place(found.lines(1_000_000), .Left, Caret { at, side }).x }
 
 test "carets" {
     let found = paragraph(.Normal, "ab e\u{301}f gh")?
     let lines = found.lines(50_000)
     assert lines.lines.len() == 2
-    assert found.caret(lines, .Left, 1)? == Caret { line: 0, x: 10_000, baseline: 13_000 }
+    assert found.place(lines, .Left, Caret { at: 1, side: .After }) == Place { line: 0, x: 10_000, baseline: 13_000 }
     // Inside of a character it stands before it.
-    assert found.caret(lines, .Left, 4)?.x == 30_000 && found.caret(lines, .Left, 6)?.x == 40_000
-    // The start of the second line, and the end of the text.
-    assert found.caret(lines, .Right, 8)? == Caret { line: 1, x: 30_000, baseline: 33_000 }
-    assert found.caret(lines, .Right, 10)?.x == 50_000
-    assert found.offset_at(lines, .Left, 4_999, -5)? == 0
-    assert found.offset_at(lines, .Left, 5_000, 0)? == 1
-    assert found.offset_at(lines, .Left, 36_000, 19_999)? == 6
-    assert found.offset_at(lines, .Left, 99_000, 99_000)? == 10
+    assert x_at(found, 4, .After) == 30_000 && x_at(found, 6, .After) == 40_000
+    // At the end of the first line, at the start of the second one, and at the end of the text.
+    assert found.place(lines, .Right, Caret { at: 8, side: .Before }) == Place { line: 0, x: 50_000, baseline: 13_000 }
+    assert found.place(lines, .Right, Caret { at: 8, side: .After }) == Place { line: 1, x: 30_000, baseline: 33_000 }
+    assert found.place(lines, .Right, Caret { at: 10, side: .After }).x == 50_000
+    assert found.caret_at(lines, .Left, 4_999, -5) == Caret { at: 0, side: .After }
+    assert found.caret_at(lines, .Left, 5_000, 0) == Caret { at: 1, side: .After }
+    assert found.caret_at(lines, .Left, 36_000, 19_999) == Caret { at: 6, side: .After }
+    // Right of a line, the caret stays on it.
+    assert found.caret_at(lines, .Left, 99_000, 0) == Caret { at: 7, side: .Before }
+    assert found.caret_at(lines, .Left, 99_000, 99_000) == Caret { at: 10, side: .Before }
 }
 
 test "letters of a ligature share its width" {
-    let content = Content.new(.Normal)
-    content.push(0, "ffi")
-    let found = Paragraph.new(move content, [test_span()], [Cluster { from: 0, advance: 10_000 }])?
-    let lines = found.lines(50_000)
-    assert found.caret(lines, .Left, 1)?.x == 3_333 && found.caret(lines, .Left, 2)?.x == 6_666 && found.caret(lines, .Left, 3)?.x == 10_000
+    let found = Paragraph.new(Content.new(.Normal, [(0, "ffi")]), [test_span()], [Cluster { from: 0, advance: 10_000 }])?
+    assert x_at(found, 1, .After) == 3_333 && x_at(found, 2, .After) == 6_666 && x_at(found, 3, .After) == 10_000
 }
 
-priv fn refusal(text: str) -> str {
-    try {
-        let found = paragraph(.Normal, text)?
-        let lines = found.lines(50_000)
-        let _ = found.fragments(lines, .Left)?
-        "none"
-    } catch {
-        Refused.RightToLeft => "right to left",
-        Refused.WordsWithoutSpaces => "words without spaces",
-    }
+test "a caret where the direction changes" {
+    // It looks like "ab גבא c".
+    let found = paragraph(.Normal, "ab אבג c")?
+    assert x_at(found, 3, .After) == 30_000 && x_at(found, 5, .After) == 50_000 && x_at(found, 9, .After) == 60_000
+    let lines = found.lines(1_000_000)
+    let offsets: Vec<u64> = []
+    for x in [29_000i64, 31_000, 36_000, 46_000, 59_000, 61_000] { offsets.push(found.caret_at(lines, .Left, x, 0).at) }
+    assert offsets == [3, 3, 7, 5, 9, 9]
+}
+
+test "a caret beside a number between letters from right to left" {
+    // It looks like "a 12 בא", and the place before "ב" is also the one after the last character.
+    let found = paragraph(.Normal, "a אב 12")?
+    assert x_at(found, 7, .After) == 20_000
+    assert x_at(found, 9, .Before) == 40_000 && x_at(found, 9, .After) == 70_000
+    let lines = found.lines(1_000_000)
+    assert found.caret_at(lines, .Left, 39_000, 0) == Caret { at: 9, side: .Before }
+    assert found.caret_at(lines, .Left, 69_000, 0) == Caret { at: 9, side: .After }
+}
+
+test "both ends of a line follow the base direction" {
+    let found = paragraph(.Normal, "אב גד")?
+    assert x_at(found, 0, .After) == 0 && x_at(found, 9, .Before) == 50_000
+    let lines = found.lines(20_000)
+    assert found.caret_at(lines, .Left, 1_000, 25_000) == Caret { at: 5, side: .After }
+    assert found.caret_at(lines, .Left, 19_000, 0) == Caret { at: 4, side: .After }
+    assert found.place(lines, .Left, Caret { at: 4, side: .After }) == Place { line: 0, x: 20_000, baseline: 13_000 }
+    assert found.place(lines, .Left, Caret { at: 4, side: .Before }) == Place { line: 0, x: 20_000, baseline: 13_000 }
+}
+
+test "a selection has a part for each direction" {
+    let found = paragraph(.Normal, "ab אבג c")?
+    let lines = found.lines(1_000_000)
+    assert found.selection(lines, .Left, 1, 5) == [Selected { line: 0, x: 10_000, width: 20_000 }, Selected { line: 0, x: 50_000, width: 10_000 }]
+    assert found.selection(lines, .Left, 3, 3).is_empty()
+    let wrapped = found.lines(30_000)
+    assert found.selection(wrapped, .Left, 0, 11).len() == 3
+}
+
+test "fragments from right to left" {
+    let found = paragraph_of(.Normal, [test_span(), test_span()], [(0, "a אב"), (1, "גד"), (0, " 12")])?
+    let shown: Vec<str> = []
+    for part in found.fragments(found.lines(1_000_000), .Left) { shown.push("${found.content.text[part.from.to_u64()..part.to.to_u64()]}@${part.x}") }
+    // The number belongs to the letters before it, and runs from left to right in them.
+    assert std.text.join(shown, " ") == "a @0 12@20000  @40000 גד@50000 אב@70000"
+}
+
+test "a hyphen is at the left of letters from right to left" {
+    let found = paragraph(.Normal, "אב\u{AD}גד")?
+    let part = found.fragments(found.lines(30_000), .Left)[0]
+    assert part.is_right_to_left && part.x == 10_000 && part.width == 20_000 && part.hyphen == 10_000
+}
+
+test "spaces of break-spaces at a wrapped line end keep their direction" {
+    let found = paragraph(.BreakSpaces, "אב גד ")?
+    let lines = found.lines(30_000)
+    // "אב " and "גד ". Only the end of the text follows the base direction.
+    let shown: Vec<(u32, u32, i64)> = []
+    for part in found.fragments(lines, .Left) { shown.push((part.line, part.from, part.x)) }
+    assert shown == [(0, 0, 0), (1, 5, 0), (1, 9, 20_000)]
+}
+
+test "brackets run as what is in them" {
+    // N0, isolates, and white space at the end, which follows the base.
+    assert levels("a (ב) c") == "0:0 3:1 5:0"
+    assert levels("א(ב)ג 1") == "0:1 9:2"
+    assert levels("a\u{2067}b\u{2069}א") == "0:0 4:2 5:0 8:1"
+    assert levels("א\tב") == "0:1 2:0 3:1"
+    assert levels("\u{202B}\u{202C}") == "0:0"
+}
+
+priv fn levels(text: str) -> str {
+    let shown: Vec<str> = []
+    for level in levels_of(text) { shown.push("${level.from}:${level.level}") }
+    std.text.join(shown, " ")
 }
 
 test "what is missing is refused" {
-    assert refusal("abc") == "none"
-    assert refusal("שלום") == "right to left" && refusal("a مرحبا") == "right to left"
-    assert refusal("ภาษา") == "words without spaces"
-    // Its lines need no order.
-    assert broken(.Normal, "שלום עולם", 40_000)? == "שלום |עולם"
+    for text in ["ภาษา", "a ພາ"] {
+        let is_refused = try {
+            let _ = paragraph(.Normal, text)?
+            false
+        } catch {
+            Refused.WordsWithoutSpaces => true
+        }
+        assert is_refused
+    }
 }

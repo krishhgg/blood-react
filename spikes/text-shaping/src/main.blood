@@ -36,14 +36,13 @@ pub fn open_all(paths: Vec<str>, size: i32) -> Shaper needs { Harfbuzz } fails {
 
 /// All steps from a string to a paragraph. Only the words that are not kept are shaped.
 pub fn paragraph_of(shaper: Shaper, mut words: breact.text.Words, text: str) -> breact.text.Paragraph needs { Harfbuzz } fails { breact.text.Refused } {
-    let content = breact.text.Content.new(.Normal)
-    content.push(0, text)
+    let content = breact.text.Content.new(.Normal, [(0, text.clone())])
     let spans: Vec<breact.text.Span> = [shaper.span()]
     let clusters = try {
         words.clusters(content, spans)?
     } catch {
         breact.text.Missing { words: missing } => {
-            for word in missing { words.add(word.clone(), shaper.shape(word.text)) }
+            for word in missing { words.add(word.clone(), shaper.shape(word.text, word.is_right_to_left)) }
             words.clusters(content, spans) ?? []
         }
     }

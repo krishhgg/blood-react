@@ -32,7 +32,7 @@ export function spansOf(test) {
   return spans;
 }
 
-/** Whether places in the text need the bidirectional algorithm, which `pkg/text` does not have. */
+/** Whether the text has parts from right to left. */
 export const isRightToLeft = (test) => textsOf(test).some(({ text }) => /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text));
 
 /** The strings in order, each with the place of its span. */
@@ -79,9 +79,10 @@ export function encodeCase(test, { fonts, advances }, answers) {
   textsOf(test).forEach(({ span, text }, i) => {
     lines.push(['text', span, escapeText(text), advances[i].map((pair) => pair.join()).join(' ')]);
   });
-  for (const { width, points = [] } of answers) {
+  for (const { width, points = [], ranges = [] } of answers) {
     lines.push(['width', milli(width)]);
-    for (const [x, y] of isRightToLeft(test) ? [] : points) lines.push(['point', milli(x), milli(y)]);
+    for (const [x, y] of points) lines.push(['point', milli(x), milli(y)]);
+    for (const [from, to] of ranges) lines.push(['range', from, to]);
   }
   return `${lines.map((fields) => fields.join('\t')).join('\n')}\n\n`;
 }
@@ -108,9 +109,7 @@ export function randomCase(seed) {
   const random = randomFrom(seed);
   const whiteSpace = random.pick(['normal', 'normal', 'normal', 'pre-wrap', 'pre-wrap', 'pre-line', 'break-spaces', 'nowrap', 'pre']);
   const isPlain = random.chance(0.4);
-  // Where white space at the end of a line keeps its width, the oracle cannot tell the places in a text from right to left.
-  const allowed = whiteSpace === 'normal' ? SCRIPTS : SCRIPTS.filter((script) => script !== 'arabic' && script !== 'hebrew');
-  const scripts = isPlain ? ['latin'] : [random.pick(allowed), random.pick(allowed), 'latin'];
+  const scripts = isPlain ? ['latin'] : [random.pick(SCRIPTS), random.pick(SCRIPTS), 'latin'];
   const align = random.pick(['left', 'left', 'center', 'right']);
   // Chromium moves a line whose white space with a tab sticks out of the space. Firefox and the draft don't.
   const tabs = align === 'left' || whiteSpace !== 'pre-wrap' ? ['\t', ' \t'] : [];

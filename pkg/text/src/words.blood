@@ -7,6 +7,8 @@ namespace breact.text
 pub struct Word {
     /// The `font` of the span.
     pub font: u32
+    /// Brackets look the other way from right to left.
+    pub is_right_to_left: bool
     pub text: str
 }
 
@@ -53,8 +55,8 @@ pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<
             at += 1
             continue
         }
-        let end = word_end(content.text, at, font_end(content, spans, run))
-        let word = Word { font: span.font, text: content.text[at..end].clone() }
+        let end = word_end(content.text, at, shape_end(content, spans, run))
+        let word = Word { font: span.font, is_right_to_left: is_odd(content.runs[run].level), text: content.text[at..end].clone() }
         if !push_known(mut words, mut found, word, at.to_u32()) { let _ = missing.insert(word) }
         at = end
     }
@@ -73,11 +75,13 @@ priv fn push_known(mut words: Words, mut found: Vec<Cluster>, word: Word, at: u3
     true
 }
 
-/// Where the letters end that are shaped with the one at `run`: a color does not change the shape of a word.
-priv fn font_end(content: Content, spans: [Span], run: u64) -> u64 {
-    let font = spans[content.runs[run].span.to_u64()].font
+/// Where the letters end that are shaped with the ones of `run`: a color does not change the shape of a word.
+priv fn shape_end(content: Content, spans: [Span], run: u64) -> u64 {
+    let first = content.runs[run]
     for next in run + 1..content.runs.len() {
-        if spans[content.runs[next].span.to_u64()].font != font { return content.runs[next].from.to_u64() }
+        let after = content.runs[next]
+        let is_same = spans[after.span.to_u64()].font == spans[first.span.to_u64()].font && is_odd(after.level) == is_odd(first.level)
+        if !is_same { return after.from.to_u64() }
     }
     content.text.len()
 }
