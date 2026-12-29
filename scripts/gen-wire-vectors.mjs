@@ -2,7 +2,8 @@
 /**
  * Deterministically generates all Wire V1 golden binary vectors (`wire/v1/vectors/`),
  * manifest (`wire/v1/vectors/manifest.json`), stateful scheduler traces
- * (`wire/v1/traces/scheduler_traces.json`), and pure-Blood test fixtures
+ * (`wire/v1/traces/scheduler_traces.json`), lane traces
+ * (`wire/v1/traces/lane_traces.json`), and pure-Blood test fixtures
  * (`pkg/wire/src/vectors_fixture.blood`).
  */
 
@@ -25,12 +26,14 @@ import {
   encodeTextMeasureFrame,
   fnv1a64Hex,
 } from './wire-v1-codec.mjs';
+import { laneTraces } from './lane-traces.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const VALID_DIR = path.join(VECTORS_DIR, 'valid');
 const MALFORMED_DIR = path.join(VECTORS_DIR, 'malformed');
 const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
 const TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'scheduler_traces.json');
+const LANE_TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'lane_traces.json');
 const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
 
 const NULL_ID = { index: 0, gen: 0 };
@@ -2897,6 +2900,8 @@ export function buildAllArtifacts() {
           accept('2'),
           present('2', { status: 'rejected', error_code: C.ERR_STALE_PRESENT_AUTH }, { resize_epoch: '3' }),
           present('2', {}, { resize_epoch: '4' }),
+          // Until the event sequence passes ten.
+          ...Array.from({ length: 8 }, (_, i) => [size(600000 - i, 'resized'), readResize(String(i + 5), 600000 - i)]).flat(),
         ],
       },
       {
@@ -3088,12 +3093,13 @@ export function buildAllArtifacts() {
     malformedSpecs,
     manifestJson: JSON.stringify(manifest, null, 2) + '\n',
     tracesJson: JSON.stringify(traces, null, 2) + '\n',
+    laneTracesJson: JSON.stringify(laneTraces, null, 2) + '\n',
     bloodFixtureSource: bloodLines.join('\n'),
   };
 }
 
 function main() {
-  const { validSpecs, malformedSpecs, manifestJson, tracesJson, bloodFixtureSource } = buildAllArtifacts();
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource } = buildAllArtifacts();
 
   fs.mkdirSync(VALID_DIR, { recursive: true });
   fs.mkdirSync(MALFORMED_DIR, { recursive: true });
@@ -3115,10 +3121,11 @@ function main() {
   }
   fs.writeFileSync(MANIFEST_PATH, manifestJson, 'utf8');
   fs.writeFileSync(TRACES_PATH, tracesJson, 'utf8');
+  fs.writeFileSync(LANE_TRACES_PATH, laneTracesJson, 'utf8');
   fs.writeFileSync(BLOOD_FIXTURE_PATH, bloodFixtureSource, 'utf8');
 
   console.log(
-    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, and pkg/wire/src/vectors_fixture.blood`
+    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, lane_traces.json, and pkg/wire/src/vectors_fixture.blood`
   );
 }
 

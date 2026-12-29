@@ -6,7 +6,7 @@
 
 **Generated Constants:** [`pkg/wire/src/constants.blood`](../../pkg/wire/src/constants.blood) and [`wire/v1/constants.ts`](../../wire/v1/constants.ts) (`node scripts/gen-wire-constants.mjs --check`)
 
-**Golden Vectors & Traces:** [`wire/v1/vectors/manifest.json`](../../wire/v1/vectors/manifest.json) and [`wire/v1/traces/scheduler_traces.json`](../../wire/v1/traces/scheduler_traces.json)
+**Golden Vectors & Traces:** [`wire/v1/vectors/manifest.json`](../../wire/v1/vectors/manifest.json), [`wire/v1/traces/scheduler_traces.json`](../../wire/v1/traces/scheduler_traces.json) and [`wire/v1/traces/lane_traces.json`](../../wire/v1/traces/lane_traces.json)
 
 ---
 
@@ -631,7 +631,7 @@ If the root is `rebuilding`, the rejection also closes it. `CTRL_COMMIT_REJECTED
 
 While it is set, a presentation needs `PRESENT_FLAG_NO_CORRECTION_NEEDED`. Presenting clears it. A measure or a commit does not, because neither shows that every component has run.
 
-A root that never measured has nothing on screen that depends on the size. It may present with an older `resize_epoch` of the current structural epoch, and the frame is drawn at the current size. It counts for the epoch the request names, so JavaScript can still present the newer epoch once it has read that event, even if the size inside was replaced in between. Without this, a drag could make every request stale before it arrives. The first measure ends this. The later request may draw the same frame again, at most once per resize event read.
+A root that never measured has nothing on screen that depends on the size. It may present with an older `resize_epoch` of the current structural epoch, and the frame is drawn at the current size. It counts for the epoch the request names, so JavaScript can still present the newer epoch once it has read that event, even if the size inside was replaced in between. Without this, a drag could make every request stale before it arrives. The first measure ends this. The later request may draw the same frame again, at most once per resize event read. Two such frames can follow each other when two requests wait in the lane (§9.7).
 
 | Action | Required Preconditions | State Transition & Output | Rejection Behavior |
 | --- | --- | --- | --- |
@@ -716,9 +716,55 @@ The change is one step. The host advances `font_epoch` by one, sends `CTRL_FONT_
 
 JavaScript reads `CTRL_FONT_EPOCH` before any `EV_RESIZE` from the same step. It may read the resize events of different roots in any order. A root whose event it has not read cannot measure with the new font, because its measures still name the old `resize_epoch`.
 
-Each root delays the font only until its first point without an unread event and without a need to settle. New sizes are held during the wait, so a noted root cannot get another unread event. A root that must settle again when the font changes has at most one queued presentation. It names the old `resize_epoch` and is refused. The root then reads its resize event, measures and presents again. No frame measured with the old font is presented after the change.
+Each root delays the font only until its first point without an unread event and without a need to settle. New sizes are held during the wait, so a noted root cannot get another unread event. A root that must settle again when the font changes has at most two queued presentations (§9.7). They name the old `resize_epoch` and are refused. The root then reads its resize event, measures and presents again. No frame measured with the old font is presented after the change.
 
 If `font_epoch` is already `U64_MAX_SENTINEL`, the change fails with `ERR_COUNTER_EXHAUSTED` (§8.2) and the old font stays.
+
+### 9.7 The Lane and Its Reserved Space
+
+Everything that a JavaScript thread sends for its roots goes through one ordered lane. The host handles its entries one at a time, in the order they were sent. In the reference model, `LaneSim` is this part of the host. It uses `ThreadSim` (§9.6) for sizes and fonts.
+
+The host reserves all the space below in advance. If it cannot, the mount fails. Afterwards, only a commit in parts needs more memory.
+
+| Space | For | When it is taken |
+| --- | --- | --- |
+| Transfer slots, at least one | Thread | `sendChunk` waits until the host frees one |
+| One buffer for a commit in parts | Thread | There is only one such commit at a time |
+| One measure and its reply | Thread | JavaScript waits for the reply, so there is no second one |
+| One unread `CTRL_FONT_EPOCH` and one waiting font | Thread | §9.6 |
+| Tree events that JavaScript has not read | Thread | The next event is refused |
+| Two presentation requests | Root | The second is replaced |
+| One abort | Root | It is replaced |
+| One resync and one close | Root | JavaScript sends no second one before the first is handled |
+| One acceptance, one rejection and one `EV_CLOSE` | Root | Acceptances merge. There is only one of each of the others |
+| One unread `EV_RESIZE` and one held size | Root | §9.6 |
+
+A root is one mount here. The same `root_id` can be mounted again while the lane still has entries of its last mount, and the new mount has space of its own. The space of a mount is free when the mount is closed, JavaScript has closed it or read its `EV_CLOSE`, and the lane has no entry for it.
+
+**What JavaScript sends.** Only `sendChunk` can wait for the host to free space, and handling any chunk frees some without JavaScript. A call for a root that is closed changes nothing in the lane, not even an entry that it would replace, and a measure for one returns `CLOSED`.
+
+- **Chunk.** It travels with the binding of its attempt (§9.2). JavaScript sends all chunks of a commit without another entry in between, or stops and aborts it. If the next entry is not a chunk with the binding of the unfinished commit, the host first aborts that commit with `ERR_TRUNCATED`. This also holds when the entry is for another root. If the abort closes a root, its space is free before the host goes on with the entry. A chunk with the right binding always goes to Blood, which finds repeated and missing ones (§4.3).
+- **Abort.** JavaScript aborts at most once per epoch. An abort that still waits when the next one is sent belongs to an ended epoch, so the host removes it.
+- **Presentation.** The first request that waits keeps its place. If two wait, a newer one removes the second and goes to the end of the lane. If it replaced the first, JavaScript could keep sending commits and no frame would ever be presented. It cannot take the place of the second, because it would then run before the commit it names. As JavaScript asks after every commit, two presented frames are at most one more commit apart than there are slots.
+- **Close.** JavaScript is done with the root at once and reads nothing more from it. The host handles the entries before the close, then closes the root and sends no `EV_CLOSE`. In the meantime it refuses events for the root with `ERR_ROOT_CLOSED` and does not close it for a reason of its own. It still applies sizes and fonts, which nobody hears of.
+
+**The buffer.** Blood sees a chunk only when the host can keep it. A commit in one chunk needs no buffer. A frame belongs to a longer commit if it has room for a header and its `chunk_count` field is above 1, whatever else is wrong with it. For such a frame, the buffer must fit the payload bytes it holds plus this whole frame, so the largest commit needs `MAX_COMMIT_PAYLOAD_BYTES + COMMIT_HEADER_BYTES`. If it cannot grow that far, the host aborts the commit instead, which rejects it with `ERR_TRUNCATED`. The host then frees the slot in either case.
+
+**What JavaScript reads.** For each root, the host gives the first of these that it has:
+
+1. `CTRL_FONT_EPOCH`, which any root of the thread may read that JavaScript has not closed;
+2. the acceptance;
+3. the rejection;
+4. `EV_CLOSE`;
+5. the tree event or `EV_RESIZE` with the lower `event_seq`.
+
+An unread acceptance takes the newer `commit_seq` and `acked_delete_seq` of the next one, and adds its release counts. A count stops at `0xFFFF_FFFF`. JavaScript reads the acceptance before the rejection, and sends a resync only after it has read the rejection. So an acceptance never covers two epochs, and JavaScript knows which deletes were applied before it rebuilds.
+
+**Tree events.** The host takes space for an event before Blood sees it. Without space it refuses the event with `ERR_LIMIT_EXCEEDED`, and Blood records neither the event nor an acknowledgment for it. An event that Blood holds until there is room for its acknowledgment (§6.2) uses no space while it waits, and needs some when it is offered again. The space is free again when JavaScript reads the event or the root closes. A full event pool never delays the lane.
+
+**Closing.** However a root closes, any wait for it ends at once: a waiting measure returns `CLOSED`, and `sendChunk` returns. Its unread tree events and its sizes are dropped. Its acceptance and rejection stay until JavaScript has read them, followed by `EV_CLOSE`. Entries that are still in the lane do nothing. If Blood closed the root, its `close_reason` is `CLOSE_REASON_SYSTEM_SHUTDOWN`. If the host did, it gives the reason.
+
+**Browser.** The host shares its thread with JavaScript and can never wait. Each call handles its entry before it returns, so one slot is enough.
 
 ---
 

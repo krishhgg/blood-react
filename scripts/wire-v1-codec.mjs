@@ -3153,15 +3153,16 @@ export class ThreadSim {
     this.font_epoch = coerceU64(font_epoch);
     this.waiting_font = null; // The latest font. It waits until every root has been able to take it once.
     this.unread_font = null; // CTRL_FONT_EPOCH
-    this.roots = new Map(); // root_id -> { sim, last_event_seq, unread_resize, held_size, font_ready }
+    this.roots = new Map(); // key -> { key, sim, last_event_seq, unread_resize, held_size, font_ready }
   }
 
-  mount(sim) {
-    this.roots.set(sim.root_id, { sim, last_event_seq: 0n, unread_resize: null, held_size: null, font_ready: this.waiting_font !== null });
+  // Every mount needs its own `key`. The root_id is enough if it is never mounted again before its last mount closed.
+  mount(sim, key = sim.root_id) {
+    this.roots.set(key, { key, sim, last_event_seq: 0n, unread_resize: null, held_size: null, font_ready: this.waiting_font !== null });
   }
 
-  resize(root_id, size) {
-    const root = this.roots.get(root_id);
+  resize(key, size) {
+    const root = this.roots.get(key);
     if (!root) return { status: 'ignored' };
     if (root.unread_resize) {
       Object.assign(root.unread_resize, sizeOf(size));
@@ -3182,8 +3183,8 @@ export class ThreadSim {
   }
 
   // The next message JavaScript reads for this root. The font notice is for the whole thread and comes first.
-  read(root_id) {
-    const root = this.roots.get(root_id);
+  read(key) {
+    const root = this.roots.get(key);
     const message = this.unread_font ?? root?.unread_resize ?? null;
     if (this.unread_font) this.unread_font = null;
     else if (root) root.unread_resize = null;
@@ -3191,9 +3192,9 @@ export class ThreadSim {
   }
 
   // Call after every lane entry, and after anything else that can close the root, before the next entry.
-  afterEntry(root_id) {
-    const root = this.roots.get(root_id);
-    if (root && !root.sim.alive) this.roots.delete(root_id);
+  afterEntry(key) {
+    const root = this.roots.get(key);
+    if (root && !root.sim.alive) this.roots.delete(key);
     else if (root?.held_size && !this.waiting_font && this.canTakeLayout(root)) return this.admitSize(root, root.held_size);
     return this.switchFont();
   }
@@ -3220,7 +3221,7 @@ export class ThreadSim {
     if (result.status === 'resized') {
       Object.assign(root, { last_event_seq: event.event_seq, unread_resize: event, held_size: null });
     } else {
-      this.roots.delete(sim.root_id); // Out of epochs or event sequences.
+      this.roots.delete(root.key); // Out of epochs or event sequences.
     }
     return result;
   }
@@ -3245,5 +3246,274 @@ export class ThreadSim {
       this.admitSize(root, root.held_size ?? root.sim.viewport);
     }
     return { status: 'font_changed' };
+  }
+}
+
+const labelOf = ({ root_id, root_incarnation }) => ({ root_id, root_incarnation });
+const addU32 = (a, b) => Math.min(a + b, 0xffffffff);
+
+// The host's part of capacity for one JavaScript thread (§9.7). Everything JavaScript sends goes through one
+// ordered lane. All the room it needs is reserved: transfer slots and tree events for the thread, records for each root.
+export class LaneSim {
+  constructor({ slots, events, buffer_bytes = C.MAX_COMMIT_PAYLOAD_BYTES + C.MAX_CHUNK_FRAME_BYTES, direct = false, font_epoch }) {
+    this.thread = new ThreadSim(font_epoch);
+    this.free_slots = slots;
+    this.free_events = events;
+    this.buffer_bytes = buffer_bytes; // The most that the buffer for a commit in parts can grow to.
+    this.direct = direct; // A browser. The host shares JavaScript's thread, so each submission runs its step.
+    this.lane = []; // { kind, key, ... }
+    this.measure_reply = null; // JavaScript waits for one measure at a time.
+    this.roots = new Map(); // key -> { sim, done, acceptance, rejection, close, events }
+  }
+
+  // Reserves everything the root will need. A mount has its own key, so the same root_id can be mounted
+  // again while the lane still has entries of its last mount.
+  mount(sim) {
+    const key = `${sim.root_id}/${sim.root_incarnation}`;
+    this.roots.set(key, { sim, done: false, acceptance: null, rejection: null, close: null, events: [] });
+    this.thread.mount(sim, key);
+    return key;
+  }
+
+  // ---- JavaScript's calls. Only `sendChunk` can say 'wait', and only until the host's next steps free a slot.
+
+  sendChunk(key, binding, frame) {
+    if (this.isOpen(key) && this.free_slots === 0) return { status: 'wait' };
+    return this.push({ kind: 'chunk', key, binding, frame });
+  }
+
+  // JavaScript aborts once per epoch, and only starts an epoch after the last one was rejected.
+  // So an abort still in the lane is for an epoch that has ended, and has nothing left to do.
+  abort(key, binding) {
+    if (!this.isOpen(key)) return { status: 'closed' };
+    this.lane = this.lane.filter((entry) => entry.kind !== 'abort' || entry.key !== key);
+    return this.push({ kind: 'abort', key, binding });
+  }
+
+  resync(key, target) {
+    return this.push({ kind: 'resync', key, target });
+  }
+
+  // The first request that waits keeps its place, so newer ones cannot keep a frame from being drawn.
+  // Only the second is replaced. The newest goes last, after the commit it needs.
+  present(key, auth) {
+    if (!this.isOpen(key)) return { status: 'closed' };
+    const [, second] = this.lane.filter((entry) => entry.kind === 'present' && entry.key === key);
+    if (second) this.lane = this.lane.filter((entry) => entry !== second);
+    return this.push({ kind: 'present', key, auth });
+  }
+
+  // The reply arrives in `measure_reply`. JavaScript does nothing else until it has taken it.
+  measure(key, request) {
+    const { status } = this.push({ kind: 'measure', key, request });
+    if (status === 'closed') this.measure_reply = { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+    return { status };
+  }
+
+  // The owner closes the root. JavaScript is done with it at once, and the host follows in the lane's order.
+  close(key) {
+    const result = this.push({ kind: 'close', key });
+    const root = this.roots.get(key);
+    if (root) this.finish(root);
+    this.settle();
+    return result;
+  }
+
+  // The next message for this root. It learns which commits were applied before it learns that one failed,
+  // and that one failed before it learns that the root closed.
+  read(key) {
+    const message = this.nextMessage(key);
+    this.settle();
+    return message;
+  }
+
+  // ---- The host's calls.
+
+  // Handles the first entry. A measure can take two steps, and other host calls may come between them.
+  step() {
+    const entry = this.lane[0];
+    if (!entry) return { status: 'idle' };
+    this.endPartCommit(entry);
+    const result = this.handle(entry);
+    if (result.status === 'pending') entry.started = true;
+    else {
+      this.lane.shift();
+      if (entry.kind === 'chunk') this.free_slots += 1;
+      if (entry.kind === 'measure') this.measure_reply = result;
+    }
+    this.settle(); // Also for a measure that goes on, because an unfinished commit may just have closed a root.
+    return result;
+  }
+
+  resize(key, size) {
+    const result = this.thread.resize(key, size);
+    this.settle();
+    return result;
+  }
+
+  changeFont(font) {
+    const result = this.thread.changeFont(font);
+    this.settle();
+    return result;
+  }
+
+  // Takes room for the event before Blood sees it, so an event that JavaScript cannot be told about has no effect.
+  dispatch(key, event) {
+    if (!this.isOpen(key)) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED };
+    const { sim } = this.roots.get(key);
+    return this.deliver(key, { ...event, ...labelOf(sim), event_seq: this.thread.nextEventSeq(this.thread.roots.get(key)) });
+  }
+
+  // Offers the event that waits for acknowledgments again.
+  retry(key) {
+    const event = this.isOpen(key) ? this.roots.get(key).sim.blocked_tree_event : null;
+    return event ? this.deliver(key, event) : { status: 'ignored' };
+  }
+
+  closeRoot(key, close_reason) {
+    if (!this.isOpen(key)) return { status: 'ignored' };
+    const root = this.roots.get(key);
+    const result = root.sim.close(labelOf(root.sim));
+    root.close = this.closeMessage(root, close_reason);
+    this.settle();
+    return result;
+  }
+
+  // ---- Shared parts.
+
+  isOpen(key) {
+    const root = this.roots.get(key);
+    return root !== undefined && root.sim.alive && !root.done;
+  }
+
+  push(entry) {
+    if (!this.isOpen(entry.key)) return { status: 'closed' };
+    if (entry.kind === 'chunk') this.free_slots -= 1;
+    this.lane.push(entry);
+    while (this.direct && this.lane.length > 0) this.step();
+    return { status: 'queued' };
+  }
+
+  // A commit's chunks are sent together. Anything else in between means that the rest will not come.
+  endPartCommit({ kind, key, binding }) {
+    for (const [partKey, root] of this.roots) {
+      const part = root.sim.staged_chunks;
+      if (!part) continue;
+      if (kind === 'chunk' && key === partKey && binding.commit_seq === part.bound_seq) continue;
+      const { structural_epoch } = root.sim;
+      this.report(root, root.sim.abortCommit({ ...labelOf(root.sim), structural_epoch, commit_seq: part.bound_seq }));
+    }
+  }
+
+  handle(entry) {
+    const root = this.roots.get(entry.key);
+    const { sim } = root;
+    switch (entry.kind) {
+      case 'chunk':
+      case 'abort': {
+        sim.bindCommit(entry.binding); // Does nothing after the attempt's first entry.
+        const arrived = entry.kind === 'chunk' && this.hasRoomFor(sim, entry.frame);
+        return this.report(root, arrived ? sim.applyCommitFrameBytes(entry.frame, entry.binding) : sim.abortCommit(entry.binding));
+      }
+      case 'resync': return sim.resync(entry.target);
+      case 'present': return sim.authorizePresent(entry.auth);
+      case 'measure':
+        return entry.started ? sim.dequeueMeasure(entry.request.request_id)
+          : sim.requestMeasure({ ...entry.request, defer_until_resize: true });
+      case 'close': return sim.close(labelOf(sim));
+      default: throw new Error(`Unknown lane entry ${entry.kind}`);
+    }
+  }
+
+  // Only a commit in parts is copied. The host makes room for the whole frame before Blood sees it.
+  hasRoomFor(sim, frame) {
+    const inParts = frame.length >= C.COMMIT_HEADER_BYTES &&
+      new DataView(frame.buffer, frame.byteOffset).getUint32(C.COMMIT_OFF_CHUNK_COUNT, true) > 1;
+    return !inParts || (sim.staged_chunks?.total_bytes ?? 0) + frame.length <= this.buffer_bytes;
+  }
+
+  // Keeps what Blood decided about a commit until JavaScript reads it.
+  report(root, result) {
+    const { sim } = root;
+    if (result.ctrl_kind === undefined) return result;
+    const { ctrl_kind, commit_seq } = result;
+    const frame = { ctrl_kind, ...labelOf(sim), structural_epoch: sim.structural_epoch, commit_seq };
+    if (ctrl_kind === C.CTRL_COMMIT_REJECTED) {
+      const { error_code, failed_op_index } = result;
+      root.rejection = { ...frame, error_code, failed_op_index };
+    } else {
+      const { acked_delete_seq, released_node_count, released_image_count } = result;
+      root.acceptance = {
+        ...frame,
+        acked_delete_seq,
+        released_node_count: addU32(root.acceptance?.released_node_count ?? 0, released_node_count),
+        released_image_count: addU32(root.acceptance?.released_image_count ?? 0, released_image_count),
+      };
+    }
+    return result;
+  }
+
+  deliver(key, event) {
+    if (this.free_events === 0) return { status: 'rejected', error_code: C.ERR_LIMIT_EXCEEDED };
+    const root = this.roots.get(key);
+    const result = root.sim.dispatchTreeEvent(event);
+    if (result.status === 'delivered') {
+      this.free_events -= 1;
+      root.events.push(event);
+    }
+    this.settle();
+    return result;
+  }
+
+  nextMessage(key) {
+    const root = this.roots.get(key);
+    if (!root || root.done) return null;
+    if (this.thread.unread_font) return this.thread.read(key).message;
+    for (const name of ['acceptance', 'rejection', 'close']) {
+      const message = root[name];
+      if (!message) continue;
+      root[name] = null;
+      if (name === 'close') this.finish(root);
+      return message;
+    }
+    const resize = this.thread.roots.get(key)?.unread_resize;
+    if (root.events.length === 0 || resize?.event_seq < root.events[0].event_seq) return this.thread.read(key).message;
+    this.free_events += 1;
+    return root.events.shift();
+  }
+
+  closeMessage({ sim }, close_reason) {
+    return { event_kind: C.EV_CLOSE, ...labelOf(sim), event_seq: CLOSE_EVENT_SEQ, close_reason };
+  }
+
+  // JavaScript reads nothing more from this root.
+  finish(root) {
+    root.done = true;
+    this.dropEvents(root);
+  }
+
+  dropEvents(root) {
+    this.free_events += root.events.length;
+    root.events = [];
+  }
+
+  // Runs after every call. It admits held sizes and fonts, tells JavaScript about roots that closed on their own,
+  // ends the waits of closed roots and frees what nothing names any more.
+  settle() {
+    for (const key of [...this.thread.roots.keys()]) this.thread.afterEntry(key);
+    const measure = this.lane.find((entry) => entry.kind === 'measure');
+    if (measure) {
+      const { sim } = this.roots.get(measure.key);
+      if (!sim.alive || (measure.started && sim.active_measures.size === 0)) {
+        this.lane = this.lane.filter((entry) => entry !== measure);
+        this.measure_reply = { status: 'replied', measure_status: C.MEASURE_STATUS_CLOSED };
+      }
+    }
+    for (const [key, root] of this.roots) {
+      if (root.sim.alive) continue;
+      this.dropEvents(root);
+      if (!root.done) root.close ??= this.closeMessage(root, C.CLOSE_REASON_SYSTEM_SHUTDOWN);
+      else if (!this.lane.some((entry) => entry.key === key)) this.roots.delete(key);
+    }
   }
 }
