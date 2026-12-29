@@ -84,7 +84,7 @@ Key host-config differences between `0.29.2` and `0.34.0` that `packages/reconci
 - **Priority & Transition hooks:** `0.34.0` replaces legacy `getCurrentEventPriority` usage with `resolveUpdatePriority`, `getCurrentUpdatePriority`, `setCurrentUpdatePriority`, `NotPendingTransition`, and `HostTransitionContext`.
 - **Commit & Preload lifecycle:** `0.34.0` adds `maySuspendCommit`, `preloadInstance`, `startSuspendingCommit`, `suspendInstance`, `waitForCommitToBeReady`, and `resetFormInstance`.
 - **Refs & Cleanup:** React 19 passes `ref` as a regular prop (removing `forwardRef` boilerplate) and supports returning cleanup functions from ref callbacks.
-- **Single wire protocol:** Both adapter builds serialize mutations into the exact same binary command stream (`PROTOCOL_VERSION = 1` in `pkg/core`), flushed **once per React commit** (`resetAfterCommit`) over a single FFI/Wasm call. No per-node host calls occur during render or commit.
+- **Single wire protocol:** Both adapter builds serialize mutations into the exact same binary command stream (`WIRE_VERSION = 1` in `pkg/wire`), flushed **once per React commit** (`resetAfterCommit`) over a single FFI/Wasm call. No per-node host calls occur during render or commit.
 
 ### 3.2 Desktop Embedded JS Engine Comparison
 

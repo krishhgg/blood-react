@@ -172,6 +172,25 @@ jobs:
         shell: bash
         run: node scripts/verify-wire-vectors.mjs
 
+      - name: Retained tree against the reference model
+        run: node scripts/compare-tree.mjs
+
+      - name: Retained tree with 100,000 levels
+        run: node scripts/compare-tree.mjs --measure
+
+      - name: Retained tree and commit reader under the address sanitizer
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+          if [ ! -e "$(clang -print-file-name=libclang_rt.asan-$(uname -m).a)" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
+          fi
+          blood test --asan pkg/core/ pkg/wire/
+          node scripts/compare-tree.mjs --asan
+
       - name: No-webview audit self-test
         shell: bash
         run: bash scripts/audit-no-webview.sh --self-test

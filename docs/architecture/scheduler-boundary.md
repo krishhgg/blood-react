@@ -149,7 +149,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. Done for the host in the spec, traces and reference model, and for the bridge in [`root-bridge.ts`](../../packages/reconciler/src/root-bridge.ts).
 3. The two resize flags and font changes, with the bridge's measuring rules on both versions. Done for the host in the spec, traces and reference model, and for the bridge in `root-bridge.ts`.
 4. Capacity with several roots. Done for the host in the spec, traces and reference model. The bridge needed one rule: the owner hears that a root closed only when no commit is being sent. Its tests run on this model with several roots.
-5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.
+5. The same behavior in Blood, compared with the reference model on native, VM and Wasm. The tree part is done in [`pkg/core`](../../pkg/core/src/apply.blood): whole commits, rollback and clearing for a rebuild.
 6. The QuickJS host, then the native bridge.
 
 Steps 1 to 4 change the reference model, its traces and the matching spec text. Each adds an exhaustive check over short input sequences to the [verifier](../../scripts/verify-wire-vectors.mjs). The renderer uses this scheduler only after all six steps pass.
@@ -186,3 +186,4 @@ A step's tests must fail if any of these happens.
 6. **Hosts**
    - A synchronous measurement outlives a rejection or a close.
    - The host needs an allocation to report or recover from a failure.
+   - After an allocation trap in Blood, the host keeps using that tree or its root.

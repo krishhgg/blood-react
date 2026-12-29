@@ -20,6 +20,7 @@ Contributors can check a protocol change against the committed binary examples b
 - `wire-resize` checks in the reference model that sizes and fonts reach each root in whole steps, that none is lost, and that no frame measured at an old size or with an old font is presented.
 - `wire-capacity` checks in the reference model that all work finishes when slots, records and event space are full, that no wait outlives its root, and that frames keep appearing.
 - `wire-blood` runs the Blood validator on native and VM targets.
+- `wire-reader` checks that the reader of validated commits returns every field of eight golden commits.
 - `wire-commit-limits` checks exact operation and byte limits, rejection one over each limit, and error precedence for malformed streams.
 
 ## How to get to it (user POV)

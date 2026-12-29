@@ -1,0 +1,266 @@
+/// The retained tree of one root: nodes, their slots and the event acknowledgments JavaScript owes.
+/// The rules are in docs/architecture/wire-v1-spec.md §3, §5 and §9.4.
+///
+/// Slots sit in one list and link to each other by position, so a commit never scans siblings or
+/// the whole tree. Position 0 is the root container.
+namespace breact.core
+
+/// The position of the root container.
+const ROOT: u32 = 0
+
+/// No sibling, no child, or the parent of a detached node.
+const NONE: u32 = 0xFFFF_FFFF
+
+pub struct Tree {
+    priv slots: Vec<Slot>
+    /// Slot index to position. Indices may have gaps, so they can't be positions themselves.
+    priv positions: Map<u32, u32>
+    priv high_water_index: u32
+    priv pending_acks: Vec<PendingAck>
+}
+
+/// A slot and, while it is live, its node. A free slot keeps empty content.
+priv struct Slot {
+    id: breact.wire.NodeId
+    state: u8
+    delete_commit_seq: u64 = 0
+    parent: u32 = NONE
+    first_child: u32 = NONE
+    last_child: u32 = NONE
+    previous: u32 = NONE
+    next: u32 = NONE
+    child_count: u32 = 0
+    content: Content
+}
+
+priv struct Content {
+    kind: u8 = 0
+    flags: u8 = 0
+    masks: breact.wire.EventMasks = breact.wire.EventMasks {}
+    text: str = ""
+    edit: EditState = EditState {}
+    style: StyleBinding = StyleBinding {}
+    /// Sorted by property ID.
+    overrides: Vec<StyleOverride> = []
+    /// Sorted by the bytes of the key.
+    props: Vec<Prop> = []
+    /// Empty or one record. Few nodes have one, so it is stored out of line.
+    a11y: Vec<A11y> = []
+}
+
+@derive(Copy)
+priv struct EditState {
+    rev: u64 = 0
+    synced_rev: u64 = 0
+    selection: breact.wire.Selection = breact.wire.Selection {}
+}
+
+@derive(Copy)
+priv struct StyleBinding {
+    table_version: u32 = 0
+    table_id: u32 = 0
+}
+
+priv struct StyleOverride {
+    prop_id: u16
+    value: StyleValue
+}
+
+priv enum StyleValue {
+    MilliPx(i32)
+    PercentMilli(i32)
+    Enum(u32)
+    ColorRgba8(u32)
+    Float64(f64)
+    Int32(i32)
+    String(str)
+}
+
+priv struct Prop {
+    key: str
+    value: PropValue
+}
+
+priv enum PropValue {
+    Null
+    Bool(bool)
+    Int64(i64)
+    Float64(f64)
+    String(str)
+}
+
+priv struct A11y {
+    role: u8 = 0
+    state_flags: u32 = 0
+    /// In the order of `breact.wire.A11yChange`, as are the relations.
+    texts: [str; 3] = ["", "", ""]
+    relations: [breact.wire.NodeId; 4] = [
+        breact.wire.NULL_NODE_ID,
+        breact.wire.NULL_NODE_ID,
+        breact.wire.NULL_NODE_ID,
+        breact.wire.NULL_NODE_ID,
+    ]
+}
+
+/// An event that JavaScript received and must answer with `OP_EVENT_ACK`.
+@derive(Copy, Eq, Show)
+pub struct PendingAck {
+    pub event_seq: u64
+    pub node_id: breact.wire.NodeId
+    pub event_bit: u32
+    /// Answered by the commit that is being applied.
+    priv settled: bool = false
+}
+
+pub fn Tree.new() -> Tree {
+    let tree = Tree {
+        slots: [],
+        positions: Map.new(),
+        high_water_index: 0,
+        // The full size at once, so that recording a delivered event can't fail.
+        pending_acks: Vec.with_capacity(breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()),
+    }
+    let container = empty_slot(breact.wire.NULL_NODE_ID, breact.wire.SLOT_STATE_LIVE)
+    tree.slots.push(move container)
+    tree
+}
+
+/// Empties the tree for a new structural epoch. Only retired slots stay (spec §3.3).
+pub fn Tree.clear_for_resync(mut tree: Tree) {
+    tree.slots.retain { slot => slot.state == breact.wire.SLOT_STATE_RETIRED || slot.id.is_null() }
+    tree.slots[0].first_child = NONE
+    tree.slots[0].last_child = NONE
+    tree.slots[0].child_count = 0
+    tree.positions = Map.new()
+    tree.high_water_index = 0
+    for at in 1..tree.slots.len() {
+        let index = tree.slots[at].id.index
+        tree.positions.insert(index, at.to_u32())
+        tree.high_water_index = std.num.max(tree.high_water_index, index)
+    }
+    tree.pending_acks.clear()
+}
+
+/// Records an event that needs an answer. Returns `false` when the table is full (spec §6.2).
+pub fn Tree.add_pending_ack(mut tree: Tree, event_seq: u64, node_id: breact.wire.NodeId, event_bit: u32) -> bool {
+    if tree.pending_acks.len() >= breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() { return false }
+    tree.pending_acks.push(PendingAck { event_seq, node_id, event_bit })
+    true
+}
+
+pub fn Tree.pending_acks(tree: Tree) -> [PendingAck] {
+    tree.pending_acks.view_of()
+}
+
+/// Stores what the user typed before JavaScript knows of it. Commits that answer an older
+/// `edit_rev` then leave the text and selection alone. Returns `false` if the node isn't live.
+pub fn Tree.record_local_edit(
+    mut tree: Tree,
+    node_id: breact.wire.NodeId,
+    edit_rev: u64,
+    text: str,
+    selection: breact.wire.Selection,
+) -> bool {
+    let at = live_position(tree, node_id) catch { Refused { .. } => return false }
+    tree.slots[at.to_u64()].content.text = text.clone()
+    tree.slots[at.to_u64()].content.edit.rev = edit_rev
+    tree.slots[at.to_u64()].content.edit.selection = selection
+    true
+}
+
+/// Puts one unused slot into a given state. For tests, because reaching the last generation
+/// takes four billion deletes.
+pub fn Tree.preset_slot(mut tree: Tree, id: breact.wire.NodeId, state: u8) {
+    assert !tree.positions.contains(id.index) && state != breact.wire.SLOT_STATE_LIVE
+    let _ = add_slot(mut tree, id, state)
+}
+
+/// Why an operation can't be applied.
+@derive(Copy)
+priv struct Refused {
+    code: u16
+}
+
+priv fn empty_slot(id: breact.wire.NodeId, state: u8) -> Slot {
+    Slot { id, state, content: Content {} }
+}
+
+priv fn add_slot(mut tree: Tree, id: breact.wire.NodeId, state: u8) -> u32 {
+    let at = tree.slots.len().to_u32()
+    tree.slots.push(empty_slot(id, state))
+    tree.positions.insert(id.index, at)
+    tree.high_water_index = std.num.max(tree.high_water_index, id.index)
+    at
+}
+
+priv fn live_position(tree: Tree, id: breact.wire.NodeId) -> u32 fails { Refused } {
+    let .Some(at) = tree.positions.get_cloned(id.index) else { fail Refused { code: breact.wire.ERR_NODE_NOT_FOUND } }
+    if tree.slots[at.to_u64()].state != breact.wire.SLOT_STATE_LIVE {
+        fail Refused { code: breact.wire.ERR_NODE_NOT_FOUND }
+    }
+    if tree.slots[at.to_u64()].id.gen != id.gen { fail Refused { code: breact.wire.ERR_GENERATION_MISMATCH } }
+    at
+}
+
+priv fn is_live(tree: Tree, id: breact.wire.NodeId) -> bool {
+    (try live_position(tree, id)).is_ok()
+}
+
+/// The position of a parent, where a null ID is the root container.
+priv fn parent_position(tree: Tree, id: breact.wire.NodeId) -> u32 fails { Refused } {
+    if id.is_null() { ROOT } else { live_position(tree, id)? }
+}
+
+/// Links a detached node under `parent`, before `next` or at the end.
+priv fn link(mut tree: Tree, at: u32, parent: u32, next: u32) {
+    let previous = if next == NONE { tree.slots[parent.to_u64()].last_child } else { tree.slots[next.to_u64()].previous }
+    tree.slots[at.to_u64()].parent = parent
+    tree.slots[at.to_u64()].previous = previous
+    tree.slots[at.to_u64()].next = next
+    join(mut tree, parent, previous, at)
+    join(mut tree, parent, at, next)
+    tree.slots[parent.to_u64()].child_count += 1
+}
+
+/// Takes a node with its subtree from its parent, and does nothing to a detached one.
+priv fn unlink(mut tree: Tree, at: u32) {
+    let parent = tree.slots[at.to_u64()].parent
+    if parent == NONE { return }
+    let previous = tree.slots[at.to_u64()].previous
+    let next = tree.slots[at.to_u64()].next
+    join(mut tree, parent, previous, next)
+    tree.slots[at.to_u64()].parent = NONE
+    tree.slots[at.to_u64()].previous = NONE
+    tree.slots[at.to_u64()].next = NONE
+    tree.slots[parent.to_u64()].child_count -= 1
+}
+
+/// Makes two children of `parent` neighbours. `NONE` stands for the parent's end of the list.
+priv fn join(mut tree: Tree, parent: u32, left: u32, right: u32) {
+    if left == NONE {
+        tree.slots[parent.to_u64()].first_child = right
+    } else {
+        tree.slots[left.to_u64()].next = right
+    }
+    if right == NONE {
+        tree.slots[parent.to_u64()].last_child = left
+    } else {
+        tree.slots[right.to_u64()].previous = left
+    }
+}
+
+/// The first node of a subtree in post-order. The walks follow links, so depth costs no stack.
+priv fn first_in_post_order(tree: Tree, top: u32) -> u32 {
+    let at = top
+    while tree.slots[at.to_u64()].first_child != NONE {
+        at = tree.slots[at.to_u64()].first_child
+    }
+    at
+}
+
+/// The node after `at` in the post-order of the subtree of `top`, or `NONE` after `top` itself.
+priv fn next_in_post_order(tree: Tree, top: u32, at: u32) -> u32 {
+    if at == top { return NONE }
+    let next = tree.slots[at.to_u64()].next
+    if next == NONE { tree.slots[at.to_u64()].parent } else { first_in_post_order(tree, next) }
+}

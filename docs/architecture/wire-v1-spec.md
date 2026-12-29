@@ -112,7 +112,16 @@ When a malformed input triggers multiple error conditions simultaneously, EVERY 
       - remaining payload bytes < `byte_len` -> `ERR_TRUNCATED (1)`
       - UTF-8 bytes invalid -> `ERR_INVALID_UTF8 (22)`
 21. After decoding all `op_count` ops (or the complete single body record): if `cursor < header_bytes + payload_len` -> `ERR_TRAILING_BYTES (6)` (`failed_op_index = NO_OP_INDEX`).
-22. **Stateful validation (only after full wire decode succeeds):** chunk staging (`ERR_CHUNK_HEADER_MISMATCH`, `ERR_CHUNK_OUT_OF_ORDER`, `ERR_DUPLICATE_CHUNK`, `ERR_LIMIT_EXCEEDED`), root/epoch/resync checks (`ERR_UNKNOWN_ROOT`, `ERR_ROOT_CLOSED`, `ERR_STALE_INCARNATION`, `ERR_RESYNC_REQUIRED`, `ERR_STALE_STRUCTURAL_EPOCH`), commit sequence monotonicity (`ERR_DUPLICATE_COMMIT_SEQ`, `ERR_COMMIT_SEQ_GAP`), and atomic tree/allocator semantics (`ERR_SLOT_RETIRED`, `ERR_REUSE_BEFORE_ACK`, `ERR_GENERATION_MISMATCH`, `ERR_NODE_ALREADY_EXISTS`, `ERR_NODE_NOT_FOUND`, `ERR_ALREADY_ATTACHED`, `ERR_CYCLE_DETECTED`, `ERR_INVALID_SIBLING`, `ERR_NOT_CHILD_OF_PARENT`, `ERR_NODE_KIND_MISMATCH`).
+22. **Stateful validation (only after full wire decode succeeds):** chunk staging (`ERR_CHUNK_HEADER_MISMATCH`, `ERR_CHUNK_OUT_OF_ORDER`, `ERR_DUPLICATE_CHUNK`, `ERR_LIMIT_EXCEEDED`), root/epoch/resync checks (`ERR_UNKNOWN_ROOT`, `ERR_ROOT_CLOSED`, `ERR_STALE_INCARNATION`, `ERR_RESYNC_REQUIRED`, `ERR_STALE_STRUCTURAL_EPOCH`), commit sequence monotonicity (`ERR_DUPLICATE_COMMIT_SEQ`, `ERR_COMMIT_SEQ_GAP`), and atomic tree/allocator semantics (`ERR_SLOT_RETIRED`, `ERR_REUSE_BEFORE_ACK`, `ERR_GENERATION_MISMATCH`, `ERR_NODE_ALREADY_EXISTS`, `ERR_NODE_NOT_FOUND`, `ERR_ALREADY_ATTACHED`, `ERR_CYCLE_DETECTED`, `ERR_INVALID_SIBLING`, `ERR_NOT_CHILD_OF_PARENT`, `ERR_NODE_KIND_MISMATCH`, `ERR_UNMATCHED_EVENT_ACK`).
+
+The tree errors in step 22 are listed, not ranked. Operations apply in order, and the first check that fails rejects the commit with the index of that operation. A named node is *live* if its slot exists and is `Live`, else `ERR_NODE_NOT_FOUND`, and has the same generation, else `ERR_GENERATION_MISMATCH`. Each operation checks in this order:
+
+- **Create:** for an index never used, the generation is 1 (`ERR_GENERATION_MISMATCH`). For a used index, the slot is not live (`ERR_NODE_ALREADY_EXISTS`), not retired (`ERR_SLOT_RETIRED`), not deleted earlier in this commit (`ERR_REUSE_BEFORE_ACK`) and not at its last generation (`ERR_SLOT_RETIRED`), and the generation is the next one (`ERR_GENERATION_MISMATCH`).
+- **Insert:** `child` is live, then detached (`ERR_ALREADY_ATTACHED`). `parent` is live or null, then neither `child` nor below it (`ERR_CYCLE_DETECTED`). `before_sibling`, if given, is not `child` (`ERR_INVALID_SIBLING`), then live, then a child of `parent` (`ERR_INVALID_SIBLING`).
+- **Move:** the same as insert, without the check that `child` is detached.
+- **Remove:** `child` is live, then `parent` is live or null, then `child` is a child of `parent` (`ERR_NOT_CHILD_OF_PARENT`).
+- **Operations on one node** (delete, props, style, text, hidden, event mask, accessibility, edit state): the node is live. Text and edit state then check its kind (`ERR_NODE_KIND_MISMATCH`).
+- **Event answer:** the node is live or null, then an unanswered event has the same sequence, node and bit (`ERR_UNMATCHED_EVENT_ACK`).
 
 ---
 
@@ -274,7 +283,7 @@ Unlinks `child` from `parent` without deleting `child` or its descendants (enabl
 | `opcode` | `u8` | `5` |
 | `node_id` | `NodeId` (8B) | Non-null, live node |
 
-Unlinks `node_id` if attached and recursively deletes `node_id` and all descendants in deterministic post-order (children left-to-right, then node). Cleanup records (`released_nodes`, `released_images`, `removed_a11y_ids`) are emitted **ONLY upon atomic commit** (never if the transaction rolls back). Deleted slots become `PendingDeleteAck` (or `Retired` if `gen == 0xFFFF_FFFF`), becoming `Reusable` once `CTRL_COMMIT_ACCEPTED` commits.
+Unlinks `node_id` if attached and recursively deletes `node_id` and all descendants in deterministic post-order (children left-to-right, then node). The number of released nodes and of released images is reported **ONLY upon atomic commit** (never if the transaction rolls back). Lists of their IDs come with the host that needs them. Deleted slots become `PendingDeleteAck` (or `Retired` if `gen == 0xFFFF_FFFF`), becoming `Reusable` once `CTRL_COMMIT_ACCEPTED` commits.
 
 ### 5.6 `OP_SET_PROPS (6)` — `13 + entries` Bytes
 
@@ -333,7 +342,7 @@ Each of the `override_count` dynamic inline style entries:
 | `ack_edit_rev` | `u64` | Optimistic edit revision acknowledged by JS; MUST be `0` when `SET_TEXT_FLAG_HAS_ACK_EDIT_REV` is unset |
 | `text` | `Utf8Str` | Strict UTF-8 text content |
 
-Text node content is stored independently from `OP_SET_PROPS` string properties so text-node identity is preserved. On `Input`/`TextArea` with `SET_TEXT_FLAG_HAS_ACK_EDIT_REV`, if `ack_edit_rev < node.edit_rev`, Blood preserves the newer optimistic local text while advancing `synced_edit_rev = max(synced_edit_rev, ack_edit_rev)`.
+Text node content is stored independently from `OP_SET_PROPS` string properties so text-node identity is preserved. With `SET_TEXT_FLAG_HAS_ACK_EDIT_REV`, `synced_edit_rev` becomes `max(synced_edit_rev, ack_edit_rev)`, and if `ack_edit_rev < node.edit_rev`, Blood keeps the newer local text. This holds for all four kinds. A `Text` or `TextSpan` has `edit_rev` 0, so its text is always replaced.
 
 ### 5.9 `OP_SET_HIDDEN (9)` — 13 Bytes Total (`1 + 12`)
 
@@ -379,6 +388,8 @@ When `A11Y_OP_CLEAR_ALL` is set, `role`, `present_mask`, `clear_mask`, and `stat
 6. `A11Y_FIELD_CONTROLS`: `controls: OptNodeId` (8B)
 7. `A11Y_FIELD_ACTIVE_DESCENDANT`: `active_descendant: OptNodeId` (8B)
 
+A `role` or `state_flags` sent without its `present_mask` bit is ignored.
+
 All four relation references carry full 8-byte generational `NodeId`s so stale references to deleted nodes never alias newly allocated nodes.
 
 ### 5.12 `OP_SET_EDIT_STATE (12)` — 37 Bytes Total (`1 + 36`)
@@ -395,6 +406,10 @@ All four relation references carry full 8-byte generational `NodeId`s so stale r
 | `ime_behavior` | `u8` | `0 = Preserve`, `1 = CommitComposition`, `2 = CancelComposition` |
 | `edit_flags` | `u8` | Bit 0: `EDIT_FLAG_HAS_SELECTION`, Bit 1: `EDIT_FLAG_FORCE_OVERWRITE`; bits `[7:2]` MUST be `0` |
 | `reserved` | `u16` | MUST be `0` |
+
+Selection offsets are not checked against the text.
+
+**Open until native text editing is built:** `ime_behavior` and `EDIT_FLAG_FORCE_OVERWRITE` are carried and checked, but nothing acts on them yet.
 
 ### 5.13 `OP_EVENT_ACK (13)` — 25 Bytes Total (`1 + 24`)
 
@@ -680,7 +695,7 @@ To prove differential parity (native Blood vs Blood VM vs Wasm vs JS) and bit-ex
 
 Because the canonical tree hash serializes live tree semantics rather than free lists or retired slots, rollback verification MUST assert equality of BOTH:
 1. `canonical_tree_hash(tree)` (64-bit FNV-1a over §9.4), AND
-2. `allocator_snapshot(allocator)`: `(high_water_index: u32, slots[1..=high_water_index])` where each slot entry is `(index: u32, gen: u32, state: u8 { Live=1, PendingDeleteAck=2, Reusable=3, Retired=4 }, delete_commit_seq: u64)`.
+2. `allocator_snapshot(allocator)`: `(high_water_index: u32, slots)` with one entry per index ever used, in ascending order. An index that was skipped has none, and a resync keeps only the retired ones (§3.3). Each entry is `(index: u32, gen: u32, state: u8 { Live=1, PendingDeleteAck=2, Reusable=3, Retired=4 }, delete_commit_seq: u64)`.
 
 ### 9.6 Sizes and Fonts on One JavaScript Thread
 
