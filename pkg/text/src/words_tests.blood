@@ -1,0 +1,57 @@
+namespace breact.text
+
+priv fn span() -> Span { Span { ascent: 8_000, descent: 2_000, space: 10_000, least_tab: 5_000, hyphen: 10_000 } }
+
+/// Gives each letter 10 px.
+priv fn shape(mut words: Words, missing: Vec<Word>) {
+    for word in missing {
+        let clusters: Vec<Cluster> = []
+        for i in 0..word.text.len() { clusters.push(Cluster { from: i.to_u32(), advance: 10_000 }) }
+        words.add(word.clone(), move clusters)
+    }
+}
+
+priv fn missing_words(mut words: Words, spans: [Span], texts: Vec<(u32, str)>) -> Vec<Word> {
+    let content = Content.new(.Normal)
+    for (span, text) in texts { content.push(span, text) }
+    try {
+        let _ = words.clusters(content, spans)?
+        []
+    } catch {
+        Missing { words: missing } => missing,
+    }
+}
+
+priv fn texts_of(words: Vec<Word>) -> str {
+    let texts: Vec<str> = []
+    for word in words { texts.push("${word.font}:${word.text}") }
+    std.text.join(texts, " ")
+}
+
+test "each word is shaped once" {
+    let words = Words.new()
+    let missing = missing_words(mut words, [span()], [(0, "a bb a cc")])
+    assert texts_of(missing) == "0:a 0:bb 0:cc"
+    shape(mut words, missing)
+    assert missing_words(mut words, [span()], [(0, "cc bb")]).is_empty()
+    let content = Content.new(.Normal)
+    content.push(0, "a bb")
+    let clusters = words.clusters(content, [span()])?
+    assert clusters[3] == Cluster { from: 3, advance: 10_000 } && clusters.len() == 4
+}
+
+test "a word ends with its font but not with its color" {
+    let spans = [span(), span(), Span { font: 7, ..span() }]
+    assert texts_of(missing_words(mut Words.new(), spans, [(0, "ab"), (1, "cd"), (2, "ef")])) == "0:abcd 7:ef"
+    assert texts_of(missing_words(mut Words.new(), spans, [(0, "日本、x👨‍👩‍👧")])) == "0:日 0:本、x👨‍👩‍👧"
+}
+
+test "words that nobody uses are dropped" {
+    let words = Words.new()
+    shape(mut words, missing_words(mut words, [span()], [(0, "old kept")]))
+    for round in 0u64..3 {
+        words.add(Word { font: 1, text: "filler $round" }, Vec.filled(MOST_CLUSTERS + 1, Cluster { from: 0, advance: 0 }))
+        assert missing_words(mut words, [span()], [(0, "kept")]).is_empty()
+    }
+    assert texts_of(missing_words(mut words, [span()], [(0, "old kept")])) == "0:old"
+}

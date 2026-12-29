@@ -1,0 +1,103 @@
+/// Shaped words, kept for the next text that has them. Shaping is the slow part of a text, and most of its
+/// words are the ones of before.
+namespace breact.text
+
+/// What a shaper is asked for.
+@derive(Eq, Hash, Show)
+pub struct Word {
+    /// The `font` of the span.
+    pub font: u32
+    pub text: str
+}
+
+/// The words that have to be shaped and added before a text can be laid out.
+pub struct Missing {
+    pub words: Vec<Word>
+}
+
+/// Words that no text used for a while are dropped: when `recent` is full it becomes `older`, and `older` is gone.
+pub struct Words {
+    priv recent: Map<Word, Vec<Cluster>>
+    priv older: Map<Word, Vec<Cluster>>
+    /// The clusters in `recent`.
+    priv size: u64 = 0
+}
+
+const MOST_CLUSTERS: u64 = 32_768
+
+pub fn Words.new() -> Words { Words { recent: Map.new(), older: Map.new() } }
+
+/// Keeps what the shaper found. `from` counts from the start of the word.
+pub fn Words.add(mut words: Words, move word: Word, move clusters: Vec<Cluster>) {
+    words.size += clusters.len()
+    words.recent.insert(move word, move clusters)
+}
+
+/// The clusters of a text, or the words that have to be shaped and added first. Words that were added are
+/// there for the next call, however many they are.
+pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<Cluster> fails { Missing } {
+    if words.size > MOST_CLUSTERS {
+        words.older = std.mem.replace(mut words.recent, Map.new())
+        words.size = 0
+    }
+    let found: Vec<Cluster> = []
+    let missing: Set<Word> = Set.new()
+    let run: u64 = 0
+    let at: u64 = 0
+    while at < content.text.len() {
+        while run + 1 < content.runs.len() && content.runs[run + 1].from.to_u64() <= at { run += 1 }
+        let span = spans[content.runs[run].span.to_u64()]
+        let byte = content.text.byte(at)
+        if is_space(byte) {
+            found.push(Cluster { from: at.to_u32(), advance: if byte == 32 { span.space } else { 0 } })
+            at += 1
+            continue
+        }
+        let end = word_end(content.text, at, font_end(content, spans, run))
+        let word = Word { font: span.font, text: content.text[at..end].clone() }
+        if !push_known(mut words, mut found, word, at.to_u32()) { let _ = missing.insert(word) }
+        at = end
+    }
+    if missing.len() > 0 { fail Missing { words: missing.items_view().to_vec() } }
+    found
+}
+
+/// Adds the clusters of a word that starts at `at`, if it was shaped.
+priv fn push_known(mut words: Words, mut found: Vec<Cluster>, word: Word, at: u32) -> bool {
+    if !words.recent.contains(word) {
+        let .Some(clusters) = words.older.remove(word) else { return false }
+        words.add(word.clone(), move clusters)
+    }
+    let .Some(clusters) = words.recent.get_view(word) else { return false }
+    for i in 0..clusters.len() { found.push(Cluster { from: at + clusters[i].from, advance: clusters[i].advance }) }
+    true
+}
+
+/// Where the letters end that are shaped with the one at `run`: a color does not change the shape of a word.
+priv fn font_end(content: Content, spans: [Span], run: u64) -> u64 {
+    let font = spans[content.runs[run].span.to_u64()].font
+    for next in run + 1..content.runs.len() {
+        if spans[content.runs[next].span.to_u64()].font != font { return content.runs[next].from.to_u64() }
+    }
+    content.text.len()
+}
+
+/// A word ends at white space and between two ideographs, which have no spaces and never change each other.
+priv fn word_end(text: str, from: u64, limit: u64) -> u64 {
+    let at = from
+    let was_ideograph = false
+    while at < limit && !is_space(text.byte(at)) {
+        if text.byte(at) < 0x80 {
+            was_ideograph = false
+            at += 1
+            continue
+        }
+        let char = std.text.decode_char(text, at)
+        let found = properties(char.c)
+        let is_ideograph = line_class(found) == LINE_ID && !is_pictographic(found)
+        if is_ideograph && was_ideograph { break }
+        was_ideograph = is_ideograph
+        at += char.len
+    }
+    at
+}

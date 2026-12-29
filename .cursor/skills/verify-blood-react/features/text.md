@@ -7,7 +7,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-recorded` compares the texts in `text/v1/chromium.json` with `pkg/text`: 83 cases and 300 random ones, in Latin, CJK, Arabic, Hebrew, Devanagari and emoji. The advances come from the same browser, so only the rules are compared.
 - `text-live` compares more random texts with a live Chromium.
 - `text-refused` expects Thai, Lao, Khmer and Burmese to be refused by name, and places in Arabic and Hebrew texts. Lines and widths of the latter are compared.
-- `text-blood` checks exact lines, carets, offsets and refusals on native and VM targets.
+- `text-blood` checks exact lines, carets, offsets, refusals and kept words on native and VM targets.
 
 ## How to get to it (user POV)
 
