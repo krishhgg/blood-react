@@ -2,7 +2,7 @@
 
 This document records the architecture, verification results, and measured performance of the Phase 0 QuickJS-ng integration spike (`pkg/js`, `pkg/js/spike`, and `third_party/quickjs-ng`).
 
-> **This is a report on the Phase 0 prototype, not on the current code.** The coordinator, the buffer pool, their tests and the React fixtures that it describes are gone. [Two threads](scheduler-boundary.md#two-threads) describes what replaced them. The numbers below were not measured again.
+> **This is a report on the Phase 0 prototype, not on the current code.** The coordinator, the buffer pool, their tests and the React fixtures that it describes are gone. [Two threads](scheduler-boundary.md#two-threads) describes what replaced them. The numbers below were not measured again, and `pkg/js` is now compiled with `-O2`.
 
 ## Architecture summary
 

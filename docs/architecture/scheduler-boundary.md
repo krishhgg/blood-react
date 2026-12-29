@@ -193,6 +193,8 @@ The time goes to JavaScript. In the first two rows the lane and the tree take ab
 | 200 | 22.3 | 6.17 | 10.2 | 4.60 | 0.50 | 0.80 | 0.023 |
 | 500 | 51.4 | 10.7 | 25.6 | 11.9 | 1.24 | 2.00 | 0.065 |
 
+`pkg/js` is compiled with `-O2`, because QuickJS then needs about a third less time for React's part. `breact.js.spike.main` for arm64 Linux, stripped and built with `--opt s --lto full`, has 1,924,712 bytes this way, and 1,680,040 with `-Os`. Blood has one set of C flags per package, so our own C file is compiled this way too, which adds 0.9 KB of that.
+
 **Memory.** In Blood 0.0.23, running out of memory ends the process. These places ask for memory while a runtime works:
 
 - a commit, for its nodes, texts and the buffer for its parts, and a tree event, for its text;

@@ -21,7 +21,7 @@ Package {
                 "-std=c11",
                 "-D_GNU_SOURCE",
                 "-DQUICKJS_NG_BUILD",
-                "-Os",
+                "-O2",
                 "-Wno-sign-compare",
                 "-Wno-missing-field-initializers",
                 "-Wno-unused-parameter",
