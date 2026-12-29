@@ -95,6 +95,13 @@ function checkProperty(contract, property, kinds, fail) {
   }
   if (typeof property.inherits !== 'boolean') fail('inherits must be true or false');
 
+  const { omitted } = property;
+  if (omitted && (omitted.length === 0 || new Set(omitted).size !== omitted.length)) fail('omitted must list each keyword once');
+  for (const name of omitted ?? []) {
+    if (name in (property.accepts.enum ?? {})) fail(`${name} is both accepted and omitted`);
+    if (name in contract.wide_keywords) fail(`${name} is a keyword of every property`);
+  }
+
   const { int32, float64 } = property.accepts;
   if (int32 && float64) fail('int32 and float64 share one range, so only one of them can be accepted');
   for (const [kind, rule] of Object.entries(property.accepts)) {
@@ -107,9 +114,6 @@ function checkProperty(contract, property, kinds, fail) {
       if (!numbers.every((number, i) => number === i + 1)) fail('keywords must be numbered 1, 2, 3 and so on');
       for (const [name, number] of Object.entries(contract.wide_keywords)) {
         if (name in rule || !(number > numbers.length)) fail(`${name} is a keyword of every property`);
-      }
-      for (const name of property.omitted ?? []) {
-        if (name in rule) fail(`${name} is both accepted and omitted`);
       }
     } else if (kind === 'string') {
       if (rule !== 'font_family_list') fail(`unknown string form ${rule}`);

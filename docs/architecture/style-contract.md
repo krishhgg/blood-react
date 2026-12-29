@@ -6,7 +6,7 @@
 
 [Wire V1](./wire-v1-spec.md#57-op_set_style-7--21--overrides-bytes) numbers 60 style properties and the kinds of their values. This contract says what the values mean, so that the layout engine and the Tailwind compiler agree. It follows CSS, and section 9 lists each place where it does not. "The compiler" below is whatever turns CSS or class names into wire values.
 
-Of CSS, this page repeats only rules that are easy to miss. What it does not say is as in the specifications, and where they leave a choice, as in Chromium 159: [CSS 2](https://drafts.csswg.org/css2/), [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/), [Position](https://drafts.csswg.org/css-position-3/), [Overflow](https://drafts.csswg.org/css-overflow-3/), [Backgrounds](https://drafts.csswg.org/css-backgrounds-3/), [Text](https://drafts.csswg.org/css-text-4/), [Fonts](https://drafts.csswg.org/css-fonts-4/), [Color](https://drafts.csswg.org/css-color-4/), [Values](https://drafts.csswg.org/css-values-4/) and [Cascade](https://drafts.csswg.org/css-cascade-5/).
+This page says what is special here and repeats little of CSS. What it does not say is as in the specifications, and where they leave a choice, as in Chromium 159: [CSS 2](https://drafts.csswg.org/css2/), [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Display](https://drafts.csswg.org/css-display-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/), [Position](https://drafts.csswg.org/css-position-3/), [Overflow](https://drafts.csswg.org/css-overflow-3/), [Backgrounds](https://drafts.csswg.org/css-backgrounds-3/), [Text](https://drafts.csswg.org/css-text-4/), [Fonts](https://drafts.csswg.org/css-fonts-4/), [Color](https://drafts.csswg.org/css-color-4/), [Values](https://drafts.csswg.org/css-values-4/), [Cascade](https://drafts.csswg.org/css-cascade-5/) and [Basic User Interface](https://drafts.csswg.org/css-ui-4/).
 
 ## 1. Values
 
@@ -62,43 +62,27 @@ What the conditions mean:
 
 ## 4. Boxes
 
-- Every box is `border-box`: width and height include padding and border. If they need more than that, the box grows, so its content is never smaller than 0 in either direction.
+- Every box is `border-box`: width and height include padding and border.
 - `block` stacks its children, and their margins do not collapse. [The limits document](../compatibility/browser-and-platform-limits.md) rules that out.
-- Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows.
-  - Each has the size that CSS gives it. It does not grow or shrink, flex properties and gaps do nothing, and `auto` margins are 0.
-  - A box that does not fit into the row starts a new one, unless the parent's `white-space` is `nowrap` or `pre`.
-  - The boxes of a row stand on their baselines. [CSS 2](https://drafts.csswg.org/css2/#leading), [Flexbox](https://drafts.csswg.org/css-flexbox-1/#flex-baselines) and [Grid](https://drafts.csswg.org/css-grid-2/#grid-baselines) say where those are. Of the two directions of `overflow`, only `overflow-y` counts here: an `inline-block` where it is `hidden`, `scroll` or `auto`, also where `visible` becomes `auto`, stands on its bottom margin edge.
-  - `text-align` places each row. A row that is too wide starts at the left edge.
-  - Children that are `none`, hidden by `OP_SET_HIDDEN`, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
+- Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows. A row is a line of CSS that has only these boxes in it, without text, spaces or a height of its own. Size, line breaks, baselines and `text-align` are as in CSS.
+- Children that are `none`, hidden by `OP_SET_HIDDEN`, `absolute` or `fixed` do not interrupt such a row. Text and every other child do.
 - A root lays out its children like a `block`.
-- A child of a flex or grid container and an `absolute` or `fixed` box become block-level: `inline-block`, `inline-flex` and `inline-grid` act as `block`, `flex` and `grid`.
 - `none` removes the box and its children from layout, drawing, input and accessibility. `OP_SET_HIDDEN` does the same without touching the style, and wins over any `display`.
 - A box can scroll in one direction and clip in the other: `overflow-x: clip` stays `clip` next to `overflow-y: auto`. The current [CSS Overflow draft](https://drafts.csswg.org/css-overflow-3/#overflow-properties) and Chromium 159 say so. Older versions of the draft turned that `clip` into `hidden`.
 - Borders are solid. Their width takes up space and is a whole number of device pixels: rounded down, but at least 1 if it is above 0.
-- Where the corners of `border-radius` would overlap, all radii shrink by the same factor, as in CSS Backgrounds. So `rounded-full` on a box of 100px gives 50px.
 - There is no writing direction yet, so `start` in `text-align` is left. Logical names such as `padding-inline-start` become sides when compiling (`aliases` in the data).
 
 ## 5. Percentages
 
-The table of section 8 names the size that a percentage refers to. It is the same in block and flex containers.
+The table of section 8 names the size that a percentage refers to, in the terms of CSS:
 
-- The **containing block** is the content box of the parent, or the grid area of a grid item.
-- For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none.
-- For `fixed` it is the viewport, or the padding box of the nearest ancestor with a `transform`.
-- For `sticky`, `top` and `bottom` refer to the content box of the nearest ancestor whose `overflow-y` is `hidden`, `scroll` or `auto`, and `left` and `right` to that of the nearest one whose `overflow-x` is. Without such an ancestor they refer to the viewport. The box sticks at that distance from the edge of the same content box, so the padding of the ancestor counts as well.
-- The height that `absolute` and `fixed` boxes refer to is always known, also where it depends on the content, because they are placed after the box around them has its size. The same goes for `top` and `bottom` of `sticky`.
-- Margins and paddings refer to its **width**, also at the top and bottom.
-- A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. A flex item whose `height` acts as `auto` this way does not stretch. CSS makes the height of some items known although they have none of their own:
-  - A stretched item of a flex row or a grid, as soon as its row has a height. The container's height can be unknown.
-  - A flex item in a column of known height.
-  - A flex item in any column whose `flex-basis` is known, or its `height` if `flex-basis` is `auto`. The known height is the one after growing and shrinking.
-  - An `absolute` or `fixed` box with both a `top` and a `bottom`.
-- The height of a **grid area** is known as soon as its row has a height, also in a grid of unknown height and for items that are not stretched. Only while the height of the row is being found, percentages of the area act as the table says. The row does not change when they are resolved.
-- While a width is being found from the content, percentages that refer to it count as 0 for margins, paddings, gaps and minimum sizes, as `auto` for `width`, as `content` for `flex-basis` and as `none` for `max-width`. They are resolved once the width is known.
+- The **containing block** is the one of [CSS 2](https://drafts.csswg.org/css2/#containing-block-details), [Position](https://drafts.csswg.org/css-position-3/#def-cb) and [Grid](https://drafts.csswg.org/css-grid-2/#grid-item-sizing).
+- A height is **unknown** when it is not [definite](https://drafts.csswg.org/css-sizing-3/#definite). [Flexbox](https://drafts.csswg.org/css-flexbox-1/#definite-sizes) and [Grid](https://drafts.csswg.org/css-grid-2/#algo-overview) say which heights of items are definite. The percentage then acts as the value given in the table. A flex item whose percentage acts as `auto` is still not stretched, because its `height` is not `auto`.
+- [Sizing](https://drafts.csswg.org/css-sizing-3/#cyclic-percentage-contribution) says what percentages do while the size that they refer to is still being found from the content.
 
-## 6. Stacking
+## 6. Painting order
 
-`z-index` works on positioned boxes and on children of flex and grid containers. A number, also 0, starts a stacking context. `auto` does not, so the children can go above or below boxes outside it. A positioned box with `auto` is painted together with those at level 0. A child of a flex or grid container that is not positioned is painted like an ordinary box then, below them. On other boxes `z-index` does nothing. A stacking context also starts with `fixed`, `sticky`, an `opacity` below 1 and a `transform`.
+`z-index`, stacking contexts and the order of painting are as in CSS: [CSS 2](https://drafts.csswg.org/css2/#elaborate-stacking-contexts), [Flexbox](https://drafts.csswg.org/css-flexbox-1/#painting), [Grid](https://drafts.csswg.org/css-grid-2/#z-order), [Position](https://drafts.csswg.org/css-position-3/), [`opacity`](https://drafts.csswg.org/css-color-4/#transparency) and [`transform`](https://drafts.csswg.org/css-transforms-1/#transform-rendering).
 
 ## 7. Text
 
@@ -119,7 +103,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 3 | `flex-wrap` | `nowrap` 1, `wrap` 2, `wrap-reverse` 3 | `nowrap` | no |  |  |
 | 4 | `justify-content` | `normal` 1, `stretch` 2, `flex-start` 3, `flex-end` 4, `center` 5, `start` 6, `end` 7, `safe center` 8, `safe flex-end` 9, `space-between` 10, `space-around` 11, `space-evenly` 12 | `normal` | no |  |  |
 | 5 | `align-items` | `normal` 1, `stretch` 2, `flex-start` 3, `flex-end` 4, `center` 5, `start` 6, `end` 7, `safe center` 8, `safe flex-end` 9, `baseline` 10, `last baseline` 11 | `normal` | no |  |  |
-| 6 | `align-self` | `normal` 1, `stretch` 2, `flex-start` 3, `flex-end` 4, `center` 5, `start` 6, `end` 7, `safe center` 8, `safe flex-end` 9, `baseline` 10, `last baseline` 11, `auto` 12 | `auto` | no |  | auto takes align-items of the parent. |
+| 6 | `align-self` | `normal` 1, `stretch` 2, `flex-start` 3, `flex-end` 4, `center` 5, `start` 6, `end` 7, `safe center` 8, `safe flex-end` 9, `baseline` 10, `last baseline` 11, `auto` 12 | `auto` | no |  |  |
 | 7 | `align-content` | `normal` 1, `stretch` 2, `flex-start` 3, `flex-end` 4, `center` 5, `start` 6, `end` 7, `safe center` 8, `safe flex-end` 9, `space-between` 10, `space-around` 11, `space-evenly` 12, `baseline` 13 | `normal` | no |  |  |
 | 8 | `flex-grow` | FLOAT64 >= 0 | 0 | no |  |  |
 | 9 | `flex-shrink` | FLOAT64 >= 0 | 1 | no |  |  |
@@ -128,8 +112,8 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 12 | `column-gap` | `normal` 1; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `normal` | no | own content width | normal is 0 in flex and grid containers. |
 | 13 | `width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width |  |
 | 14 | `height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `auto` |  |
-| 15 | `min-width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width | auto is 0, except for two kinds of items whose overflow-x is visible or clip: a flex item in the main axis (CSS Flexbox 4.5) and a grid item in auto tracks (CSS Grid 6.6), but not in minmax(0, 1fr). |
-| 16 | `min-height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `0px` | auto as for min-width, but with overflow-y. |
+| 15 | `min-width` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block width | auto is as in CSS Flexbox 4.5 and CSS Grid 6.6 for their items, and 0 for other boxes. |
+| 16 | `min-height` | `auto` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `auto` | no | containing block height; if unknown, `0px` | auto is as in CSS Flexbox 4.5 and CSS Grid 6.6 for their items, and 0 for other boxes. |
 | 17 | `max-width` | `none` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `none` | no | containing block width |  |
 | 18 | `max-height` | `none` 1, `min-content` 2, `max-content` 3, `fit-content` 4; MILLI_PX >= 0; PERCENT_MILLI >= 0 | `none` | no | containing block height; if unknown, `none` |  |
 | 19 | `margin-top` | `auto` 1; MILLI_PX; PERCENT_MILLI | 0px | no | containing block width |  |
@@ -156,7 +140,7 @@ Ranges are in wire units: 1000 milli-px are 1px, and 1000 milli-percent are 1%.
 | 40 | `right` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block width |  |
 | 41 | `bottom` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block height; if unknown, `auto` |  |
 | 42 | `left` | `auto` 1; MILLI_PX; PERCENT_MILLI | `auto` | no | containing block width |  |
-| 43 | `z-index` | `auto` 1; INT32 | `auto` | no |  | A number, also 0, starts a stacking context, and auto does not. |
+| 43 | `z-index` | `auto` 1; INT32 | `auto` | no |  |  |
 | 44 | `font-family` | STRING, a font family list | sans-serif | yes |  |  |
 | 45 | `font-size` | MILLI_PX >= 0; PERCENT_MILLI >= 0 | 16px | yes | parent font size | A percentage is inherited as the length it gives. 0 is valid. |
 | 46 | `font-weight` | INT32 1..1000 | 400 | yes |  |  |
@@ -217,7 +201,7 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 - Margins do not collapse.
 - Rows of `inline-block` and the like have no space between the boxes and no height of their own, and text cannot stand in them. CSS places the boxes in a line of text.
 - Text with `font-size: 0` has no width. CSS still adds a `letter-spacing` in px between its letters.
-- `sticky` measures from the content box of the box that scrolls. The [CSS Position draft](https://drafts.csswg.org/css-position-3/#stickypos-insets) says the padding box, but Chromium 159 and 161 use the content box.
+- `sticky` measures from the content box of the box that scrolls: a percentage in `top` refers to the height of that content box, and the box sticks at this distance from its top edge. The same goes for the other sides. The [CSS Position draft](https://drafts.csswg.org/css-position-3/#stickypos-insets) says the padding box, but Chromium 159 and 161 use the content box.
 - A grid has at most 10,000 columns and 10,000 rows. CSS Grid lets an implementation set such a limit.
 - Font names in the wire have no escapes, and only spaces separate their words.
 
@@ -254,7 +238,7 @@ Wire V1 is frozen: its 60 numbers, its value kinds and its reserved byte. A new 
 | `font-stretch` | percent_milli, inherited |
 | `font-variant-numeric` | int32 used as a set of bits, inherited. tabular-nums needs it |
 | `font-feature-settings`, `font-variation-settings` | string, inherited |
-| `text-decoration-line`, `text-decoration-style`, `text-decoration-color`, `text-decoration-thickness`, `text-underline-offset` | int32 used as a set of bits, enum, color, milli_px and milli_px. Not inherited, but drawn through descendants |
+| `text-decoration-line`, `text-decoration-style`, `text-decoration-color`, `text-decoration-thickness`, `text-underline-offset` | int32 used as a set of bits, enum, color, milli_px and milli_px. Only text-underline-offset is inherited. The others are drawn through descendants |
 | `text-transform`, `hyphens`, `word-break`, `overflow-wrap`, `text-wrap` | enum, inherited. The compiler can already turn text-wrap: nowrap into white-space when nothing else sets white-space |
 | `text-indent` | milli_px or percent_milli, inherited |
 | `tab-size` | float64, inherited. Tailwind sets 4 and CSS starts at 8 |

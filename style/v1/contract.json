@@ -34,8 +34,7 @@
       "id": 6, "css": "align-self", "inherits": false,
       "accepts": { "enum": { "normal": 1, "stretch": 2, "flex-start": 3, "flex-end": 4, "center": 5, "start": 6, "end": 7, "safe center": 8, "safe flex-end": 9, "baseline": 10, "last baseline": 11, "auto": 12 } },
       "omitted": ["self-start", "self-end"],
-      "initial": { "enum": "auto" },
-      "note": "auto takes align-items of the parent."
+      "initial": { "enum": "auto" }
     },
     {
       "id": 7, "css": "align-content", "inherits": false,
@@ -112,7 +111,7 @@
       },
       "omitted": ["stretch"],
       "initial": { "enum": "auto" },
-      "note": "auto is 0, except for two kinds of items whose overflow-x is visible or clip: a flex item in the main axis (CSS Flexbox 4.5) and a grid item in auto tracks (CSS Grid 6.6), but not in minmax(0, 1fr)."
+      "note": "auto is as in CSS Flexbox 4.5 and CSS Grid 6.6 for their items, and 0 for other boxes."
     },
     {
       "id": 16, "css": "min-height", "inherits": false,
@@ -123,7 +122,7 @@
       },
       "omitted": ["stretch"],
       "initial": { "enum": "auto" },
-      "note": "auto as for min-width, but with overflow-y."
+      "note": "auto is as in CSS Flexbox 4.5 and CSS Grid 6.6 for their items, and 0 for other boxes."
     },
     {
       "id": 17, "css": "max-width", "inherits": false,
@@ -283,8 +282,7 @@
     {
       "id": 43, "css": "z-index", "inherits": false,
       "accepts": { "enum": { "auto": 1 }, "int32": {} },
-      "initial": { "enum": "auto" },
-      "note": "A number, also 0, starts a stacking context, and auto does not."
+      "initial": { "enum": "auto" }
     },
     {
       "id": 44, "css": "font-family", "inherits": true,
@@ -469,7 +467,7 @@
     { "css": ["font-stretch"], "add": "percent_milli, inherited" },
     { "css": ["font-variant-numeric"], "add": "int32 used as a set of bits, inherited. tabular-nums needs it" },
     { "css": ["font-feature-settings", "font-variation-settings"], "add": "string, inherited" },
-    { "css": ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"], "add": "int32 used as a set of bits, enum, color, milli_px and milli_px. Not inherited, but drawn through descendants" },
+    { "css": ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"], "add": "int32 used as a set of bits, enum, color, milli_px and milli_px. Only text-underline-offset is inherited. The others are drawn through descendants" },
     { "css": ["text-transform", "hyphens", "word-break", "overflow-wrap", "text-wrap"], "add": "enum, inherited. The compiler can already turn text-wrap: nowrap into white-space when nothing else sets white-space" },
     { "css": ["text-indent"], "add": "milli_px or percent_milli, inherited" },
     { "css": ["tab-size"], "add": "float64, inherited. Tailwind sets 4 and CSS starts at 8" },
