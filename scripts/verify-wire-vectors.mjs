@@ -12,7 +12,8 @@
  * 5. All golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
  *    replayed through actual binary wire frames.
  * 6. Measure completion over every short sequence of commits, failures, aborts, resizes and resyncs.
- * 7. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
+ * 7. Resync and rebuild over every short sequence of inputs, compared with a separate record of the rules.
+ * 8. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
  */
 
 import assert from 'node:assert/strict';
@@ -238,7 +239,7 @@ function verifyReassembledLimits() {
   assert.throws(() => decodeCommitOps(payload, 0), exceeded);
 
   // Each SET_TEXT has a 25-byte prefix and spans 64 full chunks.
-  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n };
+  const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 2n };
   const text = 'x'.repeat(C.MAX_COMMIT_PAYLOAD_BYTES / 4 - 25);
   const ops = Array.from({ length: 4 }, (_, i) => ({
     opcode: C.OP_SET_TEXT, node_id: { index: i + 1, gen: 1 }, text,
@@ -262,6 +263,12 @@ function verifyReassembledLimits() {
     assert.equal(op.text, text);
   }
   assert.throws(() => decodeCommitOps(payload, ops.length), exceeded);
+
+  const root = new RootSim(1, 1n, 1n, 1n);
+  const nodes = ops.map(({ node_id }) => ({ opcode: C.OP_CREATE_NODE, node_id, node_kind: C.NODE_KIND_TEXT }));
+  assert.equal(root.applyCommitFrameBytes(encodeCommitBatch({ ...header, commit_seq: 1n }, nodes)).status, 'accepted');
+  const results = frames.map((frame) => root.applyCommitFrameBytes(frame).status);
+  assert.deepEqual([new Set(results.slice(0, -1)), results.at(-1)], [new Set(['staged']), 'accepted'], 'a root takes the largest commit');
   console.log(`ok: standalone commit limits verified (${count} ops, ${offset} bytes across ${frames.length} chunks, +1 rejection before body errors)`);
 }
 
@@ -875,8 +882,15 @@ function verifyEventAdmission() {
   const node = { index: 1, gen: 1 };
   const bit = C.EVENT_MASK_KEY_DOWN;
   const header = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
-  const apply = (sim, commit_seq, ops) =>
-    sim.applyCommitFrameBytes(encodeCommitBatch({ ...header, commit_seq }, ops));
+  const apply = (sim, commit_seq, ops) => sim.applyCommitFrameBytes(
+    encodeCommitBatch({ ...header, structural_epoch: sim.structural_epoch, commit_seq }, ops));
+  // Reject a duplicate, resync epoch 1 and present an empty epoch 2.
+  const recover = (sim) => {
+    assert.equal(apply(sim, 1, []).error_code, C.ERR_DUPLICATE_COMMIT_SEQ);
+    assert.equal(sim.resync(header).status, 'resynced');
+    assert.equal(apply(sim, 1, []).status, 'accepted');
+    assert.equal(sim.authorizePresent({ ...header, structural_epoch: 2n, resize_epoch: 1n, commit_seq: 1n }).status, 'authorized');
+  };
   const key = (seq, overrides = {}) => decodeFrame(encodeEventFrame({
     ...header, event_kind: C.EV_KEY, target_node: node, event_seq: seq, timestamp_us: 1n,
     phase: C.KEY_PHASE_DOWN, key_code: 13, key: 'Enter', code: 'Enter', ...overrides,
@@ -924,17 +938,29 @@ function verifyEventAdmission() {
   }
   const blocked = key(C.MAX_PENDING_EVENT_ACKS + 1);
   const later = key(C.MAX_PENDING_EVENT_ACKS + 2, { phase: C.KEY_PHASE_UP });
-  function saturated() {
+  function filled() {
     const root = setup();
     for (let seq = 2; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) {
       assert.equal(root.dispatchTreeEvent(key(seq)).ack_required, true);
     }
+    return root;
+  }
+  function saturated() {
+    const root = filled();
     assert.equal(root.dispatchTreeEvent(blocked).error_code, C.ERR_LIMIT_EXCEEDED);
     assert.equal(root.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
     return root;
   }
+  const crowd = filled();
+  assert.equal(crowd.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 1, { target_node: { index: 1, gen: 2 } })).error_code,
+    C.ERR_GENERATION_MISMATCH);
+  assert.equal(crowd.blocked_tree_event, null, 'an event on a stale node does not wait for space');
   const full = saturated();
   assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
+  // Only an event that could otherwise wait its turn is told to wait, and its nodes are not looked at yet.
+  assert.equal(full.dispatchTreeEvent(key(1)).error_code, C.ERR_STALE_EVENT);
+  assert.equal(full.dispatchTreeEvent({ ...later, structural_epoch: '2' }).error_code, C.ERR_STALE_STRUCTURAL_EPOCH);
+  assert.equal(full.dispatchTreeEvent({ ...later, target_node: { index: 9, gen: 1 } }).error_code, C.ERR_LIMIT_EXCEEDED);
   assert.equal(full.last_tree_event_seq, BigInt(C.MAX_PENDING_EVENT_ACKS));
   assert.equal(apply(full, 2, [ack]).status, 'accepted');
   assert.equal(full.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
@@ -947,18 +973,19 @@ function verifyEventAdmission() {
   assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_ROOT_CLOSED);
 
   const resizing = setup();
-  const resize = decodeFrame(encodeEventFrame({
-    root_id: 1, root_incarnation: 1n, event_seq: 2n, timestamp_us: 3n,
+  const resizeAt = (event_seq) => decodeFrame(encodeEventFrame({
+    root_id: 1, root_incarnation: 1n, event_seq, timestamp_us: 3n,
     event_kind: C.EV_RESIZE, old_resize_epoch: 1n, new_resize_epoch: 2n,
     width_milli: 1000, height_milli: 1000, dpi_scale_milli: 1000,
   }));
+  const resize = resizeAt(2n);
   const busy = saturated();
   assert.equal(busy.resize(resize).status, 'resized');
   assert.equal(busy.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
   assert.equal(busy.close(header).status, 'closed');
+  assert.equal(busy.blocked_tree_event, null, 'a closed root keeps no waiting event');
   const reset = saturated();
-  assert.equal(apply(reset, 1, []).error_code, C.ERR_DUPLICATE_COMMIT_SEQ);
-  assert.equal(reset.resync().status, 'resynced');
+  recover(reset);
   assert.equal(reset.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 2,
     { structural_epoch: 2n, target_node: nil })).status, 'delivered');
   const deleted = saturated();
@@ -976,11 +1003,52 @@ function verifyEventAdmission() {
   assert.equal(recovering.pending_event_acks.size, 0);
 
   const last = setup();
-  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).status, 'delivered');
+  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL - 1n)).status, 'delivered');
   assert.equal(last.dispatchTreeEvent(key(2)).error_code, C.ERR_STALE_EVENT);
-  assert.equal(last.resync().status, 'resynced');
-  assert.equal(last.last_tree_event_seq, C.U64_MAX_SENTINEL);
+  recover(last);
+  assert.equal(last.last_tree_event_seq, C.U64_MAX_SENTINEL - 1n);
   assert.equal(last.dispatchTreeEvent(key(2, { structural_epoch: 2n, target_node: nil })).error_code, C.ERR_STALE_EVENT);
+  // The last sequence is kept for the close. An event that would be refused anyway does not close the root.
+  assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL, { structural_epoch: 2n })).error_code, C.ERR_NODE_NOT_FOUND);
+  assert.equal(last.alive, true);
+  assert.equal(last.resize(resizeAt(C.U64_MAX_SENTINEL)).error_code, C.ERR_COUNTER_EXHAUSTED);
+  assert.equal(last.alive, false);
+  for (const crowded of [saturated(), filled()]) {
+    assert.equal(crowded.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(crowded.alive, true);
+    assert.ok(crowded.blocked_tree_event, 'the refused event waits for space');
+    const { event_seq } = crowded.blocked_tree_event;
+    assert.equal(apply(crowded, 2, [remove]).status, 'accepted');
+    assert.equal(crowded.dispatchTreeEvent(key(event_seq)).error_code, C.ERR_NODE_NOT_FOUND);
+    assert.equal(crowded.alive, true, 'a retry whose target is gone does not close the root');
+  }
+}
+
+// Each way to run out of a counter also answers the measures still open. Resync has none left to answer.
+function verifyExhaustionClosesMeasures() {
+  const LAST = C.U64_MAX_SENTINEL;
+  const root = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
+  const exhaust = {
+    commit: (sim) => sim.bindCommit({ ...root, commit_seq: LAST + 1n }),
+    resize: (sim) => sim.resize({ ...root, event_seq: 1n, old_resize_epoch: LAST, new_resize_epoch: LAST + 1n }),
+    'event sequence on a resize': (sim) => sim.resize({ ...root, event_seq: LAST, old_resize_epoch: LAST - 1n, new_resize_epoch: LAST }),
+    'event sequence on a tree event': (sim) => sim.dispatchTreeEvent({ ...root, event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN,
+      event_seq: LAST, target_node: { index: 0, gen: 0 } }),
+  };
+  for (const [name, run] of Object.entries(exhaust)) {
+    const resize_epoch = name === 'resize' ? LAST : LAST - 1n;
+    const sim = new RootSim(1, 1n, 1n, resize_epoch);
+    sim.latest_applied_commit = LAST - 1n;
+    sim.last_bound_commit = LAST;
+    const measure = { ...root, resize_epoch, node_id: { index: 1, gen: 1 } };
+    assert.equal(sim.requestMeasure({ ...measure, request_id: 1n, commit_seq: LAST - 1n, defer_until_resize: true }).status, 'pending');
+    assert.equal(sim.requestMeasure({ ...measure, request_id: 2n, commit_seq: LAST }).waiting_for_commit, true);
+    const res = run(sim);
+    assert.equal(res.error_code, C.ERR_COUNTER_EXHAUSTED, name);
+    assert.deepEqual(res.cancelled_requests, ['1', '2'], `${name}: open measures must be answered when the root closes`);
+    assert.equal(sim.active_measures.size, 0, name);
+    assert.equal(sim.alive, false, name);
+  }
 }
 
 function verifySchedulerTraces() {
@@ -1096,7 +1164,7 @@ function verifySchedulerTraces() {
         const decoded = decodeFrame(frameBytes, C.FRAME_KIND_CONTROL);
         res = sim.authorizePresent(decoded);
       } else if (step.action === 'resync') {
-        res = sim.resync();
+        res = sim.resync(step.target);
       } else if (step.action === 'close') {
         const frameBytes = encodeEventFrame({
           event_kind: C.EV_CLOSE,
@@ -1125,6 +1193,10 @@ function verifySchedulerTraces() {
         assert.equal(rejectedSeq, exp.rejected_commit_seq, `${ctx}: sequence named by CTRL_COMMIT_REJECTED`);
       }
       if (exp.chunk !== undefined) assert.deepEqual([res.chunk_index, res.chunk_count], exp.chunk, `${ctx}: chunk index and count`);
+      if (exp.root_closed !== undefined) {
+        assert.equal(res.root_closed, exp.root_closed, `${ctx}: root_closed`);
+        assert.equal(sim.alive, !exp.root_closed, `${ctx}: alive`);
+      }
       if (exp.pending_measures !== undefined) {
         assert.deepEqual(Array.from(sim.active_measures.keys(), String), exp.pending_measures, `${ctx}: pending_measures`);
       }
@@ -1192,9 +1264,50 @@ function verifySchedulerTraces() {
   return doc.traces.length;
 }
 
+// Equal states must give equal text. Raw v8.serialize bytes also depend on how V8 stores a value.
+const describe = (value) => JSON.stringify(value, (_, v) => {
+  if (typeof v === 'bigint') return `${v}n`;
+  if (v instanceof Map) return ['Map', ...v];
+  if (v instanceof Set) return ['Set', ...v];
+  return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
+});
+
+// Try every sequence of at most `maxInputs` inputs and count the distinct states of [model, log].
+function countStates(start, inputs, step, maxInputs) {
+  const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
+  let frontier = [{ saved: save(start), path: [] }];
+  const seen = new Set([describe(start)]);
+  const seenRaw = new Set();
+  for (let depth = 0; depth < maxInputs; depth++) {
+    const reached = [];
+    for (const { saved, path: before } of frontier) {
+      for (const name of inputs) {
+        const [state, log] = v8.deserialize(saved);
+        const sim = Object.assign(Object.create(RootSim.prototype), state);
+        const path = [...before, name];
+        try {
+          if (!step(name, sim, log)) continue;
+        } catch (err) {
+          err.message = `after inputs [${path.join(', ')}]: ${err.message}`;
+          throw err;
+        }
+        const after = save([sim, log]);
+        const raw = after.toString('latin1');
+        if (seenRaw.has(raw)) continue; // Cheap test for most repeats.
+        seenRaw.add(raw);
+        const key = describe([sim, log]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        reached.push({ saved: after, path });
+      }
+    }
+    frontier = reached;
+  }
+  return seen.size;
+}
+
 // Visit every state reachable in a few inputs. No measure may outlive its commit, and none may be answered twice.
 function verifyMeasureCompletion() {
-  const MAX_INPUTS = 7;
   const MAX_REQUESTS = 3;
   const frames = new Map();
   const frame = (kind, binding) => {
@@ -1279,22 +1392,16 @@ function verifyMeasureCompletion() {
     measure_after_next: measure(2n),
     finish_newest: finish((log) => log.issued > 0 && String(log.issued)),
     finish_oldest: finish((log) => [...log.open.keys()][0]),
-    resize: (sim) => sim.resize({ root_id: 1, root_incarnation: 1n,
+    resize: (sim) => sim.resize({ root_id: 1, root_incarnation: 1n, event_seq: 1n,
       old_resize_epoch: sim.resize_epoch, new_resize_epoch: sim.resize_epoch + 1n }),
     resync: (sim, log) => {
-      const res = sim.resync();
+      const res = sim.resync(at(sim, 0n));
+      assert.equal(res.status === 'resynced', log.rejected !== null && !log.closed, 'only a failed live root resyncs');
+      if (res.status !== 'resynced') return res;
       Object.assign(log, { accepted: 0n, bound: 0n, rejected: null, staged: false, created: false });
       return res;
     },
   };
-
-  // Equal states must give equal text. Raw v8.serialize bytes also depend on how V8 stores a value.
-  const describe = (value) => JSON.stringify(value, (_, v) => {
-    if (typeof v === 'bigint') return `${v}n`;
-    if (v instanceof Map) return ['Map', ...v];
-    if (v instanceof Set) return ['Set', ...v];
-    return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
-  });
 
   // What the next attempt must come to. The only operation creates the node that measures ask for.
   const outcome = (name, { staged, created }) => {
@@ -1310,7 +1417,7 @@ function verifyMeasureCompletion() {
       if (!sent) return false;
       const [binding, send] = sent;
       const current = binding.structural_epoch === sim.structural_epoch;
-      const live = current && log.rejected === null && binding.commit_seq > log.accepted &&
+      const live = current && !log.closed && log.rejected === null && binding.commit_seq > log.accepted &&
         binding.commit_seq <= log.bound;
       const before = live ? null : describe(sim);
       res = send(binding);
@@ -1327,6 +1434,9 @@ function verifyMeasureCompletion() {
           if (accepted) assert.equal(res.acked_delete_seq, res.commit_seq);
           if (name === 'last_chunk' && accepted) log.created = true;
           log[res.status] = binding.commit_seq;
+          // Nothing is presented here, so a second epoch's first rejection is always a failed rebuild.
+          log.closed = !accepted && binding.structural_epoch > 1n;
+          assert.equal(sim.alive, !log.closed);
         }
       }
     } else {
@@ -1352,37 +1462,274 @@ function verifyMeasureCompletion() {
     return true;
   }
 
-  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null, staged: false, created: false }];
-  const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
-  let frontier = [{ saved: save(start), path: [] }];
-  const seen = new Set([describe(start)]);
-  const seenRaw = new Set();
-  for (let depth = 0; depth < MAX_INPUTS; depth++) {
-    const reached = [];
-    for (const { saved, path: inputs } of frontier) {
-      for (const name of [...Object.keys(attempts), ...Object.keys(others)]) {
-        const [state, log] = v8.deserialize(saved);
-        const sim = Object.assign(Object.create(RootSim.prototype), state);
-        const path = [...inputs, name];
-        try {
-          if (!step(name, sim, log)) continue;
-        } catch (err) {
-          err.message = `after inputs [${path.join(', ')}]: ${err.message}`;
-          throw err;
-        }
-        const after = save([sim, log]);
-        const raw = after.toString('latin1');
-        if (seenRaw.has(raw)) continue; // Cheap test for most repeats.
-        seenRaw.add(raw);
-        const key = describe([sim, log]);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        reached.push({ saved: after, path });
-      }
+  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null, closed: false, staged: false, created: false }];
+  return countStates(start, [...Object.keys(attempts), ...Object.keys(others)], step, 7);
+}
+
+// Compare the model with a separate record of the rebuild rules after every input.
+// `want.phase` is 'running', 'failed' (needs a resync), 'rebuilding' (no new frame yet) or 'closed'.
+function verifyRecovery() {
+  const MAX_INPUTS = 7;
+  const LAST = 2n ** 64n - 1n;
+  const root = { root_id: 1, root_incarnation: 1n };
+  const child = { index: 2, gen: 1 };
+  const last = { index: 1, gen: 0xffffffff };
+  const bodies = {
+    empty: [],
+    build: [
+      { opcode: C.OP_CREATE_NODE, node_id: child, node_kind: C.NODE_KIND_VIEW },
+      { opcode: C.OP_SET_EVENT_MASK, node_id: child, prevent_default_mask: C.EVENT_MASK_KEY_DOWN },
+    ],
+    // Uses up the last generation of slot 1.
+    retire: [
+      { opcode: C.OP_CREATE_NODE, node_id: last, node_kind: C.NODE_KIND_VIEW },
+      { opcode: C.OP_DELETE_SUBTREE, node_id: last },
+    ],
+  };
+  const frames = new Map();
+  const frame = (name, structural_epoch, commit_seq) => {
+    const key = `${name}:${structural_epoch}:${commit_seq}`;
+    if (!frames.has(key)) {
+      const header = { ...root, structural_epoch, commit_seq };
+      frames.set(key, name === 'unreadable' ? new Uint8Array(3)
+        : name === 'chunk' ? encodeCommitChunk({ ...header, chunk_index: 0, chunk_count: 2, op_count: 1, payload: new Uint8Array(1) })
+        : encodeCommitBatch(header, bodies[name]));
     }
-    frontier = reached;
+    return frames.get(key);
+  };
+
+  // The error this commit must report, or 0.
+  function commitError(name, want) {
+    if (name === 'abort' || name === 'unreadable') return C.ERR_TRUNCATED;
+    if (want.staged) return name === 'chunk' ? C.ERR_DUPLICATE_CHUNK : C.ERR_CHUNK_HEADER_MISMATCH;
+    if (name === 'build' && want.child) return C.ERR_NODE_ALREADY_EXISTS;
+    if (name === 'retire' && want.slot1 === 'retired') return C.ERR_SLOT_RETIRED;
+    if (name === 'retire' && want.slot1 === 'unused') return C.ERR_GENERATION_MISMATCH;
+    return 0;
   }
-  return seen.size;
+  const isClosed = (want) => want.phase === 'closed';
+  function closeWant(want) {
+    Object.assign(want, { phase: 'closed', staged: false, child: false, acks: 0, slot1: 'unused' });
+  }
+  function expectExhausted(res, want) {
+    assert.equal(res.status, 'closed', 'a counter past its last value must close the root');
+    assert.equal(res.error_code, C.ERR_COUNTER_EXHAUSTED);
+    closeWant(want);
+  }
+
+  const commit = (name) => (sim, want) => {
+    const commit_seq = want.applied + 1n;
+    const binding = { ...root, structural_epoch: want.epoch, commit_seq };
+    const active = want.phase === 'running' || want.phase === 'rebuilding';
+    if (active && want.bound < commit_seq) {
+      const bound = sim.bindCommit(binding);
+      if (want.applied === LAST) return expectExhausted(bound, want);
+      assert.equal(bound.status, 'bound');
+      want.bound = commit_seq;
+    }
+    if (commit_seq > LAST) return;
+    const res = name === 'abort' ? sim.abortCommit(binding)
+      : sim.applyCommitFrameBytes(frame(name, want.epoch, commit_seq), binding);
+    if (!active) {
+      assert.equal(res.ctrl_kind, undefined, 'a commit without authority sent a control');
+      return;
+    }
+    const code = commitError(name, want);
+    if (code !== 0) {
+      assert.equal(res.ctrl_kind, C.CTRL_COMMIT_REJECTED);
+      assert.equal(res.error_code, code, 'a rejection must report its own error');
+      assert.equal(res.commit_seq, String(commit_seq));
+      assert.equal(res.root_closed, want.phase === 'rebuilding', 'only a rejection during a rebuild closes the root');
+      want.staged = false;
+      if (want.phase === 'rebuilding') closeWant(want);
+      else want.phase = 'failed';
+    } else if (name === 'chunk') {
+      assert.equal(res.status, 'staged');
+      want.staged = true;
+    } else {
+      assert.equal(res.status, 'accepted');
+      want.applied = commit_seq;
+      if (name === 'build') want.child = true;
+      if (name === 'retire') want.slot1 = 'retired';
+    }
+  };
+  const label = (want) => ({ ...root, structural_epoch: want.epoch });
+  // A decoded frame holds its 64-bit numbers as text.
+  const decoded = (frame) => Object.fromEntries(Object.entries(frame).map(([key, v]) => [key, typeof v === 'bigint' ? String(v) : v]));
+  const event = (want, extra) => decoded({ ...label(want), event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN,
+    event_seq: want.event + 1n, target_node: want.child ? child : { index: 0, gen: 0 }, ...extra });
+  const eventBarrier = (want) => isClosed(want) ? C.ERR_ROOT_CLOSED
+    : want.phase === 'running' ? 0 : C.ERR_RESYNC_REQUIRED;
+
+  const inputs = {
+    empty: commit('empty'),
+    build: commit('build'),
+    retire: commit('retire'),
+    chunk: commit('chunk'),
+    unreadable: commit('unreadable'),
+    abort: commit('abort'),
+    present: (sim, want) => {
+      const res = sim.authorizePresent({ ...label(want), resize_epoch: want.resize, commit_seq: want.applied });
+      const frameId = `${want.epoch}/${want.resize}/${want.applied}`;
+      if (isClosed(want)) assert.equal(res.error_code, C.ERR_ROOT_CLOSED);
+      else if (want.phase === 'failed') assert.equal(res.error_code, C.ERR_RESYNC_REQUIRED);
+      else if (want.applied === 0n || want.frame === frameId) assert.equal(res.error_code, C.ERR_STALE_PRESENT_AUTH);
+      else {
+        assert.equal(res.status, 'authorized', 'any applied commit, even an empty one, can be presented');
+        want.frame = frameId;
+        want.phase = 'running';
+      }
+    },
+    event: (sim, want) => {
+      const res = sim.dispatchTreeEvent(event(want));
+      const refusal = eventBarrier(want);
+      if (refusal !== 0) assert.equal(res.error_code, refusal, 'tree events wait for the first new frame');
+      else if (want.event === LAST - 1n) expectExhausted(res, want); // The last one is for the close.
+      else {
+        assert.equal(res.status, 'delivered');
+        want.event += 1n;
+        if (want.child) want.acks += 1;
+      }
+    },
+    resize: (sim, want) => {
+      const res = sim.resize({ ...root, event_seq: String(want.event + 1n), old_resize_epoch: want.resize, new_resize_epoch: want.resize + 1n });
+      if (isClosed(want)) assert.equal(res.error_code, C.ERR_ROOT_CLOSED);
+      else if (want.resize === LAST || want.event === LAST - 1n) expectExhausted(res, want);
+      else {
+        assert.equal(res.status, 'resized', 'a resize works during recovery');
+        want.resize += 1n;
+      }
+    },
+    resync: (sim, want) => {
+      const res = sim.resync(label(want));
+      if (want.phase !== 'failed') assert.equal(res.status, 'ignored', 'a resync that is not needed does nothing');
+      else if (want.epoch === LAST) expectExhausted(res, want);
+      else {
+        assert.equal(res.status, 'resynced');
+        Object.assign(want, { phase: 'rebuilding', epoch: want.epoch + 1n, applied: 0n, bound: 0n, child: false, acks: 0,
+          slot1: want.slot1 === 'retired' ? 'retired' : 'unused' });
+      }
+    },
+    close: (sim, want) => {
+      const res = sim.close(root);
+      if (isClosed(want)) assert.equal(res.error_code, C.ERR_ROOT_CLOSED);
+      else {
+        assert.equal(res.status, 'closed', 'a close works during recovery');
+        closeWant(want);
+      }
+    },
+  };
+
+  const observe = (sim) => ({
+    alive: sim.alive,
+    needs_resync: sim.alive && sim.requires_resync,
+    epoch: sim.structural_epoch, resize: sim.resize_epoch, event: sim.last_tree_event_seq,
+    applied: sim.latest_applied_commit, bound: sim.last_bound_commit, acked: sim.acked_delete_seq,
+    staged: sim.staged_chunks !== null,
+    nodes: [...sim.nodes.keys()], acks: sim.pending_event_acks.size,
+    highest_slot: sim.high_water_index,
+    retired: [...sim.slots.values()].filter((slot) => slot.state === C.SLOT_STATE_RETIRED).map((slot) => slot.index),
+    frame: sim.presented_frames.map((f) => `${f.structural_epoch}/${f.resize_epoch}/${f.commit_seq}`).at(-1) ?? null,
+  });
+  const predict = (want) => ({
+    alive: !isClosed(want),
+    needs_resync: want.phase === 'failed',
+    epoch: want.epoch, resize: want.resize, event: want.event,
+    applied: want.applied, bound: want.bound, acked: want.applied,
+    staged: want.staged,
+    nodes: want.child ? [2] : [], acks: want.acks,
+    highest_slot: want.child ? 2 : want.slot1 === 'unused' ? 0 : 1,
+    retired: want.slot1 === 'retired' ? [1] : [],
+    frame: want.frame,
+  });
+
+  // Requests with a wrong or old label change nothing, whatever state the root is in.
+  // Where the next commit, size or event would be past its last value, a refused one still leaves the root open.
+  const probed = new Set();
+  function probe(sim, want) {
+    const before = describe(sim);
+    const state = before + describe(want);
+    if (probed.has(state)) return;
+    probed.add(state);
+    // `wrongs` is in the order the root checks them. With two mistakes, the first one decides.
+    const refused = (send, wrongs, rule) => wrongs.forEach(([wrong, code], i) => {
+      for (const [later] of wrongs.slice(i)) {
+        const res = send({ ...later, ...wrong });
+        assert.deepEqual([res.status, res.error_code], ['rejected', isClosed(want) ? C.ERR_ROOT_CLOSED : code], rule);
+      }
+    });
+    const failed = want.phase === 'failed';
+    const all = (code, wrongs) => wrongs.map((wrong) => [wrong, code]);
+    const unlessFailed = (wrongs) => failed ? all(C.ERR_RESYNC_REQUIRED, [{}, ...wrongs.map(([wrong]) => wrong)]) : wrongs;
+    const beforeLast = (value, wrongs) => value < LAST ? wrongs : [];
+    const wrongMount = [[{ root_id: 2 }, C.ERR_ROOT_MISMATCH], [{ root_incarnation: 2n }, C.ERR_STALE_INCARNATION]];
+    const wrongEpoch = all(C.ERR_STALE_STRUCTURAL_EPOCH,
+      [{ structural_epoch: want.epoch - 1n }, ...beforeLast(want.epoch, [{ structural_epoch: want.epoch + 1n }])]);
+
+    for (const [wrong] of [...wrongMount, ...wrongEpoch]) {
+      assert.equal(sim.resync({ ...label(want), ...wrong }).status, 'ignored', 'a resync must name the current root, mount and epoch');
+    }
+    refused((wrong) => sim.close({ ...root, ...wrong }), wrongMount, 'a close must name the current root and mount');
+
+    refused((wrong) => sim.authorizePresent({ ...label(want), resize_epoch: want.resize, commit_seq: want.applied, ...wrong }),
+      [...wrongMount, ...unlessFailed([...wrongEpoch,
+        ...all(C.ERR_COMMIT_NOT_APPLIED, beforeLast(want.applied, [{ commit_seq: want.applied + 1n }])),
+        ...all(C.ERR_STALE_PRESENT_AUTH, [...beforeLast(want.resize, [{ resize_epoch: want.resize + 1n }]),
+          ...(want.applied > 0n ? [{ commit_seq: want.applied - 1n }] : [])])])],
+      'a presentation must name the current mount, epochs and commit');
+
+    const nextCommit = want.bound + 1n;
+    refused((wrong) => sim.bindCommit({ ...label(want), commit_seq: nextCommit, ...wrong }),
+      [...wrongMount, ...wrongEpoch, ...unlessFailed([[{ commit_seq: want.applied }, C.ERR_DUPLICATE_COMMIT_SEQ],
+        ...all(C.ERR_COMMIT_SEQ_GAP, nextCommit <= LAST ? [{ commit_seq: nextCommit + 1n }, { commit_seq: LAST + 1n }] : [])])],
+      'a commit must be the next one of the current epoch');
+
+    const size = want.resize;
+    refused((wrong) => sim.resize({ ...root, event_seq: String(LAST), old_resize_epoch: size, new_resize_epoch: size + 1n, ...wrong }),
+      [...wrongMount, ...all(C.ERR_INVALID_HEADER_FIELD, [[size, size], [size - 1n, size], [size - 1n, size + 1n],
+        ...beforeLast(size, [[size, size + 2n], [size, LAST + 1n], [LAST, LAST + 1n]])]
+        .map(([old_resize_epoch, new_resize_epoch]) => ({ old_resize_epoch, new_resize_epoch })))],
+      'a resize must continue from the current size of the current root');
+
+    const barrier = eventBarrier(want);
+    const missing = { index: 3, gen: 1 };
+    const stale = want.child ? [{ ...child, gen: 2 }] : [];
+    const related = (related_node) => ({ event_kind: C.EV_FOCUS, focus_kind: C.FOCUS_GAINED, related_node });
+    const wrongEvents = [...wrongEpoch, [{ event_seq: want.event }, C.ERR_STALE_EVENT],
+      [{ target_node: missing }, C.ERR_NODE_NOT_FOUND], ...all(C.ERR_GENERATION_MISMATCH, stale.map((target_node) => ({ target_node }))),
+      [related(missing), C.ERR_NODE_NOT_FOUND], ...all(C.ERR_GENERATION_MISMATCH, stale.map(related))];
+    for (const event_seq of [want.event + 1n, LAST]) {
+      refused((wrong) => sim.dispatchTreeEvent(event(want, { event_seq, ...wrong })),
+        [...wrongMount, ...wrongEvents.map(([wrong, code]) => [wrong, barrier || code])],
+        'a tree event must name the current mount and epoch, a new sequence and live nodes');
+    }
+    assert.equal(describe(sim), before, 'a request with an old or wrong label changed state');
+  }
+
+  function step(name, sim, want) {
+    const before = describe(sim);
+    const wasClosed = isClosed(want);
+    const wasFailed = want.phase === 'failed';
+    inputs[name](sim, want);
+    assert.deepEqual(observe(sim), predict(want));
+    if (wasClosed || (wasFailed && !['resync', 'resize', 'close'].includes(name)) || (name === 'resync' && !wasFailed)) {
+      assert.equal(describe(sim), before, 'an input without effect changed state');
+    }
+    probe(sim, want);
+    return true;
+  }
+
+  const begin = (epoch, resize, applied, eventSeq) => {
+    const sim = new RootSim(1, 1n, epoch, resize);
+    sim.preAdvanceSlot(1, 0xfffffffe);
+    sim.latest_applied_commit = sim.last_bound_commit = sim.acked_delete_seq = applied;
+    sim.last_tree_event_seq = eventSeq;
+    return [sim, { phase: 'running', epoch, resize, applied, bound: applied, event: eventSeq,
+      staged: false, child: false, acks: 0, slot1: 'last_generation_left', frame: null }];
+  };
+  // Start once from a new root and once with one value left in every counter.
+  return [begin(1n, 1n, 0n, 0n), begin(LAST - 1n, LAST - 1n, LAST - 1n, LAST - 2n)]
+    .map((start) => countStates(start, Object.keys(inputs), step, MAX_INPUTS));
 }
 
 function verifyGeneratedFixtureDrift() {
@@ -1412,15 +1759,17 @@ function main() {
   verifyCodecSafetyGuards();
   verifyEncoderConstraints();
   verifyEventAdmission();
+  verifyExhaustionClosesMeasures();
   verifyStagingAndDeepTreeRegressions();
   verifySparseAllocatorSnapshot();
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
   const traceCount = verifySchedulerTraces();
   const measureStates = verifyMeasureCompletion();
+  const [freshStates, limitStates] = verifyRecovery();
   verifyGeneratedFixtureDrift();
   console.log(
-    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, and Blood fixture parity`
+    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, ${freshStates} + ${limitStates} recovery states (new root + counters near their limit), and Blood fixture parity`
   );
 }
 

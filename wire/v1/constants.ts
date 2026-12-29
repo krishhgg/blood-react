@@ -729,14 +729,14 @@ export const FOCUS_WINDOW_LOST: number = 4;
 export const CLOSE_REASON_USER: number = 1;
 /** Application requested root unmount/close. */
 export const CLOSE_REASON_PROGRAMMATIC: number = 2;
-/** OS or runtime shutdown. */
+/** OS or runtime shutdown, or the host closed the root because a rebuild failed or a counter ran out. */
 export const CLOSE_REASON_SYSTEM_SHUTDOWN: number = 3;
 
 // --- Protocol control and reply frame kinds ---
 
 /** Host acknowledges atomic commit and deletion reuse watermark. */
 export const CTRL_COMMIT_ACCEPTED: number = 1;
-/** Host rejects commit with typed ErrorCode and requires_resync=1. */
+/** Host rejects commit with typed ErrorCode and requires_resync=1. If the commit was part of a rebuild with no frame yet, the root also closes. */
 export const CTRL_COMMIT_REJECTED: number = 2;
 /** JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. Then reply MEASURE_STATUS_CLOSED if the root needs a resync or commit_seq was never submitted. */
 export const CTRL_MEASURE_REQ: number = 3;
@@ -901,7 +901,7 @@ export const ERR_DUPLICATE_CHUNK: number = 42;
 export const ERR_DUPLICATE_COMMIT_SEQ: number = 43;
 /** commit_seq is not the next one: past latest_applied_commit + 1, past the last bound sequence, or not the one bound to this attempt. */
 export const ERR_COMMIT_SEQ_GAP: number = 44;
-/** Root is latched in requires_resync after prior CommitRejected. A later commit in that epoch fails locally and is not reported again. */
+/** Root needs a resync after a rejected commit. A later commit in that epoch fails locally and is not reported again. Tree events get this error until the first frame after the resync. */
 export const ERR_RESYNC_REQUIRED: number = 45;
 /** root_incarnation did not match active mounted incarnation. */
 export const ERR_STALE_INCARNATION: number = 46;
@@ -943,7 +943,7 @@ export const ERR_STALE_PRESENT_AUTH: number = 80;
 export const ERR_PRESENT_SUPPRESSED: number = 81;
 /** CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a submitted commit waits until it applies or the request closes. */
 export const ERR_COMMIT_NOT_APPLIED: number = 82;
-/** Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap. */
+/** Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap. A root that needs the next value closes. */
 export const ERR_COUNTER_EXHAUSTED: number = 83;
 /** TEXT_MEASURE_BATCH_RESP batch_id, request_id, or font_epoch was stale or already consumed. */
 export const ERR_STALE_MEASURE_BATCH: number = 84;

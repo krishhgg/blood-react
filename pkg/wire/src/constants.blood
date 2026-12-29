@@ -730,14 +730,14 @@ pub const FOCUS_WINDOW_LOST: u8 = 4u8
 pub const CLOSE_REASON_USER: u8 = 1u8
 /// Application requested root unmount/close.
 pub const CLOSE_REASON_PROGRAMMATIC: u8 = 2u8
-/// OS or runtime shutdown.
+/// OS or runtime shutdown, or the host closed the root because a rebuild failed or a counter ran out.
 pub const CLOSE_REASON_SYSTEM_SHUTDOWN: u8 = 3u8
 
 // --- Protocol control and reply frame kinds ---
 
 /// Host acknowledges atomic commit and deletion reuse watermark.
 pub const CTRL_COMMIT_ACCEPTED: u8 = 1u8
-/// Host rejects commit with typed ErrorCode and requires_resync=1.
+/// Host rejects commit with typed ErrorCode and requires_resync=1. If the commit was part of a rebuild with no frame yet, the root also closes.
 pub const CTRL_COMMIT_REJECTED: u8 = 2u8
 /// JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. Then reply MEASURE_STATUS_CLOSED if the root needs a resync or commit_seq was never submitted.
 pub const CTRL_MEASURE_REQ: u8 = 3u8
@@ -902,7 +902,7 @@ pub const ERR_DUPLICATE_CHUNK: u16 = 42u16
 pub const ERR_DUPLICATE_COMMIT_SEQ: u16 = 43u16
 /// commit_seq is not the next one: past latest_applied_commit + 1, past the last bound sequence, or not the one bound to this attempt.
 pub const ERR_COMMIT_SEQ_GAP: u16 = 44u16
-/// Root is latched in requires_resync after prior CommitRejected. A later commit in that epoch fails locally and is not reported again.
+/// Root needs a resync after a rejected commit. A later commit in that epoch fails locally and is not reported again. Tree events get this error until the first frame after the resync.
 pub const ERR_RESYNC_REQUIRED: u16 = 45u16
 /// root_incarnation did not match active mounted incarnation.
 pub const ERR_STALE_INCARNATION: u16 = 46u16
@@ -944,7 +944,7 @@ pub const ERR_STALE_PRESENT_AUTH: u16 = 80u16
 pub const ERR_PRESENT_SUPPRESSED: u16 = 81u16
 /// CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a submitted commit waits until it applies or the request closes.
 pub const ERR_COMMIT_NOT_APPLIED: u16 = 82u16
-/// Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap.
+/// Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap. A root that needs the next value closes.
 pub const ERR_COUNTER_EXHAUSTED: u16 = 83u16
 /// TEXT_MEASURE_BATCH_RESP batch_id, request_id, or font_epoch was stale or already consumed.
 pub const ERR_STALE_MEASURE_BATCH: u16 = 84u16

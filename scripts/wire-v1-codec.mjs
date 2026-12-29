@@ -2097,6 +2097,12 @@ function eventBit(ev) {
   }
 }
 
+// One past U64_MAX_SENTINEL. No frame can carry it, so it only appears where the host needs the next value.
+const PAST_LAST_U64 = U64_MASK + 1n;
+const coerceNextU64 = (val) => (val === PAST_LAST_U64 ? val : coerceU64(val));
+// Kept for EV_CLOSE, so a root that runs out can still say it closed.
+const CLOSE_EVENT_SEQ = C.U64_MAX_SENTINEL;
+
 export class RootSim {
   constructor(root_id, root_incarnation, structural_epoch = 1n, resize_epoch = 1n) {
     this.root_id = root_id;
@@ -2105,6 +2111,7 @@ export class RootSim {
     this.resize_epoch = coerceU64(resize_epoch);
     this.alive = true;
     this.requires_resync = false;
+    this.rebuilding = false; // From a resync until the first frame of its epoch.
     this.latest_applied_commit = 0n;
     this.last_bound_commit = 0n; // Highest sequence reserved for a submitted attempt in this epoch.
     this.acked_delete_seq = 0n;
@@ -2132,7 +2139,8 @@ export class RootSim {
     if (!this.alive) return reject(C.ERR_ROOT_CLOSED);
     if (ev.root_id !== this.root_id) return reject(C.ERR_ROOT_MISMATCH);
     if (coerceU64(ev.root_incarnation) !== this.root_incarnation) return reject(C.ERR_STALE_INCARNATION);
-    if (this.requires_resync) return reject(C.ERR_RESYNC_REQUIRED);
+    // The last frame of the old epoch stays on screen until the rebuilt tree is presented.
+    if (this.requires_resync || this.rebuilding) return reject(C.ERR_RESYNC_REQUIRED);
     if (coerceU64(ev.structural_epoch) !== this.structural_epoch) return reject(C.ERR_STALE_STRUCTURAL_EPOCH);
     const seq = coerceU64(ev.event_seq);
     if (seq <= this.last_tree_event_seq) return reject(C.ERR_STALE_EVENT);
@@ -2154,13 +2162,12 @@ export class RootSim {
     }
     const target = this.nodes.get(ev.target_node.index);
     const pending = (target?.prevent_default_mask & bit) !== 0;
-    if (pending) {
-      if (this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) {
-        this.blocked_tree_event = head ?? structuredClone(ev);
-        return reject(C.ERR_LIMIT_EXCEEDED);
-      }
-      this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
+    if (pending && this.pending_event_acks.size >= C.MAX_PENDING_EVENT_ACKS) {
+      this.blocked_tree_event = head ?? structuredClone(ev);
+      return reject(C.ERR_LIMIT_EXCEEDED);
     }
+    if (seq === CLOSE_EVENT_SEQ) return this.closeExhausted();
+    if (pending) this.pending_event_acks.set(seq, { node_id: { ...ev.target_node }, event_bit: bit });
     this.last_tree_event_seq = seq;
     return { status: 'delivered', ack_required: pending };
   }
@@ -2318,7 +2325,7 @@ export class RootSim {
     if (coerceU64(binding.root_incarnation) !== this.root_incarnation) return C.ERR_STALE_INCARNATION;
     if (coerceU64(binding.structural_epoch) !== this.structural_epoch) return C.ERR_STALE_STRUCTURAL_EPOCH;
     if (this.requires_resync) return C.ERR_RESYNC_REQUIRED; // The first rejection ended this epoch.
-    const seq = coerceU64(binding.commit_seq);
+    const seq = coerceNextU64(binding.commit_seq);
     if (seq <= this.latest_applied_commit) return C.ERR_DUPLICATE_COMMIT_SEQ;
     return seq > this.last_bound_commit ? C.ERR_COMMIT_SEQ_GAP : 0;
   }
@@ -2326,10 +2333,11 @@ export class RootSim {
   // Reserve the next sequence before its attempt is sent. Each sequence is bound once.
   bindCommit(binding) {
     let code = this.bindingError(binding);
-    const seq = coerceU64(binding.commit_seq);
+    const seq = coerceNextU64(binding.commit_seq);
     if (code === 0) code = C.ERR_DUPLICATE_COMMIT_SEQ;
     else if (code === C.ERR_COMMIT_SEQ_GAP && seq === this.last_bound_commit + 1n) code = 0;
     if (code !== 0) return { status: 'rejected', error_code: code, error_name: C.ERROR_NAMES[code] };
+    if (seq === PAST_LAST_U64) return this.closeExhausted();
     this.last_bound_commit = seq;
     return { status: 'bound' };
   }
@@ -2350,16 +2358,18 @@ export class RootSim {
   rejectCommit(boundSeq, code, failedOpIndex = C.NO_OP_INDEX) {
     this.staged_chunks = null;
     this.requires_resync = true;
-    // Every request listed here completes once with MEASURE_STATUS_CLOSED and a zero rectangle.
-    const cancelledRequests = Array.from(this.active_measures.keys(), (id) => id.toString());
-    this.active_measures.clear();
+    const cancelledRequests = this.cancelMeasures();
+    // A rebuild that fails before its first frame would fail again, so it is not retried.
+    const rootClosed = this.rebuilding;
+    if (rootClosed) this.release();
     return {
       status: 'rejected',
       ctrl_kind: C.CTRL_COMMIT_REJECTED,
       error_code: code,
       error_name: C.ERROR_NAMES[code],
       failed_op_index: failedOpIndex,
-      requires_resync: 1,
+      requires_resync: 1, // The wire field is always 1. A resync for a closed root does nothing.
+      root_closed: rootClosed,
       commit_seq: boundSeq.toString(),
       cancelled_requests: cancelledRequests,
     };
@@ -2975,7 +2985,8 @@ export class RootSim {
   resize(ev) {
     const inc = coerceU64(ev.root_incarnation);
     const oldEp = coerceU64(ev.old_resize_epoch);
-    const newEp = coerceU64(ev.new_resize_epoch);
+    const newEp = coerceNextU64(ev.new_resize_epoch);
+    const eventSeq = coerceU64(ev.event_seq);
     if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED };
     if (ev.root_id !== undefined && ev.root_id !== this.root_id) {
       return { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH };
@@ -2984,6 +2995,7 @@ export class RootSim {
     if (oldEp !== this.resize_epoch || newEp !== oldEp + 1n) {
       return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
     }
+    if (newEp === PAST_LAST_U64 || eventSeq === CLOSE_EVENT_SEQ) return this.closeExhausted();
     this.resize_epoch = newEp;
     const cancelledRequests = [];
     for (const [reqId, info] of Array.from(this.active_measures.entries())) {
@@ -3056,6 +3068,7 @@ export class RootSim {
     this.latest_presented_structural_epoch = se;
     this.latest_presented_resize_epoch = epoch;
     this.latest_presented_commit = cseq;
+    this.rebuilding = false;
     this.presented_frames.push({
       structural_epoch: se.toString(),
       resize_epoch: epoch.toString(),
@@ -3070,28 +3083,31 @@ export class RootSim {
   }
 
   /**
-   * Complete atomic structural resync barrier (§9.2 / §9.3):
-   * - Increments structural_epoch (rejects if maxed at U64_MAX_SENTINEL).
-   * - Closes any measurement still pending. After a rejection there are none.
-   * - Resets commit_seq watermarks, clears measure_recovery and staged_chunks.
-   * - Clears tree state and non-retired slots while STRICTLY PRESERVING
-   *   permanently retired (0xFFFF_FFFF) slots for the remainder of root_incarnation!
+   * Host call that starts a rebuild (§9.2 / §9.3). It names the root, mount and epoch it is
+   * for, and does nothing unless that epoch is current and ended in a rejection.
+   * - Increments structural_epoch, or closes the root if it cannot increase.
+   * - Resets commit sequences, measure_recovery and tree state. The rejection already
+   *   discarded staged chunks and closed every measure.
+   * - Keeps the resize epoch, the event sequence and permanently retired slots.
    */
-  resync() {
-    if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED, error_name: 'ERR_ROOT_CLOSED' };
-    if (this.structural_epoch === C.U64_MAX_SENTINEL) {
-      return { status: 'rejected', error_code: C.ERR_COUNTER_EXHAUSTED, error_name: 'ERR_COUNTER_EXHAUSTED' };
+  resync(target) {
+    if (
+      !this.alive ||
+      !this.requires_resync ||
+      target.root_id !== this.root_id ||
+      coerceU64(target.root_incarnation) !== this.root_incarnation ||
+      coerceU64(target.structural_epoch) !== this.structural_epoch
+    ) {
+      return { status: 'ignored' };
     }
+    if (this.structural_epoch === C.U64_MAX_SENTINEL) return this.closeExhausted();
     this.structural_epoch += 1n;
     this.requires_resync = false;
+    this.rebuilding = true;
     this.latest_applied_commit = 0n;
     this.last_bound_commit = 0n;
     this.acked_delete_seq = 0n;
-    this.staged_chunks = null;
     this.measure_recovery = { stage: 'None', floor_commit: 0n };
-
-    const cancelledMeasures = Array.from(this.active_measures.keys()).map((k) => k.toString());
-    this.active_measures.clear();
 
     this.root_children = [];
     this.nodes.clear();
@@ -3114,7 +3130,6 @@ export class RootSim {
     return {
       status: 'resynced',
       structural_epoch: this.structural_epoch.toString(),
-      cancelled_requests: cancelledMeasures,
       preserved_retired_slots: Array.from(preservedRetired.keys()).sort((a, b) => a - b),
     };
   }
@@ -3125,10 +3140,26 @@ export class RootSim {
     if (coerceU64(ev.root_incarnation) !== this.root_incarnation) {
       return { status: 'rejected', error_code: C.ERR_STALE_INCARNATION };
     }
+    return { status: 'closed', cancelled_requests: this.release() };
+  }
+
+  // A counter has no value left, so the host closes the root and sends EV_CLOSE.
+  closeExhausted() {
+    const code = C.ERR_COUNTER_EXHAUSTED;
+    return { status: 'closed', error_code: code, error_name: C.ERROR_NAMES[code], cancelled_requests: this.release() };
+  }
+
+  // Each listed request completes once with MEASURE_STATUS_CLOSED and a zero rectangle.
+  cancelMeasures() {
+    const cancelled = Array.from(this.active_measures.keys(), (id) => id.toString());
+    this.active_measures.clear();
+    return cancelled;
+  }
+
+  // End the mount and drop everything it holds. Returns the measures this closes.
+  release() {
     this.alive = false;
     this.staged_chunks = null;
-    const cancelled = Array.from(this.active_measures.keys()).map((k) => k.toString());
-    this.active_measures.clear();
     this.root_children = [];
     this.nodes.clear();
     this.slots.clear();
@@ -3136,6 +3167,6 @@ export class RootSim {
     this.pending_event_acks.clear();
     this.event_ack_count = 0;
     this.high_water_index = 0;
-    return { status: 'closed', cancelled_requests: cancelled };
+    return this.cancelMeasures();
   }
 }
