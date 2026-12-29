@@ -49,7 +49,9 @@ test "offsets lead to the original and back" {
 
 test "words wrap at spaces" {
     assert broken(.Normal, "aa bb cc", 50_000)? == "aa bb |cc"
-    assert broken(.Normal, "aa bb cc", 49_999)? == "aa |bb |cc"
+    // A line can be 1/64 px too long.
+    assert broken(.Normal, "aa bb cc", 49_985)? == "aa bb |cc"
+    assert broken(.Normal, "aa bb cc", 49_984)? == "aa |bb |cc"
     assert broken(.Nowrap, "aa bb cc", 10_000)? == "aa bb cc"
     assert broken(.Normal, "abcdef gh", 30_000)? == "abcdef |gh"
 }
@@ -71,6 +73,12 @@ test "a text fits in the width that it reports" {
         assert found.lines(max).lines.len() == 1
         for line in found.lines(min).lines { assert line.width <= min || line.width - 10_000 <= min }
     }
+}
+
+test "the smallest width breaks where lines do" {
+    // Chromium does not count the break after a hyphen that starts a span, but its lines have it.
+    let found = paragraph_of(.Normal, [span(), span()], [(0, "abcd"), (1, "-1")])?
+    assert found.widths().0 == 50_000 && found.lines(0).lines.len() == 2
 }
 
 test "white space at the end of a line" {

@@ -15,12 +15,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
-import { encodeCase, isRightToLeft, randomCase, styleOf, textsOf } from './text-cases.mjs';
+import { encodeCase, isRightToLeft, randomCase, spansOf, styleOf, textsOf } from './text-cases.mjs';
 import { askChromium, loadRecord, recordedCases } from './text-chromium.mjs';
 
 const FIXTURE_PATH = 'pkg/text_check/src/texts_fixture.blood';
 
-/** In 1/1000 px. Chromium rounds the width of each part of a line to 1/64 px, and a long line has more parts. */
+/** In 1/1000 px. Chromium rounds each part of a line up to 1/64 px, and a long line has more parts. */
 const TOLERANCE = 100;
 const toleranceOf = (width) => TOLERANCE + width / 10_000;
 
@@ -80,13 +80,18 @@ function isSamePlace(text, a, b) {
   return between === '' || (styleOf(text)['white-space'] === 'pre-line' && /^[ \t]*$/.test(between) && all[Math.max(a, b)] === '\n');
 }
 
+/**
+ * Whether a hyphen starts a span or a part in another direction. For the smallest width Chromium counts no break
+ * after it, but its lines do break there.
+ */
+const hasHyphenAtBorder = (text) => textsOf(text).some((each) => each.text[0] === '-' || (isRightToLeft(text) && each.text.includes('-')));
+
 /** What differs from the lines of Chromium, or null. */
 export function differenceOf(text, line) {
   if (/^[a-z]/.test(line)) return line;
   const found = parseAnswer(line);
-  // Where scripts of both directions meet, Chromium gives a larger smallest width than its own lines need.
-  const isMixed = text.name.startsWith('random') && isRightToLeft(text);
-  const wrongWidth = found.widest.findIndex((width, i) => !(i === 0 && isMixed) && !isNear(width, text.widest[i], TOLERANCE_OF_ALL));
+  const isUnclear = hasHyphenAtBorder(text);
+  const wrongWidth = found.widest.findIndex((width, i) => !(i === 0 && isUnclear) && !isNear(width, text.widest[i], TOLERANCE_OF_ALL + toleranceOf(text.widest[i]) - TOLERANCE));
   if (wrongWidth >= 0) return `${['min', 'max'][wrongWidth]}-content: expected ${text.widest[wrongWidth]}, found ${found.widest[wrongWidth]}`;
   for (const [i, { width, height, lines, points }] of text.answers.entries()) {
     // Lines without anything visible have no place in a browser.
@@ -105,23 +110,36 @@ export function differenceOf(text, line) {
 
 const encode = (text) => encodeCase(text, text, text.answers);
 
-/** Whether a line of one side is as wide as its space, so that rounding decides what fits. */
-const isAtEdge = ({ answers }, line) => [answers, parseAnswer(line).answers].some((sides) => sides
-  .some(({ lines }, i) => lines.some(([,, size]) => Math.abs(size - answers[i].width * 1000) <= 1000 / 32)));
+/**
+ * Whether a little more or less space gives the lines of Chromium. Then a line is exactly as wide as its space.
+ * Chromium rounds each part of a line up to 1/64 px, so the sum is less exact with more spans.
+ */
+function isAtEdge(program, text) {
+  if (text.refused !== undefined) return false;
+  const most = Math.min(1 + spansOf(text).length, 6);
+  const shifts = Array.from({ length: 2 * most + 1 }, (_, i) => (i - most) / 64);
+  return text.answers.every((answer) => {
+    const single = { ...text, answers: [answer] };
+    const inputs = shifts.map((shift) => encodeCase(text, text, [{ ...answer, width: Math.max(answer.width + shift, 0) }]));
+    return runProgram(program, inputs).some((line) => differenceOf(single, line) === null);
+  });
+}
 
 /** Compares texts with the lines they should have. Returns whether all agree. */
-function compare(texts, lines) {
+function compare(program, texts, lines) {
   let failed = 0;
+  const edges = [];
   for (const [i, text] of texts.entries()) {
     const difference = differenceOf(text, lines[i]);
     if ((text.refused ?? null) !== null ? difference === `refused ${text.refused}` : difference === null) continue;
-    if (!/^[a-z]/.test(lines[i]) && isAtEdge(text, lines[i])) {
-      console.log(`not compared, a line is exactly as wide as its space: ${text.name}: ${difference}`);
+    if (isAtEdge(program, text)) {
+      edges.push(text.name);
       continue;
     }
     failed++;
     if (failed <= 10) console.error(`FAIL: ${text.name}: ${difference}\n  ${JSON.stringify(text.style)} ${JSON.stringify(text.content)}`);
   }
+  if (edges.length > 0) console.log(`not compared, a line is exactly as wide as its space: ${edges.join(', ')}`);
   if (failed > 0) console.error(`FAIL: ${failed} of ${texts.length} texts differ`);
   return failed === 0;
 }
@@ -164,7 +182,7 @@ const countOf = (texts) => {
 function compareRecorded(program, write) {
   const texts = expectedTexts();
   const lines = runProgram(program, texts.map(encode));
-  if (!compare(texts, lines)) return false;
+  if (!compare(program, texts, lines)) return false;
   const source = fixtureSource(texts, lines);
   const file = path.join(REPO_ROOT, FIXTURE_PATH);
   if (write) {
@@ -182,7 +200,7 @@ function compareLive(program, chromium, first, seeds) {
   const cases = Array.from({ length: seeds }, (_, i) => ({ name: `random ${first + i}`, ...randomCase(first + i) }));
   const answers = askChromium(chromium, cases);
   const texts = cases.map((test, i) => ({ ...test, ...answers[i] }));
-  if (!compare(texts, runProgram(program, texts.map(encode)))) return false;
+  if (!compare(program, texts, runProgram(program, texts.map(encode)))) return false;
   console.log(`ok: ${countOf(texts)} from seed ${first} agree with Chromium within ${TOLERANCE / 1000} px`);
   return true;
 }

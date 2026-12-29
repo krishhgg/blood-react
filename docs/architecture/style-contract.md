@@ -217,6 +217,7 @@ The test does not cover these:
 - `visibility: collapse` acts as `hidden`. CSS Flexbox removes the item but keeps its height, and Chromium does not do that either.
 - Margins do not collapse.
 - Rows of `inline-block` and the like have no space between the boxes and no height of their own, and text cannot stand in them. CSS places the boxes in a line of text.
+- CJK punctuation keeps its full width where two marks meet. In CSS, `text-spacing-trim` is `normal` and takes half of one away. V1 has no property for it.
 - Text with `font-size: 0` has no width. CSS still adds a `letter-spacing` in px between its letters.
 - `sticky` measures from the content box of the box that scrolls: a percentage in `top` refers to the height of that content box, and the box sticks at this distance from its top edge. The same goes for the other sides. The [CSS Position draft](https://drafts.csswg.org/css-position-3/#stickypos-insets) says the padding box, but Chromium 159 and 161 use the content box.
 - Font names in the wire have no escapes, and only spaces separate their words.

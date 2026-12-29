@@ -71,8 +71,9 @@ pub fn Paragraph.lines(paragraph: Paragraph, width: i64) -> Lines {
     found
 }
 
-/// Chromium cuts both to 1/64 px. This decision is the only one where that can be seen, so we do the same.
-priv fn fits(length: i64, width: i64) -> bool { length * 64 / 1_000 <= width * 64 / 1_000 }
+/// Chromium counts in 1/64 px. It rounds the letters up, the space down, and lets a line be one unit too long.
+/// This decision is the only one where that can be seen, so we do the same.
+priv fn fits(length: i64, width: i64) -> bool { (length * 64 + 999) / 1_000 <= width * 64 / 1_000 + 1 }
 
 /// The segment after the last one that fits.
 priv fn line_end(paragraph: Paragraph, first: u64, width: i64) -> u64 {

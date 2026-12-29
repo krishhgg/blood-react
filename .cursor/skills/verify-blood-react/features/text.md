@@ -19,7 +19,7 @@ Run the checks from the checkout root. [Text engine](../../../../docs/architectu
 Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. A live browser also needs the fonts of the Ubuntu packages `fonts-dejavu-core` and `blender-data`; the scripts check their hashes.
 
 - **Recorded texts:** Run `node scripts/compare-text.mjs`. Expect `ok` and 383 texts, 2 of them refused by name.
-- **Live Chromium:** Set `CHROMIUM` to a `chrome-headless-shell` executable. Run `node scripts/text-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-text.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. Use `--first` for other seeds. Texts where a line is exactly as wide as its space are listed and not compared.
+- **Live Chromium:** Set `CHROMIUM` to a `chrome-headless-shell` executable. Run `node scripts/text-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-text.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. Use `--first` for other seeds. Texts where a line is exactly as wide as its space are listed and not compared. Ask for at most 1,000 texts at once, or the browser runs out of time.
 - **New cases:** Add them to `text/v1/cases.json`. Run `node scripts/text-chromium.mjs "$CHROMIUM"` and `node scripts/compare-text.mjs --write`, and review the changed lines.
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/text/ pkg/text_check/` and the same with `--engine vm`. Expect all tests to pass on each, with zero skips and refusals.
 - **Shaping on Linux:** Run `node spikes/text-shaping/compare.mjs "$CHROMIUM"` for widths and `node spikes/text-shaping/compare.mjs --measure` for times and memory.

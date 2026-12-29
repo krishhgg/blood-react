@@ -112,7 +112,9 @@ Advances are 1/1000 px in `i32`, sums are `i64`. Nothing is a float.
 
 1. The shaper rounds running totals of a word, not single glyphs. So a word is off by at most half a thousandth, however long it is.
 2. Widths and lines add the same whole numbers.
-3. To decide what fits, both sides are cut to 1/64 px, as `pkg/layout` does for flex lines and as Chromium does for all lengths. `width <= space` before the cut means the same after it.
+3. A line fits if its length, rounded up to 1/64 px, is at most 1/64 px more than the space, rounded down. That is Chromium's rule: it gave the exact limit in 52 of 52 tries. What fits exactly always fits by this rule too.
+
+Chromium rounds each span of a line up, and we round the line once. So a line with several spans can end elsewhere if it is within a few 1/64 px of its space.
 
 **Device pixels:** The painter gets x of a fragment and adds the advances of the glyphs in 1/1000 px. Only then it multiplies with the scale. Baselines go to whole device pixels, and x to a quarter of one, so each glyph has at most four pictures in the atlas. Advances are not hinted. A text then has the same lines at each scale.
 
@@ -170,9 +172,11 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 83 cases and 300 random texts with 4,365 lines. They agree within 0.1 px, plus what Chromium loses by cutting each part to 1/64 px. 3,000 more random texts agree with Chromium 159, and 1,000 with 161. CI uses the record.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 83 cases and 300 random texts with 4,365 lines. They agree within 0.1 px and 1/10,000 of the width, because Chromium rounds each part up to 1/64 px. 20,000 more random texts agree with Chromium 159, and 1,000 with 161. CI uses the record.
 
-Not compared, because Chromium says nothing useful there: places in Arabic and Hebrew, the smallest width of random texts with both directions, and texts where a line is exactly as wide as its space (4 of the 3,000). Where we follow the draft against Chromium 159, a test in Blood holds the rule.
+Not compared are places in Arabic and Hebrew, and texts where up to 6/64 px more or less space gives Chromium's lines (16 of 20,000 fresh ones).
+
+**One known difference:** in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that break. It loses sight of the letter before the span. Ours counts it, as CSS asks. The oracle leaves out the smallest width of texts where a hyphen starts a span or a part in another direction. Where we follow the draft against Chromium 159, a test in Blood holds the rule.
 
 ## Rejected
 
@@ -211,9 +215,8 @@ Steps 1 to 5 exist.
 
 ## Proposals
 
-They change other pages, so they are not done here:
+They change other pages. The first two go there with step 8:
 
 1. **Wire V1 §8.6** gives a text that ends in a line end one more, empty line. Browsers don't. Proposal: only for TextArea.
 2. **Wire V1 §8:** say that measured advances contain `letter-spacing`.
-3. **Style contract:** add `overflow-wrap`, because TextArea needs `break-word` and Tailwind has `break-words`. `word-break` and `hyphens` can wait.
-4. **Style contract:** say that CJK punctuation is not trimmed, and list it as a difference.
+3. **The next wire version:** add `overflow-wrap`, because TextArea needs `break-word` and Tailwind has `break-words`. The 60 properties of V1 stay as they are. `word-break` and `hyphens` can wait.
