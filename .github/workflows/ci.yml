@@ -172,7 +172,7 @@ jobs:
         shell: bash
         run: node scripts/gen-style-contract.mjs --check
 
-      - name: Style contract against the wire vectors
+      - name: Style contract against the wire vectors and the recorded answers of Chromium
         shell: bash
         run: node --test scripts/style-contract.test.mjs
 

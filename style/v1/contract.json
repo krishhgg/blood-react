@@ -337,7 +337,7 @@
       "note": "Works only when overflow-x is not visible."
     },
     {
-      "id": 52, "css": "max-lines", "inherits": false,
+      "id": 52, "css": "max-lines", "chromium": "-webkit-line-clamp", "inherits": false,
       "accepts": { "enum": { "none": 1 }, "int32": { "min": 1 } },
       "initial": { "enum": "none" },
       "note": "The last line kept ends in an ellipsis when text was cut, whatever text-overflow says. It needs no special display."
@@ -460,7 +460,7 @@
     { "css": ["border-style", "border-top-style", "border-right-style", "border-bottom-style", "border-left-style", "border-inline-style", "border-block-style", "border-inline-start-style", "border-inline-end-style", "border-block-start-style", "border-block-end-style"], "add": "four enums with initial solid. Until then borders are solid, and the compiler turns none and hidden into width 0" },
     { "css": ["outline", "outline-width", "outline-style", "outline-color", "outline-offset"], "add": "milli_px, enum, color and milli_px" },
     { "css": ["box-shadow"], "add": "a list, as a new kind or an entry of the style table. Tailwind's ring and inset ring are shadows too" },
-    { "css": ["text-shadow"], "add": "the form of box-shadow" },
+    { "css": ["text-shadow"], "add": "the form of box-shadow, inherited" },
     { "css": ["background-image"], "add": "a gradient: angle, stops and color space, as a new kind or an entry of the style table" },
     { "css": ["background-size", "background-repeat"], "add": "enum, once images can be backgrounds" },
     { "css": ["font-style"], "add": "enum, inherited" },
@@ -478,7 +478,7 @@
     { "css": ["translate", "scale", "rotate"], "add": "x and y as milli_px or percent_milli, x and y as float64, degrees as float64. Tailwind v4 sets these, not transform" },
     { "css": ["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"], "add": "an entry of the style table that names properties, times and a curve" },
     { "css": ["backdrop-filter", "filter"], "add": "one float64 or milli_px property for each function, such as blur" },
-    { "css": ["overscroll-behavior", "overscroll-behavior-x", "overscroll-behavior-y", "scroll-behavior", "scrollbar-gutter", "scrollbar-width", "scrollbar-color", "touch-action"], "add": "enum, two colors for scrollbar-color" },
+    { "css": ["overscroll-behavior", "overscroll-behavior-x", "overscroll-behavior-y", "scroll-behavior", "scrollbar-gutter", "scrollbar-width", "scrollbar-color", "touch-action"], "add": "enum, and two colors for scrollbar-color, which is inherited" },
     { "css": ["scroll-snap-align", "scroll-snap-stop", "scroll-snap-type"], "add": "enum" },
     { "css": ["scroll-margin", "scroll-margin-inline", "scroll-margin-block", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-padding", "scroll-padding-inline", "scroll-padding-block", "scroll-padding-inline-start", "scroll-padding-inline-end", "scroll-padding-block-start", "scroll-padding-block-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"], "add": "milli_px for each side" },
     { "css": ["appearance", "field-sizing", "resize"], "add": "enum, if native-looking controls are wanted" }
@@ -499,5 +499,17 @@
   ],
   "unsupported": [
     "-moz-osx-font-smoothing", "-webkit-box-orient", "-webkit-font-smoothing", "animation", "backface-visibility", "background-attachment", "background-blend-mode", "background-clip", "background-origin", "border-collapse", "border-spacing", "box-decoration-break", "break-after", "break-before", "break-inside", "caption-side", "clear", "clip-path", "columns", "contain", "container-name", "container-type", "content", "float", "forced-color-adjust", "list-style-image", "list-style-position", "list-style-type", "mask-clip", "mask-composite", "mask-image", "mask-mode", "mask-origin", "mask-position", "mask-repeat", "mask-size", "mask-type", "mix-blend-mode", "perspective", "perspective-origin", "table-layout", "transform-box", "transform-style", "will-change", "zoom"
+  ],
+  "differences": [
+    { "css": ["display"], "values": ["initial"], "chromium": "inline", "why": "There is no inline layout and no browser style sheet that turns containers into blocks, so a box starts as block." },
+    { "css": ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"], "values": ["initial"], "chromium": "3px", "why": "CSS hides this width behind border-style: none, which V1 cannot say. Tailwind's Preflight sets 0 too." },
+    { "css": ["font-family"], "values": ["initial"], "chromium": "\"Times New Roman\"", "why": "CSS leaves it to the browser." },
+    { "css": ["letter-spacing"], "values": ["10% inherited"], "chromium": "10%", "why": "Tailwind writes tracking in em, which is inherited as a length. V1 has no em, so the percentage takes its place." },
+    { "css": ["opacity"], "values": ["-1%", "0%", "5%"], "chromium": true, "why": "The compiler writes 5% as 0.05." },
+    { "css": ["font-weight"], "values": ["1.5"], "chromium": true, "why": "The wire kind for weights holds whole numbers, and Tailwind's weights are whole." },
+    { "css": ["grid-template-columns", "grid-template-rows"], "values": ["0px", "5px", "0%", "5%"], "chromium": true, "why": "Track lists have no form yet." },
+    { "css": ["grid-template-columns", "grid-template-rows"], "values": ["repeat(10001, minmax(0, 1fr))"], "chromium": true, "why": "CSS Grid lets an implementation limit a grid, but asks for 10,000 lines." },
+    { "css": ["grid-column", "grid-row"], "values": ["-1", "1", "1000", "1001", "10001"], "chromium": true, "why": "Lines and spans have no form yet." },
+    { "css": ["transform"], "values": ["rotate(10deg)"], "chromium": true, "why": "Transform functions have no form yet." }
   ]
 }

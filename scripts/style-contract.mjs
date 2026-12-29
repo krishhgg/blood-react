@@ -80,7 +80,7 @@ export function initialValue(property) {
   return { kind, value: kind === 'enum' ? property.accepts.enum?.[value] : value };
 }
 
-const PROPERTY_FIELDS = ['id', 'css', 'inherits', 'accepts', 'omitted', 'initial', 'note'];
+const PROPERTY_FIELDS = ['id', 'css', 'chromium', 'inherits', 'accepts', 'omitted', 'initial', 'note'];
 const RULE_FIELDS = {
   milli_px: ['min'],
   percent_milli: ['min', 'of', 'unknown'],
@@ -96,7 +96,7 @@ function checkProperty(contract, property, kinds, fail) {
   if (typeof property.inherits !== 'boolean') fail('inherits must be true or false');
 
   const { omitted } = property;
-  if (omitted && (omitted.length === 0 || new Set(omitted).size !== omitted.length)) fail('omitted must list each keyword once');
+  if (omitted && (!Array.isArray(omitted) || omitted.length === 0 || new Set(omitted).size !== omitted.length)) fail('omitted must list each keyword once');
   for (const name of omitted ?? []) {
     if (name in (property.accepts.enum ?? {})) fail(`${name} is both accepted and omitted`);
     if (name in contract.wide_keywords) fail(`${name} is a keyword of every property`);
@@ -203,6 +203,7 @@ export function checkContract(contract, schema) {
     }
   }
   contract.gaps.flatMap(gap => gap.css).forEach(place);
+  if (contract.gaps.some(gap => gap.css.length === 0)) problems.push('gaps: one names no property');
   contract.unsupported.forEach(place);
 
   const names = contract.conditions.map(condition => condition.name);

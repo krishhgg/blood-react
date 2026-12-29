@@ -1,22 +1,25 @@
 /**
  * Checks the style value contract: the values it accepts, every style in the committed wire
- * vectors and traces, and that broken data is noticed.
+ * vectors and traces, the recorded answers of Chromium, and that broken data is noticed.
  */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { compare } from './style-chromium.mjs';
 import { REPO_ROOT, accepts, checkContract, loadContract, loadSchema, readJson, wireKinds } from './style-contract.mjs';
 import { C, decodeFrame } from './wire-v1-codec.mjs';
 
 const contract = loadContract();
 const schema = loadSchema();
+const record = readJson('style/v1/chromium.json');
 const property = (css, from = contract) => from.properties.find(entry => entry.css === css);
 const kindNames = Object.fromEntries(Object.entries(wireKinds(schema)).map(([name, number]) => [number, name]));
 
-test('the contract is sound', () => {
+test('the contract is sound and Chromium agrees with it', () => {
   assert.deepEqual(checkContract(contract, schema), []);
+  assert.deepEqual(compare(contract, record), []);
 });
 
 test('values are accepted or ignored', () => {
@@ -118,25 +121,36 @@ const breaks = {
   'a keyword of every property has the number of another': c => { c.wide_keywords.initial = 7; },
   'an initial value is a keyword of every property': c => { property('width', c).initial = { enum: 'inherit' }; },
   'a keyword takes the place of inherit': c => { property('color', c).accepts.enum = { inherit: 1 }; },
+  'a keyword is unknown to CSS': c => { property('position', c).accepts.enum.floating = 6; },
   'a value kind is unknown': c => { property('width', c).accepts.pixels = {}; },
   'a rule has a misspelled field': c => { property('width', c).accepts.milli_px = { minimum: 0 }; },
   'an initial keyword does not exist': c => { property('display', c).initial = { enum: 'inline' }; },
   'an initial value is out of range': c => { property('font-weight', c).initial = { int32: 0 }; },
   'an initial value has a kind that is not accepted': c => { property('flex-grow', c).initial = { int32: 0 }; },
+  'an initial value is wrong': c => { property('flex-shrink', c).initial = { float64: 0 }; },
+  'a property should not inherit': c => { property('opacity', c).inherits = true; },
+  'a property should inherit': c => { property('visibility', c).inherits = false; },
+  'negative values should be ignored': c => { delete property('width', c).accepts.milli_px.min; },
+  'negative values should be accepted': c => { property('margin-top', c).accepts.milli_px.min = 0; },
   'a range is upside down': c => { Object.assign(property('font-weight', c).accepts.int32, { min: 1000, max: 1 }); },
   'a range holds a single number': c => { property('font-weight', c).accepts.int32.min = 1000; },
   'a range has only an upper end': c => { delete property('font-weight', c).accepts.int32.min; },
   'clamp is not a boolean': c => { property('opacity', c).accepts.float64.clamp = 'true'; },
   'an initial value would be clamped': c => { property('opacity', c).initial = { float64: 2 }; },
   'a list of omitted keywords is empty': c => { property('width', c).omitted = []; },
+  'a list of omitted keywords is a word': c => { property('width', c).omitted = 'abc'; },
   'an omitted keyword is listed twice': c => { property('width', c).omitted = ['stretch', 'stretch']; },
   'an omitted keyword is accepted': c => { property('display', c).omitted = ['flex']; },
   'a keyword of every property is omitted': c => { property('width', c).omitted = ['inherit']; },
   'an enum has no keywords': c => { property('padding-top', c).accepts.enum = {}; },
   'a property takes two kinds of number': c => { property('z-index', c).accepts.float64 = { min: 0 }; },
   'a bound does not fit the wire': c => { property('width', c).accepts.milli_px.min = -(2 ** 40); },
+  'a clamped range ends in the wrong place': c => { property('opacity', c).accepts.float64.max = 2; },
+  'a percentage refers to the wrong size': c => { property('margin-top', c).accepts.percent_milli = { of: 'containing_block_height', unknown: 'auto' }; },
   'a percentage of an unknown size has no rule': c => { delete property('height', c).accepts.percent_milli.unknown; },
+  'a percentage of an unknown size has the wrong rule': c => { property('height', c).accepts.percent_milli.unknown = '0px'; },
   'a gap is one of the 60': c => c.gaps.push({ css: ['z-index'], add: '' }),
+  'a gap names no property': c => { c.gaps[0].css = []; },
   'a gap is also unsupported': c => c.unsupported.push('order'),
   'an alias stands for a gap': c => { c.aliases.flex.push('order'); },
   'an alias stands for nothing': c => { c.aliases.flex = []; },
@@ -144,12 +158,17 @@ const breaks = {
   'a condition is listed twice': c => c.conditions.push(c.conditions[0]),
   'a breakpoint has no width': c => { c.conditions.find(({ name }) => name === 'sm').min_width_px = 0; },
   'the width of a breakpoint is misspelled': c => { c.conditions.find(({ name }) => name === 'sm').min_width = 640; },
+  'a difference from Chromium is not listed': c => c.differences.shift(),
+  'a listed difference does not exist': c => c.differences.push({ css: ['width'], values: ['initial'], chromium: '0px', why: '' }),
 };
 
 for (const [name, damage] of Object.entries(breaks)) {
   test(`noticed: ${name}`, () => {
     const broken = structuredClone(contract);
     damage(broken);
-    assert.notDeepEqual(checkContract(broken, schema), []);
+    let problems = checkContract(broken, schema);
+    if (problems.length === 0) problems = compare(broken, record);
+    // An outdated record alone would not show that the mistake itself is seen.
+    assert.notDeepEqual(problems.filter(problem => !problem.startsWith('the record answers')), []);
   });
 }
