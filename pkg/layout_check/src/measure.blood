@@ -1,5 +1,64 @@
-/// Large pages for tests: a list whose rows change, and a deep tree.
+/// Measures layout of lists of two sizes, from nothing and after one change.
+/// `scripts/compare-layout.mjs --measure` runs it. The times include the simple text measurement of
+/// this package.
 namespace breact.layout_check
+
+const DEEPEST: u32 = 100_000
+
+@derive(Copy)
+priv enum Step { FromNothing, SameHeight, OtherHeight, OtherWidth }
+
+priv fn name_of(step: Step) -> str {
+    match step {
+        .FromNothing => "from nothing",
+        .SameHeight => "text of one row, same height",
+        .OtherHeight => "text of one row, other height",
+        .OtherWidth => "width of the window",
+    }
+}
+
+/// Prints one line per list and step, in nanoseconds per `Layout.run`.
+priv fn measure() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("nodes\tstep\tsamples\tmin\tmedian\tp99\tmax\tanswers\n")?
+    for nodes in [1_000u64, 10_000] {
+        for step in [Step.FromNothing, .SameHeight, .OtherHeight, .OtherWidth] {
+            let samples: u32 = if step is .SameHeight | .OtherHeight { 5_000 } else { 500 }
+            let (times, answers) = sample(nodes, step, samples)
+            times.sort()
+            let last = times.len() - 1
+            let line = "$nodes\t${name_of(step)}\t${times.len()}\t${times[0]}\t${times[last / 2]}\t${times[last * 99 / 100]}\t${times[last]}\t$answers"
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+    let (first, second) = time_chain(DEEPEST)
+    std.sys.Stdio.write_out("$DEEPEST levels\tfrom nothing\t1\t$first\n$DEEPEST levels\ttext at the bottom\t1\t$second\n")?
+}
+
+/// The times, and the average number of answers that a step computes.
+priv fn sample(nodes: u64, step: Step, samples: u32) -> (Vec<u64>, u64) {
+    let times: Vec<u64> = Vec.with_capacity(samples.to_u64())
+    let page = list_page(nodes)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let before = computed(layout)
+    let answers: u64 = 0
+    let spread: u64 = 1
+    for i in 0..samples {
+        spread = spread * 48_271 % 2_147_483_647
+        match step {
+            .FromNothing => { layout = breact.layout.Layout.new() }
+            .OtherWidth => { page.width = if i % 2 == 0 { 390_000 } else { 400_000 } }
+            _ => { change_text(mut page, mut layout, spread, step is .OtherHeight) }
+        }
+        let start = std.perf.now_ns()
+        let progress = layout.run(mut page, page.width, page.height)
+        times.push(std.perf.now_ns() - start)
+        assert progress == .Done
+        if step is .FromNothing { answers += computed(layout) }
+    }
+    if !(step is .FromNothing) { answers = computed(layout) - before }
+    (times, answers / samples.to_u64())
+}
 
 priv fn computed(layout: breact.layout.Layout) -> u64 {
     let counts = layout.counts()
@@ -73,4 +132,18 @@ priv fn chain_page(depth: u32) -> Page {
     }
     let _ = add_node(mut page, depth, breact.layout.NONE, breact.layout.Style {}, .Some("a text"))
     page
+}
+
+priv fn time_chain(depth: u32) -> (u64, u64) {
+    let page = chain_page(depth)
+    let layout = breact.layout.Layout.new()
+    let start = std.perf.now_ns()
+    let _ = lay_out(mut page, mut layout)
+    let first = std.perf.now_ns() - start
+    let text = page.nodes.len() - 1
+    page.nodes[text].text = .Some("another text that is wider and has more lines")
+    layout.mark_content(text.to_u32())
+    let again = std.perf.now_ns()
+    let _ = lay_out(mut page, mut layout)
+    (first, std.perf.now_ns() - again)
 }

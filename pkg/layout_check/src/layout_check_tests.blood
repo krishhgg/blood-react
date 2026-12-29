@@ -82,6 +82,43 @@ test "text in nested containers is measured at most three times" {
     assert page.nodes[nodes - 1].measured <= 3
 }
 
+test "nested containers that align baselines add at most one pass for each level" {
+    let depth: u32 = 60
+    let page = chain_page(depth)
+    for i in 1..page.nodes.len() {
+        page.nodes[i].style.direction = .Row
+        page.nodes[i].style.align_items = .Baseline
+    }
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert check_counts(page, layout) == ""
+}
+
+test "a wrapping column above baselines doubles the work, but only below it" {
+    let page = "1 display:flex;flex-direction:column;flex-wrap:wrap;width:350px;height:200px\n"
+    for i in 0..8 {
+        let (row, inner) = (2 * i + 2, 2 * i + 3)
+        page.push("$row display:flex;flex-wrap:wrap;height:100%\n$inner height:${150 - 10 * i}px;width:5px\n")
+        page.push("$inner display:flex;align-items:baseline\n")
+    }
+    for _ in 0..50 { page.push("18 width:1px;height:100%\n") }
+    let read = read_page(page)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut read, mut layout)
+    assert check_counts(read, layout) == ""
+    assert layout.counts().places > 2 * read.nodes.len()
+}
+
+test "the check of the work notices one needless pass" {
+    let page = read_page("1 display:flex\n2 width:50px\n3 \ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert check_counts(page, layout) == ""
+    layout.mark_style(3)
+    let _ = lay_out(mut page, mut layout)
+    assert check_counts(page, layout) != ""
+}
+
 test "pending text ends a run, and a later run goes on from there" {
     let page = list_page(100)
     page.delays = true

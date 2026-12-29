@@ -4,6 +4,7 @@
  *
  *   node scripts/compare-layout.mjs [--write]                             # the recorded pages, no browser needed
  *   node scripts/compare-layout.mjs --chromium PATH [--first SEED] [--seeds N]  # more random pages
+ *   node scripts/compare-layout.mjs --measure                             # times layout
  *
  * The program also lays out each page with delayed text and after random changes, and checks that
  * the boxes are the same. It needs `blood` on PATH.
@@ -140,6 +141,7 @@ function compareLive(program, chromium, first, seeds) {
 function main() {
   const { values } = parseArgs({ options: {
     write: { type: 'boolean', default: false },
+    measure: { type: 'boolean', default: false },
     chromium: { type: 'string' },
     first: { type: 'string', default: '1001' },
     seeds: { type: 'string', default: '2000' },
@@ -147,6 +149,11 @@ function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-check-'));
   try {
     const program = buildProgram(dir);
+    if (values.measure) {
+      const run = spawnSync(program, [], { input: 'measure', stdio: ['pipe', 'inherit', 'inherit'] });
+      if (run.status !== 0) process.exitCode = 1;
+      return;
+    }
     const agrees = values.chromium === undefined ? compareRecorded(program, values.write)
       : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
     if (!agrees) process.exitCode = 1;
