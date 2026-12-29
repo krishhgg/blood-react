@@ -1,0 +1,26 @@
+/// The items of a flex container and its lines, in the words of CSS Flexbox 9.
+namespace breact.layout
+
+priv struct Item {
+    /// Border and padding on the main axis.
+    sides: i64 = 0
+    /// The margins on the main axis, with `auto` as 0.
+    main_margins: i64 = 0
+    base: i64 = 0
+    low: i64 = 0
+    high: i64 = 2_147_483_647
+    /// `base` within the limits.
+    hypothetical: i64 = 0
+    grow: i64 = 0
+    shrink: i64 = 0
+    is_frozen: bool = false
+    main: i64 = 0
+}
+
+@derive(Copy)
+priv struct Line {
+    from: u64
+    to: u64
+}
+
+priv fn limit_main(item: Item, size: i64) -> i64 { std.num.max(std.num.min(size, item.high), item.low) }

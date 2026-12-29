@@ -20,7 +20,7 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 - **Recorded pages:** Run `node scripts/compare-layout.mjs`. Expect `ok` and 324 pages within 0.02 px.
 - **Live Chromium:** Set `CHROMIUM` to a Chromium, Chrome or `chrome-headless-shell` executable. Run `node scripts/layout-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-layout.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. The second one compares 2,000 pages in a few seconds. Use `--first` for other seeds.
 - **New cases:** Add them to `layout/v1/cases.json`. Run `node scripts/layout-chromium.mjs "$CHROMIUM"` and `node scripts/compare-layout.mjs --write`, and review the changed lines.
-- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 12 tests to pass on each, with zero skips and refusals.
+- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 18 tests to pass on each, with zero skips and refusals.
 
 ## Gotchas
 
