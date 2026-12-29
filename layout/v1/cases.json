@@ -571,5 +571,17 @@
   {"name":"grid: a stretched image gives its column a width","page":[["height:360px;display:grid",["align-self:stretch",{"image":[300,100]}],[""]]]},
   {"name":"grid: rows without tracks shrink where a limit gives a flex item its height","page":[["display:flex;flex-direction:column",["display:grid;grid-template-rows:repeat(1,minmax(0,1fr));max-height:150px",["height:20px"],["overflow:hidden",["height:160px"]],["",["height:10px"]]],["height:10px"]]]},
   {"name":"grid: rows shrink no further than their items where there are no tracks","page":[["display:flex;flex-direction:column",["display:grid;max-height:150px",["",["height:160px"]],["",["height:10px"]]]]]},
-  {"name":"text in a line one 64th of a px too narrow","page":[["width:69.985px","a words"],["width:69.98px","a words"],["width:69.96px","a words"]]}
+  {"name":"text in a line one 64th of a px too narrow","page":[["width:69.985px","a words"],["width:69.98px","a words"],["width:69.96px","a words"]]},
+  {"name":"relative: neighbors do not move","page":[["",["height:20px"],["position:relative;left:10px;top:5px;height:20px"],["height:20px"]]]},
+  {"name":"relative: `left` and `top` win over `right` and `bottom`","page":[["",["position:relative;left:10px;right:30px;top:5px;bottom:40px;height:20px"],["position:relative;right:30px;bottom:4px;height:20px"],["position:relative;left:-10px;top:-5px;height:20px"]]]},
+  {"name":"relative: percentages need a known height","page":[["width:200px",["position:relative;left:10%;top:50%;height:20px"],["height:100px",["position:relative;right:10%;bottom:50%;height:20px"]],["position:relative;top:50%;bottom:7px;height:20px"]]]},
+  {"name":"relative: the parent keeps its size","page":[["display:flex",["",["position:relative;left:50px;top:50px","some words"]],["","on"]]]},
+  {"name":"relative: flex items keep their baseline","page":[["display:flex;align-items:baseline",["padding-top:10px","a"],["position:relative;top:20px","b"],["","c"]]]},
+  {"name":"relative: stretched and centered flex items","page":[["display:flex;height:80px;align-items:center",["position:relative;top:10px;height:20px;width:20px"],["position:relative;align-self:stretch;bottom:25%;width:20px"],["position:relative;left:10%;margin-left:auto;width:10px;height:10px;"]]]},
+  {"name":"relative: percentages of a flex container that stretches","page":[["display:flex;height:80px",["display:flex",["position:relative;top:50%;height:20px;width:20px"]]]]},
+  {"name":"relative: in a column of unknown height","page":[["display:flex;flex-direction:column",["position:relative;top:50%;left:50%;height:20px"],["height:10px"]]]},
+  {"name":"relative: inline boxes in a row","page":[["width:200px",["display:inline-block;position:relative;top:8px;left:5px;width:10px;height:10px;"],["display:inline-block;width:20px;height:30px"],["display:inline-block;position:relative;bottom:10%;right:10%","a"]]]},
+  {"name":"relative: items of a grid refer to the grid","page":[["display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:200px;height:100px;padding:10px",["position:relative;left:50%;top:50%"],["position:relative;right:10%;height:10px"],["","a"]]]},
+  {"name":"relative: padding does not count for percentages","page":[["width:200px;height:100px;padding:20px;border-width:5px",["position:relative;left:50%;top:50%;width:10px;height:10px;"]]]},
+  {"name":"relative: a hidden box and one in a box","page":[["",["display:none;position:relative;top:5px"],["position:relative;top:5px",["position:relative;top:5px;height:10px"]]]]}
 ]

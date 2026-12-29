@@ -375,7 +375,7 @@ priv fn place_items<S: Source>(mut layout: Layout, source: S, grid: Container, c
         for j in line.from..line.to {
             let (left, width) = column_at(columns, j)
             area.width = width
-            set_rect(mut layout, source, j, area, layout.lines[i], left, top + space_before(align, free, i, count))
+            set_item(mut layout, source, j, area, layout.lines[i], left, top + space_before(align, free, i, count))
         }
         top += line.cross + grid.cross_gap
     }
@@ -428,7 +428,7 @@ priv fn height_in_cell(item: Item, style: Style, area: Container) -> Height {
     if height == item.content { .Content } else { .Loose(stored(height)) }
 }
 
-priv fn set_rect<S: Source>(mut layout: Layout, source: S, i: u64, area: Container, line: Line, left: i64, top: i64) {
+priv fn set_item<S: Source>(mut layout: Layout, source: S, i: u64, area: Container, line: Line, left: i64, top: i64) {
     let item = layout.items[i]
     let style = source.style(item.at)
     let rect = Rect {
@@ -437,7 +437,7 @@ priv fn set_rect<S: Source>(mut layout: Layout, source: S, i: u64, area: Contain
         width: stored(item.main),
         height: stored(item.cross),
     }
-    layout.cells[item.at.to_u64()].rect = rect
+    set_box(mut layout, style, item.at, rect, area.width, area.definite_height)
     layout.items[i].baselines = moved(or_bottom(item.baselines, item.cross), rect.y.to_i64())
 }
 

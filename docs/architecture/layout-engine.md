@@ -130,7 +130,7 @@ The layer that resolves styles calls `mark_style`, not the undo journal of a com
 
 **What `measure` gives for an image:** its own size. The ratio follows from that.
 
-**What `rect` means:** the border box, relative to the border box of the parent. It contains padding, border and later the offset of `position: relative`. It does not contain margins, scroll offsets, the shift of `sticky` or transforms. Whoever needs a place in the window, such as `measure()` in JavaScript, adds up the way to the root with those.
+**What `rect` means:** the border box, relative to the border box of the parent. It contains padding, border and the offset of `position: relative`. It does not contain margins, scroll offsets, the shift of `sticky` or transforms. Whoever needs a place in the window, such as `measure()` in JavaScript, adds up the way to the root with those.
 
 **`vw` and `vh`** stay in `Style`, as the contract asks. They make even `Widths` depend on the window, so layout has to keep a list of the nodes that use them, and to treat those as marked when the window has another size. That is not built yet, and the test driver refuses them.
 
@@ -265,7 +265,9 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## Boxes outside of the flow
 
-This is the plan for `absolute` and `fixed`, for scrolling, and for what moves without layout. None of it is built.
+**`relative`** moves a box after `Place` of its parent has put it there. Its neighbors and the baselines don't see that. Percentages refer to the containing block, and `top: 50%` is `auto` if that height is unknown.
+
+The rest is the plan for `absolute` and `fixed`, for scrolling, and for what moves without layout. None of it is built.
 
 **A pass of its own.** `absolute` and `fixed` affect no size around them, so the flow leaves them out. `Place` of the parent only notes where the box would stand, its *static position*. Each containing block has a list of its boxes. After the flow, a second pass places them, with the same three questions.
 
@@ -274,8 +276,6 @@ This is the plan for `absolute` and `fixed`, for scrolling, and for what moves w
 - A static position moves with everything between the box and its containing block. Those nodes have a flag, set when the box needs its static position. When `Place` stores another rect or static position for a flagged node, the boxes of that containing block go on the list. The pass compares what they start from, and leaves those alone that have not moved.
 - Outer containing blocks come first, because their boxes can contain others.
 - Pending text in such a box does not hold up the flow. The run still returns `Pending`, but the next one only looks at this box. Its `Widths` are asked in the first run already, so that it needs one round more than the flow at most.
-
-**`relative`** moves the box after `Place` has put it there. Its neighbors don't see that. Percentages refer to the containing block, and `top: 50%` is `auto` if that height is unknown.
 
 **What overflows.** `scrollWidth` and `scrollHeight` need the extent of everything inside, up to the next box that clips. It can change although a box between gives the same answers, so it can't be part of those. A last small pass goes up from each box whose rect or extent changed, and takes the extents of the children together, until nothing differs or a box clips. It asks no questions.
 

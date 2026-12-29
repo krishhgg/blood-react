@@ -27,6 +27,9 @@ const LARGEST_FACTOR: i64 = 4_398_046_511_104
 pub enum Display { None, Block, Flex, Grid, InlineBlock, InlineFlex, InlineGrid }
 
 @derive(Copy, Eq, Show)
+pub enum Position { Static, Relative }
+
+@derive(Copy, Eq, Show)
 pub enum TextAlign { Left, Center, Right }
 
 @derive(Copy, Eq, Show)
@@ -35,7 +38,7 @@ pub enum Direction { Row, RowReverse, Column, ColumnReverse }
 @derive(Copy, Eq, Show)
 pub enum Wrap { No, Yes, Reverse }
 
-/// A width, a height, a limit of them, a flex basis or a margin.
+/// A width, a height, a limit of them, a flex basis, a margin or an inset.
 /// Compare with `is`, because `==` calls a function. When 42 comparisons became `is`, layout of flex lists with
 /// 1,000 and 10,000 nodes took 5% to 10% less time. That was measured once grids were built.
 @derive(Copy, Eq, Show)
@@ -81,6 +84,9 @@ pub enum Distribute {
 @derive(Eq, Show)
 pub struct Style {
     pub display: Display = .Block
+    pub position: Position = .Static
+    /// `top`, `right`, `bottom` and `left`: `auto`, a length or a percentage.
+    pub inset: [Size; 4] = [.Auto, .Auto, .Auto, .Auto]
     pub direction: Direction = .Row
     pub wrap: Wrap = .No
     pub justify_content: Distribute = .Stretch

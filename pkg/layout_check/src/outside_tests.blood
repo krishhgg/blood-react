@@ -1,0 +1,13 @@
+/// Boxes with `relative`. Where they stand is in the recorded pages.
+namespace breact.layout_check
+
+test "a box that is moved by its insets changes nothing for its neighbors" {
+    let page = read_page("1 display:flex;align-items:baseline\n2 position:relative\ta\n2 \tb\n1 \tc\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[2].style.inset = [.Px(30_000), .Auto, .Auto, .Percent(10_000)]
+    layout.mark_style(2)
+    // The box, and its container, which reads its style.
+    assert answers_of(mut page, mut layout) <= 5
+    assert boxes_of(page, layout) == "0,0,400000,20000 40000,30000,10000,20000 10000,0,10000,20000 0,20000,400000,20000"
+}
