@@ -12,10 +12,10 @@ priv enum Undo {
     /// Where the node was. `parent` is `NONE` if it was detached.
     Placed { at: u32, parent: u32, next: u32 }
     Deleted { at: u32 }
-    PropAdded { at: u32, i: u64 }
+    PropAdded { at: u32 }
     PropReplaced { at: u32, i: u64, value: PropValue }
     PropRemoved { at: u32, i: u64, prop: Prop }
-    PropsCleared { at: u32, props: Vec<Prop> }
+    PropsCleared { at: u32, props: Props }
     OverrideAdded { at: u32, i: u64 }
     OverrideReplaced { at: u32, i: u64, value: StyleValue }
     OverrideRemoved { at: u32, i: u64, removed: StyleOverride }
@@ -73,9 +73,9 @@ priv fn undo(mut tree: Tree, move entry: Undo) {
             if parent != NONE { link(mut tree, at, parent, next) }
         }
         .Deleted { at } => revive_subtree(mut tree, at),
-        .PropAdded { at, i } => { let _ = tree.slots[at.to_u64()].content.props.try_remove(i) }
-        .PropReplaced { at, i, value } => { tree.slots[at.to_u64()].content.props[i].value = move value }
-        .PropRemoved { at, i, prop } => insert_at(mut tree.slots[at.to_u64()].content.props, i, move prop),
+        .PropAdded { at } => undo_add_prop(mut tree.slots[at.to_u64()].content.props),
+        .PropReplaced { at, i, value } => { tree.slots[at.to_u64()].content.props.items[i].value = move value }
+        .PropRemoved { at, i, prop } => undo_take_prop(mut tree.slots[at.to_u64()].content.props, i, move prop),
         .PropsCleared { at, props } => { tree.slots[at.to_u64()].content.props = move props }
         .OverrideAdded { at, i } => { let _ = tree.slots[at.to_u64()].content.overrides.try_remove(i) }
         .OverrideReplaced { at, i, value } => { tree.slots[at.to_u64()].content.overrides[i].value = move value }

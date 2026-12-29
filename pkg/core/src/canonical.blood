@@ -123,7 +123,7 @@ priv fn push_node(mut out: Vec<u8>, tree: Tree, at: u32) {
     out.push_u32_le(slot.content.edit.selection.start_utf16)
     out.push_u32_le(slot.content.edit.selection.end_utf16)
     push_style(mut out, slot.content)
-    push_props(mut out, slot.content.props)
+    push_props(mut out, slot.content.props.items)
     out.push_u32_le(slot.content.masks.capture)
     out.push_u32_le(slot.content.masks.bubble)
     out.push_u32_le(slot.content.masks.passive)
@@ -164,9 +164,13 @@ priv fn push_style(mut out: Vec<u8>, content: Content) {
     }
 }
 
+/// Writes the properties sorted by the bytes of their keys.
 priv fn push_props(mut out: Vec<u8>, props: Vec<Prop>) {
     out.push_u32_le(props.len().to_u32())
-    for prop in props {
+    let order = [i for i in 0..props.len()]
+    order.sort_by { a, b => std.bytes.cmp(props[a].key, props[b].key) }
+    for i in order {
+        let prop = props[i]
         push_text(mut out, prop.key)
         match prop.value {
             .Null => out.push_byte(breact.wire.PROP_VAL_SET_NULL),

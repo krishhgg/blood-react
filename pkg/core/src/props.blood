@@ -1,0 +1,74 @@
+/// The properties of one node.
+///
+/// Few properties are searched one after the other. A node with more also gets an index, so that
+/// setting many costs about the same for each. Taking a change back moves values only: it drops the
+/// index instead of changing it, and the next search builds a new one.
+namespace breact.core
+
+/// With more properties than this, a node gets an index.
+const MOST_SCANNED: u64 = 32
+
+priv struct Prop {
+    key: str
+    value: PropValue
+}
+
+priv enum PropValue {
+    Null
+    Bool(bool)
+    Int64(i64)
+    Float64(f64)
+    String(str)
+}
+
+priv struct Props {
+    /// In no order. The canonical bytes sort them.
+    items: Vec<Prop> = []
+    /// Empty or one map, with the position of every key. Few nodes have one, so it is stored out of line.
+    index: Vec<Map<str, u32>> = []
+}
+
+priv fn find_prop(mut props: Props, key: [u8]) -> Option<u64> {
+    if props.items.len() <= MOST_SCANNED {
+        return props.items.find_index { prop => std.bytes.cmp(prop.key, key) == .Equal }
+    }
+    if props.index.is_empty() {
+        let index: Map<str, u32> = Map.with_capacity(props.items.len())
+        for i in 0..props.items.len() { index.insert(props.items[i].key.clone(), i.to_u32()) }
+        props.index.push(move index)
+    }
+    match props.index[0].get_cloned(owned_text(key)) {
+        .Some(i) => .Some(i.to_u64()),
+        .None => .None,
+    }
+}
+
+/// Adds a property that `find_prop` did not find, as the last one.
+priv fn add_prop(mut props: Props, move prop: Prop) {
+    if !props.index.is_empty() { props.index[0].insert(prop.key.clone(), props.items.len().to_u32()) }
+    props.items.push(move prop)
+}
+
+/// Takes a property out. The last one moves into its place.
+priv fn take_prop(mut props: Props, i: u64) -> Option<Prop> {
+    let last = props.items.len() - 1
+    if !props.index.is_empty() {
+        let _ = props.index[0].remove(props.items[i].key)
+        if i < last { props.index[0].insert(props.items[last].key.clone(), i.to_u32()) }
+    }
+    props.items.swap(i, last)
+    props.items.try_pop()
+}
+
+/// Takes back the latest `add_prop`.
+priv fn undo_add_prop(mut props: Props) {
+    props.index = []
+    let _ = props.items.try_pop()
+}
+
+/// Takes back the latest `take_prop`. The list still has the room that the property left.
+priv fn undo_take_prop(mut props: Props, i: u64, move prop: Prop) {
+    props.index = []
+    props.items.push(move prop)
+    props.items.swap(i, props.items.len() - 1)
+}

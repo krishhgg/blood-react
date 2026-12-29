@@ -263,22 +263,22 @@ priv fn delete(mut tree: Tree, mut commit: Commit, top: u32) {
 
 priv fn set_props(mut tree: Tree, mut commit: Commit, at: u32, replace_all: bool, entries: breact.wire.PropEntries) {
     if replace_all {
-        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props, [])
+        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props, Props {})
         commit.journal.push(.PropsCleared { at, props: move old })
     }
     let rest = entries
     while rest.next() is .Some(entry) {
-        let (i, found) = find_prop(tree.slots[at.to_u64()].content.props, entry.key)
+        let found = find_prop(mut tree.slots[at.to_u64()].content.props, entry.key)
         if owned_prop(entry.change) is .Some(value) {
-            if found {
-                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props[i].value, move value)
+            if found is .Some(i) {
+                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props.items[i].value, move value)
                 commit.journal.push(.PropReplaced { at, i, value: move old })
             } else {
-                commit.journal.push(.PropAdded { at, i })
-                insert_at(mut tree.slots[at.to_u64()].content.props, i, Prop { key: owned_text(entry.key), value })
+                commit.journal.push(.PropAdded { at })
+                add_prop(mut tree.slots[at.to_u64()].content.props, Prop { key: owned_text(entry.key), value })
             }
-        } else if found {
-            if tree.slots[at.to_u64()].content.props.try_remove(i) is .Some(prop) {
+        } else if found is .Some(i) {
+            if take_prop(mut tree.slots[at.to_u64()].content.props, i) is .Some(prop) {
                 commit.journal.push(.PropRemoved { at, i, prop })
             }
         }
@@ -307,21 +307,6 @@ priv fn set_overrides(mut tree: Tree, mut commit: Commit, at: u32, clear: bool, 
             }
         }
     }
-}
-
-/// Where `key` is, or where it belongs.
-priv fn find_prop(props: Vec<Prop>, key: [u8]) -> (u64, bool) {
-    let low: u64 = 0
-    let high = props.len()
-    while low < high {
-        let middle = low + (high - low) / 2
-        match std.bytes.cmp(props[middle].key, key) {
-            .Less => { low = middle + 1 }
-            .Equal => return (middle, true),
-            .Greater => { high = middle }
-        }
-    }
-    (low, false)
 }
 
 /// Where `prop_id` is, or where it belongs. There are at most 60 IDs.
