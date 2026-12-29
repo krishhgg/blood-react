@@ -17,6 +17,7 @@ A node never decides its own size. Its parent asks it questions, and there are o
 An answer depends on nothing but the question, the style of the node and what is below it. Each node keeps its widths and two more answers. Everything else on this page follows from this:
 
 - **Speed:** An answer is looked up instead of computed again, so nesting does not multiply the work.
+- **Relayout:** If a node gives the same answers as before, nothing above it can change.
 - **Pending text:** Answers from a run that had to stop are good in the next one.
 - **No recursion:** Questions that wait for others are a list, not a call stack.
 
@@ -75,21 +76,51 @@ kind(at), measure(at, space)        text
 
 The engine copies nothing from the tree and does not change it. Its own data is a list of cells beside it, one for each position. `pkg/core` has to add functions that read the links, the kind, the flags and the text at a position.
 
-**What is in the tree.** A text node and its spans are one thing for layout. Fragments and portals have no box: `Source` shows the children of a fragment as children of the node above, and those of a portal as children of its target.
+**Who tells layout what changed.** Three functions are enough:
+
+- `mark_content(at)`: the text or the list of children is another one.
+- `mark_style(at)`: the resolved style is another one. Layout tells the parent, which reads the styles of its children.
+- `forget(at)`: the position belongs to a new node, or the node has another parent. Layout tells the new parent. The old one has to be marked with `mark_content`.
+
+The layer that resolves styles calls `mark_style`, not the undo journal of a commit. An inherited value, a moved subtree, a hover, an attribute or a breakpoint changes styles far from the node that the journal names. Only that layer knows which values became others, and whether layout reads them: a new color marks nothing. After a resync, a new `Layout` starts from nothing.
+
+**What is in the tree.** A text node and its spans are one thing for layout. If a span changes, the text node is marked. Fragments and portals have no box: `Source` shows the children of a fragment as children of the node above, and those of a portal as children of its target.
 
 **What `rect` means:** the border box, relative to the border box of the parent. It contains padding, border and later the offset of `position: relative`. It does not contain margins, scroll offsets, the shift of `sticky` or transforms. Whoever needs a place in the window, such as `measure()` in JavaScript, adds up the way to the root with those.
 
-**`vw` and `vh`** stay in `Style`, as the contract asks. They are not built yet, and the test driver refuses them.
+**`vw` and `vh`** stay in `Style`, as the contract asks. They make even `Widths` depend on the window, so layout has to keep a list of the nodes that use them, and to treat those as marked when the window has another size. That is not built yet, and the test driver refuses them.
+
+## What is done again after a commit
+
+The answers of a marked node become *stale*, but stay. The next run works from the bottom up:
+
+1. A stale node answers its old questions again.
+2. If all answers are the same, its parent is still right, and it ends there.
+3. If not, the parent becomes stale and is next. It waits until all changes below it have settled.
+4. Then the root is asked as in the first run. All that did not change is looked up.
+
+A text that changes from one line to another in a list ends at the row. A row that becomes higher makes its list move the rows below, but none of those is laid out again: they get the same questions.
+
+This is only right if the answers of a node are exactly those that its parent rests on. Four rules see to that:
+
+- **Users:** Each kept answer notes which answers of the parent rest on it. An answer without users is dropped. So after the window has another size, nothing is asked for the old one, and no text is measured for it.
+- **Two answers:** Containers that ask twice need two. If a third one is needed, one is pushed out, and the node notes that comparing proves nothing anymore. Then changes in it and below it climb to its parent without being compared.
+- **Hidden parts take no part:** A change below a hidden node only makes answers stale up to that node. Its text is not measured, and nobody waits for it.
+- **Pending text stops the climb:** Nothing above a node that waits for text is asked in that run. So no old answer has to be remembered from one run to the next.
+
+Which boxes are right is noted apart from this. A node laid out in two ways knows which one its children stand in now, and which one its parent wants.
+
+A change that reaches the root would try every level on the way, and each try can fail. So after eight levels the distance between two tries doubles. All tries together then cost about as much as one pass over the path. If the window has another size, the old questions are not worth asking. The run only marks the path and starts from the root.
 
 ## Pending text
 
 `measure` returns `Ready` with a size and the baselines of the first and the last line, or `Pending`. In a browser JavaScript measures text, and the answer comes later.
 
-A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again.
+A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again without marking anything.
 
 From nothing this takes at most three runs in common pages: for the widths, for the lines, and one that finishes. Items whose heights decide widths, as in columns with several lines, can add runs.
 
-Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`) and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes.
+Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`) and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes. The text stays dirty, as the wire asks. When its real size comes, the owner calls `mark_content`, as for any other change.
 
 Until a run returns `Done`, the boxes are a mix of old and new. The owner keeps painting the last frame.
 
@@ -101,11 +132,12 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 
 | List | Grows with | When |
 | --- | --- | --- |
-| Cells | Positions in the tree | At the start of `run` |
+| Cells | Positions in the tree | At the start of `run`, and when a new position is marked |
 | Tasks | Open questions | In `run` |
 | Items and lines | Children of the largest flex container | In `run` |
+| Nodes to do again | Changed nodes and those above them | When a node is marked, and in `run` |
 
-All of them stay allocated between runs. If the host must not fail in the middle of a run, it can only reserve cells before it. The list of tasks has no useful bound that is smaller than the number of nodes.
+All but the last stay allocated between runs. If the host must not fail in the middle of a run, it can only reserve cells before it. The other lists have no useful bound that is smaller than the number of nodes.
 
 ## Where browsers differ from the drafts
 
@@ -131,7 +163,10 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 
 - **Recursion**, as in Yoga and Taffy: a deep tree ends the process.
 - **Tasks that remember where they stopped** instead of starting again: saves at most three passes over the children, but each algorithm becomes a state machine, and grid has more steps than flex.
+- **A fixed place for each kind of answer, without users:** answers for the last window size would stay, and each change would measure text for them again.
 - **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
+- **Starting again at the root after each change and skipping clean parts:** all nodes above a change are done again, also if nothing about their child differs.
+- **Boundaries where a change stops by its style**, as in browsers (`contain`, fixed sizes): comparing answers stops at the same places and at more.
 - **Floats for flexing:** the results can differ between targets, and shares need a correction at the end.
 
 ## Scrollbars
@@ -140,6 +175,6 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## What is missing
 
-In this order: laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
 
 **Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.

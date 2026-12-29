@@ -52,6 +52,6 @@ Keep internal implementation details out of the map. Name only user entry points
 - [Commit encoding](./wire-v1.md) covers typed callers, six structural operations, typed properties, styles, accessibility fields and relations, event masks, acknowledgments, UTF-8 text, selection offsets, edit revisions, empty commits and chunk boundaries.
 - [Style contract](./style-contract.md) covers the accepted values, keyword numbers, initial values, inheritance and percentages of the 60 style properties, compared with Chromium.
 - [Tailwind classes](./tailwind-classes.md) covers class names, themes, variants and what V1 cannot carry.
-- [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium.
+- [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.

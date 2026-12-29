@@ -1,0 +1,103 @@
+/// Changes that once led to wrong boxes or needless work.
+namespace breact.layout_check
+
+priv fn text_changed(mut page: Page, mut layout: breact.layout.Layout, at: u32, text: str) {
+    page.nodes[at.to_u64()].text = .Some(text.clone())
+    // The font has to measure it again.
+    page.asked.clear()
+    layout.mark_content(at)
+}
+
+/// Lays out and returns how many answers that took.
+priv fn answers_of(mut page: Page, mut layout: breact.layout.Layout) -> u64 {
+    let before = computed(layout)
+    let _ = lay_out(mut page, mut layout)
+    computed(layout) - before
+}
+
+priv fn is_as_from_nothing(mut page: Page, layout: breact.layout.Layout) -> bool {
+    let delays = page.delays
+    page.delays = false
+    let fresh = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut fresh)
+    page.delays = delays
+    boxes_of(page, layout) == boxes_of(page, fresh)
+}
+
+test "an edit in a hidden part does not make visible answers doubtful" {
+    // 1 row, 2 tall, 3 baseline row, 4 item with 100%, 5 leaf, 6 half, 7 hidden later, 8 its text
+    let page = read_page("1 display:flex\n2 width:10px;height:30px\n2 display:flex;align-items:baseline\n3 width:50px;height:100%\n4 width:20px;height:20px\n4 width:20px;height:50%\n3 \n4 \ta\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[7].style.display = .None
+    layout.mark_style(7)
+    let _ = lay_out(mut page, mut layout)
+    text_changed(mut page, mut layout, 8, "changed")
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[5].style.height = .Px(60_000)
+    layout.mark_style(5)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(1).height == 60_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "hidden text is not measured and nobody waits for it" {
+    let page = read_page("1 \n2 \n3 \ta\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[2].style.display = .None
+    layout.mark_style(2)
+    text_changed(mut page, mut layout, 3, "longer")
+    let asked = page.asked.len()
+    page.run += 1
+    assert layout.run(mut page, page.width, page.height) == .Done
+    assert page.asked.len() == asked
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "a container that is laid out twice does not climb for nothing" {
+    // 1 row, 2 tall, 3 baseline row, 4 item with 100%, 5 leaf
+    let page = read_page("1 display:flex\n2 width:10px;height:100px\n2 display:flex;align-items:baseline\n3 width:50px;height:100%\n4 width:20px;height:10px\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    for i in 0..5 {
+        page.nodes[5].style.height = .Px(if i % 2 == 0 { 15_000 } else { 10_000 })
+        layout.mark_style(5)
+        let places = layout.counts().places
+        let _ = lay_out(mut page, mut layout)
+        // The leaf, the item and the inner row in two ways each. The outer row is not reached.
+        assert layout.counts().places - places <= 6
+    }
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "a large change leaves nothing behind for the next one" {
+    let page = list_page(100)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let title = 2 + TEXT_IN_ROW - 1
+    text_changed(mut page, mut layout, title.to_u32(), "a title that takes more than one line")
+    let _ = lay_out(mut page, mut layout)
+    text_changed(mut page, mut layout, title.to_u32(), "a title that takes more than two line")
+    let first = answers_of(mut page, mut layout)
+    text_changed(mut page, mut layout, title.to_u32(), "a title that takes more than one line")
+    assert first == answers_of(mut page, mut layout)
+}
+
+test "after the window changed, text is not measured for the old one" {
+    let page = list_page(100)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let title = 2 + TEXT_IN_ROW - 1
+    for i in 0..4 {
+        page.width = if i % 2 == 0 { 300_000 } else { 400_000 }
+        let _ = lay_out(mut page, mut layout)
+        let before = page.nodes[title].measured
+        text_changed(mut page, mut layout, title.to_u32(), if i % 2 == 0 { "one title" } else { "two title" })
+        let _ = lay_out(mut page, mut layout)
+        // The smallest and the largest width, and the lines at the width it has now.
+        assert page.nodes[title].measured - before == 3
+    }
+}

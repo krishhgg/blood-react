@@ -9,13 +9,18 @@ pub struct Layout {
     /// Reused by each flex container.
     priv items: Vec<Item> = []
     priv lines: Vec<Line> = []
+    priv dirty: Vec<u32> = []
+    priv ready: Vec<u32> = []
     priv run: u32 = 0
     /// What was missing since the last call of `answer`.
     priv waits: bool = false
     priv blocks: bool = false
+    /// Only answers are of interest, and nothing below has to be in its place.
+    priv compares: bool = false
     /// The slot that is being answered, and whether its children have to be in their places for that.
     priv asker: u64 = 0
     priv places: bool = false
+    priv counts: Counts = Counts {}
 }
 
 @derive(Copy)
@@ -33,18 +38,33 @@ pub enum Progress {
     Pending
 }
 
+/// How many answers were computed since the layout was created.
+@derive(Copy, Eq, Show)
+pub struct Counts {
+    pub widths: u64 = 0
+    pub heights: u64 = 0
+    pub places: u64 = 0
+    /// Answers that were given up although the parent rests on them.
+    pub evicted: u64 = 0
+}
+
 pub fn Layout.new() -> Layout { Layout {} }
 
 /// The box of a node after a run that is done. It means nothing for a node that is not displayed.
 pub fn Layout.rect(layout: Layout, at: u32) -> Rect { layout.cells[at.to_u64()].rect }
 
-/// Lays out the whole tree, or goes on after the last run was `Pending`. For a tree that changed, make a new
-/// `Layout`.
+pub fn Layout.counts(layout: Layout) -> Counts { layout.counts }
+
+/// Lays out the whole tree, or what changed since the last run.
 pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, height: i32) -> Progress {
     layout.run += 1
     reserve_cells(mut layout, source.count())
     let given = Given { across: Across { width }, height: .Definite(height) }
+    let same_size = slot_of(layout.cells[0], given) is .Some(slot) && layout.cells[0].kept[slot].state != .Missing
+    // Above a node that waits for text nothing is known yet.
+    if !climb(mut layout, mut source, same_size) { return .Pending }
     let _ = claim(mut layout.cells[0], given, 1)
+    layout.compares = false
     if !solve(mut layout, mut source, Task { at: ROOT, question: .Size(given), places: true }) { return .Pending }
     layout.cells[0].rect = Rect { width, height }
     .Done
@@ -109,7 +129,7 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     let slot = slot_of(layout.cells[i], given) ?? 0
     let is_placed = !(given.height is .Unknown)
     layout.asker = slot
-    layout.places = is_placed
+    layout.places = is_placed && !layout.compares
     if is_placed { layout.cells[i].placed = NO_SLOT }
     let placed = if source.kind(at) == .Text {
         measured_size(mut layout, mut source, at, given)
@@ -121,7 +141,12 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     // Children can be placed in another way to find a height or a baseline.
     if !is_placed && !layout.waits && (layout.blocks || !is_in_place(layout, source, at)) { layout.cells[i].placed = NO_SLOT }
     if is_missing(layout) { return }
-    if is_placed { layout.cells[i].placed = slot.to_u8() }
+    if is_placed {
+        layout.counts.places += 1
+        if layout.places { layout.cells[i].placed = slot.to_u8() }
+    } else {
+        layout.counts.heights += 1
+    }
     layout.cells[i].kept[slot].state = .Fresh
     layout.cells[i].kept[slot].height = stored(placed.height)
     layout.cells[i].kept[slot].baselines = placed.baselines
@@ -136,6 +161,7 @@ priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) {
         block_widths(mut layout, source, at)
     }
     if is_missing(layout) { return }
+    layout.counts.widths += 1
     layout.cells[at.to_u64()].widths = KeptWidths { state: .Fresh, min: stored(min), max: stored(max) }
 }
 
@@ -252,7 +278,9 @@ priv fn ask_as<S: Source>(mut layout: Layout, source: S, at: u32, asked: Given, 
 /// The slot with the answer, or `.None` while it is missing.
 priv fn ask_size(mut layout: Layout, at: u32, given: Given, user: u8, places: bool) -> Option<u64> {
     let i = at.to_u64()
+    let told = layout.cells[i].tells_parent
     let slot = claim(mut layout.cells[i], given, user)
+    if layout.cells[i].tells_parent && !told { layout.counts.evicted += 1 }
     if places { layout.cells[i].wanted = slot.to_u8() }
     if has_answer(layout.cells[i], slot, places) { return .Some(slot) }
     wait_for(mut layout, Task { at, question: .Size(given), places }, slot_bit(slot))

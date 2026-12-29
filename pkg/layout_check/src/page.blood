@@ -15,6 +15,8 @@ priv struct Page {
     delays: bool = false
     asked: Vec<Asked> = []
     run: u32 = 0
+    /// Whether layout asked for text that is not displayed.
+    asked_hidden: bool = false
 }
 
 priv struct Node {
@@ -45,11 +47,21 @@ impl breact.layout.Source for Page {
         if source.nodes[at.to_u64()].text is .Some(_) { .Text } else { .Box }
     }
     fn measure(mut source: Page, at: u32, space: breact.layout.Space) -> breact.layout.Measured {
+        if !is_displayed(source, at) { source.asked_hidden = true }
         if source.delays && !was_asked(mut source, at, space) { return .Pending }
         source.nodes[at.to_u64()].measured += 1
         let text = source.nodes[at.to_u64()].text ?? ""
         measure_text(text, space)
     }
+}
+
+priv fn is_displayed(page: Page, at: u32) -> bool {
+    let above = at
+    while above != breact.layout.ROOT {
+        if above == breact.layout.NONE || page.nodes[above.to_u64()].style.display == .None { return false }
+        above = page.nodes[above.to_u64()].parent
+    }
+    true
 }
 
 /// Whether an earlier run asked the same. Remembers the question if not.

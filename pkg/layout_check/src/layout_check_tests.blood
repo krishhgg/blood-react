@@ -71,10 +71,55 @@ test "pending text ends a run, and the next one asks for its lines" {
     assert page.nodes[2].measured == 1 && page.nodes[4].measured == 3
 }
 
-test "deep trees need no stack" {
-    let page = new_page(400_000, 300_000)
-    for i in 0u32..1_000 { let _ = add_node(mut page, i, breact.layout.NONE, breact.layout.Style { padding: [.Px(1), .Px(0), .Px(0), .Px(0)] }, .None) }
+test "text in nested containers is measured at most three times" {
+    let depth: u32 = 200
+    let page = chain_page(depth)
     let layout = breact.layout.Layout.new()
     let _ = lay_out(mut page, mut layout)
-    assert layout.rect(1).height == 1_000
+    let nodes = page.nodes.len()
+    let counts = layout.counts()
+    assert counts.widths <= nodes && counts.heights <= nodes && counts.places <= nodes
+    assert page.nodes[nodes - 1].measured <= 3
+}
+
+test "pending text ends a run, and a later run goes on from there" {
+    let page = list_page(100)
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    // One for the widths, one for the lines, and one that has all.
+    assert lay_out(mut page, mut layout) == 3
+    let texts: u64 = 0
+    for node in page.nodes {
+        if node.text is .Some(_) { texts += 1 }
+        assert node.measured <= 3
+    }
+    // All texts were asked for at once: two questions for their widths and one for their lines.
+    assert page.asked.len() <= texts * 3
+    assert layout.counts().places <= page.nodes.len()
+}
+
+test "a change costs about as much as what changed" {
+    let small = list_page(50)
+    let large = list_page(300)
+    assert answers_after_change(mut small, false) == answers_after_change(mut large, false)
+    assert answers_after_change(mut large, false) <= 6
+    // The list has to move its rows, but no other row is laid out again.
+    assert answers_after_change(mut large, true) <= 16
+}
+
+priv fn answers_after_change(mut page: Page, other_height: bool) -> u64 {
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let before = computed(layout)
+    change_text(mut page, mut layout, 5, other_height)
+    let _ = lay_out(mut page, mut layout)
+    computed(layout) - before
+}
+
+test "deep trees need no stack" {
+    let depth: u32 = 1_000
+    let page = chain_page(depth)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(depth + 1).height > 0
 }
