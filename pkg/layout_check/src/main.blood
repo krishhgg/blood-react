@@ -23,7 +23,7 @@ priv fn check_page(text: str) -> str fails { Refused } {
     let layout = breact.layout.Layout.new()
     let _ = lay_out(mut page, mut layout)
     let boxes = boxes_of(page, layout)
-    refuse_gaps(layout)?
+    refuse_gaps(page, layout)?
     let too_much = check_counts(page, layout)
     if !too_much.is_empty() { return "too much work: $too_much" }
 

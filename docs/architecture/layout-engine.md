@@ -53,9 +53,10 @@ The style contract has `none` and `repeat(N, minmax(0, 1fr))` for columns and ro
 1. **Columns:** N columns share the width and need no question. With `none` there is one column, and the items say how wide it can be.
 2. **Rows as high as their content:** Each item gives its height at the width of its column, and its baseline. The rows of `repeat(N, ...)` are all as high as the highest of them.
 3. **Rows in the height of the grid:** The rows of `repeat(N, ...)` share what the others leave. The others shrink if they have to, down to what their items allow, and stretch if `align-content` says so. A percentage of the row gap counts from here on.
-4. **Items:** The cell is the container of the item, also for percentages of heights.
+4. **The column again:** An image in an item can turn the height of its row into a width. If there is such an item, a `none` column is sized a second time.
+5. **Items:** The cell is the container of the item, also for percentages of heights.
 
-`Layout.gaps` says if a tree meets a case in which the boxes can be wrong. [What is missing](#what-is-missing) lists it.
+The rows are not sized again after step 4, although Grid 12.1 does that. It would need the height of a child at two widths for one answer, and a node keeps one. `Layout.gaps` says if a tree meets this or another case in which the boxes can be wrong. [What is missing](#what-is-missing) lists them.
 
 An item without a baseline of its own can't share one if its height has a percentage. It stands at the start or the end of its cell instead.
 
@@ -200,20 +201,25 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 - **Items with `last baseline` and a percentage of the height that makes them higher than their row:** They start at the top of the row, as in Chromium and the draft. In Firefox they end at its bottom.
 - **A grid under `max-height` in a column:** If its flex item has just this height, Firefox shrinks the rows and Chromium does not. We do what Chromium does. If the grid has a row with a track, both shrink the others.
 - **A grid item with `width: max-content` and `min-width: fit-content`:** Chromium takes the largest width of the content as the smallest one, so a smaller `max-width` does nothing. In Firefox and the draft, `fit-content` is no more than the width of the column, and we do the same.
+- **A `none` column whose items get their width from the height of the row:** Firefox does not size it again in all cases. Chromium and the draft do.
+- **An image in a grid with `width: max-content` and a percentage as `max-width`:** In Chromium its `none` column stays as wide as the image. In Firefox and the draft it can shrink, as with any other width, and Chromium does that too in a block or a flex container.
 - **The largest width of a row of inline boxes with negative margins:** It is the sum of the boxes, as in Firefox and the draft. Chromium counts from 0 again when the sum becomes negative, and gives no less than the smallest width. For the smallest width, Firefox gives less in some rows with such margins. There we do what the draft and Chromium do.
 
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for four random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for five random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
 - Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
   - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
   - A smallest width of `fit-content` beside a width of `max-content`, on a grid item.
+  - A height or a padding in percent on an image in a grid.
+  - A `max-content` width beside a largest width in percent, on an image in a grid.
   - A largest height on a grid with tracks for its rows.
   - A smallest height on a grid item that is aligned at a baseline.
   - A smallest size on the main axis of a flex container, on a grid that has no tracks on that axis.
 - For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change may cost at most four answers, or none if it is not displayed.
+- To see what these random edits are worth, we broke the rules for relayout, for asking and for naming doubtful grids in 43 ways, one at a time, such as leaving out one comparison or not telling the parent of a new node. The tests notice each of them. Some need rare edits, so the tests also change four pages made for this: one whose containers are laid out in two ways, one with rows of inline boxes, one with images and one with grids. Of 1,200 seeds for each, the tests keep the ones that notice the rarest mistakes.
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
 
@@ -223,16 +229,22 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 
 | Nodes | Step | Samples | Min | Median | p99 | Max | Answers |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | from nothing | 500 | 463 | 469 | 6,479 | 9,485 | 2,274 |
-| 1,000 | text of one row, same height | 5,000 | 1.0 | 1.1 | 1.2 | 3,011 | 5 |
-| 1,000 | text of one row, other height | 5,000 | 27.1 | 27.6 | 36.2 | 3,045 | 9 |
-| 1,000 | width of the window | 500 | 349 | 352 | 3,367 | 6,365 | 854 |
-| 10,000 | from nothing | 500 | 4,726 | 4,768 | 16,864 | 20,862 | 22,850 |
-| 10,000 | text of one row, same height | 5,000 | 1.0 | 1.1 | 1.2 | 7.5 | 5 |
-| 10,000 | text of one row, other height | 5,000 | 260 | 267 | 9,292 | 28,564 | 9 |
-| 10,000 | width of the window | 500 | 3,578 | 9,601 | 49,788 | 209,798 | 8,570 |
+| 1,000 | from nothing | 500 | 512 | 520 | 6,827 | 17,747 | 2,274 |
+| 1,000 | text of one row, same height | 5,000 | 1.0 | 1.1 | 1.2 | 23.7 | 5 |
+| 1,000 | text of one row, other height | 5,000 | 32.4 | 34.8 | 39.1 | 25,751 | 9 |
+| 1,000 | width of the window | 500 | 384 | 389 | 6,535 | 26,416 | 854 |
+| 10,000 | from nothing | 500 | 5,232 | 5,263 | 30,414 | 67,748 | 22,850 |
+| 10,000 | text of one row, same height | 5,000 | 1.0 | 1.2 | 1.3 | 6.7 | 5 |
+| 10,000 | text of one row, other height | 5,000 | 314 | 316 | 340 | 1,141 | 9 |
+| 10,000 | width of the window | 500 | 3,879 | 3,927 | 4,609 | 6,507 | 8,570 |
 
-A tree of 100,000 levels takes 80 ms from nothing and 82 ms after its lowest text changed (one sample each).
+A tree of 100,000 levels takes 88 ms from nothing and 92 ms after its lowest text changed (one sample each).
+
+With rows of inline boxes and last baselines, layout became 7% to 12% slower in the median, and 17% to 24% for a text whose height changes: three runs of each version in turn, on the same machine. A second line of text moves the last baseline, so one node more has to answer. The version with one kept answer was 4% to 20% faster still, but could show wrong boxes after some edits.
+
+Images made it 6% to 11% slower in the median, also in pages without images, because a node now keeps its widths for two heights: again three runs of each version in turn. Grids made no difference to these trees, which have none.
+
+Then we looked for what costs most, again with both versions in turn, two runs each. Comparing sizes with `is` in place of `==`, a shorter way for answers of boxes that do not scroll, and leaving items alone that nothing stretches took off 5% to 16%, with the same boxes on 20,000 pages. The size of a cell hardly matters for the time: with 40 bytes more, layout took at most 1% longer. So the few fields that only images and baselines need stay in it. Skipping the search for baselines in lines without any, and the limits of a stretched item without any, gave only 1% to 3% together. We left that out.
 
 The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
 
@@ -240,6 +252,7 @@ The third line of each size shows the limit of this design: a list whose rows mo
 
 - **Recursion**, as in Yoga and Taffy: 100,000 levels end the process.
 - **Tasks that remember where they stopped** instead of starting again: saves at most three passes over the children, but each algorithm becomes a state machine, and grid has more steps than flex.
+- **More kept answers:** with three, a cell takes 176 bytes instead of 140. In 20,000 random pages with 279,015 nodes, two were too few for 27 nodes.
 - **A fixed place for each kind of answer, without users:** answers for the last window size would stay, and each change would measure text for them again.
 - **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
 - **Starting again at the root after each change and skipping clean parts:** all nodes above a change are done again, also if nothing about their child differs.
@@ -250,12 +263,37 @@ The third line of each size shows the limit of this design: a list whose rows mo
 
 Scrollbars take no space on any system. They are drawn over the content, so a page has the same layout everywhere. `scrollbar-gutter` can reserve space later.
 
+## Boxes outside of the flow
+
+This is the plan for `absolute` and `fixed`, for scrolling, and for what moves without layout. None of it is built.
+
+**A pass of its own.** `absolute` and `fixed` affect no size around them, so the flow leaves them out. `Place` of the parent only notes where the box would stand, its *static position*. Each containing block has a list of its boxes. After the flow, a second pass places them, with the same three questions.
+
+- A change inside such a box climbs to the box and puts it on the list of work for this pass. It never makes the flow stale. In a canvas with 2,000 absolute nodes, moving one does nothing for the others.
+- If the containing block has another size, all its boxes go on that list.
+- A static position moves with everything between the box and its containing block. Those nodes have a flag, set when the box needs its static position. When `Place` stores another rect or static position for a flagged node, the boxes of that containing block go on the list. The pass compares what they start from, and leaves those alone that have not moved.
+- Outer containing blocks come first, because their boxes can contain others.
+- Pending text in such a box does not hold up the flow. The run still returns `Pending`, but the next one only looks at this box. Its `Widths` are asked in the first run already, so that it needs one round more than the flow at most.
+
+**`relative`** moves the box after `Place` has put it there. Its neighbors don't see that. Percentages refer to the containing block, and `top: 50%` is `auto` if that height is unknown.
+
+**What overflows.** `scrollWidth` and `scrollHeight` need the extent of everything inside, up to the next box that clips. It can change although a box between gives the same answers, so it can't be part of those. A last small pass goes up from each box whose rect or extent changed, and takes the extents of the children together, until nothing differs or a box clips. It asks no questions.
+
+**`sticky` and scroll offsets** never run layout. Layout stores the place in the flow, the insets as numbers, and the box that limits the movement. When something scrolls, a small pass computes the shift of the sticky boxes in that scroller from these. Painting and hit tests add it, like the scroll offset.
+
 ## What is missing
 
-In this order: images in grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order. Until then the test driver refuses each by its name.
 
-**Gaps in grids.** Layout notices a case in which its boxes can be wrong, and `Layout.gaps` returns it. The test driver refuses such a page by the name of the gap:
+1. **The connection** to the retained tree and to resolved styles.
+2. **Boxes outside of the flow**, as above.
+3. **Full grid tracks.** Automatic placement is kept between runs, because it depends on the list of children and their styles but on no size.
 
+**Gaps in grids.** An image can turn the height of its row into a width, and then browsers size columns and rows again. Layout does that only in part. It notices the cases in which its boxes can be wrong, and `Layout.gaps` returns them. The test driver refuses such a page by the name of the gap:
+
+- **`GridWidth`:** The width of the grid comes from its content, and the height of the row is not known at that time, or it becomes another one. Firefox often does the same as we do here.
+- **`RowsAgain`:** A `none` column got another width from the height of its row. The rows stay as they are, which is only wrong if the height of an item depends on its width. Layout does not know that, so the driver looks for text that can break, percentages and the like in the page.
+- **`PercentPadding`:** An item of a `none` column has a percentage as padding, and its width follows the height of the row. The column is not sized a second time.
 - **`BaselineInLimit`:** The height of an item depends on its row, its limits make it another one than its content, and it shares its baseline. The baseline is the one that it has without the limits.
 
 **Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.

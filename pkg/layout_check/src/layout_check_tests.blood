@@ -48,6 +48,14 @@ priv fn is_refused(text: str) -> bool {
 }
 
 test "grids whose boxes can be wrong are refused" {
+    let image = "\t\t30 90\n"
+    assert refusal_of("1 display:flex\n2 display:grid\n3 display:flex\n4 $image") == "a grid as wide as its content with an image that follows the height of its row"
+    // The row is higher than the grid.
+    assert refusal_of("1 display:flex\n2 display:grid;height:50px\n3 display:flex\n4 $image") == "a grid as wide as its content with an image that follows the height of its row"
+    let grid = "1 display:grid;width:10px\n2 display:flex\n3 ${image}3 height:180px\n"
+    assert refusal_of(grid) == ""
+    assert refusal_of("${grid}2 \ta few\n") == "rows that need another height after their column changed"
+    assert refusal_of("1 display:grid\n2 display:flex;padding-top:10%\n3 $image") == "a padding in percent around an image that follows the height of its row in a `none` column"
     let limits = "3 \ta\n"
     assert refusal_of("1 display:grid;align-items:baseline\n2 height:100%;min-height:50px;align-content:end\n$limits") == "a baseline in a grid item whose limits and percentages change its height"
 }
@@ -60,6 +68,12 @@ priv fn refusal_of(text: str) -> str {
     } catch {
         Refused { what } => what
     }
+}
+
+/// The driver refuses this page, although the boxes are the ones of both browsers.
+test "a percentage of the padding asks at no third height" {
+    assert boxes_in("1 display:grid\n2 display:flex;width:fit-content;padding-top:10%\n3 \t\t30 100\n3 height:250px\n")?
+        == "0,0,400000,290000 0,0,75000,290000 0,40000,75000,250000 75000,40000,0,250000"
 }
 
 // The boxes of Firefox. Chromium has others here, and the drafts agree with Firefox.
@@ -79,6 +93,11 @@ test "a row leaves room for the shift to a baseline above a smallest height" {
 test "a smallest width of `fit-content` in a grid is no wider than the column" {
     assert boxes_in("1 width:min-content;display:grid\n2 width:max-content;min-width:fit-content;max-width:10px\n3 \ton a\n")?
         == "0,0,20000,40000 0,0,20000,40000 0,0,20000,40000"
+}
+
+test "an image with a largest width in percent lets its column shrink, also with `max-content`" {
+    assert boxes_in("1 width:min-content;display:grid\n2 width:max-content;max-width:100%;min-width:30px\t\t300 100\n2 width:50px;height:5px\n")?
+        == "0,0,50000,21666 0,0,50000,16666 0,16666,50000,5000"
 }
 
 priv fn boxes_in(text: str) -> str fails { Refused } {
@@ -212,6 +231,9 @@ const ROWS: str = "1 display:flex\n2 width:10px;height:120px\n2 width:120px\n3 d
 /// Images whose widths come from heights that change.
 const IMAGES: str = "1 display:flex;height:100px\n2 display:flex;height:50%\n3 \t\t80 40\n3 \ta\n2 \n3 height:50%\t\t80 40\n3 display:inline-block\ta few words\n2 display:flex;flex-direction:column;align-items:flex-start\n3 flex-grow:1\n4 height:50%\n5 height:100%\t\t30 90\n3 max-width:100%\t\t80 40\n2 \tsome words\n"
 
+/// Grids whose rows shrink, share baselines and give their columns other widths.
+const GRIDS: str = "1 display:grid;height:120px\n2 display:flex\n3 \t\t80 40\n3 \ta\n2 display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:baseline\n3 height:50%\ta\n3 display:flex;height:40px\n4 \tb\n3 min-height:60%;display:flex;align-items:center\n4 \tc\n2 display:grid;grid-template-rows:repeat(1,minmax(0,1fr));overflow:hidden\n3 \ta few words\n3 height:100%\n4 height:50%\n1 display:grid;align-items:baseline\n2 height:50%\tsome words\n2 display:flex\n3 height:50%\t\t30 90\n"
+
 /// Changes a page once for each seed. `kinds` stays the same when there are new ones.
 priv fn changes(text: str, seeds: [u64], kinds: u64) -> str fails { Refused } {
     for seed in seeds {
@@ -236,6 +258,16 @@ test "the same with rows of inline boxes, part 2" { assert changes(ROWS, [4, 5, 
 
 test "the same with images, part 1" { assert changes(IMAGES, [0, 1, 2, 3], 21)? == "" }
 test "the same with images, part 2" { assert changes(IMAGES, [4, 5, 6, 7], 21)? == "" }
+
+test "the same with grids, part 1" { assert changes(GRIDS, [0, 1], 23)? == "" }
+test "the same with grids, part 2" { assert changes(GRIDS, [2, 3], 23)? == "" }
+test "the same with grids, part 3" { assert changes(GRIDS, [4, 9], 23)? == "" }
+
+// Each of these alone notices a rule for relayout that was broken on purpose.
+test "rare changes where containers are laid out in two ways" { assert changes(TWO_WAYS, [47, 65, 73], 18)? == "" }
+test "rare changes of images" { assert changes(IMAGES, [13, 19], 21)? == "" }
+test "rare changes of grids" { assert changes(GRIDS, [73, 102], 23)? == "" }
+test "rare changes of rows of inline boxes" { assert changes(ROWS, [82, 400], 18)? == "" }
 
 test "a change that only moves the baseline for the row around it" {
     let page = read_page("1 \n2 display:inline-block\n3 display:flex;flex-direction:column\n4 \ta\n4 \tb\n2 display:inline-block;width:10px;height:10px\n")?

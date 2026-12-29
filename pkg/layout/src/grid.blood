@@ -14,9 +14,17 @@ const ROW_AXES: Axes = Axes {
 
 priv fn is_grid(style: Style) -> bool { style.display is .Grid | .InlineGrid }
 
-/// Cases in which the boxes can be wrong.
+/// Where an image gets its width from the height of its row, browsers size columns and rows again (Grid 12.1). These
+/// are the cases in which layout does that only in part, so its boxes can be wrong.
 @derive(Copy, Eq, Show)
 pub enum Gap {
+    /// The width of the grid comes from its content, and the height of the row is another one than was known then.
+    GridWidth
+    /// The column got another width, and the rows stay as they are. That is only wrong if the height of an item
+    /// depends on its width.
+    RowsAgain
+    /// The padding of the item is a percentage of its column.
+    PercentPadding
     /// The baseline was asked for at the height of the content, but a limit gives the item another one.
     BaselineInLimit
 }
@@ -32,7 +40,7 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     let ends = edges(style, TOP, BOTTOM, given.across.containing.to_i64())
     let grid = container_of(style, ROW_AXES, given.across, given.height)
     collect_items(mut layout, source, at)
-    let columns = columns_of(mut layout, source, style, grid)
+    let columns = columns_of(mut layout, source, style, grid, false)
     if is_missing(layout) { return Placed {} }
     measure_items(mut layout, source, grid, columns)
     if is_missing(layout) { return Placed {} }
@@ -47,6 +55,16 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     // As in Chromium, a percentage of the gap lets them shrink in any case.
     let can_shrink = !(given.height is .Loose(_)) || style.row_gap is .Percent(_)
     let free = size_rows(mut layout, source, grid, explicit, can_shrink)
+    if layout.cells[at.to_u64()].follows_height && explicit == 0 {
+        let expected = cell_height(mut layout, source, at, style, grid.definite_height)
+        if expected is .Some(row) && row != layout.lines[0].cross { note(mut layout, .GridWidth) }
+    }
+    if columns.follows_rows {
+        let before = columns.width
+        columns = columns_of(mut layout, source, style, grid, true)
+        if is_missing(layout) { return Placed {} }
+        if columns.width != before { note(mut layout, .RowsAgain) }
+    }
     place_items(mut layout, source, grid, columns, free, std.num.max(explicit, layout.lines.len()))
     if is_missing(layout) { return Placed {} }
     let height = height_of(given.height, content + ends)
@@ -74,6 +92,8 @@ priv struct Columns {
     left: i64
     width: i64
     gap: i64
+    /// Whether the height of its row can give an item, and so the column, another width.
+    follows_rows: bool
 }
 
 /// The left edge and the width of the column of item `i`.
@@ -85,41 +105,76 @@ priv fn column_at(columns: Columns, i: u64) -> (i64, i64) {
     (columns.left + left + columns.gap * n, part(room, n + 1, count) - left)
 }
 
-priv fn columns_of<S: Source>(mut layout: Layout, source: S, style: Style, grid: Container) -> Columns {
+priv fn follow_rows<S: Source>(layout: Layout, source: S, align_items: Align) -> bool {
+    for item in layout.items {
+        if follows_row(layout, source, item.at, align_items) { return true }
+    }
+    false
+}
+
+/// Whether the height of its row can give an item other widths.
+priv fn follows_row<S: Source>(layout: Layout, source: S, at: u32, align_items: Align) -> bool {
+    let style = source.style(at)
+    if has_percent_height(style) { return source.kind(at) == .Image || layout.cells[at.to_u64()].follows_height }
+    if source.kind(at) == .Image { return stretches(style, ROW_AXES, align_in_cell(style, .Image, align_items)) }
+    style.height is .Auto && layout.cells[at.to_u64()].follows_height
+}
+
+/// With `rows_are_known`, the column is sized for the second time (Grid 12.1, step 3). The rows stay as they are:
+/// the draft would size them again too, which matters if text breaks in another way then, or for percentages.
+priv fn columns_of<S: Source>(mut layout: Layout, source: S, style: Style, grid: Container, rows_are_known: bool) -> Columns {
     if style.grid_columns != 0 {
         let count = style.grid_columns.to_u64()
         // Columns shrink to nothing, but their gaps don't.
         let width = std.num.max(grid.width, grid.main_gap * (count - 1).to_i64())
         let free = grid.width - width
         let left = space_before(settled(style.justify_content, false, free), free, 0, count)
-        return Columns { count, left, width, gap: grid.main_gap }
+        return Columns { count, left, width, gap: grid.main_gap, follows_rows: false }
     }
     let least: i64 = 0
     let most: i64 = 0
     for i in 0..layout.items.len() {
-        let (small, large) = least_and_most(mut layout, source, layout.items[i].at)
+        // There is one item in each row.
+        let row: Option<i64> = if rows_are_known { .Some(layout.lines[i].cross) } else { .None }
+        let at = layout.items[i].at
+        let (small, large) = least_and_most(mut layout, source, at, grid.align_items, row)
+        if rows_are_known && has_percent_padding(source.style(at)) && follows_row(layout, source, at, grid.align_items) {
+            note(mut layout, .PercentPadding)
+        }
         least = std.num.max(least, small)
         most = std.num.max(most, large)
     }
     let width = std.num.max(least, if style.justify_content == .Stretch { grid.width } else { std.num.min(most, grid.width) })
     let free = grid.width - width
     let left = space_before(settled(style.justify_content, false, free), free, 0, 1)
-    Columns { count: 1, left, width, gap: 0 }
+    Columns { count: 1, left, width, gap: 0, follows_rows: follow_rows(layout, source, grid.align_items) }
 }
 
 /// Between which widths an item lets its column shrink and grow (Grid 6.6 and 12.5).
-priv fn least_and_most<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+priv fn least_and_most<S: Source>(mut layout: Layout, source: S, at: u32, align_items: Align, row: Option<i64>) -> (i64, i64) {
     let style = source.style(at)
-    let (narrow, wide) = contributed_widths(mut layout, source, at, Known {})
+    let align = align_in_cell(style, source.kind(at), align_items)
+    let (narrow, wide) = contributed_widths(mut layout, source, at, known_in_cell(mut layout, source, at, align, row))
     if !(style.width is .Auto | .Percent(_) | .FitContent) {
         // As in browsers, only here `fit-content` as the largest width has room for all of the content.
-        let has_room = style.width is .MaxContent && style.max_width is .FitContent
+        let has_room = style.width is .MaxContent && style.max_width is .FitContent && source.kind(at) != .Image
         return (if has_room { wide } else { narrow }, wide)
     }
     if style.min_width is .Auto && !style.scrolls_x { return (narrow, wide) }
     let low = if style.min_width is .Px(px) { px.to_i64() } else if asks_content(style.min_width) { return (narrow, wide) } else { 0 }
     let sides = edges(style, LEFT, RIGHT, 0)
     (std.num.max(low, sides) + margins(style, LEFT, RIGHT, 0), wide)
+}
+
+/// What an item of a row of this height is asked with. In one answer a child can be asked for its widths at two
+/// heights: at an unknown one, and at the final one. A percentage of the padding would give a third.
+priv fn known_in_cell<S: Source>(mut layout: Layout, source: S, at: u32, align: Align, row: Option<i64>) -> Known {
+    let style = source.style(at)
+    let is_stretched = stretches(style, ROW_AXES, align)
+    let .Some(whole) = row else { return Known { is_stretched } }
+    if has_percent_padding(style) { return Known { is_stretched } }
+    if !is_stretched { return Known { containing: row } }
+    Known { containing: row, own: .Some(whole - margins(style, TOP, BOTTOM, 0)), is_stretched }
 }
 
 /// The size of each item as if its row were as high as it likes.
@@ -133,26 +188,33 @@ priv fn measure_items<S: Source>(mut layout: Layout, source: S, grid: Container,
         let style = source.style(at)
         let item = new_item(at, style, area)
         item.rank = layout.items[i].rank
-        item.align = aligned(style, grid.align_items, TOP, BOTTOM)
+        item.align = align_in_cell(style, source.kind(at), grid.align_items)
         let fills = fills_column(source, at)
-        if width_in(mut layout, source, at, width, fills, Known {}) is .Some(main) {
+        item.fits_content = columns.follows_rows || needs_widths(style) || (style.width is .Auto && !fills)
+        if width_in(mut layout, source, at, width, fills, Known { is_stretched: stretches(style, ROW_AXES, item.align) }) is .Some(main) {
             item.main = main
-            measure_height(mut layout, source, mut item, area)
+            measure_height(mut layout, source, mut item, area, columns.follows_rows)
         }
         layout.items[i] = item
     }
 }
 
+/// `normal` stretches boxes, but not images.
+priv fn align_in_cell(style: Style, kind: Kind, align_items: Align) -> Align {
+    if kind == .Image && (style.align_self ?? align_items) == .Normal { return .FlexStart }
+    aligned(style, align_items, TOP, BOTTOM)
+}
+
 priv fn fills_column<S: Source>(source: S, at: u32) -> bool {
     let margin = source.style(at).margin
-    !(margin[LEFT] is .Auto) && !(margin[RIGHT] is .Auto)
+    source.kind(at) != .Image && !(margin[LEFT] is .Auto) && !(margin[RIGHT] is .Auto)
 }
 
 /// The height of an item of a row, and its baseline (Flexbox 9.4, step 7).
-priv fn measure_height<S: Source>(mut layout: Layout, source: S, mut item: Item, area: Container) {
+priv fn measure_height<S: Source>(mut layout: Layout, source: S, mut item: Item, area: Container, can_change: bool) {
     let style = source.style(item.at)
     item.across = across_of(style, item.main, area.width)
-    if is_baseline(item.align) && has_percent_height(style) {
+    if is_baseline(item.align) && (can_change || changes_in_cell(layout, source, item, area.align_items)) {
         // The content can only be asked for together with the baselines, so its limits come too late for them.
         let is_open = !(style.height is .Px(_)) || needs_content(height_limits(style, .None))
         let height: Height = if is_open { .Content } else { height_in_cell(item, style, area) }
@@ -161,7 +223,7 @@ priv fn measure_height<S: Source>(mut layout: Layout, source: S, mut item: Item,
         item.cross = height_of(height_in_cell(item, style, area), item.content)
         if is_open && item.cross != item.content { note(mut layout, .BaselineInLimit) }
         // Without a baseline of its own such an item can't share one, because it needs the height of the row first.
-        if is_none(placed.baselines) {
+        if is_none(placed.baselines) && has_percent_height(style) {
             item.align = if item.align == .Baseline { .FlexStart } else { .SafeFlexEnd }
         } else {
             share_baseline(mut item, style, area, baseline_for(or_bottom(placed.baselines, item.cross), item.align).to_i64())
@@ -175,6 +237,13 @@ priv fn measure_height<S: Source>(mut layout: Layout, source: S, mut item: Item,
     if !is_baseline(item.align) { return }
     let placed = ask_place(mut layout, source, item.at, item.across, item.height)
     share_baseline(mut item, style, area, baseline_for(or_bottom(placed.baselines, placed.height), item.align).to_i64())
+}
+
+/// Whether the height of its row can give the item another size.
+priv fn changes_in_cell<S: Source>(layout: Layout, source: S, item: Item, align_items: Align) -> bool {
+    // An image that fills its cell gets its width from it too.
+    let follows = source.kind(item.at) == .Image || follows_row(layout, source, item.at, align_items)
+    has_percent_height(source.style(item.at)) || (item.fits_content && follows)
 }
 
 priv fn has_percent_height(style: Style) -> bool {
@@ -324,7 +393,15 @@ priv fn finish_item<S: Source>(mut layout: Layout, source: S, i: u64, area: Cont
     let style = source.style(item.at)
     let is_stretched = stretches(style, area.axes, item.align)
     if is_stretched { stretch_height(mut item, style, (area.definite_height ?? 0) - item.cross_margins, area) }
-    if !is_stretched { item.height = height_in_cell(item, style, area) }
+    if item.fits_content {
+        let known = Known { containing: area.definite_height, own: if is_stretched { .Some(item.cross) } else { .None }, is_stretched }
+        if width_in(mut layout, source, item.at, area.width, fills_column(source, item.at), known) is .Some(width) { item.main = width }
+        item.across = across_of(style, item.main, area.width)
+    }
+    if !is_stretched {
+        if source.kind(item.at) == .Image { item.content = content_of_image(mut layout, item, style, area) }
+        item.height = height_in_cell(item, style, area)
+    }
     let placed = ask_place(mut layout, source, item.at, item.across, item.height)
     item.cross = placed.height
     item.baselines = placed.baselines
@@ -332,6 +409,12 @@ priv fn finish_item<S: Source>(mut layout: Layout, source: S, i: u64, area: Cont
         share_baseline(mut item, style, area, baseline_for(or_bottom(placed.baselines, placed.height), item.align).to_i64())
     }
     layout.items[i] = item
+}
+
+priv fn content_of_image(mut layout: Layout, item: Item, style: Style, area: Container) -> i64 {
+    let own = ask_widths(mut layout, item.at, .None) ?? (0i64, 0i64)
+    let width = std.num.max(item.main - edges(style, LEFT, RIGHT, area.width), 0)
+    image_height(own, width) + edges(style, TOP, BOTTOM, area.width)
 }
 
 /// How high to make an item that is not stretched.
@@ -359,18 +442,47 @@ priv fn set_rect<S: Source>(mut layout: Layout, source: S, i: u64, area: Contain
 }
 
 /// The columns are equally wide, so all of them need what the widest item needs. They can shrink to nothing.
-priv fn grid_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+priv fn grid_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
     let style = source.style(at)
     let (min, max) = (0i64, 0i64)
+    let row = cell_height(mut layout, source, at, style, height)
     let child = displayed(source, source.first_child(at))
     while child != NONE {
-        let (narrow, wide) = least_and_most(mut layout, source, child)
+        let (narrow, wide) = least_and_most(mut layout, source, child, style.align_items, row)
         min = std.num.max(min, narrow)
         max = std.num.max(max, wide)
         child = displayed(source, source.next(child))
     }
+    if row is .None && layout.follows_height { note(mut layout, .GridWidth) }
     if style.grid_columns == 0 { return (min, max) }
     let count = style.grid_columns.to_i64()
     let gaps = length_of(style.column_gap, 0) * (count - 1)
     (gaps, max * count + gaps)
+}
+
+/// The height of a cell if all rows are equally high: explicit ones, or a single one. That one is as high as the grid,
+/// or as an image in it that is higher. `grid_layout` notices other content that is higher.
+priv fn cell_height<S: Source>(mut layout: Layout, source: S, at: u32, style: Style, height: Option<i64>) -> Option<i64> {
+    let .Some(whole) = height else { return .None }
+    let count: i64 = 0
+    let highest: i64 = 0
+    let child = displayed(source, source.first_child(at))
+    while child != NONE {
+        count += 1
+        if style.grid_rows == 0 && source.kind(child) == .Image { highest = std.num.max(highest, least_of_image(mut layout, source, child)) }
+        child = displayed(source, source.next(child))
+    }
+    let rows = style.grid_rows.to_i64()
+    let columns = std.num.max(style.grid_columns.to_i64(), 1)
+    if rows == 0 { return if count <= columns && style.align_content == .Stretch { .Some(std.num.max(whole, highest)) } else { .None } }
+    if count > rows * columns { return .None }
+    .Some(std.num.max(whole - length_of(style.row_gap, whole) * (rows - 1), 0) / rows)
+}
+
+/// How low an image without a height of its own lets its row become, with its margins.
+priv fn least_of_image<S: Source>(mut layout: Layout, source: S, at: u32) -> i64 {
+    let style = source.style(at)
+    if !(style.min_height is .Auto) || style.scrolls_y || style.height is .Px(_) { return 0 }
+    let (_, natural) = ask_widths(mut layout, at, .None) ?? (0i64, 0i64)
+    natural + edges(style, TOP, BOTTOM, 0) + margins(style, TOP, BOTTOM, 0)
 }
