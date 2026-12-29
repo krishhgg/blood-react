@@ -4,7 +4,7 @@ namespace breact.text_shaping
 pub extern service Harfbuzz {
     fn open(path: [u8]) -> u64 = "breact_shape_open"
     fn extents(font: u64, scale: i32, mut out: [i32]) = "breact_shape_extents"
-    fn run(font: u64, scale: i32, has_kerning: u32, is_right_to_left: u32, text: [u8], mut out: [i32]) -> i64 = "breact_shape_run"
+    fn run(font: u64, scale: i32, has_kerning: u32, has_ligatures: u32, is_right_to_left: u32, text: [u8], mut out: [i32]) -> i64 = "breact_shape_run"
     fn memory() -> u64 = "breact_shape_memory"
 }
 
@@ -22,6 +22,8 @@ pub struct Shaper {
     /// In 1/1000 px.
     pub size: i32
     pub has_kerning: bool = true
+    /// In 1/1000 px.
+    pub letter_spacing: i32 = 0
 }
 
 pub fn Shaper.add_font(mut shaper: Shaper, path: str) needs { Harfbuzz } fails { NoFont } {
@@ -33,15 +35,17 @@ pub fn Shaper.add_font(mut shaper: Shaper, path: str) needs { Harfbuzz } fails {
 /// The metrics of the first font, in whole px as in browsers.
 pub fn Shaper.span(shaper: Shaper) -> breact.text.Span needs { Harfbuzz } {
     let extents: Vec<i32> = [0, 0, 0]
+    // These have no `letter-spacing` in Chromium.
+    let plain = Shaper { letter_spacing: 0, ..shaper.clone() }
     Harfbuzz.extents(shaper.fonts[0], shaper.size, mut extents)
     breact.text.Span {
         ascent: whole_px(extents[0]),
         descent: whole_px(extents[1]),
         line_gap: whole_px(extents[2]),
         space: shaper.width_of(" "),
-        least_tab: shaper.width_of("0") / 2,
-        hyphen: shaper.width_of("\u{2010}"),
-        ellipsis: shaper.width_of("\u{2026}"),
+        least_tab: plain.width_of("0") / 2,
+        hyphen: plain.width_of("\u{2010}"),
+        ellipsis: plain.width_of("\u{2026}"),
     }
 }
 
@@ -68,17 +72,25 @@ pub fn Shaper.shape(shaper: Shaper, text: str, is_right_to_left: bool) -> Vec<br
     let (total, given) = (0i64, 0i64)
     for (from, advance) in found {
         total += advance.to_i64()
+        let spacing = if is_joined(std.text.decode_char(text, from.to_u64()).c) { 0 } else { shaper.letter_spacing }
         let rounded = (total + PARTS_OF_MILLI.to_i64() / 2) / PARTS_OF_MILLI.to_i64()
-        clusters.push(breact.text.Cluster { from, advance: (rounded - given).to_i32() })
+        clusters.push(breact.text.Cluster { from, advance: (rounded - given).to_i32() + spacing })
         given = rounded
     }
     clusters
 }
 
+/// Letters of Arabic, Syriac, Mandaic, N'Ko and Mongolian touch each other, so CSS leaves no space between them.
+/// It does between their digits and commas. Firefox does the same, but Chromium does not.
+priv fn is_joined(char: u32) -> bool {
+    if char == 0x60C || char == 0x61B || char == 0x61F || (char >= 0x660 && char < 0x66A) { return false }
+    (char >= 0x600 && char < 0x780) || (char >= 0x7C0 && char < 0x800) || (char >= 0x840 && char < 0x900) || (char >= 0x1800 && char < 0x18B0)
+}
+
 /// Shapes with one font. What it does not have goes to the next one, neighbors together.
 priv fn shape_with(shaper: Shaper, font: u64, text: str, start: u64, is_right_to_left: bool, mut found: Vec<(u32, i32)>) needs { Harfbuzz } {
     let out: Vec<i32> = Vec.filled(text.len() * 3, 0)
-    let count = Harfbuzz.run(shaper.fonts[font], shaper.size * PARTS_OF_MILLI, if shaper.has_kerning { 1 } else { 0 }, if is_right_to_left { 1 } else { 0 }, std.bytes.of_str(text), mut out).to_u64()
+    let count = Harfbuzz.run(shaper.fonts[font], shaper.size * PARTS_OF_MILLI, if shaper.has_kerning { 1 } else { 0 }, if shaper.letter_spacing == 0 { 1 } else { 0 }, if is_right_to_left { 1 } else { 0 }, std.bytes.of_str(text), mut out).to_u64()
     let is_last = font + 1 == shaper.fonts.len()
     let i: u64 = 0
     while i < count {

@@ -90,14 +90,20 @@ void breact_shape_extents(uint64_t font, int32_t scale, int32_t *out, uint64_t l
 
 // Writes three numbers for each cluster in the order of the text: its start, its advance in units of
 // `scale` for 1 em, and whether the font has all of it. Returns the clusters, or -1 if there is no room.
-int64_t breact_shape_run(uint64_t font, int32_t scale, uint32_t has_kerning, uint32_t is_right_to_left, const uint8_t *text, uint64_t length, int32_t *out, uint64_t room) {
-    const Feature no_kerning = {0x6b65726e /* kern */, 0, 0, (unsigned)-1};
+int64_t breact_shape_run(uint64_t font, int32_t scale, uint32_t has_kerning, uint32_t has_ligatures, uint32_t is_right_to_left, const uint8_t *text, uint64_t length, int32_t *out, uint64_t room) {
+    // kern, liga, clig, calt
+    static const uint32_t names[] = {0x6b65726e, 0x6c696761, 0x636c6967, 0x63616c74};
+    Feature off[4];
+    unsigned count_off = 0;
+    for (int i = 0; i < 4; i++) {
+        if (i == 0 ? !has_kerning : !has_ligatures) off[count_off++] = (Feature){names[i], 0, 0, (unsigned)-1};
+    }
     hb.font_set_scale((void *)(uintptr_t)font, scale, scale);
     hb.buffer_clear_contents(buffer);
     hb.buffer_add_utf8(buffer, (const char *)text, (int)length, 0, (int)length);
     hb.buffer_set_direction(buffer, is_right_to_left ? 5 : 4);
     hb.buffer_guess_segment_properties(buffer);
-    hb.shape((void *)(uintptr_t)font, buffer, has_kerning ? 0 : &no_kerning, has_kerning ? 0 : 1);
+    hb.shape((void *)(uintptr_t)font, buffer, off, count_off);
     unsigned count = 0;
     const GlyphInfo *infos = hb.buffer_get_glyph_infos(buffer, &count);
     const GlyphPosition *positions = hb.buffer_get_glyph_positions(buffer, &count);

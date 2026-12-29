@@ -23,9 +23,9 @@ priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.s
     let _ = shaper.span()
     std.sys.Stdio.write_out("first font and first word: ${(std.perf.now_ns() - start) / 1_000} us, ${memory() - before} KiB\n")?
     std.sys.Stdio.write_out("text\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
-    for (name, text) in [("a word", "measure"), ("100 characters", latin(100)), ("10,000 characters", latin(10_000)), ("10,000 of one word", "a".repeat(10_000))] {
+    for (name, text, spans) in [("a word", "measure", 1u64), ("100 characters", latin(100), 1), ("10,000 characters", latin(10_000), 1), ("10,000 of one word", "a".repeat(10_000), 1), ("10,000 in 1,000 spans", latin(10_000), 1_000)] {
         for step in [Step.FromNothing, .Kept, .OtherWidth, .Keystroke] {
-            let times = sample(shaper, text, step)?
+            let times = sample(shaper, text, spans, step)?
             times.sort()
             let last = times.len() - 1
             std.sys.Stdio.write_out("$name\t${name_of(step)}\t${times.len()}\t${times[0]}\t${times[last / 2]}\t${times[last * 99 / 100]}\t${times[last]}\n")?
@@ -42,27 +42,36 @@ priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.s
     }
 }
 
-priv fn sample(shaper: Shaper, text: str, step: Step) -> Vec<u64> needs { Harfbuzz } fails { breact.text.Refused } {
+priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> needs { Harfbuzz } fails { breact.text.Refused } {
     let times: Vec<u64> = []
     let words = breact.text.Words.new()
-    let paragraph = paragraph_of(shaper, mut words, text)?
+    let paragraph = paragraph_with(shaper, mut words, cut(text, spans))?
     let middle = text.len() / 2
     for i in 0..SAMPLES {
         let width: i64 = if i % 2 == 0 { 300_000 } else { 400_000 }
         // Each keystroke makes a word that was not there before.
-        let typed = "${text[0..middle]}${letters(i)}${text[middle..text.len()]}"
+        let typed = cut("${text[0..middle]}${letters(i)}${text[middle..text.len()]}", spans)
+        let same = cut(text, spans)
         if step is .FromNothing { words = breact.text.Words.new() }
         let start = std.perf.now_ns()
         match step {
             .OtherWidth => {}
-            .Keystroke => { paragraph = paragraph_of(shaper, mut words, typed)? }
-            _ => { paragraph = paragraph_of(shaper, mut words, text)? }
+            .Keystroke => { paragraph = paragraph_with(shaper, mut words, typed)? }
+            _ => { paragraph = paragraph_with(shaper, mut words, same)? }
         }
         let height = paragraph.lines(width, .None).height
         times.push(std.perf.now_ns() - start)
         assert height > 0
     }
     times
+}
+
+/// The text in equal parts, each with a span of its own in the text, as in a code editor.
+priv fn cut(text: str, spans: u64) -> Vec<(u32, str)> {
+    if spans == 1 { return [(0, text.clone())] }
+    let parts: Vec<(u32, str)> = []
+    for i in 0..spans { parts.push(((i + 1).to_u32(), text[text.len() * i / spans..text.len() * (i + 1) / spans].clone())) }
+    parts
 }
 
 priv fn letters(number: u64) -> str {

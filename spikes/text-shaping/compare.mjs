@@ -20,7 +20,7 @@ const PATHS = ['Sans', 'Devanagari', 'CJK', 'Emoji'].map((name) => FONTS.find(([
 
 const TEXTS = {
   Latin: ['Measure', 'The quick brown fox jumps over the lazy dog.', 'office waffle affix', 'AVATAR Type. We Yo To', 'naïve café', 'https://example.org/a?b=c'],
-  Arabic: ['مرحبا', 'مرحبا بالعالم', 'كِتَاب', 'لا إله'],
+  Arabic: ['مرحبا', 'مرحبا بالعالم', 'كِتَاب', 'لا إله', 'نعم، 123', '١٢٣ (مرحبا)'],
   Hebrew: ['שלום עולם', 'עִבְרִית'],
   Devanagari: ['नमस्ते दुनिया', 'क्षत्रिय', 'हिन्दी भाषा।'],
   CJK: ['日本語のテスト', '「引用」、（注）', '중국어 한국어', '東京・大阪'],
@@ -32,6 +32,7 @@ const WAYS = [
   { name: 'geometricPrecision, CJK trimming off', css: 'text-rendering:geometricPrecision;text-spacing-trim:space-all', kerning: 1, whole: true },
   { name: 'the same without kerning', css: 'text-rendering:geometricPrecision;text-spacing-trim:space-all;font-kerning:none', kerning: 0, whole: true },
   { name: 'words of HarfBuzz against whole texts', css: 'text-rendering:geometricPrecision;text-spacing-trim:space-all', kerning: 1, whole: false },
+  { name: 'words with letter-spacing: 1.3px', css: 'text-rendering:geometricPrecision;text-spacing-trim:space-all;letter-spacing:1.3px', kerning: 1, spacing: 1300, whole: false },
   { name: 'the initial values', css: '', kerning: 1, whole: true },
 ];
 const SIZES = [13, 16, 29.5];
@@ -68,8 +69,8 @@ Promise.all(${JSON.stringify(PATHS.map((_, i) => `16px F${i}`))}.map((font) => d
 function compare(executable, run, dir) {
   const texts = Object.entries(TEXTS).flatMap(([script, each]) => each.map((text) => ({ script, text })));
   const answers = askChromium(executable, texts.map(({ text }) => text), dir);
-  for (const [w, { name, kerning, whole }] of WAYS.entries()) {
-    const lines = SIZES.flatMap((size) => texts.map(({ text }) => `${size * 1000}\t${kerning}\t${text}`));
+  for (const [w, { name, kerning, spacing = 0, whole }] of WAYS.entries()) {
+    const lines = SIZES.flatMap((size) => texts.map(({ text }) => `${size * 1000}\t${kerning}\t${spacing}\t${text}`));
     const found = run(lines).map((line) => Number(line.split(' ')[whole ? 0 : 1]) / 1000);
     const differences = SIZES.flatMap((size, s) => texts.map(({ script, text }, t) => {
       const expected = answers[w][s][t];

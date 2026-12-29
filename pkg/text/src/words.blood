@@ -46,6 +46,8 @@ pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<
     let missing: Set<Word> = Set.new()
     let run: u64 = 0
     let at: u64 = 0
+    // Where what is shaped alike ends.
+    let limit: u64 = 0
     while at < content.text.len() {
         while run + 1 < content.runs.len() && content.runs[run + 1].from.to_u64() <= at { run += 1 }
         let span = spans[content.runs[run].span.to_u64()]
@@ -55,7 +57,8 @@ pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<
             at += 1
             continue
         }
-        let end = word_end(content.text, at, shape_end(content, spans, run))
+        if at >= limit { limit = shape_end(content, spans, run) }
+        let end = word_end(content.text, at, limit)
         let word = Word { font: span.font, is_right_to_left: is_odd(content.runs[run].level), text: content.text[at..end].clone() }
         if !push_known(mut words, mut found, word, at.to_u32()) { let _ = missing.insert(word) }
         at = end

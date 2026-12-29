@@ -107,9 +107,9 @@ Nothing else has to change in layout. A text without lines answers with 0 for al
 
 **Words** end at spaces, and between two ideographs, because CJK has no spaces. There are two maps. When the first one has more than 32,768 clusters, it takes the place of the second one, and what that had is gone. A word that is found in the second one moves back. That is at most about 0.5 MB of clusters and as much again for the texts and the maps (an estimate). A single text can go over the limit, but only until the next one.
 
-A shaper that sees single words cannot kern a letter with a space. In 75 comparisons with real fonts this changed no width. Firefox does the same, and shapes whole runs only for fonts that have rules for the space. That exception is open.
+A shaper that sees single words cannot kern a letter with a space. In 81 comparisons with real fonts this changed no width. Firefox does the same, and shapes whole runs only for fonts that have rules for the space. That exception is open.
 
-**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.58 ms for 10,000 characters, less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
+**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.60 ms for 10,000 characters, and 0.64 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
 
 ## Carets and selection
 
@@ -163,14 +163,19 @@ Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 m
 
 ## What the experiment says
 
-[`compare.mjs`](../../spikes/text-shaping/compare.mjs) asks HarfBuzz 8.3 and Chromium 159 for the widths of 25 texts at 3 sizes, with the same font files: DejaVu Sans, Noto Sans Devanagari, Noto Sans CJK and Noto Emoji. HarfBuzz reads advances from the font alone, without FreeType.
+[`compare.mjs`](../../spikes/text-shaping/compare.mjs) asks HarfBuzz 8.3 and Chromium 159 for the widths of 27 texts at 3 sizes, with the same font files: DejaVu Sans, Noto Sans Devanagari, Noto Sans CJK and Noto Emoji. HarfBuzz reads advances from the font alone, without FreeType.
 
 | How Chromium is asked | Within 0.02 px |
 | --- | --- |
-| `geometricPrecision`, no trimming of CJK punctuation | 75 of 75 |
-| the same without kerning on both sides | 75 of 75 |
-| the same, but HarfBuzz gets single words | 75 of 75 |
-| the initial values | 4 of 75 |
+| `geometricPrecision`, no trimming of CJK punctuation | 79 of 81 |
+| the same without kerning on both sides | 79 of 81 |
+| the same, but HarfBuzz gets single words | 79 of 81 |
+| single words with `letter-spacing: 1.3px` | 75 of 81 |
+| the initial values | 4 of 81 |
+
+The two texts that miss 0.02 px have parts in both directions, and Chromium rounds each up. They are off by 0.023 px at most.
+
+**`letter-spacing`** turns off the ligatures (`liga`, `clig`, `calt`), and adds the same to each cluster but to joined letters. Latin with ligatures and Arabic words are as in Chromium. The six others are two texts with digits, commas or brackets beside Arabic letters. Chromium gives those no space either. Firefox does, and so does CSS, which only excepts letters that are joined. We follow CSS.
 
 The last row has two reasons:
 
@@ -181,26 +186,30 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 
 ## Speed
 
-`compare.mjs --measure`: 1,000 samples each on an Arm server with 16 cores that did other work, at a load of 36. From the string to the height, with HarfBuzz and DejaVu Sans, in microseconds. The largest values are other processes.
+`compare.mjs --measure`: 1,000 samples each on an Arm server with 16 cores that did other work, at a load of 25. From the string to the height, with HarfBuzz and DejaVu Sans, in microseconds. The largest values are other processes.
 
 | Text | Step | min | median | p99 | max |
 | --- | --- | --- | --- | --- | --- |
-| a word | from nothing | 2.3 | 2.4 | 2.8 | 154 |
-| | words kept | 1.4 | 1.5 | 1.6 | 10 |
-| | other width | 0.06 | 0.06 | 0.07 | 0.14 |
-| | one keystroke | 2.6 | 2.8 | 6.8 | 1,784 |
-| 100 characters | from nothing | 17 | 18 | 26 | 3,439 |
-| | words kept | 5.9 | 6.1 | 6.6 | 1,031 |
-| | other width | 0.21 | 0.23 | 0.25 | 0.70 |
-| | one keystroke | 8.1 | 8.4 | 15 | 3,023 |
-| 10,000 characters | from nothing | 1,112 | 1,122 | 1,342 | 4,143 |
-| | words kept | 480 | 485 | 504 | 746 |
-| | other width | 17 | 19 | 24 | 3,036 |
-| | one keystroke | 571 | 582 | 1,078 | 3,610 |
-| 10,000 in one word | from nothing | 860 | 873 | 3,778 | 5,783 |
-| | one keystroke | 869 | 891 | 1,289 | 3,907 |
+| a word | from nothing | 2.9 | 3.1 | 3.3 | 1,028 |
+| | words kept | 2.0 | 2.1 | 2.3 | 1,083 |
+| | other width | 0.07 | 0.08 | 0.09 | 0.12 |
+| | one keystroke | 3.2 | 3.5 | 5.1 | 1,016 |
+| 100 characters | from nothing | 19 | 19 | 27 | 3,032 |
+| | words kept | 6.8 | 7.0 | 7.5 | 3,015 |
+| | other width | 0.23 | 0.26 | 0.28 | 5.0 |
+| | one keystroke | 9.0 | 9.4 | 15 | 3,022 |
+| 10,000 characters | from nothing | 1,151 | 1,161 | 1,240 | 4,232 |
+| | words kept | 496 | 503 | 515 | 1,095 |
+| | other width | 18 | 20 | 23 | 26 |
+| | one keystroke | 595 | 602 | 622 | 875 |
+| 10,000 in one word | from nothing | 941 | 956 | 970 | 1,030 |
+| | one keystroke | 931 | 945 | 1,009 | 1,102 |
+| 10,000 in 1,000 spans | from nothing | 1,204 | 1,214 | 1,231 | 1,345 |
+| | words kept | 539 | 543 | 550 | 603 |
+| | other width | 30 | 33 | 37 | 40 |
+| | one keystroke | 632 | 642 | 695 | 4,727 |
 
-"From nothing" is without kept words. The font is open. The words come from a list of 2,000, so a long text repeats some.
+"From nothing" is without kept words. The font is open. The words come from a list of 2,000, so a long text repeats some. The spans have the same font, as in a code editor that only changes colors, and most start inside of a word.
 
 ## The oracle
 
@@ -254,7 +263,6 @@ Steps 1 to 7 exist.
 
 **Open questions:**
 
-- `line-height: normal` with fallback fonts. Browsers count the metrics of each font that is used. Clusters would have to name their font.
 - An empty span with a padding or a larger `line-height`. We ignore it.
 - Fonts with rules for the space, such as some Arabic ones in Nastaliq.
 
@@ -265,3 +273,8 @@ They change other pages. The first two go there with step 8:
 1. **Wire V1 §8.6** gives a text that ends in a line end one more, empty line. Browsers don't. Proposal: only for TextArea.
 2. **Wire V1 §8:** say that measured advances contain `letter-spacing`.
 3. **The next wire version:** add `overflow-wrap`, because TextArea needs `break-word` and Tailwind has `break-words`. The 60 properties of V1 stay as they are. `word-break` and `hyphens` can wait.
+
+And one at the border to the shaper, for step 8 or 9:
+
+4. **A cluster names its metrics.** With `line-height: normal`, a line is as high as each font in it asks for. Chromium 159 and 161 and Firefox 162 agree: `abc` in DejaVu Sans at 16px is 19 px high, and 24 px with `日本` from Noto Sans CJK beside it. Only lines with such a character grow. The first font always counts. With a `line-height` in px, fallback fonts change nothing in Chromium.
+   Proposal: `Cluster` gets `metrics: u32`, a place in a list of `{ascent, descent, line_gap}` that comes with the clusters, and 0 is the first font of the span. A list is enough, because `pkg/text` needs no name of a font. Until then such lines are too low.
