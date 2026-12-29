@@ -158,6 +158,42 @@ On a native host, JavaScript has a thread of its own. `Lane` has no lock, so a `
 
 **The lock.** Handling a chunk holds the lock until the whole commit is applied. JavaScript only notices if it calls the lane meanwhile. Layout and drawing must not run inside the lock, but both read the tree, and the tree is part of `Lane`. JavaScript's calls never use a tree, except that a used-up counter releases it, but they do change the state that is stored beside it: reading a size event admits the next size. So the host's thread cannot read a tree without the lock as things are. The native bridge has two ways out. `Lane` could lend a root's tree to the host between two steps and take it back before the next one, which needs a rule for a root that closes meanwhile. Or the host copies what layout needs while it holds the lock.
 
+**What it costs.** [`run-measure.mjs`](../../packages/reconciler/adapters/quickjs/run-measure.mjs) measures this with a host that answers at once and does no layout or drawing. These numbers are from React 19.3.1 in a production build, on a shared arm64 Linux server whose cores were about two thirds busy with other work. Another machine or a quiet one gives other numbers.
+
+| In microseconds | n | min | p50 | p99 | max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Commit with one changed node, from the render to the acceptance | 10,000 | 115 | 121 | 150 | 3,393 |
+| Synchronous measurement | 10,000 | 16 | 17 | 22 | 1,574 |
+| Lock held: one chunk of several, 1 MB text | 300 | 2.5 | 4.5 | 41 | 45 |
+| Lock held: one chunk of several, 10,000 new nodes | 380 | 1.6 | 4.8 | 252 | 3,080 |
+| Lock held: commit that applies 1,000 new nodes | 20 | 568 | 587 | 655 | 655 |
+| Lock held: commit that applies 10,000 new nodes | 20 | 5,490 | 5,590 | 9,758 | 9,758 |
+| The whole commit with 1,000 new nodes | 20 | 61,361 | 63,937 | 66,266 | 66,266 |
+| The whole commit with 10,000 new nodes | 20 | 604,959 | 640,679 | 660,266 | 660,266 |
+| `checkNode` for 1,000 views with 2 properties and 2 styles | 30 | 47,863 | 48,064 | 48,183 | 48,183 |
+| `checkNode` for 10,000 such views | 30 | 480,341 | 481,066 | 483,285 | 483,285 |
+
+The next table has 120 commits per second for 30 seconds, on a tree of 1,000 nodes. A frame is late if its commit is accepted more than 8.33 ms after the frame was due. The times are the work of React and the bridge for one frame.
+
+| State is kept in | Changed nodes | Late | p50 | p99 | max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| each item | 1 | 0 of 3,600 | 3.4 ms | 3.7 ms | 7.2 ms |
+| each item | 10 | 0 of 3,600 | 4.3 ms | 4.4 ms | 7.6 ms |
+| each item | 100 | 3,600 of 3,600 | 12.7 ms | 13.2 ms | 16.1 ms |
+| the list, which renders every item again | 1 | 3,600 of 3,600 | 9.2 ms | 9.4 ms | 10.7 ms |
+| the list, which renders every item again | 10 | 3,600 of 3,600 | 10.0 ms | 10.2 ms | 13.2 ms |
+| the list, which renders every item again | 100 | 3,600 of 3,600 | 18.2 ms | 21.8 ms | 40.9 ms |
+
+The time goes to JavaScript. In the first two rows the lane and the tree take about 1 to 2 microseconds of a frame.
+
+`run-measure.mjs --split` shows where in JavaScript. This is the p50 of 1,000 commits each, with the state in each item, in milliseconds. Only one property of each node changes, so there is little to encode, but `checkNode` encodes all fields of the node.
+
+| Changed nodes | All | React | `checkNode` | Rest of `TreeRecord` | Fields from props | Encoding | Blood applies it |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 8.05 | 3.98 | 2.57 | 1.15 | 0.13 | 0.21 | 0.006 |
+| 200 | 22.3 | 6.17 | 10.2 | 4.60 | 0.50 | 0.80 | 0.023 |
+| 500 | 51.4 | 10.7 | 25.6 | 11.9 | 1.24 | 2.00 | 0.065 |
+
 **Memory.** In Blood 0.0.23, running out of memory ends the process. These places ask for memory while a runtime works:
 
 - a commit, for its nodes, texts and the buffer for its parts, and a tree event, for its text;

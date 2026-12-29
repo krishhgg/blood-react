@@ -1,0 +1,44 @@
+// Builds and runs `pkg/js_check`, the host of React in QuickJS.
+import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { REPO_ROOT } from '../../../../scripts/wire-v1-codec.mjs';
+
+const run = promisify(execFile);
+const limits = { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28 };
+
+/** Calls `use` with the program and its folder, which is gone afterwards. `options` are those of the scripts. */
+export async function withProgram(options, use) {
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'js-check-'));
+  try {
+    return await use(buildProgram(dir, options), dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function buildProgram(dir, options) {
+  const out = join(dir, 'js-check');
+  const sanitizer = ['asan', 'tsan'].filter(name => options[name]).flatMap(name => [`--${name}`, '--slot', name]); // Two builds in one slot would stop each other.
+  const args = ['build', 'breact.js_check.main', '-o', out, '--release', ...sanitizer];
+  const built = spawnSync('blood', args, limits);
+  if (built.status !== 0) throw new Error(`blood ${args.join(' ')} failed:\n${built.error ?? built.stdout + built.stderr}`);
+  return out;
+}
+
+/** The input of the program: some words, and then a script. */
+export const programInput = (words, script) => Buffer.concat([Buffer.from(Uint32Array.from(words).buffer), script]);
+
+/** A failure still has the output up to it. */
+export async function outputOf(program, args, { input, env }) {
+  const running = run(program, args, { ...limits, env: { ...process.env, ...env } });
+  running.child.stdin.on('error', () => {}); // The program ended without reading it all.
+  running.child.stdin.end(input);
+  try {
+    return (await running).stdout;
+  } catch ({ stdout, stderr, code, signal }) {
+    return `${stdout}\nended with ${signal ?? code}\n${stderr}`;
+  }
+}

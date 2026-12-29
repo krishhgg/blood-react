@@ -229,6 +229,8 @@ jobs:
           (cd adapters/react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
           corepack pnpm test:native
           node adapters/quickjs/run.mjs --tsan
+          node adapters/quickjs/run-races.mjs
+          node adapters/quickjs/run-races.mjs --tsan
 
       - name: No-webview audit self-test
         shell: bash
