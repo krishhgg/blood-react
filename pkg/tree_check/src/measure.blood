@@ -1,0 +1,148 @@
+/// Measures commits that change one node of trees of three sizes. All nodes are children of one
+/// view, so a scan over the siblings would show. `scripts/compare-tree.mjs --measure` runs it.
+namespace breact.tree_check
+
+const SAMPLES: u32 = 10_000
+const DEEPEST: u32 = 100_000
+
+/// Prints one line per tree size and kind of commit, in nanoseconds per `Tree.apply`.
+priv fn measure() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("nodes\tcommit\tsamples\tmin\tmedian\tp99\tmax\n")?
+    for nodes in [1_000u32, 10_000, 100_000] {
+        let tree = breact.core.Tree.new()
+        let seq = fill(mut tree, nodes, false)
+        for kind in [Change.TextOfOneNode, .TextAnywhere, .MoveAnywhere, .InsertAndDelete, .Refused] {
+            let times = sample(mut tree, nodes, kind, mut seq)
+            times.sort()
+            let last = times.len() - 1
+            let line = "$nodes\t${name_of(kind)}\t${times.len()}\t${times[0]}\t${times[last / 2]}\t${times[last * 99 / 100]}\t${times[last]}"
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+    check_deep_chain(DEEPEST)
+    std.sys.Stdio.write_out("$DEEPEST levels: hashed, rolled back and deleted\n")?
+}
+
+/// Native stacks are a few megabytes, so a walk that calls itself for each level would end here.
+priv fn check_deep_chain(depth: u32) {
+    let tree = breact.core.Tree.new()
+    let seq = fill(mut tree, depth, true)
+    let header = breact.core.CanonicalHeader { root_id: 1, root_incarnation: 1, structural_epoch: 1, latest_applied_commit: seq }
+    let hash = tree.canonical_hash(header)
+    let delete: Vec<u8> = []
+    push_op(mut delete, breact.wire.OP_DELETE_SUBTREE, 1, 1)
+    let refused = delete.clone()
+    push_text(mut refused, depth)
+    let _ = apply_timed(mut tree, refused, 2, seq + 1, false)
+    assert tree.canonical_hash(header) == hash
+    let _ = apply_timed(mut tree, delete, 1, seq + 1, true)
+    for slot in tree.allocator_snapshot().slots { assert slot.state == breact.wire.SLOT_STATE_REUSABLE }
+}
+
+@derive(Copy)
+priv enum Change { TextOfOneNode, TextAnywhere, MoveAnywhere, InsertAndDelete, Refused }
+
+priv fn name_of(kind: Change) -> str {
+    match kind {
+        .TextOfOneNode => "text of the same node",
+        .TextAnywhere => "text of a node anywhere",
+        .MoveAnywhere => "move among all siblings",
+        .InsertAndDelete => "insert between, then delete",
+        .Refused => "text, then a refused insert",
+    }
+}
+
+/// Slot 1 is under the root. The other slots are its children, or each the only child of the last.
+priv fn fill(mut tree: breact.core.Tree, nodes: u32, chained: bool) -> u64 {
+    let seq: u64 = 0
+    for index in 1..=nodes {
+        let parent = if chained || index == 1 { index - 1 } else { 1 }
+        let payload: Vec<u8> = []
+        let kind = if chained || index == 1 { breact.wire.NODE_KIND_VIEW } else { breact.wire.NODE_KIND_TEXT }
+        push_create(mut payload, index, 1, kind)
+        push_op(mut payload, breact.wire.OP_INSERT_BEFORE, parent, if parent == 0 { 0 } else { 1 })
+        push_id(mut payload, index, 1)
+        push_id(mut payload, 0, 0)
+        seq += 1
+        let _ = apply_timed(mut tree, payload, 2, seq, true)
+    }
+    seq
+}
+
+priv fn sample(mut tree: breact.core.Tree, nodes: u32, kind: Change, mut seq: u64) -> Vec<u64> {
+    let times: Vec<u64> = Vec.with_capacity(SAMPLES.to_u64())
+    let spread: u64 = 1
+    let new_gen: u32 = 0
+    for _ in 0..SAMPLES {
+        spread = (spread * 48_271) % 2_147_483_647
+        let node = 2 + (spread % (nodes - 2).to_u64()).to_u32()
+        let payload: Vec<u8> = []
+        let op_count: u32 = 2
+        match kind {
+            .TextOfOneNode | .TextAnywhere => {
+                push_text(mut payload, if kind is .TextAnywhere { node } else { 2 })
+                op_count = 1
+            }
+            .MoveAnywhere => {
+                push_op(mut payload, breact.wire.OP_MOVE_BEFORE, 1, 1)
+                push_id(mut payload, node, 1)
+                push_id(mut payload, if node == 2 { 3 } else { 2 }, 1)
+                op_count = 1
+            }
+            .InsertAndDelete => {
+                new_gen += 1
+                push_create(mut payload, nodes + 1, new_gen, breact.wire.NODE_KIND_TEXT)
+                push_op(mut payload, breact.wire.OP_INSERT_BEFORE, 1, 1)
+                push_id(mut payload, nodes + 1, new_gen)
+                push_id(mut payload, node, 1)
+                push_op(mut payload, breact.wire.OP_DELETE_SUBTREE, nodes + 1, new_gen)
+                op_count = 3
+            }
+            .Refused => {
+                push_text(mut payload, node)
+                push_op(mut payload, breact.wire.OP_INSERT_BEFORE, 1, 1)
+                push_id(mut payload, node, 1)
+                push_id(mut payload, 0, 0)
+            }
+        }
+        let applies = !(kind is .Refused)
+        if applies { seq += 1 }
+        times.push(apply_timed(mut tree, payload, op_count, if applies { seq } else { seq + 1 }, applies))
+    }
+    times
+}
+
+priv fn apply_timed(mut tree: breact.core.Tree, payload: Vec<u8>, op_count: u32, seq: u64, applies: bool) -> u64 {
+    assert breact.wire.validate_commit_ops(payload, op_count) is .Ok(_)
+    let start = std.perf.now_ns()
+    let result = tree.apply(payload, op_count, seq)
+    let elapsed = std.perf.now_ns() - start
+    assert (result is .Applied(_)) == applies
+    elapsed
+}
+
+priv fn push_id(mut out: Vec<u8>, index: u32, gen: u32) {
+    out.push_u32_le(index)
+    out.push_u32_le(gen)
+}
+
+priv fn push_op(mut out: Vec<u8>, opcode: u8, index: u32, gen: u32) {
+    out.push_byte(opcode)
+    push_id(mut out, index, gen)
+}
+
+priv fn push_create(mut out: Vec<u8>, index: u32, gen: u32, kind: u8) {
+    push_op(mut out, breact.wire.OP_CREATE_NODE, index, gen)
+    out.push_byte(kind)
+    out.push_byte(0)
+    out.push_u16_le(0)
+}
+
+priv fn push_text(mut out: Vec<u8>, index: u32) {
+    let text = "a text that is too long to be stored inside the string value itself"
+    push_op(mut out, breact.wire.OP_SET_TEXT, index, 1)
+    out.push_u32_le(0)
+    out.push_u64_le(0)
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}

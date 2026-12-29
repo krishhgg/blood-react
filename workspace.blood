@@ -1,6 +1,7 @@
 Workspace {
     members: [
         "pkg/core",
+        "pkg/tree_check",
         "pkg/wire",
         "pkg/host",
         "pkg/web_text_probe",

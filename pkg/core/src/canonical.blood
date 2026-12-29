@@ -1,0 +1,223 @@
+/// The canonical bytes of a tree and the snapshot of its slots (spec §9.4 and §9.5). Two trees with
+/// the same history give the same bytes on every engine. Both read the whole tree, so they are for
+/// checks and not for each commit.
+namespace breact.core
+
+/// What the canonical bytes say about the root. The scheduler owns these values.
+@derive(Copy)
+pub struct CanonicalHeader {
+    pub root_id: u32
+    pub root_incarnation: u64
+    pub structural_epoch: u64
+    pub latest_applied_commit: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct SlotRecord {
+    pub index: u32
+    pub gen: u32
+    pub state: u8
+    pub delete_commit_seq: u64
+}
+
+@derive(Eq, Show)
+pub struct AllocatorSnapshot {
+    pub high_water_index: u32
+    /// Every slot ever used, by index. An index that was skipped has no record.
+    pub slots: Vec<SlotRecord>
+}
+
+pub fn Tree.allocator_snapshot(tree: Tree) -> AllocatorSnapshot {
+    let slots: Vec<SlotRecord> = Vec.with_capacity(tree.slots.len())
+    for slot in tree.slots {
+        if !slot.id.is_null() {
+            slots.push(SlotRecord {
+                index: slot.id.index,
+                gen: slot.id.gen,
+                state: slot.state,
+                delete_commit_seq: slot.delete_commit_seq,
+            })
+        }
+    }
+    slots.sort_by { a, b => a.index.cmp(b.index) }
+    AllocatorSnapshot { high_water_index: tree.high_water_index, slots }
+}
+
+pub fn Tree.canonical_hash(tree: Tree, header: CanonicalHeader) -> u64 {
+    breact.wire.fnv1a_64(tree.canonical_bytes(header))
+}
+
+pub fn Tree.canonical_bytes(tree: Tree, header: CanonicalHeader) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(breact.wire.CANONICAL_TREE_MAGIC_U32)
+    out.push_u32_le(breact.wire.CANONICAL_TREE_VERSION)
+    out.push_u32_le(header.root_id)
+    out.push_u64_le(header.root_incarnation)
+    out.push_u64_le(header.structural_epoch)
+    out.push_u64_le(header.latest_applied_commit)
+    push_children(mut out, tree, ROOT)
+
+    let (detached, live_nodes) = detached_nodes(tree)
+    out.push_u32_le(detached.len().to_u32())
+    for at in detached { push_node_id(mut out, tree.slots[at.to_u64()].id) }
+    out.push_u32_le(live_nodes)
+
+    let at = tree.slots[0].first_child
+    while at != NONE {
+        push_subtree(mut out, tree, at)
+        at = tree.slots[at.to_u64()].next
+    }
+    for top in detached { push_subtree(mut out, tree, top) }
+    out
+}
+
+/// The live nodes without a parent, by ID, and the number of all live nodes.
+priv fn detached_nodes(tree: Tree) -> (Vec<u32>, u32) {
+    let detached: Vec<u32> = []
+    let live_nodes: u32 = 0
+    for at in 1..tree.slots.len() {
+        if tree.slots[at].state == breact.wire.SLOT_STATE_LIVE {
+            live_nodes += 1
+            if tree.slots[at].parent == NONE { detached.push(at.to_u32()) }
+        }
+    }
+    detached.sort_by { a, b => tree.slots[a.to_u64()].id.index.cmp(tree.slots[b.to_u64()].id.index) }
+    (detached, live_nodes)
+}
+
+/// Writes a subtree in pre-order, following links instead of recursing.
+priv fn push_subtree(mut out: Vec<u8>, tree: Tree, top: u32) {
+    let at = top
+    while true {
+        push_node(mut out, tree, at)
+        if tree.slots[at.to_u64()].first_child != NONE {
+            at = tree.slots[at.to_u64()].first_child
+            continue
+        }
+        while at != top && tree.slots[at.to_u64()].next == NONE {
+            at = tree.slots[at.to_u64()].parent
+        }
+        if at == top { return }
+        at = tree.slots[at.to_u64()].next
+    }
+}
+
+priv fn push_node(mut out: Vec<u8>, tree: Tree, at: u32) {
+    let slot = tree.slots[at.to_u64()]
+    push_node_id(mut out, slot.id)
+    push_node_id(mut out, if slot.parent == NONE { breact.wire.NULL_NODE_ID } else { tree.slots[slot.parent.to_u64()].id })
+    out.push_byte(slot.content.kind)
+    out.push_byte(slot.content.flags)
+    out.push_u16_le(0)
+    push_children(mut out, tree, at)
+    push_text(mut out, slot.content.text)
+    out.push_u64_le(slot.content.edit.rev)
+    out.push_u64_le(slot.content.edit.synced_rev)
+    out.push_u32_le(slot.content.edit.selection.start_utf8)
+    out.push_u32_le(slot.content.edit.selection.end_utf8)
+    out.push_u32_le(slot.content.edit.selection.start_utf16)
+    out.push_u32_le(slot.content.edit.selection.end_utf16)
+    push_style(mut out, slot.content)
+    push_props(mut out, slot.content.props)
+    out.push_u32_le(slot.content.masks.capture)
+    out.push_u32_le(slot.content.masks.bubble)
+    out.push_u32_le(slot.content.masks.passive)
+    out.push_u32_le(slot.content.masks.prevent_default)
+    push_a11y(mut out, slot.content.a11y)
+}
+
+priv fn push_children(mut out: Vec<u8>, tree: Tree, parent: u32) {
+    out.push_u32_le(tree.slots[parent.to_u64()].child_count)
+    let at = tree.slots[parent.to_u64()].first_child
+    while at != NONE {
+        push_node_id(mut out, tree.slots[at.to_u64()].id)
+        at = tree.slots[at.to_u64()].next
+    }
+}
+
+priv fn push_style(mut out: Vec<u8>, content: Content) {
+    out.push_u32_le(content.style.table_version)
+    out.push_u32_le(content.style.table_id)
+    out.push_u32_le(content.overrides.len().to_u32())
+    for item in content.overrides {
+        out.push_u16_le(item.prop_id)
+        match item.value {
+            .MilliPx(value) => push_tagged_u32(mut out, breact.wire.STYLE_VAL_MILLI_PX, value.to_u32()),
+            .PercentMilli(value) => push_tagged_u32(mut out, breact.wire.STYLE_VAL_PERCENT_MILLI, value.to_u32()),
+            .Enum(value) => push_tagged_u32(mut out, breact.wire.STYLE_VAL_ENUM, value),
+            .ColorRgba8(value) => push_tagged_u32(mut out, breact.wire.STYLE_VAL_COLOR_RGBA8, value),
+            .Float64(value) => {
+                out.push_byte(breact.wire.STYLE_VAL_FLOAT64)
+                push_f64(mut out, value)
+            }
+            .Int32(value) => push_tagged_u32(mut out, breact.wire.STYLE_VAL_INT32, value.to_u32()),
+            .String(text) => {
+                out.push_byte(breact.wire.STYLE_VAL_STRING)
+                push_text(mut out, text)
+            }
+        }
+    }
+}
+
+priv fn push_props(mut out: Vec<u8>, props: Vec<Prop>) {
+    out.push_u32_le(props.len().to_u32())
+    for prop in props {
+        push_text(mut out, prop.key)
+        match prop.value {
+            .Null => out.push_byte(breact.wire.PROP_VAL_SET_NULL),
+            .Bool(value) => {
+                out.push_byte(breact.wire.PROP_VAL_SET_BOOL)
+                out.push_byte(if value { 1 } else { 0 })
+            }
+            .Int64(value) => {
+                out.push_byte(breact.wire.PROP_VAL_SET_INT64)
+                out.push_u64_le(value.to_u64())
+            }
+            .Float64(value) => {
+                out.push_byte(breact.wire.PROP_VAL_SET_FLOAT64)
+                push_f64(mut out, value)
+            }
+            .String(text) => {
+                out.push_byte(breact.wire.PROP_VAL_SET_STRING)
+                push_text(mut out, text)
+            }
+        }
+    }
+}
+
+/// A node without a record writes the same fields, all empty.
+priv fn push_a11y(mut out: Vec<u8>, records: Vec<A11y>) {
+    out.push_byte(records.len().to_u8())
+    if records.len() == 0 {
+        push_a11y_fields(mut out, A11y {})
+    } else {
+        push_a11y_fields(mut out, records[0])
+    }
+}
+
+priv fn push_a11y_fields(mut out: Vec<u8>, record: A11y) {
+    out.push_byte(record.role)
+    out.push_u16_le(0)
+    out.push_u32_le(record.state_flags)
+    for text in record.texts { push_text(mut out, text) }
+    for id in record.relations { push_node_id(mut out, id) }
+}
+
+priv fn push_node_id(mut out: Vec<u8>, id: breact.wire.NodeId) {
+    out.push_u32_le(id.index)
+    out.push_u32_le(id.gen)
+}
+
+priv fn push_tagged_u32(mut out: Vec<u8>, kind: u8, value: u32) {
+    out.push_byte(kind)
+    out.push_u32_le(value)
+}
+
+priv fn push_f64(mut out: Vec<u8>, value: f64) {
+    out.push_u64_le(if value.is_nan() { breact.wire.CANONICAL_NAN_BITS } else { value.to_bits() })
+}
+
+priv fn push_text(mut out: Vec<u8>, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}

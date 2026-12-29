@@ -1,0 +1,118 @@
+/// The undo journal of one commit.
+///
+/// Every change saves what it replaces first, so rolling back only moves saved values home. It needs
+/// no allocation: a removed list entry goes back into the space it left.
+namespace breact.core
+
+/// How to take back one change. `at` is the position of the slot.
+priv enum Undo {
+    Added
+    Reused { at: u32, delete_commit_seq: u64 }
+    /// Where the node was. `parent` is `NONE` if it was detached.
+    Placed { at: u32, parent: u32, next: u32 }
+    Deleted { at: u32 }
+    PropAdded { at: u32, i: u64 }
+    PropReplaced { at: u32, i: u64, value: PropValue }
+    PropRemoved { at: u32, i: u64, prop: Prop }
+    PropsCleared { at: u32, props: Vec<Prop> }
+    OverrideAdded { at: u32, i: u64 }
+    OverrideReplaced { at: u32, i: u64, value: StyleValue }
+    OverrideRemoved { at: u32, i: u64, removed: StyleOverride }
+    OverridesCleared { at: u32, overrides: Vec<StyleOverride> }
+    StyleBound { at: u32, style: StyleBinding }
+    TextSet { at: u32, text: str }
+    EditSet { at: u32, edit: EditState }
+    FlagsSet { at: u32, flags: u8 }
+    MasksSet { at: u32, masks: breact.wire.EventMasks }
+    A11yReplaced { at: u32, a11y: Vec<A11y> }
+    A11yRoleSet { at: u32, role: u8, state_flags: u32 }
+    A11yTextSet { at: u32, i: u64, text: str }
+    A11yRelationSet { at: u32, i: u64, node_id: breact.wire.NodeId }
+    AckSettled { i: u64 }
+}
+
+/// The most entries one operation can add.
+priv fn undo_entries(op: breact.wire.Op) -> u64 {
+    match op {
+        .SetProps { entries, .. } => 1 + entries.len(),
+        .SetStyle { overrides, .. } => 2 + overrides.len(),
+        .SetA11y { change, .. } => 2 + (change.present_mask | change.clear_mask).popcount().to_u64(),
+        .DeleteSubtree { .. } => 2,
+        .SetText { .. } => 2,
+        .CreateNode { .. } => 1,
+        .InsertBefore { .. } => 1,
+        .MoveBefore { .. } => 1,
+        .RemoveChild { .. } => 1,
+        .SetHidden { .. } => 1,
+        .SetEventMask { .. } => 1,
+        .SetEditState { .. } => 1,
+        .EventAck { .. } => 1,
+    }
+}
+
+/// Undoes every change of a commit, last one first.
+priv fn roll_back(mut tree: Tree, move journal: Vec<Undo>, high_water_index: u32) {
+    while (try journal.pop()).ok() is .Some(entry) {
+        undo(mut tree, move entry)
+    }
+    tree.high_water_index = high_water_index
+}
+
+priv fn undo(mut tree: Tree, move entry: Undo) {
+    match move entry {
+        .Added => drop_last_slot(mut tree),
+        .Reused { at, delete_commit_seq } => {
+            tree.slots[at.to_u64()].id.gen -= 1
+            tree.slots[at.to_u64()].state = breact.wire.SLOT_STATE_REUSABLE
+            tree.slots[at.to_u64()].delete_commit_seq = delete_commit_seq
+            tree.slots[at.to_u64()].content = Content {}
+        }
+        .Placed { at, parent, next } => {
+            unlink(mut tree, at)
+            if parent != NONE { link(mut tree, at, parent, next) }
+        }
+        .Deleted { at } => revive_subtree(mut tree, at),
+        .PropAdded { at, i } => { let _ = tree.slots[at.to_u64()].content.props.try_remove(i) }
+        .PropReplaced { at, i, value } => { tree.slots[at.to_u64()].content.props[i].value = move value }
+        .PropRemoved { at, i, prop } => insert_at(mut tree.slots[at.to_u64()].content.props, i, move prop),
+        .PropsCleared { at, props } => { tree.slots[at.to_u64()].content.props = move props }
+        .OverrideAdded { at, i } => { let _ = tree.slots[at.to_u64()].content.overrides.try_remove(i) }
+        .OverrideReplaced { at, i, value } => { tree.slots[at.to_u64()].content.overrides[i].value = move value }
+        .OverrideRemoved { at, i, removed } => insert_at(mut tree.slots[at.to_u64()].content.overrides, i, move removed),
+        .OverridesCleared { at, overrides } => { tree.slots[at.to_u64()].content.overrides = move overrides }
+        .StyleBound { at, style } => { tree.slots[at.to_u64()].content.style = style }
+        .TextSet { at, text } => { tree.slots[at.to_u64()].content.text = move text }
+        .EditSet { at, edit } => { tree.slots[at.to_u64()].content.edit = edit }
+        .FlagsSet { at, flags } => { tree.slots[at.to_u64()].content.flags = flags }
+        .MasksSet { at, masks } => { tree.slots[at.to_u64()].content.masks = masks }
+        .A11yReplaced { at, a11y } => { tree.slots[at.to_u64()].content.a11y = move a11y }
+        .A11yRoleSet { at, role, state_flags } => {
+            tree.slots[at.to_u64()].content.a11y[0].role = role
+            tree.slots[at.to_u64()].content.a11y[0].state_flags = state_flags
+        }
+        .A11yTextSet { at, i, text } => { tree.slots[at.to_u64()].content.a11y[0].texts[i] = move text }
+        .A11yRelationSet { at, i, node_id } => { tree.slots[at.to_u64()].content.a11y[0].relations[i] = node_id }
+        .AckSettled { i } => { tree.pending_acks[i].settled = false }
+    }
+}
+
+/// Slots are only ever added at the end, and a journal is undone backwards.
+priv fn drop_last_slot(mut tree: Tree) {
+    let last = tree.slots.len() - 1
+    let _ = tree.positions.remove(tree.slots[last].id.index)
+    tree.slots.truncate(last)
+}
+
+/// A deleted subtree keeps its links and content until the commit succeeds.
+priv fn revive_subtree(mut tree: Tree, top: u32) {
+    let at = first_in_post_order(tree, top)
+    while at != NONE {
+        tree.slots[at.to_u64()].state = breact.wire.SLOT_STATE_LIVE
+        tree.slots[at.to_u64()].delete_commit_seq = 0
+        at = next_in_post_order(tree, top, at)
+    }
+}
+
+priv fn insert_at<T>(mut items: Vec<T>, i: u64, move item: T) {
+    items.insert(i, move item) catch { NotFound {} => assert false }
+}

@@ -1,0 +1,432 @@
+/// Applies one complete commit payload to the tree, or leaves the tree as it was.
+/// The order of the checks in each operation follows the reference model.
+namespace breact.core
+
+/// The answer to an event, for the host to act on once the commit has applied.
+@derive(Copy, Eq, Show)
+pub struct EventDisposition {
+    pub event_seq: u64
+    pub node_id: breact.wire.NodeId
+    pub event_bit: u32
+    pub prevented: bool
+}
+
+pub struct Applied {
+    pub released_nodes: u32 = 0
+    pub released_images: u32 = 0
+    /// A hidden node became visible, so components may have to measure again (spec §9.2).
+    pub shows_hidden_node: bool = false
+    /// In the order of the operations, without the nodes this commit deleted.
+    pub event_acks: Vec<EventDisposition>
+}
+
+pub enum ApplyResult {
+    Applied(Applied)
+    Rejected(breact.wire.Error)
+}
+
+/// The state of a commit while it is being applied.
+priv struct Commit {
+    seq: u64
+    journal: Vec<Undo>
+    outcome: Applied
+}
+
+/// Applies a payload that `breact.wire.validate_commit_ops` accepted. The caller has already
+/// checked that `commit_seq` is the next one.
+pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64) -> ApplyResult {
+    let high_water_index = tree.high_water_index
+    let commit = begin(payload, op_count, commit_seq)
+    let ops = breact.wire.read_commit_ops(payload, op_count)
+    for i in 0..op_count {
+        let .Some(op) = ops.next() else { break }
+        let refused = (try apply_op(mut tree, mut commit, op)).err()
+        if refused is .Some(why) {
+            roll_back(mut tree, move commit.journal, high_water_index)
+            return .Rejected(breact.wire.Error { code: why.code, failed_op_index: i })
+        }
+    }
+    finish(mut tree, mut commit)
+    .Applied(move commit.outcome)
+}
+
+/// Reserves all the room that rolling back and reporting need, before anything changes.
+priv fn begin(payload: [u8], op_count: u32, seq: u64) -> Commit {
+    let entries: u64 = 0
+    let acks: u64 = 0
+    let ops = breact.wire.read_commit_ops(payload, op_count)
+    while ops.next() is .Some(op) {
+        entries += undo_entries(op)
+        if op is .EventAck { .. } { acks += 1 }
+    }
+    let event_acks = Vec.with_capacity(std.num.min(acks, breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()))
+    Commit { seq, journal: Vec.with_capacity(entries), outcome: Applied { event_acks } }
+}
+
+/// Frees what the commit deleted. Only now can nothing bring it back.
+priv fn finish(mut tree: Tree, mut commit: Commit) {
+    for entry in commit.journal {
+        if entry is .Deleted { at } { free_subtree(mut tree, at) }
+    }
+    if commit.outcome.released_nodes == 0 && commit.outcome.event_acks.len() == 0 { return }
+    let kept: Vec<PendingAck> = move tree.pending_acks
+    tree.pending_acks = []
+    // A delete also cancels an answer given earlier in the same commit (spec §6.2).
+    kept.retain { ack => !ack.settled && is_live(tree, ack.node_id) }
+    tree.pending_acks = move kept
+    commit.outcome.event_acks.retain { ack => is_live(tree, ack.node_id) }
+}
+
+priv fn free_subtree(mut tree: Tree, top: u32) {
+    let at = first_in_post_order(tree, top)
+    while at != NONE {
+        let next = next_in_post_order(tree, top, at)
+        if tree.slots[at.to_u64()].state == breact.wire.SLOT_STATE_PENDING_DELETE_ACK {
+            tree.slots[at.to_u64()].state = breact.wire.SLOT_STATE_REUSABLE
+        }
+        tree.slots[at.to_u64()].parent = NONE
+        tree.slots[at.to_u64()].first_child = NONE
+        tree.slots[at.to_u64()].last_child = NONE
+        tree.slots[at.to_u64()].previous = NONE
+        tree.slots[at.to_u64()].next = NONE
+        tree.slots[at.to_u64()].child_count = 0
+        tree.slots[at.to_u64()].content = Content {}
+        at = next
+    }
+}
+
+priv fn apply_op(mut tree: Tree, mut commit: Commit, op: breact.wire.Op) fails { Refused } {
+    match op {
+        .CreateNode { node_id, kind, flags } => create(mut tree, mut commit, node_id, kind, flags)?,
+        .InsertBefore { parent, child, before } => insert(mut tree, mut commit, parent, child, before)?,
+        .MoveBefore { parent, child, before } => {
+            let at = live_position(tree, child)?
+            place(mut tree, mut commit, at, parent, child, before)?
+        }
+        .RemoveChild { parent, child } => remove(mut tree, mut commit, parent, child)?,
+        .DeleteSubtree { node_id } => delete(mut tree, mut commit, live_position(tree, node_id)?),
+        .SetProps { node_id, replace_all, entries } => {
+            set_props(mut tree, mut commit, live_position(tree, node_id)?, replace_all, entries)
+        }
+        .SetStyle { node_id, flags, table_version, table_id, overrides } => {
+            let at = live_position(tree, node_id)?
+            if (flags & breact.wire.STYLE_FLAG_APPLY_TABLE) != 0 {
+                commit.journal.push(.StyleBound { at, style: tree.slots[at.to_u64()].content.style })
+                tree.slots[at.to_u64()].content.style = StyleBinding { table_version, table_id }
+            }
+            set_overrides(mut tree, mut commit, at, (flags & breact.wire.STYLE_FLAG_CLEAR_OVERRIDES) != 0, overrides)
+        }
+        .SetText { node_id, has_ack, ack_edit_rev, text } => {
+            let at = live_position(tree, node_id)?
+            let kind = tree.slots[at.to_u64()].content.kind
+            if !takes_edits(kind) && kind != breact.wire.NODE_KIND_TEXT && kind != breact.wire.NODE_KIND_TEXT_SPAN {
+                fail Refused { code: breact.wire.ERR_NODE_KIND_MISMATCH }
+            }
+            if has_ack { sync_edit(mut tree, mut commit, at, ack_edit_rev) }
+            if !has_ack || ack_edit_rev >= tree.slots[at.to_u64()].content.edit.rev {
+                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.text, owned_text(text))
+                commit.journal.push(.TextSet { at, text: move old })
+            }
+        }
+        .SetHidden { node_id, hidden } => set_hidden(mut tree, mut commit, live_position(tree, node_id)?, hidden),
+        .SetEventMask { node_id, masks } => {
+            let at = live_position(tree, node_id)?
+            commit.journal.push(.MasksSet { at, masks: tree.slots[at.to_u64()].content.masks })
+            tree.slots[at.to_u64()].content.masks = masks
+        }
+        .SetA11y { node_id, change } => set_a11y(mut tree, mut commit, live_position(tree, node_id)?, change),
+        .SetEditState { node_id, ack_edit_rev, selection, flags, .. } => {
+            let at = live_position(tree, node_id)?
+            if !takes_edits(tree.slots[at.to_u64()].content.kind) {
+                fail Refused { code: breact.wire.ERR_NODE_KIND_MISMATCH }
+            }
+            sync_edit(mut tree, mut commit, at, ack_edit_rev)
+            let has_selection = (flags & breact.wire.EDIT_FLAG_HAS_SELECTION) != 0
+            if has_selection && ack_edit_rev >= tree.slots[at.to_u64()].content.edit.rev {
+                tree.slots[at.to_u64()].content.edit.selection = selection
+            }
+        }
+        .EventAck { node_id, event_seq, event_bit, prevented } => {
+            let _ = parent_position(tree, node_id)?
+            settle_ack(mut tree, mut commit, EventDisposition { event_seq, node_id, event_bit, prevented })?
+        }
+    }
+}
+
+priv fn create(mut tree: Tree, mut commit: Commit, id: breact.wire.NodeId, kind: u8, flags: u8) fails { Refused } {
+    let at = match tree.positions.get_cloned(id.index) {
+        .None => {
+            if id.gen != 1 { fail Refused { code: breact.wire.ERR_GENERATION_MISMATCH } }
+            commit.journal.push(.Added)
+            add_slot(mut tree, id, breact.wire.SLOT_STATE_LIVE)
+        }
+        .Some(at) => {
+            reuse_slot(mut tree, mut commit, at, id.gen)?
+            at
+        }
+    }
+    tree.slots[at.to_u64()].content.kind = kind
+    tree.slots[at.to_u64()].content.flags = flags
+}
+
+priv fn reuse_slot(mut tree: Tree, mut commit: Commit, at: u32, gen: u32) fails { Refused } {
+    let state = tree.slots[at.to_u64()].state
+    if state == breact.wire.SLOT_STATE_LIVE { fail Refused { code: breact.wire.ERR_NODE_ALREADY_EXISTS } }
+    if state == breact.wire.SLOT_STATE_PENDING_DELETE_ACK { fail Refused { code: breact.wire.ERR_REUSE_BEFORE_ACK } }
+    if state == breact.wire.SLOT_STATE_RETIRED { fail Refused { code: breact.wire.ERR_SLOT_RETIRED } }
+    let .Some(expected) = breact.wire.next_node_gen(tree.slots[at.to_u64()].id.gen) else {
+        fail Refused { code: breact.wire.ERR_SLOT_RETIRED }
+    }
+    if gen != expected { fail Refused { code: breact.wire.ERR_GENERATION_MISMATCH } }
+    commit.journal.push(.Reused { at, delete_commit_seq: tree.slots[at.to_u64()].delete_commit_seq })
+    tree.slots[at.to_u64()].id.gen = gen
+    tree.slots[at.to_u64()].state = breact.wire.SLOT_STATE_LIVE
+    tree.slots[at.to_u64()].delete_commit_seq = 0
+}
+
+priv fn insert(
+    mut tree: Tree,
+    mut commit: Commit,
+    parent: breact.wire.NodeId,
+    child: breact.wire.NodeId,
+    before: breact.wire.NodeId,
+) fails { Refused } {
+    let at = live_position(tree, child)?
+    if tree.slots[at.to_u64()].parent != NONE { fail Refused { code: breact.wire.ERR_ALREADY_ATTACHED } }
+    place(mut tree, mut commit, at, parent, child, before)?
+}
+
+/// Puts `child` under `parent`, wherever it was before.
+priv fn place(
+    mut tree: Tree,
+    mut commit: Commit,
+    at: u32,
+    parent: breact.wire.NodeId,
+    child: breact.wire.NodeId,
+    before: breact.wire.NodeId,
+) fails { Refused } {
+    let under = parent_position(tree, parent)?
+    if contains(tree, at, under) { fail Refused { code: breact.wire.ERR_CYCLE_DETECTED } }
+    let next = NONE
+    if !before.is_null() {
+        if before == child { fail Refused { code: breact.wire.ERR_INVALID_SIBLING } }
+        next = live_position(tree, before)?
+        if tree.slots[next.to_u64()].parent != under { fail Refused { code: breact.wire.ERR_INVALID_SIBLING } }
+    }
+    detach(mut tree, mut commit, at)
+    link(mut tree, at, under, next)
+}
+
+/// Whether `other` is `at` or below it. A node without children, such as a new one, needs no walk
+/// up the tree.
+priv fn contains(tree: Tree, at: u32, other: u32) -> bool {
+    if at == other { return true }
+    if tree.slots[at.to_u64()].first_child == NONE { return false }
+    let above = other
+    while above != ROOT && above != NONE {
+        above = tree.slots[above.to_u64()].parent
+        if above == at { return true }
+    }
+    false
+}
+
+priv fn detach(mut tree: Tree, mut commit: Commit, at: u32) {
+    commit.journal.push(.Placed { at, parent: tree.slots[at.to_u64()].parent, next: tree.slots[at.to_u64()].next })
+    unlink(mut tree, at)
+}
+
+priv fn remove(mut tree: Tree, mut commit: Commit, parent: breact.wire.NodeId, child: breact.wire.NodeId) fails { Refused } {
+    let at = live_position(tree, child)?
+    if tree.slots[at.to_u64()].parent != parent_position(tree, parent)? {
+        fail Refused { code: breact.wire.ERR_NOT_CHILD_OF_PARENT }
+    }
+    detach(mut tree, mut commit, at)
+}
+
+priv fn delete(mut tree: Tree, mut commit: Commit, top: u32) {
+    detach(mut tree, mut commit, top)
+    commit.journal.push(.Deleted { at: top })
+    let at = first_in_post_order(tree, top)
+    while at != NONE {
+        let retires = tree.slots[at.to_u64()].id.gen == breact.wire.MAX_NODE_GEN
+        tree.slots[at.to_u64()].state = if retires { breact.wire.SLOT_STATE_RETIRED } else { breact.wire.SLOT_STATE_PENDING_DELETE_ACK }
+        tree.slots[at.to_u64()].delete_commit_seq = commit.seq
+        commit.outcome.released_nodes += 1
+        if tree.slots[at.to_u64()].content.kind == breact.wire.NODE_KIND_IMAGE { commit.outcome.released_images += 1 }
+        at = next_in_post_order(tree, top, at)
+    }
+}
+
+priv fn set_props(mut tree: Tree, mut commit: Commit, at: u32, replace_all: bool, entries: breact.wire.PropEntries) {
+    if replace_all {
+        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props, [])
+        commit.journal.push(.PropsCleared { at, props: move old })
+    }
+    let rest = entries
+    while rest.next() is .Some(entry) {
+        let (i, found) = find_prop(tree.slots[at.to_u64()].content.props, entry.key)
+        if owned_prop(entry.change) is .Some(value) {
+            if found {
+                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props[i].value, move value)
+                commit.journal.push(.PropReplaced { at, i, value: move old })
+            } else {
+                commit.journal.push(.PropAdded { at, i })
+                insert_at(mut tree.slots[at.to_u64()].content.props, i, Prop { key: owned_text(entry.key), value })
+            }
+        } else if found {
+            if tree.slots[at.to_u64()].content.props.try_remove(i) is .Some(prop) {
+                commit.journal.push(.PropRemoved { at, i, prop })
+            }
+        }
+    }
+}
+
+priv fn set_overrides(mut tree: Tree, mut commit: Commit, at: u32, clear: bool, entries: breact.wire.StyleEntries) {
+    if clear {
+        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.overrides, [])
+        commit.journal.push(.OverridesCleared { at, overrides: move old })
+    }
+    let rest = entries
+    while rest.next() is .Some(entry) {
+        let (i, found) = find_override(tree.slots[at.to_u64()].content.overrides, entry.prop_id)
+        if owned_style(entry.change) is .Some(value) {
+            if found {
+                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.overrides[i].value, move value)
+                commit.journal.push(.OverrideReplaced { at, i, value: move old })
+            } else {
+                commit.journal.push(.OverrideAdded { at, i })
+                insert_at(mut tree.slots[at.to_u64()].content.overrides, i, StyleOverride { prop_id: entry.prop_id, value })
+            }
+        } else if found {
+            if tree.slots[at.to_u64()].content.overrides.try_remove(i) is .Some(removed) {
+                commit.journal.push(.OverrideRemoved { at, i, removed })
+            }
+        }
+    }
+}
+
+/// Where `key` is, or where it belongs.
+priv fn find_prop(props: Vec<Prop>, key: [u8]) -> (u64, bool) {
+    let low: u64 = 0
+    let high = props.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        match std.bytes.cmp(props[middle].key, key) {
+            .Less => { low = middle + 1 }
+            .Equal => return (middle, true),
+            .Greater => { high = middle }
+        }
+    }
+    (low, false)
+}
+
+/// Where `prop_id` is, or where it belongs. There are at most 60 IDs.
+priv fn find_override(overrides: Vec<StyleOverride>, prop_id: u16) -> (u64, bool) {
+    let i: u64 = 0
+    while i < overrides.len() && overrides[i].prop_id < prop_id {
+        i += 1
+    }
+    (i, i < overrides.len() && overrides[i].prop_id == prop_id)
+}
+
+priv fn takes_edits(kind: u8) -> bool {
+    kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA
+}
+
+/// Saves the edit state and records the newest edit that JavaScript has seen.
+priv fn sync_edit(mut tree: Tree, mut commit: Commit, at: u32, ack_edit_rev: u64) {
+    let edit = tree.slots[at.to_u64()].content.edit
+    commit.journal.push(.EditSet { at, edit })
+    tree.slots[at.to_u64()].content.edit.synced_rev = std.num.max(edit.synced_rev, ack_edit_rev)
+}
+
+priv fn set_hidden(mut tree: Tree, mut commit: Commit, at: u32, hidden: bool) {
+    let flags = tree.slots[at.to_u64()].content.flags
+    commit.journal.push(.FlagsSet { at, flags })
+    if hidden {
+        tree.slots[at.to_u64()].content.flags = flags | breact.wire.NODE_FLAG_HIDDEN
+    } else if (flags & breact.wire.NODE_FLAG_HIDDEN) != 0 {
+        tree.slots[at.to_u64()].content.flags = flags ^ breact.wire.NODE_FLAG_HIDDEN
+        commit.outcome.shows_hidden_node = true
+    }
+}
+
+priv fn set_a11y(mut tree: Tree, mut commit: Commit, at: u32, change: breact.wire.A11yChange) {
+    if change.clear_all || tree.slots[at.to_u64()].content.a11y.len() == 0 {
+        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.a11y, [])
+        commit.journal.push(.A11yReplaced { at, a11y: move old })
+        if change.clear_all { return }
+        tree.slots[at.to_u64()].content.a11y.push(A11y {})
+    }
+    // A field in neither mask keeps its value. A cleared one takes the empty value it has in `change`.
+    let named = change.present_mask | change.clear_mask
+    let role = tree.slots[at.to_u64()].content.a11y[0].role
+    let state_flags = tree.slots[at.to_u64()].content.a11y[0].state_flags
+    commit.journal.push(.A11yRoleSet { at, role, state_flags })
+    if (named & breact.wire.A11Y_FIELD_ROLE) != 0 {
+        let present = (change.present_mask & breact.wire.A11Y_FIELD_ROLE) != 0
+        tree.slots[at.to_u64()].content.a11y[0].role = if present { change.role } else { 0 }
+    }
+    if (named & breact.wire.A11Y_FIELD_STATE_FLAGS) != 0 {
+        let present = (change.present_mask & breact.wire.A11Y_FIELD_STATE_FLAGS) != 0
+        tree.slots[at.to_u64()].content.a11y[0].state_flags = if present { change.state_flags } else { 0 }
+    }
+    for i in 0u64..3 {
+        if (named & (breact.wire.A11Y_FIELD_LABEL << i.to_u16())) != 0 {
+            let old = std.mem.replace(mut tree.slots[at.to_u64()].content.a11y[0].texts[i], owned_text(change.texts[i]))
+            commit.journal.push(.A11yTextSet { at, i, text: move old })
+        }
+    }
+    for i in 0u64..4 {
+        if (named & (breact.wire.A11Y_FIELD_LABELLED_BY << i.to_u16())) != 0 {
+            commit.journal.push(.A11yRelationSet { at, i, node_id: tree.slots[at.to_u64()].content.a11y[0].relations[i] })
+            tree.slots[at.to_u64()].content.a11y[0].relations[i] = change.relations[i]
+        }
+    }
+}
+
+priv fn settle_ack(mut tree: Tree, mut commit: Commit, answer: EventDisposition) fails { Refused } {
+    let found = tree.pending_acks.find_index { ack =>
+        !ack.settled && ack.event_seq == answer.event_seq && ack.node_id == answer.node_id && ack.event_bit == answer.event_bit
+    }
+    let .Some(i) = found else { fail Refused { code: breact.wire.ERR_UNMATCHED_EVENT_ACK } }
+    commit.journal.push(.AckSettled { i })
+    tree.pending_acks[i].settled = true
+    commit.outcome.event_acks.push(answer)
+}
+
+/// Copies text out of the payload. The validator has already refused anything but UTF-8.
+priv fn owned_text(text: [u8]) -> str {
+    std.text.from_utf8_slice(text) catch {
+        std.Malformed { .. } => {
+            assert false
+            ""
+        }
+    }
+}
+
+/// The value to store, or `.None` to remove the property.
+priv fn owned_prop(change: breact.wire.PropChange) -> Option<PropValue> {
+    match change {
+        .Remove => .None,
+        .Null => .Some(.Null),
+        .Bool(value) => .Some(.Bool(value)),
+        .Int64(value) => .Some(.Int64(value)),
+        .Float64(value) => .Some(.Float64(value)),
+        .String(text) => .Some(.String(owned_text(text))),
+    }
+}
+
+/// The value to store, or `.None` to remove the override.
+priv fn owned_style(change: breact.wire.StyleChange) -> Option<StyleValue> {
+    match change {
+        .Unset => .None,
+        .MilliPx(value) => .Some(.MilliPx(value)),
+        .PercentMilli(value) => .Some(.PercentMilli(value)),
+        .Enum(value) => .Some(.Enum(value)),
+        .ColorRgba8(value) => .Some(.ColorRgba8(value)),
+        .Float64(value) => .Some(.Float64(value)),
+        .Int32(value) => .Some(.Int32(value)),
+        .String(text) => .Some(.String(owned_text(text))),
+    }
+}

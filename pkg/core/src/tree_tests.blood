@@ -1,0 +1,356 @@
+/// Tests of the retained tree. The commits of the fixture and their results come from the reference
+/// model. `scripts/compare-tree.mjs` compares many more commits with it.
+namespace breact.core
+
+@derive(Copy)
+priv struct Outcome {
+    /// `.None` if the commit applies.
+    error: Option<breact.wire.Error> = .None
+    released_nodes: u32 = 0
+    released_images: u32 = 0
+    event_acks: u64 = 0
+}
+
+priv struct Expected {
+    outcome: Outcome
+    hash: u64
+    slots: str
+}
+
+priv enum Step {
+    Root(CanonicalHeader)
+    Preset { id: breact.wire.NodeId, state: u8 }
+    Pending { event_seq: u64, node_id: breact.wire.NodeId, event_bit: u32 }
+    Resync { hash: u64, slots: str }
+    Commit { seq: u64, op_count: u32, payload: Vec<u8>, expected: Expected }
+}
+
+priv fn root(root_id: u32, root_incarnation: u64, structural_epoch: u64, latest_applied_commit: u64) -> Step {
+    .Root(CanonicalHeader { root_id, root_incarnation, structural_epoch, latest_applied_commit })
+}
+
+priv fn preset(index: u32, gen: u32, state: u8) -> Step {
+    .Preset { id: breact.wire.NodeId { index, gen }, state }
+}
+
+priv fn pending(event_seq: u64, index: u32, gen: u32, event_bit: u32) -> Step {
+    .Pending { event_seq, node_id: breact.wire.NodeId { index, gen }, event_bit }
+}
+
+priv fn resync(hash: u64, slots: str) -> Step {
+    .Resync { hash, slots: slots.clone() }
+}
+
+priv fn commit(seq: u64, op_count: u32, move payload: Vec<u8>, move outcome: Outcome, hash: u64, slots: str) -> Step {
+    .Commit { seq, op_count, payload, expected: Expected { outcome, hash, slots: slots.clone() } }
+}
+
+priv fn applied(released_nodes: u32, released_images: u32, event_acks: u64) -> Outcome {
+    Outcome { released_nodes, released_images, event_acks }
+}
+
+priv fn rejected(code: u16, failed_op_index: u32) -> Outcome {
+    Outcome { error: .Some(breact.wire.Error { code, failed_op_index }) }
+}
+
+priv fn from_hex(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    assert (out.push_hex_decoded(hex) ?? 0) == hex.len() / 2
+    out
+}
+
+/// The payload of a golden commit.
+priv fn golden(name: str) -> Vec<u8> {
+    for vector in breact.wire.valid_vector_fixtures() {
+        if vector.name == name {
+            let frame = from_hex(vector.hex)
+            return frame.view_of()[breact.wire.COMMIT_HEADER_BYTES.to_u64()..].to_vec()
+        }
+    }
+    assert false
+    []
+}
+
+/// The payload of the golden commit that takes two chunks.
+priv fn oversized() -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_create(mut out, 10, breact.wire.NODE_KIND_TEXT)
+    push_op(mut out, breact.wire.OP_SET_TEXT, 10)
+    out.push_u32_le(0)
+    out.push_u64_le(0)
+    out.push_u32_le(breact.wire.MULTICHUNK_TEXT_LEN)
+    for i in 0..breact.wire.MULTICHUNK_TEXT_LEN { out.push_byte((65 + i % 26).to_u8()) }
+    assert breact.wire.fnv1a_64(out) == breact.wire.MULTICHUNK_REASSEMBLED_FNV64
+    out
+}
+
+priv fn other(i: u64) -> Vec<u8> {
+    from_hex(OTHER_PAYLOADS[i])
+}
+
+/// The opcode and the ID of a node in its first generation.
+priv fn push_op(mut out: Vec<u8>, opcode: u8, index: u32) {
+    out.push_byte(opcode)
+    out.push_u32_le(index)
+    out.push_u32_le(if index == 0 { 0 } else { 1 })
+}
+
+priv fn push_create(mut out: Vec<u8>, index: u32, kind: u8) {
+    push_op(mut out, breact.wire.OP_CREATE_NODE, index)
+    out.push_byte(kind)
+    out.push_byte(0)
+    out.push_u16_le(0)
+}
+
+/// Appends a node to a parent, where 0 is the root container.
+priv fn push_append(mut out: Vec<u8>, parent: u32, child: u32) {
+    push_op(mut out, breact.wire.OP_INSERT_BEFORE, parent)
+    out.push_u32_le(child)
+    out.push_u32_le(1)
+    out.push_u64_le(0)
+}
+
+/// The snapshot as the reference model prints it.
+priv fn describe_slots(tree: Tree) -> str {
+    let snapshot = tree.allocator_snapshot()
+    let slots = std.text.join([
+        "${slot.index}:${slot.gen}:${slot.state}:${slot.delete_commit_seq}"
+        for slot in snapshot.slots
+    ], ",")
+    "hw=${snapshot.high_water_index}|$slots"
+}
+
+/// Validates a payload and applies it, as the scheduler will.
+priv fn run(mut tree: Tree, payload: [u8], op_count: u32, seq: u64) -> ApplyResult {
+    if breact.wire.validate_commit_ops(payload, op_count) is .Err(error) { return .Rejected(error) }
+    tree.apply(payload, op_count, seq)
+}
+
+priv fn assert_outcome(result: ApplyResult, expected: Outcome) {
+    match result {
+        .Applied(got) => {
+            assert expected.error.is_none()
+            assert got.released_nodes == expected.released_nodes
+            assert got.released_images == expected.released_images
+            assert got.event_acks.len() == expected.event_acks
+        }
+        .Rejected(error) => { assert expected.error == .Some(error) }
+    }
+}
+
+test "every golden commit and every commit in the traces matches the reference model" {
+    let tree = Tree.new()
+    let header = CanonicalHeader { root_id: 1, root_incarnation: 1, structural_epoch: 1, latest_applied_commit: 0 }
+    let commits: u64 = 0
+    for step in fixture_steps() {
+        match step {
+            .Root(first) => {
+                tree = Tree.new()
+                header = first
+            }
+            .Preset { id, state } => tree.preset_slot(id, state),
+            .Pending { event_seq, node_id, event_bit } => { assert tree.add_pending_ack(event_seq, node_id, event_bit) }
+            .Resync { hash, slots } => {
+                tree.clear_for_resync()
+                header.structural_epoch += 1
+                header.latest_applied_commit = 0
+                assert tree.canonical_hash(header) == hash && describe_slots(tree) == slots
+            }
+            .Commit { seq, op_count, payload, expected } => {
+                let bytes = tree.canonical_bytes(header)
+                let acks = tree.pending_acks().to_vec()
+                assert_outcome(run(mut tree, payload, op_count, seq), expected.outcome)
+                if expected.outcome.error.is_none() {
+                    header.latest_applied_commit = seq
+                } else {
+                    assert tree.canonical_bytes(header) == bytes && tree.pending_acks().to_vec() == acks
+                }
+                assert tree.canonical_hash(header) == expected.hash
+                assert describe_slots(tree) == expected.slots
+                commits += 1
+            }
+        }
+    }
+    assert commits > 100
+}
+
+const LONG_TEXT: str = "a text that is too long to be stored inside the string value itself"
+
+priv fn push_long_text(mut out: Vec<u8>) {
+    out.push_u32_le(LONG_TEXT.len().to_u32())
+    out.push_str(LONG_TEXT)
+}
+
+/// Sets, replaces and removes a property and an override, both with long text.
+priv fn push_changes(mut out: Vec<u8>, index: u32) {
+    push_op(mut out, breact.wire.OP_SET_PROPS, index)
+    out.push_u16_le(0)
+    out.push_u16_le(3)
+    for i in 0u8..3 {
+        push_long_text(mut out)
+        out.push_byte(if i == 2 { breact.wire.PROP_VAL_REMOVE } else { breact.wire.PROP_VAL_SET_STRING })
+        if i < 2 { push_long_text(mut out) }
+    }
+    push_op(mut out, breact.wire.OP_SET_STYLE, index)
+    out.push_u16_le(0)
+    out.push_u16_le(3)
+    out.push_u64_le(0)
+    for i in 0u8..3 {
+        out.push_u16_le(7)
+        out.push_byte(if i == 2 { breact.wire.STYLE_VAL_UNSET } else { breact.wire.STYLE_VAL_STRING })
+        out.push_byte(0)
+        if i < 2 { push_long_text(mut out) }
+    }
+}
+
+/// Replaces all properties and overrides, as the bridge does for new props or a new class.
+priv fn push_replacements(mut out: Vec<u8>, index: u32) {
+    push_op(mut out, breact.wire.OP_SET_PROPS, index)
+    out.push_byte(breact.wire.PROPS_MODE_REPLACE_ALL)
+    out.push_byte(0)
+    out.push_u16_le(1)
+    push_long_text(mut out)
+    out.push_byte(breact.wire.PROP_VAL_SET_STRING)
+    push_long_text(mut out)
+    push_op(mut out, breact.wire.OP_SET_STYLE, index)
+    out.push_byte(breact.wire.STYLE_FLAG_APPLY_TABLE | breact.wire.STYLE_FLAG_CLEAR_OVERRIDES)
+    out.push_byte(0)
+    out.push_u16_le(1)
+    out.push_u32_le(1)
+    out.push_u32_le(index)
+    out.push_u16_le(7)
+    out.push_byte(breact.wire.STYLE_VAL_STRING)
+    out.push_byte(0)
+    push_long_text(mut out)
+}
+
+/// Every operation that can change an input, with all fields of its accessibility record.
+priv fn push_every_change(mut out: Vec<u8>, index: u32) {
+    push_replacements(mut out, index)
+    push_changes(mut out, index)
+    push_replacements(mut out, index)
+    push_op(mut out, breact.wire.OP_SET_TEXT, index)
+    out.push_u32_le(breact.wire.SET_TEXT_FLAG_HAS_ACK_EDIT_REV.to_u32())
+    out.push_u64_le(5)
+    push_long_text(mut out)
+    push_op(mut out, breact.wire.OP_SET_HIDDEN, index)
+    out.push_u32_le(1)
+    push_op(mut out, breact.wire.OP_SET_EVENT_MASK, index)
+    for _ in 0u8..4 { out.push_u32_le(3) }
+    push_op(mut out, breact.wire.OP_SET_A11Y, index)
+    out.push_byte(0)
+    out.push_byte(1)
+    out.push_u16_le(0x1FF)
+    out.push_u32_le(0)
+    out.push_u32_le(1)
+    for _ in 0u8..3 { push_long_text(mut out) }
+    for _ in 0u8..4 { out.push_u64_le(0) }
+    push_op(mut out, breact.wire.OP_SET_EDIT_STATE, index)
+    out.push_u64_le(6)
+    for _ in 0u8..4 { out.push_u32_le(1) }
+    out.push_byte(0)
+    out.push_byte(breact.wire.EDIT_FLAG_HAS_SELECTION)
+    out.push_u16_le(0)
+}
+
+const EVERY_CHANGE_OPS: u32 = 11
+
+priv fn first_header(latest_applied_commit: u64) -> CanonicalHeader {
+    CanonicalHeader { root_id: 1, root_incarnation: 1, structural_epoch: 1, latest_applied_commit }
+}
+
+/// The VM gives the length of a vector as its capacity, so only native code shows the reserved room.
+priv fn engine_reserves_room() -> bool {
+    let bytes: Vec<u8> = Vec.with_capacity(8)
+    bytes.cap() > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn roll_back_without_allocating(mut tree: Tree, move journal: Vec<Undo>, high_water_index: u32) {
+    roll_back(mut tree, move journal, high_water_index)
+}
+
+test "rolling back every kind of change allocates nothing, and the journal had room for all of it" {
+    let setup: Vec<u8> = []
+    push_create(mut setup, 1, breact.wire.NODE_KIND_INPUT)
+    push_append(mut setup, 0, 1)
+    push_every_change(mut setup, 1)
+    push_create(mut setup, 2, breact.wire.NODE_KIND_VIEW)
+    push_append(mut setup, 1, 2)
+    let tree = Tree.new()
+    assert run(mut tree, setup, EVERY_CHANGE_OPS + 4, 1) is .Applied(_)
+    assert tree.add_pending_ack(1, breact.wire.NodeId { index: 1, gen: 1 }, 1)
+
+    let payload: Vec<u8> = []
+    push_every_change(mut payload, 1)
+    push_op(mut payload, breact.wire.OP_EVENT_ACK, 1)
+    payload.push_u64_le(1)
+    payload.push_u32_le(1)
+    payload.push_u32_le(1)
+    push_op(mut payload, breact.wire.OP_REMOVE_CHILD, 1)
+    payload.push_u32_le(2)
+    payload.push_u32_le(1)
+    push_create(mut payload, 3, breact.wire.NODE_KIND_INPUT)
+    push_every_change(mut payload, 3)
+    push_append(mut payload, 2, 3)
+    push_op(mut payload, breact.wire.OP_DELETE_SUBTREE, 2)
+    push_op(mut payload, breact.wire.OP_DELETE_SUBTREE, 1)
+    let op_count = 2 * EVERY_CHANGE_OPS + 6
+    assert breact.wire.validate_commit_ops(payload, op_count) is .Ok(_)
+
+    let bytes = tree.canonical_bytes(first_header(1))
+    let slots = tree.allocator_snapshot()
+    let state = begin(payload, op_count, 2)
+    let room = state.journal.cap()
+    let ops = breact.wire.read_commit_ops(payload, op_count)
+    while ops.next() is .Some(op) {
+        let used = state.journal.len()
+        assert (try apply_op(mut tree, mut state, op)).is_ok()
+        assert state.journal.len() - used <= undo_entries(op)
+    }
+    assert state.journal.cap() == room || !engine_reserves_room()
+    assert tree.canonical_bytes(first_header(1)) != bytes
+    roll_back_without_allocating(mut tree, move state.journal, 2)
+    assert tree.canonical_bytes(first_header(1)) == bytes
+    assert tree.allocator_snapshot() == slots
+    assert tree.pending_acks().len() == 1 && !tree.pending_acks()[0].settled
+}
+
+test "a deep chain is built, hashed, rolled back and deleted without recursion" {
+    let depth: u32 = 1_500
+    let payload: Vec<u8> = []
+    for index in 1..=depth {
+        push_create(mut payload, index, breact.wire.NODE_KIND_VIEW)
+        push_append(mut payload, index - 1, index)
+    }
+    let tree = Tree.new()
+    assert run(mut tree, payload, 2 * depth, 1) is .Applied(_)
+    let hash = tree.canonical_hash(first_header(1))
+
+    // Putting the top under the deepest node is a cycle, found only after the walk up.
+    let cycle: Vec<u8> = []
+    push_op(mut cycle, breact.wire.OP_DELETE_SUBTREE, depth)
+    push_op(mut cycle, breact.wire.OP_MOVE_BEFORE, depth - 1)
+    cycle.push_u32_le(1)
+    cycle.push_u32_le(1)
+    cycle.push_u64_le(0)
+    assert_outcome(run(mut tree, cycle, 2, 2), rejected(breact.wire.ERR_CYCLE_DETECTED, 1))
+
+    let twice: Vec<u8> = []
+    push_op(mut twice, breact.wire.OP_DELETE_SUBTREE, 1)
+    let once = twice.clone()
+    push_op(mut twice, breact.wire.OP_DELETE_SUBTREE, 1)
+    assert_outcome(run(mut tree, twice, 2, 2), rejected(breact.wire.ERR_NODE_NOT_FOUND, 1))
+    assert tree.canonical_hash(first_header(1)) == hash
+    assert_outcome(run(mut tree, once, 1, 2), applied(depth, 0, 0))
+}
+
+test "the table of pending acknowledgments has a limit and never grows" {
+    let tree = Tree.new()
+    let room = tree.pending_acks.cap()
+    for seq in 1..=breact.wire.MAX_PENDING_EVENT_ACKS.to_u64() {
+        assert tree.add_pending_ack(seq, breact.wire.NULL_NODE_ID, 1)
+    }
+    assert !tree.add_pending_ack(1000, breact.wire.NULL_NODE_ID, 1)
+    assert tree.pending_acks.cap() == room || !engine_reserves_room()
+}

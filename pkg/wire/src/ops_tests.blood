@@ -1,0 +1,133 @@
+/// The reader against golden commits whose fields are known.
+namespace breact.wire
+
+/// The operations of a golden commit, as text.
+priv fn read_golden(name: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for vector in valid_vector_fixtures() {
+        if vector.name != name { continue }
+        let frame = hex_to_bytes(vector.hex)
+        let .Ok(valid) = validate_frame(frame) else { continue }
+        let ops = read_commit_ops(frame.view_of()[valid.payload_offset..], valid.op_count)
+        while ops.next() is .Some(op) { found.push(describe_op(op)) }
+        assert ops.pos == valid.payload_len.to_u64()
+    }
+    found
+}
+
+priv fn describe_id(id: NodeId) -> str {
+    "${id.index}/${id.gen}"
+}
+
+priv fn describe_text(text: [u8]) -> str {
+    std.text.from_utf8_lossy(text)
+}
+
+priv fn describe_op(op: Op) -> str {
+    match op {
+        .CreateNode { node_id, kind, flags } => "create ${describe_id(node_id)} $kind $flags",
+        .InsertBefore { parent, child, before } => "insert ${describe_id(parent)} ${describe_id(child)} ${describe_id(before)}",
+        .MoveBefore { parent, child, before } => "move ${describe_id(parent)} ${describe_id(child)} ${describe_id(before)}",
+        .RemoveChild { parent, child } => "remove ${describe_id(parent)} ${describe_id(child)}",
+        .DeleteSubtree { node_id } => "delete ${describe_id(node_id)}",
+        .SetProps { node_id, replace_all, entries } => {
+            let text = "props ${describe_id(node_id)} $replace_all"
+            let rest = entries
+            while rest.next() is .Some(entry) {
+                text.push(" ${describe_text(entry.key)}=${describe_prop(entry.change)}")
+            }
+            text
+        }
+        .SetStyle { node_id, flags, table_version, table_id, overrides } => {
+            let text = "style ${describe_id(node_id)} $flags $table_version $table_id"
+            let rest = overrides
+            while rest.next() is .Some(entry) {
+                text.push(" ${entry.prop_id}=${describe_style(entry.change)}")
+            }
+            text
+        }
+        .SetText { node_id, has_ack, ack_edit_rev, text } => {
+            "text ${describe_id(node_id)} $has_ack $ack_edit_rev ${describe_text(text)}"
+        }
+        .SetHidden { node_id, hidden } => "hidden ${describe_id(node_id)} $hidden",
+        .SetEventMask { node_id, masks } => {
+            "masks ${describe_id(node_id)} ${masks.capture} ${masks.bubble} ${masks.passive} ${masks.prevent_default}"
+        }
+        .SetA11y { node_id, change } => {
+            let text = "a11y ${describe_id(node_id)} ${change.clear_all} ${change.role} ${change.present_mask} ${change.clear_mask} ${change.state_flags}"
+            for item in change.texts { text.push(" [${describe_text(item)}]") }
+            for id in change.relations { text.push(" ${describe_id(id)}") }
+            text
+        }
+        .SetEditState { node_id, ack_edit_rev, selection, ime_behavior, flags } => {
+            "edit ${describe_id(node_id)} $ack_edit_rev ${selection.start_utf8}-${selection.end_utf8} ${selection.start_utf16}-${selection.end_utf16} $ime_behavior $flags"
+        }
+        .EventAck { node_id, event_seq, event_bit, prevented } => {
+            "ack ${describe_id(node_id)} $event_seq $event_bit $prevented"
+        }
+    }
+}
+
+priv fn describe_prop(change: PropChange) -> str {
+    match change {
+        .Remove => "removed",
+        .Null => "null",
+        .Bool(value) => "$value",
+        .Int64(value) => "$value",
+        .Float64(value) => "$value",
+        .String(text) => describe_text(text),
+    }
+}
+
+priv fn describe_style(change: StyleChange) -> str {
+    match change {
+        .Unset => "unset",
+        .MilliPx(value) => "px $value",
+        .PercentMilli(value) => "percent $value",
+        .Enum(value) => "enum $value",
+        .ColorRgba8(value) => "color $value",
+        .Float64(value) => "float $value",
+        .Int32(value) => "int $value",
+        .String(text) => describe_text(text),
+    }
+}
+
+test "the reader returns every field of the golden commits" {
+    assert read_golden("commit_insert_move_order") == [
+        "create 1/1 1 0",
+        "create 2/1 2 0",
+        "create 3/1 3 0",
+        "insert 0/0 1/1 0/0",
+        "insert 1/1 2/1 0/0",
+        "insert 1/1 3/1 2/1",
+        "move 1/1 2/1 3/1",
+        "remove 1/1 3/1",
+    ]
+    assert read_golden("commit_props_all_modes") == [
+        "props 1/1 true title=Blood React 🚀 rowCount=-9007199254740999 ratio=1.5 enabled=true placeholder=null",
+        "props 1/1 false placeholder=removed enabled=false",
+    ]
+    assert read_golden("commit_style_table_and_overrides") == [
+        "style 1/1 3 3 42 13=px 320500 14=percent 100000 1=enum 2 33=color 4281081368 35=float 0.75 43=int 10 44=Noto Sans 15=unset",
+    ]
+    assert read_golden("commit_text_and_edit_state") == [
+        "text 2/1 false 0 Café 日本語 مرحبا",
+        "text 4/1 true 9007199254745678 A👨‍👩‍👧‍👦B",
+        "edit 4/1 9007199254745678 1-26 1-12 1 1",
+    ]
+    assert read_golden("commit_suspense_hidden") == [
+        "hidden 1/1 true",
+        "hidden 2/1 false",
+    ]
+    assert read_golden("commit_event_mask_and_ack") == [
+        "masks 4/1 1 320 3072 96",
+        "ack 4/1 9007199254741234 64 true",
+    ]
+    assert read_golden("commit_a11y_relations_and_clear") == [
+        "a11y 4/2 false 14 511 0 16452 [Command Palette] [Open File] [Type to filter workspace commands] 2/1 3/1 5/1 6/3",
+        "a11y 7/1 true 0 0 0 0 [] [] [] 0/0 0/0 0/0 0/0",
+    ]
+    assert read_golden("commit_delete_subtree") == [
+        "delete 5/1",
+    ]
+}

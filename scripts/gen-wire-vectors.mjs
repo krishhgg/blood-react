@@ -4,7 +4,7 @@
  * manifest (`wire/v1/vectors/manifest.json`), stateful scheduler traces
  * (`wire/v1/traces/scheduler_traces.json`), lane traces
  * (`wire/v1/traces/lane_traces.json`), and pure-Blood test fixtures
- * (`pkg/wire/src/vectors_fixture.blood`).
+ * (`pkg/wire/src/vectors_fixture.blood` and `pkg/core/src/commits_fixture_tests.blood`).
  */
 
 import crypto from 'node:crypto';
@@ -27,6 +27,7 @@ import {
   fnv1a64Hex,
 } from './wire-v1-codec.mjs';
 import { laneTraces } from './lane-traces.mjs';
+import { treeFixtureSource } from './tree-fixture.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const VALID_DIR = path.join(VECTORS_DIR, 'valid');
@@ -35,6 +36,7 @@ const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
 const TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'scheduler_traces.json');
 const LANE_TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'lane_traces.json');
 const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
+const TREE_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'core', 'src', 'commits_fixture_tests.blood');
 
 const NULL_ID = { index: 0, gen: 0 };
 // Deterministic > 2^53 64-bit counters proving zero lossy IEEE-754 Number truncation.
@@ -3088,6 +3090,14 @@ export function buildAllArtifacts() {
   bloodLines.push('}');
   bloodLines.push('');
 
+  // =========================================================================
+  // 10. COMMITS FOR THE RETAINED TREE (`pkg/core/src/commits_fixture_tests.blood`)
+  // =========================================================================
+  const golden = validSpecs
+    .filter((v) => v.frame_kind === C.FRAME_KIND_COMMIT && !v.is_oversized_fixture)
+    .map(({ name, bytes }) => ({ name, ...decodeFrame(bytes) }));
+  golden.push({ name: 'commit_multichunk', header: decodeFrame(multiPart0).header, ops: multiOps });
+
   return {
     validSpecs,
     malformedSpecs,
@@ -3095,11 +3105,12 @@ export function buildAllArtifacts() {
     tracesJson: JSON.stringify(traces, null, 2) + '\n',
     laneTracesJson: JSON.stringify(laneTraces, null, 2) + '\n',
     bloodFixtureSource: bloodLines.join('\n'),
+    treeFixtureSource: treeFixtureSource({ golden, oversized: 'commit_multichunk', schedulerTraces: traces, laneTraces }),
   };
 }
 
 function main() {
-  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource } = buildAllArtifacts();
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource, treeFixtureSource: treeFixture } = buildAllArtifacts();
 
   fs.mkdirSync(VALID_DIR, { recursive: true });
   fs.mkdirSync(MALFORMED_DIR, { recursive: true });
@@ -3123,9 +3134,10 @@ function main() {
   fs.writeFileSync(TRACES_PATH, tracesJson, 'utf8');
   fs.writeFileSync(LANE_TRACES_PATH, laneTracesJson, 'utf8');
   fs.writeFileSync(BLOOD_FIXTURE_PATH, bloodFixtureSource, 'utf8');
+  fs.writeFileSync(TREE_FIXTURE_PATH, treeFixture, 'utf8');
 
   console.log(
-    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, lane_traces.json, and pkg/wire/src/vectors_fixture.blood`
+    `ok: generated ${validSpecs.length} valid .bin vectors, ${malformedSpecs.length} malformed .bin vectors, manifest.json, scheduler_traces.json, lane_traces.json, pkg/wire/src/vectors_fixture.blood, and pkg/core/src/commits_fixture_tests.blood`
   );
 }
 

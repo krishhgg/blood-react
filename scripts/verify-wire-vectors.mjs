@@ -16,7 +16,8 @@
  * 8. Resizing and fonts over every short order of outside inputs, with a model of the bridge that
  *    follows its rules, and again with one that breaks each of them.
  * 9. A bound on how long a font waits when two roots are never settled together.
- * 10. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
+ * 10. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors, and of
+ *     `pkg/core/src/commits_fixture_tests.blood` with the golden commits and traces.
  */
 
 import assert from 'node:assert/strict';
@@ -48,6 +49,7 @@ import {
   loadSchema,
 } from './wire-v1-codec.mjs';
 import { buildAllArtifacts } from './gen-wire-vectors.mjs';
+import { openLaneTrace, openSchedulerTrace, overTheWire, traceSize } from './trace-player.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
@@ -56,6 +58,7 @@ const LANE_TRACES_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'traces', 'lane_trac
 const TS_CONSTANTS_PATH = path.join(REPO_ROOT, 'wire', 'v1', 'constants.ts');
 const BLOOD_CONSTANTS_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'constants.blood');
 const BLOOD_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'wire', 'src', 'vectors_fixture.blood');
+const TREE_FIXTURE_PATH = path.join(REPO_ROOT, 'pkg', 'core', 'src', 'commits_fixture_tests.blood');
 
 function sha256Hex(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -1079,156 +1082,25 @@ function verifyExhaustionClosesMeasures() {
   }
 }
 
-const traceSize = (width_milli) => ({ width_milli, height_milli: 800000, dpi_scale_milli: 2000 });
-
-// What JavaScript decodes when it reads a message from the host.
-function overTheWire(message) {
-  return decodeFrame(message.event_kind ? encodeEventFrame({ ...message, timestamp_us: 1n }) : encodeControlFrame(message));
-}
-
 function verifySchedulerTraces() {
   const doc = JSON.parse(fs.readFileSync(TRACES_PATH, 'utf8'));
   assert.equal(doc.schema_version, 1);
   assert.equal(doc.wire_version, C.WIRE_VERSION);
   assert.ok(doc.traces.length >= 12, `Expected >= 12 golden stateful scheduler traces, got ${doc.traces.length}`);
 
-  let eventSeqCounter = 1n;
-
   for (const trace of doc.traces) {
-    const thread = new ThreadSim(trace.font_epoch);
+    const player = openSchedulerTrace(trace);
+    const { thread, sims } = player;
     const lastResizeSeq = new Map(); // By root, of the last one that JavaScript read.
-    for (const root_id of trace.roots ?? [trace.root_id]) {
-      thread.mount(new RootSim(root_id, BigInt(trace.root_incarnation), BigInt(trace.structural_epoch),
-        BigInt(trace.resize_epoch), traceSize(1000000)));
-    }
-    const sims = new Map(Array.from(thread.roots, ([root_id, { sim }]) => [root_id, sim]));
-    let sim = sims.get(trace.root_id);
-    if (trace.pre_advance_slots) {
-      for (const slot of trace.pre_advance_slots) {
-        sim.preAdvanceSlot(slot.index, slot.gen, slot.state, 0n);
-      }
-    }
-
     const snapshots = new Map();
-    let queued, dequeued;
 
     for (let idx = 0; idx < trace.steps.length; idx++) {
       const step = trace.steps[idx];
       const ctx = `${trace.id} step ${idx} (${step.action})`;
-      const root = step.root ?? trace.root_id;
-      sim = sims.get(root);
-      let res;
-
-      if (step.action === 'apply_commit') {
-        const frameBytes = encodeCommitBatch(
-          {
-            root_id: step.root_id ?? sim.root_id,
-            root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
-            structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
-            commit_seq: BigInt(step.commit_seq),
-          },
-          step.ops
-        );
-        res = sim.applyCommitFrameBytes(frameBytes, step.binding);
-      } else if (step.action === 'bind_commit') {
-        res = sim.bindCommit(step.binding);
-      } else if (step.action === 'deliver_bytes') {
-        res = sim.applyCommitFrameBytes(new Uint8Array(Buffer.from(step.frame_hex, 'hex')), step.binding);
-      } else if (step.action === 'transport_abort') {
-        res = sim.abortCommit(step.binding);
-      } else if (step.action === 'dequeue_measure') {
-        res = sim.dequeueMeasure(step.request_id);
-      } else if (step.action === 'stage_chunk') {
-        // Encode and decode as a genuine BRW1 binary commit chunk frame!
-        const payload = new Uint8Array(Buffer.from(step.payload_hex, 'hex'));
-        const frameBytes = encodeCommitChunk({
-          root_id: step.root_id ?? sim.root_id,
-          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
-          structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
-          commit_seq: BigInt(step.commit_seq),
-          chunk_index: step.chunk_index,
-          chunk_count: step.chunk_count,
-          op_count: step.op_count,
-          payload,
-        });
-        res = sim.applyCommitFrameBytes(frameBytes, step.binding);
-      } else if (step.action === 'capture') {
-        queued = encodeEventFrame(step.event);
-        dequeued = decodeFrame(queued, C.FRAME_KIND_EVENT);
-        res = { status: 'captured' };
-      } else if (step.action === 'dispatch_queued') {
-        res = sim.dispatchTreeEvent(decodeFrame(queued, C.FRAME_KIND_EVENT));
-      } else if (step.action === 'dispatch_dequeued') {
-        res = sim.dispatchTreeEvent(dequeued);
-      } else if (step.action === 'dispatch') {
-        res = sim.dispatchTreeEvent(decodeFrame(encodeEventFrame(step.event), C.FRAME_KIND_EVENT));
-      } else if (step.action === 'measure_req') {
-        const frameBytes = encodeControlFrame({
-          ctrl_kind: C.CTRL_MEASURE_REQ,
-          root_id: step.root_id ?? sim.root_id,
-          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
-          structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
-          resize_epoch: BigInt(step.resize_epoch),
-          commit_seq: BigInt(step.commit_seq),
-          request_id: BigInt(step.request_id),
-          node_id: step.node_id,
-        });
-        const decoded = decodeFrame(frameBytes, C.FRAME_KIND_CONTROL);
-        res = sim.requestMeasure({ ...decoded, defer_until_resize: Boolean(step.defer_until_resize) });
-      } else if (step.action === 'resize') {
-        const frameBytes = encodeEventFrame({
-          event_kind: C.EV_RESIZE,
-          root_id: step.root_id ?? sim.root_id,
-          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
-          event_seq: eventSeqCounter++,
-          timestamp_us: 1000n * eventSeqCounter,
-          old_resize_epoch: BigInt(step.old_resize_epoch),
-          new_resize_epoch: BigInt(step.new_resize_epoch),
-          width_milli: 1280000,
-          height_milli: 800000,
-          dpi_scale_milli: 2000,
-        });
-        const decoded = decodeFrame(frameBytes, C.FRAME_KIND_EVENT);
-        res = sim.resize(decoded);
-      } else if (step.action === 'present_auth') {
-        const frameBytes = encodeControlFrame({
-          ctrl_kind: C.CTRL_PRESENT_AUTH,
-          ctrl_flags: step.ctrl_flags ?? 0,
-          root_id: step.root_id ?? sim.root_id,
-          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
-          structural_epoch: BigInt(step.structural_epoch ?? sim.structural_epoch),
-          resize_epoch: BigInt(step.resize_epoch),
-          commit_seq: BigInt(step.commit_seq),
-        });
-        const decoded = decodeFrame(frameBytes, C.FRAME_KIND_CONTROL);
-        res = sim.authorizePresent(decoded);
-      } else if (step.action === 'resync') {
-        res = sim.resync(step.target);
-      } else if (step.action === 'close') {
-        const frameBytes = encodeEventFrame({
-          event_kind: C.EV_CLOSE,
-          root_id: step.root_id ?? sim.root_id,
-          root_incarnation: BigInt(step.root_incarnation ?? sim.root_incarnation),
-          event_seq: eventSeqCounter++,
-          timestamp_us: 1000n * eventSeqCounter,
-          close_reason: C.CLOSE_REASON_USER,
-        });
-        res = sim.close(decodeFrame(frameBytes, C.FRAME_KIND_EVENT));
-      } else if (step.action === 'remount') {
-        sim = new RootSim(root, BigInt(step.root_incarnation), 1n, 1n, traceSize(1000000));
-        sims.set(root, sim);
-        thread.mount(sim);
+      const { root, sim, res } = player.run(step);
+      if (step.action === 'remount') {
         assert.equal(thread.roots.get(root).font_ready, thread.waiting_font !== null, `${ctx}: a font waits for a root that could take it at once`);
         lastResizeSeq.delete(root); // A new mount counts from one again.
-        res = { status: 'remounted' };
-      } else if (step.action === 'size') {
-        res = thread.resize(root, traceSize(step.width_milli));
-      } else if (step.action === 'font') {
-        res = thread.changeFont({ dpi_scale_milli: step.dpi_scale_milli });
-      } else if (step.action === 'read') {
-        res = thread.read(root);
-      } else {
-        throw new Error(`Unknown trace action ${step.action} in ${ctx}`);
       }
 
       const exp = step.expect;
@@ -1334,33 +1206,8 @@ function verifyLaneTraces() {
   const doc = JSON.parse(fs.readFileSync(LANE_TRACES_PATH, 'utf8'));
   assert.deepEqual([doc.schema_version, doc.wire_version], [1, C.WIRE_VERSION]);
   for (const trace of doc.traces) {
-    const lane = new LaneSim(trace);
-    const actions = {
-      mount: (key, _, label) => ({ status: 'mounted', key: lane.mount(new RootSim(label.root_id, label.root_incarnation, 1n, 1n, traceSize(1000000))) }),
-      send_chunk: (key, { ops, chunk, commit_seq, frame_hex }, label) => {
-        const binding = { ...label, commit_seq: BigInt(commit_seq) };
-        if (frame_hex) return lane.sendChunk(key, binding, new Uint8Array(Buffer.from(frame_hex, 'hex')));
-        const payload = encodeOpsPayload(ops);
-        const [chunk_index, chunk_count] = chunk;
-        const cut = (part) => Math.floor((payload.length * part) / chunk_count);
-        return lane.sendChunk(key, binding, encodeCommitChunk({ ...binding, chunk_index, chunk_count, op_count: ops.length,
-          payload: payload.slice(cut(chunk_index), cut(chunk_index + 1)) }));
-      },
-      abort: (key, { commit_seq }, label) => lane.abort(key, { ...label, commit_seq: BigInt(commit_seq) }),
-      resync: (key, _, label) => lane.resync(key, label),
-      present: (key, { resize_epoch, commit_seq, ctrl_flags }, label) =>
-        lane.present(key, overTheWire({ ctrl_kind: C.CTRL_PRESENT_AUTH, ctrl_flags, ...label, resize_epoch, commit_seq })),
-      measure: (key, { resize_epoch, commit_seq, request_id, node_id }, label) =>
-        lane.measure(key, overTheWire({ ctrl_kind: C.CTRL_MEASURE_REQ, ...label, resize_epoch, commit_seq, request_id, node_id })),
-      close: (key) => lane.close(key),
-      read: (key) => ({ message: lane.read(key) }),
-      step: () => lane.step(),
-      size: (key, { width_milli }) => lane.resize(key, traceSize(width_milli)),
-      font: (_, { dpi_scale_milli }) => lane.changeFont({ dpi_scale_milli }),
-      dispatch: (key, { target_node }, { structural_epoch }) =>
-        lane.dispatch(key, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch, target_node }),
-      close_root: (key, { close_reason }) => lane.closeRoot(key, close_reason),
-    };
+    const player = openLaneTrace(trace);
+    const { lane } = player;
     const results = {
       lane: () => lane.lane.map(({ kind, key }) => `${kind} ${key}`),
       roots: () => [...lane.roots.keys()],
@@ -1372,17 +1219,15 @@ function verifyLaneTraces() {
     };
     trace.steps.forEach((step, index) => {
       const ctx = `${trace.id} step ${index} (${step.action})`;
-      const [root_id, mounted] = (step.key ?? '').split('/');
-      const label = { root_id: Number(root_id), root_incarnation: BigInt(mounted ?? 0), structural_epoch: BigInt(step.structural_epoch ?? 1) };
       const before = describe(lane);
-      const res = actions[step.action](step.key, step, label);
+      const { label, res } = player.run(step);
       if (res.status === 'wait') assert.equal(describe(lane), before, `${ctx}: a call that waits changed something`);
       const { message, notice, measure_status, ...expected } = step.expect ?? {};
       for (const [name, value] of Object.entries(expected)) assert.deepEqual(results[name]?.(step) ?? res[name], value, `${ctx}: ${name}`);
       if (message === null) assert.equal(res.message, null, `${ctx}: nothing to read`);
       else if (message) {
         const { root_id: to, root_incarnation } = res.message;
-        assert.deepEqual([to, String(root_incarnation)], [label.root_id, mounted], ctx);
+        assert.deepEqual([to, String(root_incarnation)], [label.root_id, String(label.root_incarnation)], ctx);
       }
       if (message || notice) {
         const sent = overTheWire(res.message);
@@ -2831,7 +2676,7 @@ function search(name) {
 }
 
 function verifyGeneratedFixtureDrift() {
-  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource } = buildAllArtifacts();
+  const { validSpecs, malformedSpecs, manifestJson, tracesJson, laneTracesJson, bloodFixtureSource, treeFixtureSource } = buildAllArtifacts();
   for (const v of validSpecs) {
     const disk = fs.readFileSync(path.join(VECTORS_DIR, v.relPath));
     assert.equal(Buffer.compare(disk, Buffer.from(v.bytes)), 0, `Disk .bin drifted for ${v.relPath}`);
@@ -2852,6 +2697,7 @@ function verifyGeneratedFixtureDrift() {
 
   const actualBlood = fs.readFileSync(BLOOD_FIXTURE_PATH, 'utf8');
   assert.equal(actualBlood, bloodFixtureSource, 'pkg/wire/src/vectors_fixture.blood drifted from committed .bin vectors');
+  assert.equal(fs.readFileSync(TREE_FIXTURE_PATH, 'utf8'), treeFixtureSource, 'pkg/core/src/commits_fixture_tests.blood drifted from the golden commits and traces');
 }
 
 async function main() {

@@ -1,0 +1,325 @@
+/// Reads the operations of a commit payload that [[validate_commit_ops]] accepted.
+///
+/// The reader does not check anything again. Text comes back as slices of the payload that are
+/// already known to be UTF-8. On other input it may trap or return nonsense.
+namespace breact.wire
+
+@derive(Copy, Eq, Show)
+pub struct EventMasks {
+    pub capture: u32 = 0
+    pub bubble: u32 = 0
+    pub passive: u32 = 0
+    pub prevent_default: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Selection {
+    pub start_utf8: u32 = 0
+    pub end_utf8: u32 = 0
+    pub start_utf16: u32 = 0
+    pub end_utf16: u32 = 0
+}
+
+@derive(Copy)
+pub enum PropChange {
+    Remove
+    Null
+    Bool(bool)
+    Int64(i64)
+    Float64(f64)
+    String([u8])
+}
+
+@derive(Copy)
+pub enum StyleChange {
+    Unset
+    MilliPx(i32)
+    PercentMilli(i32)
+    Enum(u32)
+    /// Red is the lowest byte.
+    ColorRgba8(u32)
+    Float64(f64)
+    Int32(i32)
+    String([u8])
+}
+
+/// The fields of `OP_SET_A11Y`. Only those named by `present_mask` hold a value.
+pub struct A11yChange {
+    pub clear_all: bool
+    pub role: u8
+    pub present_mask: u16
+    pub clear_mask: u16
+    pub state_flags: u32
+    /// Label, value and description.
+    pub texts: [[u8]; 3]
+    /// Labelled by, described by, controls and active descendant.
+    pub relations: [NodeId; 4]
+}
+
+/// One operation. A `parent` or `before` of [[NULL_NODE_ID]] means the root container or the end.
+pub enum Op {
+    CreateNode { node_id: NodeId, kind: u8, flags: u8 }
+    InsertBefore { parent: NodeId, child: NodeId, before: NodeId }
+    MoveBefore { parent: NodeId, child: NodeId, before: NodeId }
+    RemoveChild { parent: NodeId, child: NodeId }
+    DeleteSubtree { node_id: NodeId }
+    SetProps { node_id: NodeId, replace_all: bool, entries: PropEntries }
+    SetStyle { node_id: NodeId, flags: u8, table_version: u32, table_id: u32, overrides: StyleEntries }
+    SetText { node_id: NodeId, has_ack: bool, ack_edit_rev: u64, text: [u8] }
+    SetHidden { node_id: NodeId, hidden: bool }
+    SetEventMask { node_id: NodeId, masks: EventMasks }
+    SetA11y { node_id: NodeId, change: A11yChange }
+    SetEditState { node_id: NodeId, ack_edit_rev: u64, selection: Selection, ime_behavior: u8, flags: u8 }
+    EventAck { node_id: NodeId, event_seq: u64, event_bit: u32, prevented: bool }
+}
+
+/// Walks the operations of one payload in order.
+@derive(Copy)
+pub struct OpReader {
+    priv payload: [u8]
+    priv pos: u64
+    priv left: u32
+}
+
+pub fn read_commit_ops(payload: [u8], op_count: u32) -> OpReader {
+    OpReader { payload, pos: 0, left: op_count }
+}
+
+pub fn OpReader.next(mut r: OpReader) -> Option<Op> {
+    if r.left == 0 { return .None }
+    r.left -= 1
+    let opcode = next_u8(r.payload, mut r.pos)
+    // Only an acknowledgment and a placement start with an ID that may be null.
+    let first = next_node_id(r.payload, mut r.pos)
+    .Some(read_op(r.payload, mut r.pos, opcode, first))
+}
+
+priv fn read_op(payload: [u8], mut pos: u64, opcode: u8, first: NodeId) -> Op {
+    if opcode == OP_CREATE_NODE {
+        let kind = next_u8(payload, mut pos)
+        let flags = next_u8(payload, mut pos)
+        pos += 2
+        .CreateNode { node_id: first, kind, flags }
+    } else if opcode == OP_INSERT_BEFORE {
+        let child = next_node_id(payload, mut pos)
+        .InsertBefore { parent: first, child, before: next_node_id(payload, mut pos) }
+    } else if opcode == OP_MOVE_BEFORE {
+        let child = next_node_id(payload, mut pos)
+        .MoveBefore { parent: first, child, before: next_node_id(payload, mut pos) }
+    } else if opcode == OP_REMOVE_CHILD {
+        .RemoveChild { parent: first, child: next_node_id(payload, mut pos) }
+    } else if opcode == OP_DELETE_SUBTREE {
+        .DeleteSubtree { node_id: first }
+    } else if opcode == OP_SET_PROPS {
+        read_props(payload, mut pos, first)
+    } else if opcode == OP_SET_STYLE {
+        read_style(payload, mut pos, first)
+    } else if opcode == OP_SET_TEXT {
+        let flags = next_u8(payload, mut pos)
+        pos += 3
+        let ack_edit_rev = next_u64(payload, mut pos)
+        let has_ack = (flags & SET_TEXT_FLAG_HAS_ACK_EDIT_REV) != 0
+        .SetText { node_id: first, has_ack, ack_edit_rev, text: next_text(payload, mut pos) }
+    } else if opcode == OP_SET_HIDDEN {
+        let hidden = next_u8(payload, mut pos) != 0
+        pos += 3
+        .SetHidden { node_id: first, hidden }
+    } else if opcode == OP_SET_EVENT_MASK {
+        let capture = next_u32(payload, mut pos)
+        let bubble = next_u32(payload, mut pos)
+        let passive = next_u32(payload, mut pos)
+        let prevent_default = next_u32(payload, mut pos)
+        .SetEventMask { node_id: first, masks: EventMasks { capture, bubble, passive, prevent_default } }
+    } else if opcode == OP_SET_A11Y {
+        .SetA11y { node_id: first, change: read_a11y(payload, mut pos) }
+    } else if opcode == OP_SET_EDIT_STATE {
+        read_edit_state(payload, mut pos, first)
+    } else {
+        assert opcode == OP_EVENT_ACK
+        let event_seq = next_u64(payload, mut pos)
+        let event_bit = next_u32(payload, mut pos)
+        let prevented = next_u8(payload, mut pos) != 0
+        pos += 3
+        .EventAck { node_id: first, event_seq, event_bit, prevented }
+    }
+}
+
+priv fn read_props(payload: [u8], mut pos: u64, node_id: NodeId) -> Op {
+    let replace_all = next_u8(payload, mut pos) == PROPS_MODE_REPLACE_ALL
+    pos += 1
+    let left = next_u16(payload, mut pos)
+    let entries = PropEntries { payload, pos, left }
+    let rest = entries
+    while rest.next() is .Some(_) {}
+    pos = rest.pos
+    .SetProps { node_id, replace_all, entries }
+}
+
+priv fn read_style(payload: [u8], mut pos: u64, node_id: NodeId) -> Op {
+    let flags = next_u8(payload, mut pos)
+    pos += 1
+    let left = next_u16(payload, mut pos)
+    let table_version = next_u32(payload, mut pos)
+    let table_id = next_u32(payload, mut pos)
+    let overrides = StyleEntries { payload, pos, left }
+    let rest = overrides
+    while rest.next() is .Some(_) {}
+    pos = rest.pos
+    .SetStyle { node_id, flags, table_version, table_id, overrides }
+}
+
+priv fn read_a11y(payload: [u8], mut pos: u64) -> A11yChange {
+    let clear_all = next_u8(payload, mut pos) == A11Y_OP_CLEAR_ALL
+    let role = next_u8(payload, mut pos)
+    let present_mask = next_u16(payload, mut pos)
+    let clear_mask = next_u16(payload, mut pos)
+    pos += 2
+    let state_flags = next_u32(payload, mut pos)
+    let none = payload[0..0]
+    let texts: [[u8]; 3] = [none, none, none]
+    for i in 0u64..3 {
+        if (present_mask & (A11Y_FIELD_LABEL << i.to_u16())) != 0 {
+            texts[i] = next_text(payload, mut pos)
+        }
+    }
+    let relations: [NodeId; 4] = [NULL_NODE_ID, NULL_NODE_ID, NULL_NODE_ID, NULL_NODE_ID]
+    for i in 0u64..4 {
+        if (present_mask & (A11Y_FIELD_LABELLED_BY << i.to_u16())) != 0 {
+            relations[i] = next_node_id(payload, mut pos)
+        }
+    }
+    A11yChange { clear_all, role, present_mask, clear_mask, state_flags, texts, relations }
+}
+
+priv fn read_edit_state(payload: [u8], mut pos: u64, node_id: NodeId) -> Op {
+    let ack_edit_rev = next_u64(payload, mut pos)
+    let start_utf8 = next_u32(payload, mut pos)
+    let end_utf8 = next_u32(payload, mut pos)
+    let start_utf16 = next_u32(payload, mut pos)
+    let end_utf16 = next_u32(payload, mut pos)
+    let ime_behavior = next_u8(payload, mut pos)
+    let flags = next_u8(payload, mut pos)
+    pos += 2
+    let selection = Selection { start_utf8, end_utf8, start_utf16, end_utf16 }
+    .SetEditState { node_id, ack_edit_rev, selection, ime_behavior, flags }
+}
+
+@derive(Copy)
+pub struct PropEntry {
+    pub key: [u8]
+    pub change: PropChange
+}
+
+/// Walks the entries of one `OP_SET_PROPS`.
+@derive(Copy)
+pub struct PropEntries {
+    priv payload: [u8]
+    priv pos: u64
+    priv left: u16
+}
+
+pub fn PropEntries.len(e: PropEntries) -> u64 {
+    e.left.to_u64()
+}
+
+pub fn PropEntries.next(mut e: PropEntries) -> Option<PropEntry> {
+    if e.left == 0 { return .None }
+    e.left -= 1
+    let key = next_text(e.payload, mut e.pos)
+    let kind = next_u8(e.payload, mut e.pos)
+    let change: PropChange = if kind == PROP_VAL_SET_STRING {
+        .String(next_text(e.payload, mut e.pos))
+    } else if kind == PROP_VAL_SET_INT64 {
+        .Int64(next_u64(e.payload, mut e.pos).to_i64())
+    } else if kind == PROP_VAL_SET_FLOAT64 {
+        .Float64(std.f64.from_bits(next_u64(e.payload, mut e.pos)))
+    } else if kind == PROP_VAL_SET_BOOL {
+        .Bool(next_u8(e.payload, mut e.pos) != 0)
+    } else if kind == PROP_VAL_SET_NULL {
+        .Null
+    } else {
+        assert kind == PROP_VAL_REMOVE
+        .Remove
+    }
+    .Some(PropEntry { key, change })
+}
+
+@derive(Copy)
+pub struct StyleEntry {
+    pub prop_id: u16
+    pub change: StyleChange
+}
+
+/// Walks the overrides of one `OP_SET_STYLE`.
+@derive(Copy)
+pub struct StyleEntries {
+    priv payload: [u8]
+    priv pos: u64
+    priv left: u16
+}
+
+pub fn StyleEntries.len(e: StyleEntries) -> u64 {
+    e.left.to_u64()
+}
+
+pub fn StyleEntries.next(mut e: StyleEntries) -> Option<StyleEntry> {
+    if e.left == 0 { return .None }
+    e.left -= 1
+    let prop_id = next_u16(e.payload, mut e.pos)
+    let kind = next_u8(e.payload, mut e.pos)
+    e.pos += 1
+    let change: StyleChange = if kind == STYLE_VAL_UNSET {
+        .Unset
+    } else if kind == STYLE_VAL_MILLI_PX {
+        .MilliPx(next_u32(e.payload, mut e.pos).to_i32())
+    } else if kind == STYLE_VAL_PERCENT_MILLI {
+        .PercentMilli(next_u32(e.payload, mut e.pos).to_i32())
+    } else if kind == STYLE_VAL_ENUM {
+        .Enum(next_u32(e.payload, mut e.pos))
+    } else if kind == STYLE_VAL_COLOR_RGBA8 {
+        .ColorRgba8(next_u32(e.payload, mut e.pos))
+    } else if kind == STYLE_VAL_FLOAT64 {
+        .Float64(std.f64.from_bits(next_u64(e.payload, mut e.pos)))
+    } else if kind == STYLE_VAL_INT32 {
+        .Int32(next_u32(e.payload, mut e.pos).to_i32())
+    } else {
+        assert kind == STYLE_VAL_STRING
+        .String(next_text(e.payload, mut e.pos))
+    }
+    .Some(StyleEntry { prop_id, change })
+}
+
+priv fn next_u8(payload: [u8], mut pos: u64) -> u8 {
+    let value = payload[pos]
+    pos += 1
+    value
+}
+
+priv fn next_u16(payload: [u8], mut pos: u64) -> u16 {
+    let value = read_u16_le(payload, pos)
+    pos += 2
+    value
+}
+
+priv fn next_u32(payload: [u8], mut pos: u64) -> u32 {
+    let value = read_u32_le(payload, pos)
+    pos += 4
+    value
+}
+
+priv fn next_u64(payload: [u8], mut pos: u64) -> u64 {
+    let value = read_u64_le(payload, pos)
+    pos += 8
+    value
+}
+
+priv fn next_node_id(payload: [u8], mut pos: u64) -> NodeId {
+    let index = next_u32(payload, mut pos)
+    NodeId { index, gen: next_u32(payload, mut pos) }
+}
+
+priv fn next_text(payload: [u8], mut pos: u64) -> [u8] {
+    let start = pos + 4
+    pos = start + read_u32_le(payload, pos).to_u64()
+    payload[start..pos]
+}

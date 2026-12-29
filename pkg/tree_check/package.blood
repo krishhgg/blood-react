@@ -1,0 +1,11 @@
+Package {
+    name: "breact.tree_check"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.tree_check.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "breact.core" }
+        Dep { name: "breact.wire" }
+    ]
+}
