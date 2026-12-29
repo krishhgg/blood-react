@@ -1,6 +1,6 @@
 /// Runs layout without recursion. To answer a question, a node asks its children. If answers are
 /// missing, the questions go on a stack, and the node starts again when all of them are answered.
-/// A node asks in at most four steps, so it starts at most five times for one question.
+/// A node asks in at most six steps, so it starts at most seven times for one question.
 namespace breact.layout
 
 pub struct Layout {
@@ -23,6 +23,7 @@ pub struct Layout {
     /// Whether the widths that are being answered depend on the height.
     priv follows_height: bool = false
     priv counts: Counts = Counts {}
+    priv gaps: Vec<Gap> = []
 }
 
 @derive(Copy)
@@ -56,6 +57,9 @@ pub fn Layout.new() -> Layout { Layout {} }
 pub fn Layout.rect(layout: Layout, at: u32) -> Rect { layout.cells[at.to_u64()].rect }
 
 pub fn Layout.counts(layout: Layout) -> Counts { layout.counts }
+
+/// What the grids of this tree met since the layout was created. If there is anything, boxes can be wrong.
+pub fn Layout.gaps(layout: Layout) -> Vec<Gap> { layout.gaps.clone() }
 
 /// Lays out the whole tree, or what changed since the last run.
 pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, height: i32) -> Progress {
@@ -142,6 +146,8 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
         measured_size(mut layout, mut source, at, given, kind)
     } else if is_flex(source.style(at)) {
         flex_layout(mut layout, source, at, given)
+    } else if is_grid(source.style(at)) {
+        grid_layout(mut layout, source, at, given)
     } else {
         block_layout(mut layout, source, at, given)
     }
@@ -181,6 +187,7 @@ priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32, hei
 priv fn box_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
     let style = source.style(at)
     if is_flex(style) { return flex_widths(mut layout, source, at, height) }
+    if is_grid(style) { return grid_widths(mut layout, source, at) }
     block_widths(mut layout, source, at, height)
 }
 

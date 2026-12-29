@@ -11,7 +11,6 @@ const pages = Array.from({ length: 2000 }, (_, i) => randomPage(i + 1));
 
 /** Values of the style contract that no random page has, without the initial ones, which are never written. */
 const NEVER_MADE = {
-  'display': ['grid', 'inline-grid'],
   'align-self': ['normal'],
   'align-content': ['baseline'],
   'height': ['min-content', 'max-content', 'fit-content'],

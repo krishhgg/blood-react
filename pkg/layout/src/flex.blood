@@ -56,7 +56,7 @@ priv struct Item {
     content: i64 = 0
     /// The question that places the item.
     height: Height = .Content
-    align: Align = .Stretch
+    align: Align = .Normal
     /// From the edge of the margin box that the item is aligned to, to its baseline.
     shared_baseline: i64 = 0
     /// The baselines in the item, and later in the container.
@@ -70,6 +70,8 @@ priv struct Line {
     from: u64
     to: u64
     cross: i64 = 0
+    /// Only for rows of a grid: how low the row can become.
+    least: i64 = 0
     /// For the items with `baseline`, and for the ones with `last baseline`.
     first_shared: i64 = 0
     last_shared: i64 = 0
@@ -99,7 +101,7 @@ priv fn container_of(style: Style, axes: Axes, across: Across, given: Height) ->
     let width = std.num.max(across.width.to_i64() - edges(style, LEFT, RIGHT, containing), 0)
     let definite_height = definite_content(given, ends)
     let height = definite_height
-    if given is .Loose(loose) { height = .Some(std.num.max(loose.to_i64() - ends, 0)) }
+    if given is .Loose(loose) | .Flexed(loose) { height = .Some(std.num.max(loose.to_i64() - ends, 0)) }
     let column_gap = length_of(style.column_gap, width)
     let row_gap = length_of(style.row_gap, definite_height ?? 0)
     Container {
@@ -269,6 +271,7 @@ priv fn new_item(at: u32, style: Style, container: Container) -> Item {
 priv fn aligned(style: Style, align_items: Align, start: u64, end: u64) -> Align {
     let align = style.align_self ?? align_items
     let has_auto = style.margin[start] is .Auto || style.margin[end] is .Auto
+    if align == .Normal { align = .Stretch }
     if has_auto && (is_baseline(align) || align == .Stretch) { .FlexStart } else { align }
 }
 
@@ -460,13 +463,17 @@ priv fn stretch_items<S: Source>(mut layout: Layout, source: S, container: Conta
                 stretch_height(mut item, style, size, container)
             } else {
                 let width = item.across.width
+                // As in browsers, other rows shrink beside tracks although only a limit gives the height.
+                let shrinks_in_limit = is_grid(style) && style.grid_rows != 0
                 if is_stretched { stretch_width(mut layout, source, mut item, size, container) }
                 item.height = if is_definite || item.has_definite_base {
                     .Definite(stored(item.main))
                 } else if item.main == item.content && item.across.width == width {
                     .Content
-                } else {
+                } else if item.main == item.hypothetical && !(style.height is .Px(_)) && !shrinks_in_limit {
                     .Loose(stored(item.main))
+                } else {
+                    .Flexed(stored(item.main))
                 }
             }
             layout.items[i] = item

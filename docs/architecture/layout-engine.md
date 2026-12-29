@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers and images, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers, grids with equal tracks and images, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/) and [Sizing](https://drafts.csswg.org/css-sizing-3/). This page only says how the engine gets there.
 
@@ -21,13 +21,13 @@ An answer depends on nothing but the question, the style of the node and what is
 - **Pending text:** Answers from a run that had to stop are good in the next one.
 - **No recursion:** Questions that wait for others are a list, not a call stack.
 
-The height in `Place` says how percentages of children see it: `Content` (from the content), `Definite` or `Loose`. `Loose` is a height that was set, for example by `min-height`, while percentages of children still see an unknown one. If a padding has a percentage, the width comes with the width that the percentage refers to.
+The height in `Place` says how percentages of children see it: `Content` (from the content), `Definite`, `Loose` or `Flexed`. `Loose` is a height that was set, for example by `min-height`, while percentages of children still see an unknown one. `Flexed` is the same from a flex container that shared its space, and only grids care about the difference. If a padding has a percentage, the width comes with the width that the percentage refers to.
 
 ## How a question is answered
 
 `Layout.run` puts `Place` of the root on a list of tasks. To work on the last task, a node goes over its children and looks for their answers. If some are missing, it puts those questions on the list and stops. When they are answered, the node starts again from the beginning. When nothing is missing, it stores its answer.
 
-Starting again sounds wasteful, but it is bounded. A flex container asks in at most four steps: widths, heights at the final widths, baselines, and places. So it starts at most five times, and each start is one pass over its children. A container keeps no state between starts, so there is none that could be wrong.
+Starting again sounds wasteful, but it is bounded. A flex container asks in at most four steps: widths, heights at the final widths, baselines, and places. So it starts at most five times, and each start is one pass over its children. A grid asks in at most six steps. A container keeps no state between starts, so there is none that could be wrong.
 
 A flex container follows the steps of Flexbox 9 in their order, in [`flex.blood`](../../pkg/layout/src/flex.blood) and [`flex_space.blood`](../../pkg/layout/src/flex_space.blood). A row asks `Widths`, finds the main sizes, then asks `Height`, then `Place` with the stretched heights. A column asks `Height` at the final widths and then `Place`.
 
@@ -42,9 +42,22 @@ A box without a baseline stands on its bottom edge: the border in a flex contain
 
 ### Rows of inline boxes
 
-A block puts `inline-block` and `inline-flex` boxes that follow each other in rows, in [`rows.blood`](../../pkg/layout/src/rows.blood). It breaks them with the function that breaks lines of a flex container with `wrap`, and aligns each row at the baselines. `text-align` moves the row, and `white-space` can forbid breaks. Any other box ends the row. In a flex container these boxes are ordinary items.
+A block puts `inline-block`, `inline-flex` and `inline-grid` boxes that follow each other in rows, in [`rows.blood`](../../pkg/layout/src/rows.blood). It breaks them with the function that breaks lines of a flex container with `wrap`, and aligns each row at the baselines. `text-align` moves the row, and `white-space` can forbid breaks. Any other box ends the row. In a flex container these boxes are ordinary items.
 
 A row has nothing in it but these boxes, so no font gives it a height. Text beside them is one text node with spans for the contract, and belongs to `measure`.
+
+### Grids
+
+The style contract has `none` and `repeat(N, minmax(0, 1fr))` for columns and rows, and no way to put an item in a certain cell. So the items fill row after row, one in each cell, and nobody has to search for a place. [`grid.blood`](../../pkg/layout/src/grid.blood) uses the items and lines of flex containers, with a row as a line:
+
+1. **Columns:** N columns share the width and need no question. With `none` there is one column, and the items say how wide it can be.
+2. **Rows as high as their content:** Each item gives its height at the width of its column, and its baseline. The rows of `repeat(N, ...)` are all as high as the highest of them.
+3. **Rows in the height of the grid:** The rows of `repeat(N, ...)` share what the others leave. The others shrink if they have to, down to what their items allow, and stretch if `align-content` says so. A percentage of the row gap counts from here on.
+4. **Items:** The cell is the container of the item, also for percentages of heights.
+
+`Layout.gaps` says if a tree meets a case in which the boxes can be wrong. [What is missing](#what-is-missing) lists it.
+
+An item without a baseline of its own can't share one if its height has a percentage. It stands at the start or the end of its cell instead.
 
 ### Text with room
 
@@ -62,14 +75,14 @@ The source gives an image that has not loaded a size of 0 and marks it when the 
 
 For a layout from nothing, each node computes `Widths` once, because they depend on no size from above. In most containers it also computes `Height` and `Place` once: the parent asks for the height only at the final width, and for the places only with the final height. Text is then measured three times: for the smallest width, the largest, and the lines at the final width. All of this together is linear.
 
-Three containers ask a child twice. A row that aligns baselines needs them before the final heights. A block with rows of inline boxes needs them to know its own height. A column with several lines needs heights before the final widths. Around images, a height that becomes known can also lead to other widths, and those to other lines of text. This adds up or multiplies:
+Four containers ask a child twice. A row that aligns baselines needs them before the final heights. A block with rows of inline boxes needs them to know its own height. A column with several lines needs heights before the final widths. A grid needs the heights of its items before its rows have one, so a percentage or a stretched item is asked again. Around images, a height that becomes known can also lead to other widths, and those to other lines of text. This adds up or multiplies:
 
 - If the height of the child does not depend on its container, one more answer is all. 60 rows with baselines inside each other stay linear.
 - If each one hands its height on, for example with `height: 100%`, the work can double with each such container inside another. A review measured this on the version with one kept answer: 14 wrapping columns and 14 rows with baselines, inside each other, took 26,100 places for 30 nodes and 9 ms.
 
 Browsers have the same growth there. In the same review, Chromium 159 took 45 ms for those 30 nodes. `check_counts` in [`pkg/layout_check`](../../pkg/layout_check/src/main.blood) computes the limit for each test page with these rules. A test shows that it notices one needless pass in a small page. Where nodes are hidden, or an answer was given up, the limit is looser.
 
-One loop is not covered: finding flexible lengths (Flexbox 9.7) takes one round for each group of items that hits a limit. That can be as many rounds as a line has items, as in browsers.
+One loop is not covered: finding flexible lengths (Flexbox 9.7) takes one round for each group of items that hits a limit. That can be as many rounds as a line has items, as in browsers. The same holds for rows of a grid that grow to their limits.
 
 ## Numbers
 
@@ -181,14 +194,25 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 
 - **A line with both `baseline` and `last baseline` items in a container with `wrap-reverse`:** As the first baseline of the container, Chromium takes the one of the `last baseline` items, and Firefox the one of the others. The draft does not say which.
 - **An `inline-block` that ends with a flex container whose first baseline lies outside of the `inline-block`:** The two give the row another height. We do what Chromium does.
+- **A grid as a flex item with a smallest size:** Chromium starts to share the space from that size, as if it were the content. Firefox and the draft start from the content, and so do we. This is about grids without tracks on the main axis.
+- **How low a row can shrink around an item that is aligned at a baseline:** The distance to the shared baseline counts, as in Firefox and the draft. If the item has a smallest height of its own, Chromium leaves the distance out. Both browsers leave it out for an item that scrolls, and so do we.
+- **Rows of a grid under `max-height`:** Rows without a track shrink in Chromium if there is also a row with one, but not in Firefox and the draft. With a percentage as the row gap, they shrink in Chromium and not in Firefox. The draft does not say, so there they shrink.
+- **Items with `last baseline` and a percentage of the height that makes them higher than their row:** They start at the top of the row, as in Chromium and the draft. In Firefox they end at its bottom.
+- **A grid under `max-height` in a column:** If its flex item has just this height, Firefox shrinks the rows and Chromium does not. We do what Chromium does. If the grid has a row with a track, both shrink the others.
+- **A grid item with `width: max-content` and `min-width: fit-content`:** Chromium takes the largest width of the content as the smallest one, so a smaller `max-width` does nothing. In Firefox and the draft, `fit-content` is no more than the width of the column, and we do the same.
 - **The largest width of a row of inline boxes with negative margins:** It is the sum of the boxes, as in Firefox and the draft. Chromium counts from 0 again when the sum becomes negative, and gives no less than the smallest width. For the smallest width, Firefox gives less in some rows with such margins. There we do what the draft and Chromium do.
 
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
-- Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about:
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for four random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
+  - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
+  - A smallest width of `fit-content` beside a width of `max-content`, on a grid item.
+  - A largest height on a grid with tracks for its rows.
+  - A smallest height on a grid item that is aligned at a baseline.
+  - A smallest size on the main axis of a flex container, on a grid that has no tracks on that axis.
 - For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change may cost at most four answers, or none if it is not displayed.
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
@@ -228,6 +252,10 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 ## What is missing
 
-In this order: grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+In this order: images in grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
+
+**Gaps in grids.** Layout notices a case in which its boxes can be wrong, and `Layout.gaps` returns it. The test driver refuses such a page by the name of the gap:
+
+- **`BaselineInLimit`:** The height of an item depends on its row, its limits make it another one than its content, and it shares its baseline. The baseline is the one that it has without the limits.
 
 **Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.

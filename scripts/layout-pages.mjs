@@ -58,8 +58,8 @@ const SEPARATOR = '<span style="display:flow-root"></span>';
 
 const hasDisplay = (kinds) => ([style]) => new RegExp(`(^|;)display:(${kinds})(;|$)`).test(style);
 /** Whether the children are items. */
-const hasItems = hasDisplay('flex|inline-flex');
-const isInline = hasDisplay('inline-block|inline-flex');
+const hasItems = hasDisplay('flex|inline-flex|grid|inline-grid');
+const isInline = hasDisplay('inline-block|inline-flex|inline-grid');
 const isHidden = hasDisplay('none');
 
 /** In the contract a row of inline boxes has no text, no spaces and no height of its own. */
@@ -95,15 +95,32 @@ const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe ce
 const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end', 'baseline', 'last baseline'];
 
 const has = ({ style }, pattern) => style.some((declaration) => pattern.test(declaration));
+const isGridBox = (box) => has(box, /^display:(inline-)?grid$/);
+const alignOf = (box, parent) => [...parent.style.filter((declaration) => declaration.startsWith('align-items')),
+  ...box.style.filter((declaration) => declaration.startsWith('align-self'))].pop() ?? '';
 
 /**
- * Declarations that random pages never have, by the reason. Browsers disagree about them, and
- * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style }`.
+ * Declarations that random pages never have, by the reason. Browsers disagree about most of them, and
+ * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style }`, and its parent too.
  */
 export const LEFT_OUT = {
+  'a limit in px beside a height in percent, on a grid item': (declaration, box, parent) =>
+    /^m..-height:\d+px/.test(declaration) && isGridBox(parent) && has(box, /height:\d+%/),
   'a negative margin on the left or right of an inline box': (declaration, box) =>
     /^margin-(left|right):-/.test(declaration) && has(box, /^display:inline/),
+  'a smallest width of `fit-content` beside a width of `max-content`, on a grid item': (declaration, box, parent) =>
+    declaration === 'min-width:fit-content' && isGridBox(parent) && has(box, /^width:max-content/),
+  'a largest height on a grid with tracks for its rows': (declaration, box) =>
+    declaration.startsWith('max-height') && has(box, /^grid-template-rows/),
+  'a smallest height on a grid item that is aligned at a baseline': (declaration, box, parent) =>
+    declaration.startsWith('min-height') && isGridBox(parent) && alignOf(box, parent).endsWith('baseline'),
+  'a smallest size on the main axis of a flex container, on a grid that has no tracks on that axis': (declaration, box, parent) => {
+    const [size, tracks] = has(parent, /^flex-direction:row/) ? ['min-width', /^grid-template-columns/] : ['min-height', /^grid-template-rows/];
+    return declaration.startsWith(size) && has(parent, /^display:(inline-)?flex/) && isGridBox(box) && !has(box, tracks);
+  },
 };
+
+const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
 
 /** A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. */
 export function randomPage(seed) {
@@ -146,6 +163,7 @@ export function randomPage(seed) {
     const isHidden = random.chance(0.04);
     if (isHidden) add('display:none');
     const isFlex = !isHidden && random.chance(0.6);
+    const isGrid = !isHidden && !isFlex && random.chance(0.25);
     const isInline = !isHidden && random.chance(parent.hasRows ? 0.7 : 0.05);
     sizes(add);
     if (parent.hasItems) itemStyle(add);
@@ -155,17 +173,17 @@ export function randomPage(seed) {
       const side = random.pick(SIDES);
       add(`margin-${side}:${random.chance(0.7) ? px() : random.chance(0.5) ? '-10px' : percent()}`);
     }
-    if (isInline && !isFlex) add('display:inline-block');
+    if (isInline && !isFlex && !isGrid) add('display:inline-block');
     if (isInline && random.chance(0.15)) add('overflow:hidden');
-    if (depth > 1 && (left <= 0 || random.chance(0.3))) {
+    if (depth > 1 && !isGrid && (left <= 0 || random.chance(0.3))) {
       if (random.chance(0.15)) add(`align-content:${random.pick(DISTRIBUTE)}`);
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');
       return [style(), words];
     }
-    if (depth > 1 && !isFlex && random.chance(0.15)) {
+    if (depth > 1 && !isFlex && !isGrid && !parent.isInGrid && random.chance(0.15)) {
       return [style(), { image: random.pick(IMAGES) }];
     }
-    const own = { style: declarations, hasItems: false, hasRows: random.chance(0.4) };
+    const own = { style: declarations, isInGrid: isGrid || parent.isInGrid, hasItems: isGrid, hasRows: !isGrid && random.chance(0.4) };
     if (random.chance(0.1)) add(`text-align:${random.pick(['left', 'center', 'right'])}`);
     if (random.chance(0.05)) add(`white-space:${random.pick(['nowrap', 'pre-wrap', 'normal'])}`);
     if (isFlex) {
@@ -181,7 +199,15 @@ export function randomPage(seed) {
       if (random.chance(0.4)) add(`align-items:${random.pick(ALIGN)}`);
       if (random.chance(0.3)) add(`gap:${random.chance(0.8) ? random.pick(['5px', '10px']) : '10%'}`);
     }
-    if (random.chance(isFlex ? 0.3 : 0.1)) add(`align-content:${random.pick(DISTRIBUTE)}`);
+    if (isGrid) {
+      add(`display:${isInline ? 'inline-grid' : 'grid'}`);
+      if (random.chance(0.7)) add(`grid-template-columns:${tracks(1 + random.below(4))}`);
+      if (random.chance(0.3)) add(`grid-template-rows:${tracks(1 + random.below(3))}`);
+      if (random.chance(0.2)) add(`justify-content:${random.pick(DISTRIBUTE)}`);
+      if (random.chance(0.3)) add(`align-items:${random.pick(ALIGN)}`);
+      if (random.chance(0.4)) add(`gap:${random.chance(0.8) ? random.pick(['5px', '10px']) : '10%'}`);
+    }
+    if (random.chance(isFlex || isGrid ? 0.3 : 0.1)) add(`align-content:${random.pick(DISTRIBUTE)}`);
     const children = [];
     for (let n = random.below(5); n > 0 && left > 0 && depth < 7; n--) children.push(box(depth + 1, own));
     return [style(), ...children];

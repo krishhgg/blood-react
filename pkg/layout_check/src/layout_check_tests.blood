@@ -47,6 +47,40 @@ priv fn is_refused(text: str) -> bool {
     }
 }
 
+test "grids whose boxes can be wrong are refused" {
+    let limits = "3 \ta\n"
+    assert refusal_of("1 display:grid;align-items:baseline\n2 height:100%;min-height:50px;align-content:end\n$limits") == "a baseline in a grid item whose limits and percentages change its height"
+}
+
+/// Empty if the page is not refused.
+priv fn refusal_of(text: str) -> str {
+    try {
+        let _ = check_page(text)?
+        ""
+    } catch {
+        Refused { what } => what
+    }
+}
+
+// The boxes of Firefox. Chromium has others here, and the drafts agree with Firefox.
+test "a grid starts to grow from its content, whatever its smallest size" {
+    assert boxes_in("1 display:flex\n2 flex-grow:1\n2 min-width:250px;flex-grow:1;display:grid\n3 \ton on\n")?
+        == "0,0,400000,20000 0,0,150000,20000 150000,0,250000,20000 0,0,250000,20000"
+    assert boxes_in("1 height:120px;display:flex;flex-direction:column\n2 min-height:80px;flex-grow:0.5;display:grid\n3 \ta\n")?
+        == "0,0,400000,120000 0,0,400000,80000 0,0,400000,80000"
+}
+
+test "a row leaves room for the shift to a baseline above a smallest height" {
+    let grid = "1 width:200px;height:60px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:last baseline\n"
+    assert boxes_in("${grid}2 min-height:5px;margin-top:20px;padding-top:7px\n2 margin-bottom:80px\n2 height:5px\n")?
+        == "0,0,200000,60000 0,20000,100000,7000 100000,27000,100000,0 0,107000,100000,5000"
+}
+
+test "a smallest width of `fit-content` in a grid is no wider than the column" {
+    assert boxes_in("1 width:min-content;display:grid\n2 width:max-content;min-width:fit-content;max-width:10px\n3 \ton a\n")?
+        == "0,0,20000,40000 0,0,20000,40000 0,0,20000,40000"
+}
+
 priv fn boxes_in(text: str) -> str fails { Refused } {
     let page = read_page(text)?
     let layout = breact.layout.Layout.new()
