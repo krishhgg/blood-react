@@ -1,6 +1,7 @@
 // One random run of React on JavaScript's own thread, while the host's thread does what it likes
 // (pkg/js_check/src/race.blood). Nothing here looks at the reference model. The host answers what this
-// script logs by running another script. In the end both sides must be at rest with the same tree.
+// script logs by running another script. In the end both sides must be at rest with the same tree, and the
+// host's last frame must show what React rendered.
 import './globals.mjs'; // For the test code. The bridge itself needs none of it.
 import * as packages from 'react-of-this-bundle';
 import * as wire from '../../../../wire/v1/constants.js';
@@ -8,6 +9,7 @@ import { NativeThread } from '../../dist/packages/reconciler/src/native-transpor
 import { RootBridge } from '../../dist/packages/reconciler/src/root-bridge.js';
 import { openRecordRenderer } from '../record-renderer.mjs';
 import { sameTree } from './canonical.mjs';
+import { sameFrame } from './frame.mjs';
 
 const { React, attach, change, settle, flushSync, errors } = openRecordRenderer(packages);
 const h = React.createElement;
@@ -88,6 +90,7 @@ function App({ app, items, value, width }) {
       key: 'input', value, width, events: { prevent_default_mask: wire.EVENT_MASK_KEY_DOWN },
       onChange: text => { if (!oneIn(4)) app.change({ value: oneIn(3) ? text.toUpperCase() : text }); },
     }),
+    h('view', { key: 'width' }, `width ${width}`),
     ...items.map(({ id, kind, label }) => (kind === 'sized' ? h(Sized, { key: id, app, label }) : h('view', { key: id, label }, `text of ${label}`))),
     isDeep && h(Deep, { key: 'deep', levels: 150 }),
   ];
@@ -100,16 +103,18 @@ function Deep({ levels }) {
 }
 
 /** Shows the epochs it was last measured in. */
-function Sized({ app: { bridge }, label }) {
+function Sized({ app, label }) {
+  const { bridge } = app;
   const ref = React.useRef(null);
   const [size, setSize] = React.useState('none');
   React.useLayoutEffect(() => bridge.registerMeasuring(() => {
     // Without an ID the node is new in an epoch that has failed. It is measured again after the rebuild.
     const isKnown = bridge.record.nodeId(ref.current) !== null;
-    const { status, width_milli } = bridge.measure(ref.current);
+    const { status, y_milli, width_milli } = bridge.measure(ref.current);
     must(status !== wire.MEASURE_STATUS_INVALID_NODE || !isKnown, 'Blood does not know a node that has an ID');
     if (status !== wire.MEASURE_STATUS_OK) return;
-    must(width_milli === 120_000, 'a measure had another answer');
+    must(width_milli === app.state.width, `a measure had the width ${width_milli} and the app ${app.state.width}`);
+    must(y_milli > 0, 'a measure had the place of the input');
     setSize(`${bridge.structural_epoch}/${bridge.resize_epoch}`);
   }), []);
   return h('view', { ref, size, label });
@@ -186,6 +191,12 @@ function check(root_id, root_incarnation, hex) {
   roots.delete(root_id);
 }
 
+/** The host has drawn this last. It comes before `check`, which ends the root. */
+function checkFrame(root_id, width, height, frame) {
+  const difference = sameFrame(frame, roots.get(root_id).bridge, width, height);
+  must(!difference, `root ${root_id} shows something else: ${difference}`);
+}
+
 function finish() {
   // React also takes the errors of effects.
   if (errors.length > 0) throw errors[0].error;
@@ -193,4 +204,4 @@ function finish() {
   console.log('done');
 }
 
-Object.assign(globalThis, { openRoot, run, rest, check, finish });
+Object.assign(globalThis, { openRoot, run, rest, check, checkFrame, finish });
