@@ -64,7 +64,7 @@ What the conditions mean:
 - `block` stacks its children, and their margins do not collapse. [The limits document](../compatibility/browser-and-platform-limits.md) rules that out.
 - Neighboring `inline-block`, `inline-flex` and `inline-grid` children of a `block` or `inline-block` stand in rows.
   - Each has the size that CSS gives it. It does not grow or shrink, flex properties and gaps do nothing, and `auto` margins are 0.
-  - A box that does not fit into the row starts a new one.
+  - A box that does not fit into the row starts a new one, unless the parent's `white-space` is `nowrap` or `pre`.
   - The boxes of a row stand on their CSS baselines: the last line of an `inline-block`, and the first of the others. An `inline-block` without lines stands on its bottom margin edge, and so does one whose `overflow-y` is `hidden`, `scroll` or `auto`, also where `visible` becomes `auto`. An empty `inline-flex` or `inline-grid` does the same.
   - `text-align` places each row. A row that is too wide starts at the left edge.
   - Children that are `none`, hidden, `absolute` or `fixed` do not interrupt the rows. Text and every other child do.
@@ -81,9 +81,10 @@ What the conditions mean:
 The table of section 8 names the size that a percentage refers to. It is the same in block and flex containers.
 
 - The **containing block** is the content box of the parent, or the grid area of a grid item.
-- For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none. Its height is always known, because such a box is placed after that ancestor has its size.
+- For `absolute` it is the padding box of the nearest ancestor whose `position` is not `static` or whose `transform` is not `none`, and the viewport if there is none.
 - For `fixed` it is the viewport, or the padding box of the nearest ancestor with a `transform`.
 - For `sticky`, `top` and `bottom` refer to the content box of the nearest ancestor whose `overflow-y` is `hidden`, `scroll` or `auto`, and `left` and `right` to that of the nearest one whose `overflow-x` is. Without such an ancestor they refer to the viewport. The box sticks at that distance from the edge of the same content box, so the padding of the ancestor counts as well.
+- The height that `absolute` and `fixed` boxes refer to is always known, also where it depends on the content, because they are placed after the box around them has its size. The same goes for `top` and `bottom` of `sticky`.
 - Margins and paddings refer to its **width**, also at the top and bottom.
 - A height can be **unknown** while it depends on the content. The percentage then acts as the value given in the table. CSS makes the height of some items known although they have none of their own:
   - A stretched item of a flex row or a grid, as soon as its row has a height. The container's height can be unknown.
