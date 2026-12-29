@@ -13,7 +13,10 @@
  *    replayed through actual binary wire frames.
  * 6. Measure completion over every short sequence of commits, failures, aborts, resizes and resyncs.
  * 7. Resync and rebuild over every short sequence of inputs, compared with a separate record of the rules.
- * 8. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
+ * 8. Resizing and fonts over every short order of outside inputs, with a model of the bridge that
+ *    follows its rules, and again with one that breaks each of them.
+ * 9. A bound on how long a font waits when two roots are never settled together.
+ * 10. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
  */
 
 import assert from 'node:assert/strict';
@@ -21,10 +24,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import v8 from 'node:v8';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import {
   C,
   REPO_ROOT,
   RootSim,
+  ThreadSim,
   TextMeasureSession,
   WireDecodeError,
   coerceI64,
@@ -1013,15 +1018,36 @@ function verifyEventAdmission() {
   assert.equal(last.alive, true);
   assert.equal(last.resize(resizeAt(C.U64_MAX_SENTINEL)).error_code, C.ERR_COUNTER_EXHAUSTED);
   assert.equal(last.alive, false);
-  for (const crowded of [saturated(), filled()]) {
-    assert.equal(crowded.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
-    assert.equal(crowded.alive, true);
-    assert.ok(crowded.blocked_tree_event, 'the refused event waits for space');
+  for (const start of [saturated, filled]) {
+    const crowd = () => {
+      const root = start();
+      assert.equal(root.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
+      assert.equal(root.alive, true);
+      assert.ok(root.blocked_tree_event, 'the refused event waits for space');
+      return root;
+    };
+    const crowded = crowd();
     const { event_seq } = crowded.blocked_tree_event;
     assert.equal(apply(crowded, 2, [remove]).status, 'accepted');
     assert.equal(crowded.dispatchTreeEvent(key(event_seq)).error_code, C.ERR_NODE_NOT_FOUND);
     assert.equal(crowded.alive, true, 'a retry whose target is gone does not close the root');
+    const lastIsTaken = BigInt(event_seq) === C.U64_MAX_SENTINEL;
+    assert.equal(resizeWhileBlocked(crowd()).size.status, lastIsTaken ? 'closed' : 'resized');
   }
+
+  // An event that waits for space keeps its sequence, so a size admitted meanwhile takes the next one.
+  function resizeWhileBlocked(sim) {
+    const thread = new ThreadSim();
+    thread.mount(sim);
+    return { thread, size: thread.resize(1, traceSize(2)) };
+  }
+  const waiting = saturated();
+  const { thread } = resizeWhileBlocked(waiting);
+  assert.equal(thread.read(1).message.event_seq, BigInt(later.event_seq));
+  assert.equal(apply(waiting, 2, [ack]).status, 'accepted');
+  assert.equal(waiting.dispatchTreeEvent(blocked).status, 'delivered');
+  assert.equal(thread.resize(1, traceSize(3)).status, 'resized');
+  assert.equal(thread.read(1).message.event_seq, BigInt(later.event_seq) + 1n);
 }
 
 // Each way to run out of a counter also answers the measures still open. Resync has none left to answer.
@@ -1051,6 +1077,13 @@ function verifyExhaustionClosesMeasures() {
   }
 }
 
+const traceSize = (width_milli) => ({ width_milli, height_milli: 800000, dpi_scale_milli: 2000 });
+
+// What JavaScript decodes when it reads a message from the host.
+function overTheWire(message) {
+  return decodeFrame(message.event_kind ? encodeEventFrame({ ...message, timestamp_us: 1n }) : encodeControlFrame(message));
+}
+
 function verifySchedulerTraces() {
   const doc = JSON.parse(fs.readFileSync(TRACES_PATH, 'utf8'));
   assert.equal(doc.schema_version, 1);
@@ -1060,12 +1093,14 @@ function verifySchedulerTraces() {
   let eventSeqCounter = 1n;
 
   for (const trace of doc.traces) {
-    let sim = new RootSim(
-      trace.root_id,
-      BigInt(trace.root_incarnation),
-      BigInt(trace.structural_epoch),
-      BigInt(trace.resize_epoch)
-    );
+    const thread = new ThreadSim(trace.font_epoch);
+    const lastResizeSeq = new Map(); // By root, of the last one that JavaScript read.
+    for (const root_id of trace.roots ?? [trace.root_id]) {
+      thread.mount(new RootSim(root_id, BigInt(trace.root_incarnation), BigInt(trace.structural_epoch),
+        BigInt(trace.resize_epoch), traceSize(1000000)));
+    }
+    const sims = new Map(Array.from(thread.roots, ([root_id, { sim }]) => [root_id, sim]));
+    let sim = sims.get(trace.root_id);
     if (trace.pre_advance_slots) {
       for (const slot of trace.pre_advance_slots) {
         sim.preAdvanceSlot(slot.index, slot.gen, slot.state, 0n);
@@ -1078,6 +1113,8 @@ function verifySchedulerTraces() {
     for (let idx = 0; idx < trace.steps.length; idx++) {
       const step = trace.steps[idx];
       const ctx = `${trace.id} step ${idx} (${step.action})`;
+      const root = step.root ?? trace.root_id;
+      sim = sims.get(root);
       let res;
 
       if (step.action === 'apply_commit') {
@@ -1176,14 +1213,41 @@ function verifySchedulerTraces() {
         });
         res = sim.close(decodeFrame(frameBytes, C.FRAME_KIND_EVENT));
       } else if (step.action === 'remount') {
-        sim = new RootSim(trace.root_id, BigInt(step.root_incarnation), 1n, 1n);
+        sim = new RootSim(root, BigInt(step.root_incarnation), 1n, 1n, traceSize(1000000));
+        sims.set(root, sim);
+        thread.mount(sim);
+        assert.equal(thread.roots.get(root).font_ready, thread.waiting_font !== null, `${ctx}: a font waits for a root that could take it at once`);
         res = { status: 'remounted' };
+      } else if (step.action === 'size') {
+        res = thread.resize(root, traceSize(step.width_milli));
+      } else if (step.action === 'font') {
+        res = thread.changeFont({ dpi_scale_milli: step.dpi_scale_milli });
+      } else if (step.action === 'read') {
+        res = thread.read(root);
       } else {
         throw new Error(`Unknown trace action ${step.action} in ${ctx}`);
       }
 
       const exp = step.expect;
-      assert.equal(res.status, exp.status, `${ctx}: status mismatch (got ${JSON.stringify(res)})`);
+      const next = ['size', 'font', 'read'].includes(step.action) ? res.admitted : thread.afterEntry(root);
+      assert.ok([...thread.roots.values()].every((open) => open.sim.alive), `${ctx}: a closed root can still hold back a font`);
+      if (exp.then !== undefined) assert.equal(next?.status ?? null, exp.then, `${ctx}: admitted before the next entry`);
+      if (exp.message !== undefined) {
+        const message = overTheWire(res.message);
+        if (message.event_kind === C.EV_RESIZE) {
+          const seq = BigInt(message.event_seq);
+          assert.ok(seq > (lastResizeSeq.get(root) ?? 0n), `${ctx}: event_seq must increase`);
+          lastResizeSeq.set(root, seq);
+        }
+        for (const [field, value] of Object.entries(exp.message)) assert.equal(message[field], value, `${ctx}: ${field}`);
+      }
+      if (exp.font_epoch !== undefined) assert.equal(String(thread.font_epoch), exp.font_epoch, `${ctx}: font_epoch`);
+      if (exp.resize_epochs !== undefined) {
+        assert.deepEqual(Array.from(sims.values(), (s) => String(s.resize_epoch)), exp.resize_epochs, `${ctx}: resize_epochs`);
+      }
+      if (exp.measured !== undefined) assert.equal(sim.measured, exp.measured, `${ctx}: measured`);
+      if (exp.settle_required !== undefined) assert.equal(sim.settle_required, exp.settle_required, `${ctx}: settle_required`);
+      assert.equal(res.status, exp.status, `${ctx}: status mismatch (got ${describe(res)})`);
       if (exp.error_code !== undefined) assert.equal(res.error_code, exp.error_code, `${ctx}: error_code`);
       if (exp.error_name !== undefined) assert.equal(res.error_name, exp.error_name, `${ctx}: error_name`);
       if (exp.failed_op_index !== undefined) assert.equal(res.failed_op_index, exp.failed_op_index, `${ctx}: failed_op_index`);
@@ -1207,7 +1271,6 @@ function verifySchedulerTraces() {
       if (exp.released_node_count !== undefined) assert.equal(res.released_node_count, exp.released_node_count, `${ctx}: released_node_count`);
       if (exp.measure_status !== undefined) assert.equal(res.measure_status, exp.measure_status, `${ctx}: measure_status`);
       if (exp.waiting_for_commit !== undefined) assert.equal(Boolean(res.waiting_for_commit), exp.waiting_for_commit, `${ctx}: waiting_for_commit`);
-      if (exp.measure_recovery_stage !== undefined) assert.equal(res.measure_recovery_stage, exp.measure_recovery_stage, `${ctx}: measure_recovery_stage`);
       if (exp.cancelled_requests !== undefined) assert.deepEqual(res.cancelled_requests, exp.cancelled_requests, `${ctx}: cancelled_requests`);
       if (exp.preserved_retired_slots !== undefined) assert.deepEqual(res.preserved_retired_slots, exp.preserved_retired_slots, `${ctx}: preserved_retired_slots`);
       if (exp.structural_epoch !== undefined) assert.equal(res.structural_epoch, exp.structural_epoch, `${ctx}: structural_epoch`);
@@ -1272,21 +1335,26 @@ const describe = (value) => JSON.stringify(value, (_, v) => {
   return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
 });
 
+const reviveRoot = (state) => Object.assign(Object.create(RootSim.prototype), state);
+
 // Try every sequence of at most `maxInputs` inputs and count the distinct states of [model, log].
-function countStates(start, inputs, step, maxInputs) {
+function countStates(start, inputs, step, maxInputs, revive = reviveRoot) {
   const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
   let frontier = [{ saved: save(start), path: [] }];
   const seen = new Set([describe(start)]);
   const seenRaw = new Set();
-  for (let depth = 0; depth < maxInputs; depth++) {
+  for (let depth = 0; depth < maxInputs && frontier.length > 0; depth++) {
     const reached = [];
     for (const { saved, path: before } of frontier) {
+      let unused = null; // `step` returns false, and changes nothing, when an input is not possible.
       for (const name of inputs) {
-        const [state, log] = v8.deserialize(saved);
-        const sim = Object.assign(Object.create(RootSim.prototype), state);
+        const [state, log] = unused ?? v8.deserialize(saved);
+        const sim = revive(state);
+        unused = [sim, log];
         const path = [...before, name];
         try {
           if (!step(name, sim, log)) continue;
+          unused = null;
         } catch (err) {
           err.message = `after inputs [${path.join(', ')}]: ${err.message}`;
           throw err;
@@ -1732,6 +1800,494 @@ function verifyRecovery() {
     .map((start) => countStates(start, Object.keys(inputs), step, MAX_INPUTS));
 }
 
+// Ways for the bridge to break one of its own resizing rules, and what each must cause.
+const OLD_LAYOUT = /measured at an old size or font/;
+const NOT_PRESENTED = /newest state was never presented/;
+const BRIDGE_MISTAKES = {
+  presents_before_measuring: OLD_LAYOUT,
+  skips_measuring_after_show: OLD_LAYOUT,
+  skips_measuring_after_rebuild: OLD_LAYOUT,
+  skips_measuring_at_an_unchanged_size: OLD_LAYOUT,
+  skips_present_after_commit: NOT_PRESENTED,
+  skips_present_after_resize: NOT_PRESENTED,
+  skips_present_after_measuring: NOT_PRESENTED,
+  omits_flag_after_correction: NOT_PRESENTED,
+  omits_flag_without_components: NOT_PRESENTED,
+  keeps_unmounted_component: NOT_PRESENTED,
+};
+
+// One JavaScript thread with a bridge that follows scheduler-boundary.md, the ordered lane and the host.
+// Each root has a node that can be hidden and, inside it, at most one component that measures.
+// The host may take a size, a font or a lane entry at any point, including while JavaScript waits
+// for a measure. `log.left` limits the inputs from outside. Everything they cause then runs to the end.
+function resizingModel(rootIds, mistake) {
+  const box = { index: 1, gen: 1 };
+  const frames = new Map();
+  const frame = (header, ops) => {
+    const key = describe([header, ops]);
+    if (!frames.has(key)) frames.set(key, encodeCommitBatch(header, ops));
+    return frames.get(key);
+  };
+  const same = (a, b) => describe(a) === describe(b);
+
+  // --- Bridge ---
+  const label = (id, js) => ({ root_id: id, root_incarnation: 1n, structural_epoch: js.epoch });
+  const epochs = (js) => `${js.epoch}/${js.resize}`;
+  const registered = (js) => js.component !== null && !js.hidden || js.forgotten;
+  const canTakeLayout = (root) => !root.unread && (root.failed || !root.settle);
+  const settled = (js) => !registered(js) || js.ran === epochs(js);
+  const insert = (parent, child) => ({ opcode: C.OP_INSERT_BEFORE, parent, child, before_sibling: { index: 0, gen: 0 } });
+  const create = (node_id, initial_flags = 0) =>
+    ({ opcode: C.OP_CREATE_NODE, node_id, node_kind: C.NODE_KIND_VIEW, initial_flags });
+
+  function commit(log, id, js, ops, fails = false) {
+    js.seq += 1n;
+    const { version, hidden, component, layout } = js;
+    log.lane.push({ kind: 'commit', id, epoch: js.epoch, seq: js.seq, ops, fails,
+      content: { version, hidden, component: component !== null, layout } });
+  }
+  function askToPresent(log, id, js, corrected = false) {
+    if (!settled(js)) return;
+    const omitted = (mistake === 'omits_flag_after_correction' && corrected) ||
+      (mistake === 'omits_flag_without_components' && !registered(js));
+    log.lane = log.lane.filter((entry) => entry.kind !== 'present' || entry.id !== id);
+    log.lane.push({ kind: 'present', id, epoch: js.epoch, resize: js.resize, seq: js.seq,
+      flags: omitted ? 0 : C.PRESENT_FLAG_NO_CORRECTION_NEEDED });
+  }
+  function measure(log, id, js, node_id, oneOff) {
+    log.lane.push({ kind: 'measure', id, epoch: js.epoch, resize: js.resize, seq: js.seq, node_id });
+    log.waiting = { id, oneOff }; // JavaScript stops here until the reply.
+  }
+  function settle(log, id, js) {
+    if (settled(js)) askToPresent(log, id, js);
+    else measure(log, id, js, js.component ?? js.forgotten, false);
+  }
+  function resume(log, layout) {
+    const { id, oneOff } = log.waiting;
+    const js = log.roots[id];
+    log.waiting = null;
+    if (oneOff || !layout) return; // A closed measure runs again after the resize event or the rebuild.
+    js.ran = epochs(js);
+    const corrected = !same(layout, js.layout);
+    if (corrected) {
+      js.layout = layout;
+      commit(log, id, js, []);
+    } else if (mistake === 'skips_present_after_measuring') return;
+    askToPresent(log, id, js, corrected);
+  }
+  function rebuild(log, id, js, fails) {
+    log.lane.push({ kind: 'resync', id, epoch: js.epoch });
+    Object.assign(js, { epoch: js.epoch + 1n, seq: 0n, ran: null, gen: 1 });
+    const ops = [create(box, js.hidden ? C.NODE_FLAG_HIDDEN : 0), insert({ index: 0, gen: 0 }, box)];
+    if (js.component) {
+      js.component = { index: 2, gen: 1 };
+      ops.push(create(js.component), insert(box, js.component));
+    } else js.gen = 0;
+    commit(log, id, js, ops, fails);
+    if (mistake === 'skips_measuring_after_rebuild') js.ran = epochs(js);
+    settle(log, id, js);
+  }
+  function readMessage(thread, log, id) {
+    const js = log.roots[id];
+    const font_epoch = thread.font_epoch; // This read may let a waiting font in.
+    const { message } = thread.read(id);
+    if (message.ctrl_kind === C.CTRL_FONT_EPOCH) {
+      assert.equal(message.font_epoch, log.js_font + 1n, 'a font epoch was skipped');
+      log.js_font = message.font_epoch;
+      return;
+    }
+    assert.equal(message.old_resize_epoch, js.resize, 'a resize epoch was skipped');
+    js.resize = message.new_resize_epoch;
+    js.unread = false;
+    js.may_repeat = true;
+    const unchanged = js.width === message.width_milli;
+    js.width = message.width_milli;
+    assert.equal(log.js_font, font_epoch, 'a resize event was read before its font notice');
+    if (mistake === 'presents_before_measuring') {
+      js.ran = epochs(js);
+      askToPresent(log, id, js);
+      js.ran = null;
+    }
+    if (mistake === 'skips_measuring_at_an_unchanged_size' && unchanged) js.ran = epochs(js);
+    if (mistake === 'skips_present_after_resize' && !registered(js)) return;
+    settle(log, id, js);
+  }
+
+  // --- Inputs from outside. Those in `react` need an idle JavaScript thread. ---
+  const react = {
+    update: (log, id, js) => {
+      js.version += 1;
+      commit(log, id, js, []);
+      if (mistake !== 'skips_present_after_commit') askToPresent(log, id, js);
+    },
+    toggle_hidden: (log, id, js) => {
+      js.hidden = !js.hidden;
+      js.ran = null;
+      commit(log, id, js, [{ opcode: C.OP_SET_HIDDEN, node_id: box, hidden: js.hidden }]);
+      if (mistake === 'skips_measuring_after_show') js.ran = epochs(js);
+      settle(log, id, js);
+    },
+    toggle_component: (log, id, js) => {
+      const node = js.component;
+      if (node && mistake === 'keeps_unmounted_component') js.forgotten = node;
+      js.component = node ? null : { index: 2, gen: js.gen += 1 };
+      js.ran = js.layout = null;
+      commit(log, id, js, node ? [{ opcode: C.OP_DELETE_SUBTREE, node_id: node }] : [create(js.component), insert(box, js.component)]);
+      settle(log, id, js);
+    },
+    measure_once: (log, id, js) => measure(log, id, js, box, true),
+    failing_update: (log, id, js) => {
+      js.version += 1;
+      commit(log, id, js, [], true);
+      askToPresent(log, id, js);
+    },
+  };
+  const outside = {
+    size: (thread, log, id) => {
+      const root = log.roots[id];
+      root.newest_width += 1;
+      const expected = root.unread ? 'replaced' : log.font_waits || !canTakeLayout(root) ? 'held' : 'resized';
+      assert.equal(thread.resize(id, traceSize(root.newest_width)).status, expected);
+    },
+    font: (thread, log) => {
+      log.font_waits = true;
+      thread.changeFont({ dpi_scale_milli: ++log.newest_font });
+    },
+    close: (thread, log, id) => {
+      thread.roots.get(id).sim.close({ root_id: id, root_incarnation: 1n });
+      log.roots[id].message = 'closed';
+      thread.afterEntry(id);
+    },
+  };
+
+  // --- Host: handles the first lane entry. A measure takes two steps, so other inputs can come between. ---
+  const handle = {
+    commit: (sim, root, entry) => {
+      const header = { ...label(entry.id, entry), commit_seq: entry.seq };
+      const active = sim.alive && !sim.requires_resync && entry.epoch === sim.structural_epoch;
+      sim.bindCommit(header);
+      const res = entry.fails ? sim.abortCommit(header) : sim.applyCommitFrameBytes(frame(header, entry.ops), header);
+      if (res.status === 'accepted') {
+        const { hidden } = entry.content;
+        if (root.applied?.hidden && !hidden && root.measured && root.applied_epoch === entry.epoch) root.settle = true;
+        Object.assign(root, { applied: entry.content, applied_epoch: entry.epoch });
+      } else if (active) {
+        assert.equal(entry.fails, true, `a valid commit was rejected with ${res.error_name}`);
+        root.message = res.root_closed ? 'closed' : 'rejected';
+        root.failed = true;
+      }
+      return res;
+    },
+    resync: (sim, root, entry) => {
+      const res = sim.resync(label(entry.id, entry));
+      if (res.status === 'resynced') Object.assign(root, { failed: false, settle: root.measured });
+      return res;
+    },
+    measure: (sim, root, entry) => {
+      if (sim.alive) {
+        root.measured = true;
+        const current = entry.epoch === sim.structural_epoch;
+        if (current && entry.resize < sim.resize_epoch && root.presented !== `${entry.epoch}/${sim.resize_epoch}`) root.settle = true;
+      }
+      return sim.requestMeasure({ ...label(entry.id, entry), resize_epoch: entry.resize, commit_seq: entry.seq,
+        request_id: 1n, node_id: entry.node_id, defer_until_resize: true });
+    },
+    present: (sim, root, entry, thread, log) => {
+      const res = sim.authorizePresent({ ...label(entry.id, entry), resize_epoch: entry.resize, commit_seq: entry.seq, ctrl_flags: entry.flags });
+      const oldSize = sim.alive && entry.resize !== sim.resize_epoch;
+      if (res.status !== 'authorized') {
+        const wanted = !root.measured && !root.failed && entry.epoch === sim.structural_epoch && entry.seq === sim.latest_applied_commit &&
+          root.presented !== epochs(entry);
+        assert.ok(!wanted, 'a root that never measured was refused a frame');
+        return res;
+      }
+      assert.ok(!oldSize || !root.measured, 'a measured root presented an old request');
+      const drawn = { width: sim.viewport.width_milli, font: thread.font_epoch };
+      const { applied } = root;
+      if (applied.component && !applied.hidden) assert.ok(same(applied.layout, drawn), 'a frame was measured at an old size or font');
+      const drawing = `${epochs({ ...entry, resize: drawn.width })}/${entry.seq}/${drawn.font}`;
+      if (drawing === root.drawing) {
+        assert.ok(root.may_repeat, 'more than one frame was repeated for a resize event');
+        root.may_repeat = false;
+      }
+      Object.assign(root, { drawing, settle: false, presented: epochs(entry), frame: { ...applied, ...drawn, font: log.font } });
+      return res;
+    },
+  };
+  function runHost(thread, log) {
+    const entry = log.lane[0];
+    const root = log.roots[entry.id];
+    const sim = thread.roots.get(entry.id)?.sim;
+    if (!sim) {
+      log.lane.shift(); // The root closed, so nothing in the lane can reach it.
+      if (entry.kind === 'measure') resume(log, null);
+      return;
+    }
+    let res;
+    if (entry.started) {
+      const layout = { width: sim.viewport.width_milli, font: thread.font_epoch };
+      res = sim.dequeueMeasure(1n);
+      log.lane.shift();
+      resume(log, res.measure_status === C.MEASURE_STATUS_OK ? layout : null);
+    } else {
+      res = handle[entry.kind](sim, root, entry, thread, log);
+      if (res.status === 'pending') {
+        entry.started = true;
+        return;
+      }
+      log.lane.shift();
+      if (entry.kind === 'measure') resume(log, null);
+    }
+    thread.afterEntry(entry.id);
+  }
+
+  // --- Checks after every step ---
+  function checkAdmissions(thread, log, before) {
+    const fontChanged = thread.font_epoch !== before.font_epoch;
+    const open = Array.from(thread.roots.keys(), (id) => log.roots[id]);
+    if (log.font_waits) for (const root of open) root.font_ready ||= canTakeLayout(root);
+    if (fontChanged) {
+      log.font_waits = false;
+      assert.ok(open.every((root) => root.font_ready), 'a font changed before every root could take it');
+      assert.equal(thread.font_epoch, before.font_epoch + 1n);
+      assert.equal(before.measuring && !before.finished(), false, 'a font changed in the middle of a measure');
+      log.font = thread.unread_font.dpi_scale_milli; // Each font in this check has its own scale.
+    }
+    for (const [id, { sim }] of thread.roots) {
+      const root = log.roots[id];
+      const steps = sim.resize_epoch - before.resize.get(id);
+      if (fontChanged) assert.equal(steps >= 1n, true, 'a font changed without a new resize epoch');
+      assert.ok(steps <= 1n, 'one step gave a root two resize epochs');
+      if (steps === 0n) continue;
+      assert.ok(!log.font_waits, 'a root got a new size while a font was waiting');
+      if (!fontChanged) assert.ok(canTakeLayout(root), 'a root got a new size before it could take it');
+      Object.assign(root, { settle: root.measured, unread: true, font_ready: false });
+    }
+  }
+  function checkWaiting(thread, log) {
+    let blocked = thread.unread_font !== null;
+    assert.equal(thread.waiting_font !== null, log.font_waits);
+    for (const [id, { sim, unread_resize, held_size }] of thread.roots) {
+      const root = log.roots[id];
+      assert.deepEqual([sim.measured, sim.settle_required], [root.measured, root.settle], 'the resize flags are wrong');
+      assert.equal(unread_resize !== null, root.unread);
+      assert.ok(!root.font_ready || !root.unread, 'a root that was ready for the font has an unread resize event');
+      if (held_size) assert.ok(log.font_waits || !canTakeLayout(root), 'a size is held for no reason');
+      if (!root.font_ready || sim.active_measures.size > 0) blocked = true;
+      if (!root.settle || root.failed || sim.latest_applied_commit === 0n) continue;
+      const unflagged = sim.authorizePresent({ ...label(id, { epoch: sim.structural_epoch }), resize_epoch: sim.resize_epoch,
+        commit_seq: sim.latest_applied_commit });
+      assert.equal(unflagged.error_code, C.ERR_PRESENT_SUPPRESSED, 'an unsettled frame was presented');
+    }
+    if (thread.waiting_font) assert.ok(blocked, 'a font is waiting for nothing');
+  }
+  function checkEnd(thread, log) {
+    for (const [id, { held_size }] of thread.roots) {
+      const { version, hidden, component, layout, newest_width, frame: seen } = log.roots[id];
+      const newest = { version, hidden, component: component !== null, layout, width: newest_width, font: log.newest_font };
+      assert.ok(same(seen, newest) && !held_size && !thread.waiting_font,
+        `the newest state was never presented: ${describe(seen)} instead of ${describe(newest)}`);
+    }
+  }
+
+  // --- One step. Returns false if the input is not possible now. ---
+  function step(name, thread, log) {
+    const [input, idText] = name.split(' ');
+    const id = Number(idText);
+    const js = log.roots[id];
+    const idle = log.waiting === null;
+    const canRead = idle && (thread.unread_font || thread.roots.get(id)?.unread_resize);
+    const measuring = log.lane[0]?.started ? log.lane[0].id : null;
+    const before = {
+      font_epoch: thread.font_epoch,
+      resize: new Map(Array.from(thread.roots, ([root_id, { sim }]) => [root_id, sim.resize_epoch])),
+      measuring: measuring !== null,
+      finished: () => input === 'host' || (input === 'close' && measuring === id),
+    };
+    if (input === 'host') {
+      if (log.lane.length === 0) return false;
+      runHost(thread, log);
+    } else if (input === 'read') {
+      if (!canRead || js.dead) return false;
+      readMessage(thread, log, id);
+    } else if (input === 'recover' || input === 'recovery_fails') {
+      if (!idle || js.message === null) return false;
+      if (input === 'recovery_fails') {
+        if (js.message !== 'rejected' || log.left === 0) return false;
+        log.left -= 1;
+      }
+      if (js.message === 'closed') js.dead = true;
+      else rebuild(log, id, js, input === 'recovery_fails');
+      js.message = null;
+    } else {
+      const possible = react[input] ? idle && !js.dead : input === 'font' || thread.roots.has(id);
+      if (log.left === 0 || !possible) return false;
+      log.left -= 1;
+      if (react[input]) react[input](log, id, js);
+      else outside[input](thread, log, id);
+    }
+    // A resize or a close answers the measure in progress.
+    const first = log.lane[0];
+    if (first?.started && !thread.roots.get(first.id)?.sim.active_measures.size) {
+      log.lane.shift();
+      resume(log, null);
+    }
+    checkAdmissions(thread, log, before);
+    checkWaiting(thread, log);
+    const roots = Object.values(log.roots);
+    const unread = thread.unread_font || [...thread.roots.values()].some((root) => root.unread_resize) || roots.some((root) => root.message);
+    if (log.lane.length === 0 && !unread) checkEnd(thread, log);
+    return true;
+  }
+
+  // Every root shows an empty box. `inputs` then run one at a time, each to its end.
+  function start(inputs, left) {
+    const thread = new ThreadSim();
+    const log = { left: 0, lane: [], waiting: null, font_waits: false, js_font: 1n, font: 1, newest_font: 1, roots: {} };
+    const drain = () => {
+      while (['host', ...rootIds.flatMap((id) => [`read ${id}`, `recover ${id}`])].some((name) => step(name, thread, log)));
+    };
+    for (const id of rootIds) {
+      thread.mount(new RootSim(id, 1n, 1n, 1n, traceSize(1)));
+      const js = { epoch: 1n, resize: 1n, seq: 0n, gen: 0, width: 1, version: 0, hidden: false, component: null,
+        layout: null, ran: null, forgotten: null, message: null, dead: false };
+      log.roots[id] = { ...js, newest_width: 1, measured: false, settle: false, failed: false, unread: false, font_ready: false, presented: null, drawing: null, may_repeat: false,
+        applied: null, applied_epoch: 0n, frame: null };
+    }
+    for (const id of rootIds) {
+      commit(log, id, log.roots[id], [create(box), insert({ index: 0, gen: 0 }, box)]);
+      askToPresent(log, id, log.roots[id]);
+    }
+    drain();
+    for (const input of inputs) {
+      log.left = 1;
+      assert.ok(step(input, thread, log));
+      drain();
+    }
+    log.left = left;
+    return [thread, log];
+  }
+  return { step, start };
+}
+
+function reviveThread(state) {
+  for (const root of state.roots.values()) Object.setPrototypeOf(root.sim, RootSim.prototype);
+  return Object.setPrototypeOf(state, ThreadSim.prototype);
+}
+
+// JavaScript stays more than a turn ahead of the host, so newer presentation requests keep removing older
+// ones and two tabbed roots are never settled together. A font must still change after a few frames.
+function verifyFontWaitIsBounded() {
+  const MAX_FRAMES_BEFORE_CHANGE = 1;
+  const thread = new ThreadSim();
+  const roots = new Map();
+  let lane = [];
+  const at = (id, commit_seq) => ({ root_id: id, root_incarnation: 1n, structural_epoch: 1n, commit_seq });
+  function push(id, ops) {
+    const seq = (roots.get(id).seq += 1n);
+    lane = lane.filter((entry) => entry.ops || entry.id !== id);
+    lane.push({ id, seq, resize: roots.get(id).resize, ops }, { id, seq, resize: roots.get(id).resize });
+  }
+  function host() {
+    const { id, seq, resize, ops } = lane.shift();
+    const root = roots.get(id);
+    const { sim } = thread.roots.get(id);
+    const res = ops ? sim.applyCommitFrameBytes(encodeCommitBatch(at(id, seq), ops))
+      : sim.authorizePresent({ ...at(id, seq), resize_epoch: resize, ctrl_flags: C.PRESENT_FLAG_NO_CORRECTION_NEEDED });
+    if (ops) assert.equal(res.status, 'accepted');
+    else if (res.status === 'authorized') root.frames += 1;
+    else root.refused += 1;
+    thread.afterEntry(id);
+    return !ops && id;
+  }
+  const show = (index, hidden) => ({ opcode: C.OP_SET_HIDDEN, node_id: { index, gen: 1 }, hidden });
+  const turn = (id) => { // Switch between two tabs.
+    const root = roots.get(id);
+    root.tab = 3 - root.tab;
+    push(id, [show(3 - root.tab, true), show(root.tab, false)]);
+  };
+  for (const id of [1, 2]) {
+    thread.mount(new RootSim(id, 1n, 1n, 1n, traceSize(1)));
+    roots.set(id, { seq: 0n, tab: 1, resize: 1n, frames: 0, refused: 0 });
+    push(id, [1, 2].map((index) => ({ opcode: C.OP_CREATE_NODE, node_id: { index, gen: 1 }, node_kind: C.NODE_KIND_VIEW,
+      initial_flags: index === 2 ? C.NODE_FLAG_HIDDEN : 0 })));
+    while (lane.length > 0) host();
+    thread.roots.get(id).sim.requestMeasure({ ...at(id, 1n), resize_epoch: 1n, request_id: 1n, node_id: { index: 1, gen: 1 } });
+  }
+  let [next, other] = [1, 2];
+  const round = () => {
+    turn(other);
+    turn(next);
+    turn(other);
+    while (host() !== next);
+    assert.ok(thread.waiting_font === null || !thread.canTakeLayout(thread.roots.get(other)), 'both roots settled together');
+    [next, other] = [other, next];
+  };
+  turn(other);
+  turn(next);
+  host();
+  for (let change = 1n; change <= 100n; change += 1n) {
+    for (const root of roots.values()) root.frames = root.refused = 0;
+    assert.equal(thread.changeFont({ dpi_scale_milli: 1000 }).status, 'held', 'the font has to wait');
+    for (let rounds = 0; thread.waiting_font; rounds++) {
+      assert.ok(rounds < 4, 'a font waited for too many rounds');
+      round();
+      for (const { frames } of roots.values()) assert.ok(frames <= MAX_FRAMES_BEFORE_CHANGE, 'a font waited for too many frames');
+    }
+    assert.equal(thread.font_epoch, change + 1n);
+    // JavaScript reads the notice and both events. Its queued requests still name the old epoch.
+    for (const id of [1, 1, 2]) thread.read(id);
+    for (const root of roots.values()) root.resize += 1n;
+    round();
+    round();
+    for (const { refused } of roots.values()) assert.ok(refused <= 1, 'a font change cost a root more than one request');
+  }
+}
+
+// Searches that try every order of a few inputs from outside, with every interleaving of JavaScript, the lane and the host.
+function verifyResizing() {
+  const on = (id, names) => names.map((name) => `${name} ${id}`);
+  const all = ['size', 'update', 'toggle_component', 'failing_update', 'recovery_fails', 'toggle_hidden', 'measure_once'];
+  const explore = (rootIds, inputs, setup, left, mistake) => {
+    const { step, start } = resizingModel(rootIds, mistake);
+    const internal = rootIds.flatMap((id) => on(id, ['read', 'recover']));
+    return countStates(start(setup, left), ['host', ...internal, ...inputs], step, Infinity, reviveThread);
+  };
+  const oneRoot = (setup, left, mistake) => explore([1], on(1, all), on(1, setup), left, mistake);
+  // The second root starts without ever having measured. It can do so after mounting a component.
+  const twoRoots = (left, mistake) => explore([1, 2], ['font', ...on(1, [...all, 'close']), ...on(2, [...all.slice(0, 5), 'close'])],
+    ['toggle_component 1'], left, mistake);
+  const mounted = ['toggle_component'];
+  const hidden = ['toggle_component', 'toggle_hidden'];
+
+  return {
+    one: () => oneRoot(mounted, 4) + oneRoot(hidden, 3) + oneRoot([], 3),
+    two: () => twoRoots(3),
+    mistakes: () => {
+      for (const [mistake, symptom] of Object.entries(BRIDGE_MISTAKES)) {
+        assert.throws(() => {
+          oneRoot(mounted, 2, mistake);
+          oneRoot(hidden, 2, mistake);
+          twoRoots(1, mistake);
+        }, symptom, `a bridge that ${mistake} went unnoticed`);
+      }
+      return Object.keys(BRIDGE_MISTAKES).length;
+    },
+  };
+}
+
+// The slow searches share nothing, so each has its own thread.
+const SEARCHES = { measure: verifyMeasureCompletion, recovery: verifyRecovery, ...verifyResizing() };
+
+function search(name) {
+  return new Promise((resolve, reject) => {
+    new Worker(new URL(import.meta.url), { workerData: name })
+      .on('message', resolve)
+      .on('error', reject)
+      .on('exit', () => reject(new Error(`the ${name} search ended without a result`)));
+  });
+}
+
 function verifyGeneratedFixtureDrift() {
   const { validSpecs, malformedSpecs, manifestJson, tracesJson, bloodFixtureSource } = buildAllArtifacts();
   for (const v of validSpecs) {
@@ -1753,7 +2309,7 @@ function verifyGeneratedFixtureDrift() {
   assert.equal(actualBlood, bloodFixtureSource, 'pkg/wire/src/vectors_fixture.blood drifted from committed .bin vectors');
 }
 
-function main() {
+async function main() {
   const constCount = verifySchemaAndGeneratedConstants();
   verifyReassembledLimits();
   verifyCodecSafetyGuards();
@@ -1765,12 +2321,14 @@ function main() {
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
   const traceCount = verifySchedulerTraces();
-  const measureStates = verifyMeasureCompletion();
-  const [freshStates, limitStates] = verifyRecovery();
+  verifyFontWaitIsBounded();
   verifyGeneratedFixtureDrift();
+  const [measureStates, [freshStates, limitStates], oneRoot, twoRoots, mistakes] =
+    await Promise.all(['measure', 'recovery', 'one', 'two', 'mistakes'].map(search));
   console.log(
-    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, ${freshStates} + ${limitStates} recovery states (new root + counters near their limit), and Blood fixture parity`
+    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, ${freshStates} + ${limitStates} recovery states (new root + counters near their limit), ${oneRoot} + ${twoRoots} resizing states (one root + two roots with fonts), ${mistakes} bridge mistakes noticed, and Blood fixture parity`
   );
 }
 
-main();
+if (isMainThread) await main();
+else parentPort.postMessage(SEARCHES[workerData]());
