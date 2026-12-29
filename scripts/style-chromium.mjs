@@ -4,6 +4,8 @@
  * and rejected values, and what percentages refer to. The answers are kept in
  * `style/v1/chromium.json`, and `scripts/style-contract.test.mjs` compares them with the contract.
  *
+ * The record comes from Chromium 159 on Linux. On macOS the initial font family is another one.
+ *
  * Usage:
  *   node scripts/style-chromium.mjs CHROMIUM          # ask again and write the answers
  *   node scripts/style-chromium.mjs CHROMIUM --check  # compare the contract with this Chromium, write nothing
@@ -20,10 +22,10 @@ const RECORD_PATH = 'style/v1/chromium.json';
 
 /** Wire values to try for every property, whether or not it accepts the kind. */
 const SAMPLES = {
-  milli_px: [-1000, 0, 5000],
-  percent_milli: [-1000, 0, 5000],
-  float64: [-1, 0, 1.5, 2],
-  int32: [-1, 0, 1, 1000, 1001, 10001],
+  milli_px: [-(2 ** 31), -1, 0, 5000],
+  percent_milli: [-1, 0, 5000],
+  float64: [-0.001, 0, 1.5, 2],
+  int32: [-1, 0, 1, 1000, 1001, 10000, 10001],
   color_rgba8: [[1, 2, 3, 255], [0, 0, 0, 0]],
 };
 const FAMILIES = [
@@ -33,6 +35,9 @@ const FAMILIES = [
 
 /** CSS values of a form that no wire value has yet. */
 const OTHER_FORMS = { transform: ['rotate(10deg)'] };
+
+/** No property has this keyword. Grid lines can have it as a name. */
+const NO_KEYWORD = 'nonsense';
 
 const cssNameOf = property => property.chromium ?? property.css;
 
@@ -48,7 +53,7 @@ function cssText(property, kind, value) {
 
 /** Each CSS value to try, and whether the contract expects Chromium to accept it. */
 function expectedValues(contract, property) {
-  const expected = new Map();
+  const expected = new Map(property.accepts.string ? [] : [[NO_KEYWORD, false]]);
   for (const name of [...Object.keys(property.accepts.enum ?? {}), ...property.omitted ?? []]) expected.set(name, true);
   for (const [kind, values] of Object.entries(SAMPLES)) {
     // CSS writes 3 and 3.0 alike, so an integer says nothing new about a property that takes numbers.
@@ -83,11 +88,11 @@ export function questions(contract) {
   }));
 }
 
-/** 10% of each size on the page that `measure` builds. */
+/** 10% of each size on the page that `measure` builds. The main size depends on the direction. */
 const TEN_PERCENT = {
   containing_block_width: 40,
   containing_block_height: 30,
-  flex_container_main_size: 40,
+  flex_container_main_size: { row: 40, column: 30 },
   own_content_width: 20,
   own_content_height: 10,
   own_border_box: 2.5, // what radii of 20px / 10px give; 20px gives 6 and 10px gives 0.5
@@ -99,11 +104,17 @@ const TEN_PERCENT = {
 function ask(list) {
   const host = document.body.appendChild(document.createElement('div'));
   const computed = (element, css) => getComputedStyle(element).getPropertyValue(css);
+  const style = document.head.appendChild(document.createElement('style'));
+  // The last two are hover:x and dark:x as Tailwind writes them: a selector with a state, then a media rule.
+  style.textContent = '.flex{display:flex} .a[data-state]{z-index:1} @media all{.b{z-index:2}}';
 
   function answer({ css, values, percent, inherited, unknown }) {
     // Without a box, getComputedStyle gives the computed value and not the size after layout.
-    // Only transform needs a box.
-    host.innerHTML = `<div style="display:${css === 'transform' ? 'block' : 'none'}"><div><div></div></div></div>`;
+    // Transform needs a box, and the automatic minimum is only told apart from 0 in a flex item.
+    const needsBox = ['transform', 'min-width', 'min-height'].includes(css);
+    // The color tells currentcolor apart from black.
+    host.innerHTML = `<div style="display:${needsBox ? 'block' : 'none'};color:rgb(7, 8, 9)">` +
+      `<div class="${needsBox ? 'flex' : ''}"><div></div></div></div>`;
     const parent = host.firstChild.firstChild;
     const child = parent.firstChild;
     const set = (element, value) => {
@@ -126,29 +137,34 @@ function ask(list) {
       result.inherited = Object.fromEntries(inherited.map(value => [value, (set(parent, value), computed(child, css))]));
     }
     if (percent) {
-      result.ten_percent = { block: measure(css, '10%', 'block', '300px'), flex: measure(css, '10%', 'flex', '300px') };
+      const layouts = css === 'flex-basis' ? ['row', 'column'] : ['block', 'row'];
+      result.ten_percent = Object.fromEntries(layouts.map(layout => [layout, measure(css, '10%', layout, '300px')]));
     }
     if (unknown.length > 0) {
-      const sizes = value => ['block', 'flex'].map(display => measure(css, value, display, 'auto'));
-      result.unknown = Object.fromEntries(unknown.map(value => [value, sizes(value)]));
+      // Only in a column, `auto` is not the same as `content` or 0 for these two.
+      const layouts = css === 'flex-basis' || css === 'min-height' ? ['column'] : ['block', 'row'];
+      result.unknown = Object.fromEntries(unknown.map(value => [value, layouts.map(layout => measure(css, value, layout, 'auto'))]));
     }
     return result;
   }
 
-  /** The size in px that `value` gives to a 200 x 100 box in a 400px wide container, or null. */
-  function measure(css, value, display, height) {
+  /**
+   * The size in px that `value` gives to a 200 x 100 box in a 400px wide container. The container is a
+   * block, or a flex container with the given direction.
+   */
+  function measure(css, value, layout, height) {
+    const isUnknown = height === 'auto';
     const isGap = css.endsWith('-gap');
     const extra = {
       'width': 'width:auto', 'height': 'height:auto',
-      'min-width': 'width:0', 'min-height': 'height:0',
+      'min-width': 'width:0', 'min-height': isUnknown ? 'height:auto;flex:0 1 0px' : 'height:0',
       'max-width': 'width:1000px', 'max-height': 'height:1000px',
-      'flex-basis': 'width:auto;height:auto', 'letter-spacing': 'width:auto',
-      'row-gap': `display:flex;flex-direction:column;height:${height === 'auto' ? 'auto' : '100px'}`,
+      'flex-basis': 'height:200px', 'letter-spacing': 'width:auto',
+      'row-gap': `display:flex;flex-direction:column;height:${isUnknown ? 'auto' : '100px'}`,
       'column-gap': 'display:flex',
     }[css] ?? '';
     const inset = ['top', 'right', 'bottom', 'left'].includes(css);
-    const direction = css === 'flex-basis' && height === 'auto' ? 'column' : 'row';
-    host.innerHTML = `<div style="display:${display};flex-direction:${direction};align-items:flex-start;` +
+    host.innerHTML = `<div style="${layout === 'block' ? '' : `display:flex;flex-direction:${layout};`}align-items:flex-start;` +
       `width:400px;height:${height};padding:10px;font-size:20px">` +
       `<div style="box-sizing:border-box;flex:none;min-width:0;min-height:0;width:200px;height:100px;font-size:40px;` +
       `${inset ? 'position:relative;' : ''}${extra}">` +
@@ -158,13 +174,15 @@ function ask(list) {
     const rect = element => element.getBoundingClientRect();
     const before = rect(box);
     const textBefore = rect(box.firstChild).width;
+    // This moves the box if `top` is auto, but not if it is 0.
+    if (css === 'top' && isUnknown) box.style.bottom = '20px';
     box.style.setProperty(css, value);
     const after = rect(box);
     const [first, second] = [...box.children].map(rect);
     if (inset) return Math.abs(after.x - before.x) + Math.abs(after.y - before.y);
     if (isGap) return css === 'row-gap' ? second.top - first.bottom : second.left - first.right;
     if (css === 'letter-spacing') return Math.round((first.width - textBefore) * 16 / 4) / 16;
-    if (css === 'flex-basis') return display === 'flex' ? (direction === 'row' ? after.width : after.height) : null;
+    if (css === 'flex-basis') return layout === 'row' ? after.width : after.height;
     if (css.endsWith('width')) return after.width;
     if (css.endsWith('height') && css !== 'line-height') return after.height;
     if (css === 'border-radius') {
@@ -177,12 +195,19 @@ function ask(list) {
     return parseFloat(computed(box, css));
   }
 
-  // hover:x and dark:x as Tailwind writes them: a selector with a state, then a later media rule.
-  const style = document.head.appendChild(document.createElement('style'));
-  style.textContent = '.a[data-state]{z-index:1} @media all{.b{z-index:2}}';
   host.innerHTML = '<div class="a b" data-state></div>';
   const stateBeatsMedia = computed(host.firstChild, 'z-index') === '1';
   return { state_beats_media: stateBeatsMedia, properties: Object.fromEntries(list.map(item => [item.css, answer(item)])) };
+}
+
+/** Whether everything that the page was asked about a property has an answer. */
+function isComplete(asked, { initial, inherits, values = {}, ten_percent: percents = {}, inherited = {}, unknown = {} }) {
+  const sizes = [...Object.values(percents), ...Object.values(unknown).flat()];
+  return typeof initial === 'string' && typeof inherits === 'boolean' &&
+    asked.values.every(value => values[value] !== undefined) &&
+    asked.inherited.every(value => typeof inherited[value] === 'string') &&
+    Object.keys(percents).length === (asked.percent ? 2 : 0) &&
+    asked.unknown.every(value => unknown[value]?.length > 0) && sizes.every(Number.isFinite);
 }
 
 /**
@@ -200,11 +225,15 @@ export function compare(contract, record) {
   if (JSON.stringify(record.questions) !== JSON.stringify(questions(contract))) {
     problems.push('the record answers other questions; run scripts/style-chromium.mjs');
   }
-  if (!record.answers.state_beats_media) problems.push('conditions: a media rule beats a state rule');
+  if (record.answers.state_beats_media !== true) problems.push('conditions: a media rule beats a state rule');
   for (const property of contract.properties) {
     const { css } = property;
-    const answer = record.answers.properties[cssNameOf(property)];
-    if (answer === undefined) continue;
+    const answer = record.answers.properties[cssNameOf(property)] ?? {};
+    const asked = record.questions.find(item => item.css === cssNameOf(property));
+    if (asked === undefined || !isComplete(asked, answer)) {
+      problems.push(`${css}: an answer is missing`);
+      continue;
+    }
     for (const [text, expected] of expectedValues(contract, property)) {
       if (answer.values[text] === undefined) problems.push(`${css}: ${text}: not asked`);
       else if (expected !== (answer.values[text] !== null)) differs(css, text, answer.values[text] === null ? null : true);
@@ -226,13 +255,15 @@ export function compare(contract, record) {
       if (found !== inherited[value]) differs(css, `${value} inherited`, found);
     }
     if (percent) {
-      for (const [display, found] of Object.entries(answer.ten_percent ?? {})) {
-        if (found !== null && found !== TEN_PERCENT[percent.of]) differs(css, `10% in ${display}`, found);
+      for (const [layout, found] of Object.entries(answer.ten_percent ?? {})) {
+        if (found !== (TEN_PERCENT[percent.of][layout] ?? TEN_PERCENT[percent.of])) differs(css, `10% in ${layout}`, found);
       }
     }
     if (percent?.unknown !== undefined && answer.unknown !== undefined) {
-      const found = JSON.stringify(answer.unknown['10%']);
-      if (found !== JSON.stringify(answer.unknown[percent.unknown])) differs(css, '10% of an unknown size', found);
+      const found = value => JSON.stringify(answer.unknown[value]);
+      if (found('10%') !== found(percent.unknown)) differs(css, '10% of an unknown size', found('10%'));
+      // No page can do that for `bottom`: auto and 0 are the same where the height is unknown.
+      if (css !== 'bottom' && found('0px') === found('auto')) problems.push(`${css}: the page can't tell 0px and auto apart`);
     }
   }
   for (const entry of contract.differences) {
@@ -251,16 +282,19 @@ function askChromium(executable, list) {
     const page = path.join(dir, 'page.html');
     fs.writeFileSync(page, `<!doctype html><meta charset="utf-8"><body><script>
 ${ask}
-const answers = encodeURIComponent(JSON.stringify(ask(${JSON.stringify(list)})));
-document.body.textContent = 'answers:' + answers + ':end';
+let answers;
+try { answers = ask(${JSON.stringify(list)}); } catch (error) { answers = String(error); }
+document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(answers)) + ':end';
 </script>`);
     const html = execFileSync(executable, [
       '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', `--user-data-dir=${path.join(dir, 'profile')}`,
       '--dump-dom', pathToFileURL(page).href,
     ], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'ignore'] });
-    const match = html.match(/answers:(.*):end/);
+    const match = html.match(/answers:(\S*):end/);
     if (!match) throw new Error('Chromium gave no answers');
-    return JSON.parse(decodeURIComponent(match[1]));
+    const answers = JSON.parse(decodeURIComponent(match[1]));
+    if (typeof answers === 'string') throw new Error(`Chromium failed: ${answers}`);
+    return answers;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }

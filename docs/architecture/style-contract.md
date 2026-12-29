@@ -201,11 +201,11 @@ These CSS keywords have no number. The compiler writes those that stand for a va
 | `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | `initial` | `3px` | CSS hides this width behind border-style: none, which V1 cannot say. Tailwind's Preflight sets 0 too. |
 | `font-family` | `initial` | `"Times New Roman"` | CSS leaves it to the browser. |
 | `letter-spacing` | `10% inherited` | `10%` | Tailwind writes tracking in em, which is inherited as a length. V1 has no em, so the percentage takes its place. |
-| `opacity` | `-1%`, `0%`, `5%` | accepts it | The compiler writes 5% as 0.05. |
+| `opacity` | `-0.001%`, `0%`, `5%` | accepts it | The compiler writes 5% as 0.05. |
 | `font-weight` | `1.5` | accepts it | The wire kind for weights holds whole numbers, and Tailwind's weights are whole. |
 | `grid-template-columns`, `grid-template-rows` | `0px`, `5px`, `0%`, `5%` | accepts it | Track lists have no form yet. |
 | `grid-template-columns`, `grid-template-rows` | `repeat(10001, minmax(0, 1fr))` | accepts it | CSS Grid lets an implementation limit a grid, but asks for 10,000 lines. |
-| `grid-column`, `grid-row` | `-1`, `1`, `1000`, `1001`, `10001` | accepts it | Lines and spans have no form yet. |
+| `grid-column`, `grid-row` | `nonsense`, `-1`, `1`, `1000`, `1001`, `10000`, `10001` | accepts it | Lines and spans have no form yet. |
 | `transform` | `rotate(10deg)` | accepts it | Transform functions have no form yet. |
 <!-- end -->
 

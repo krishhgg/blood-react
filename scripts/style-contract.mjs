@@ -93,6 +93,7 @@ function checkProperty(contract, property, kinds, fail) {
   for (const field of Object.keys(property)) {
     if (!PROPERTY_FIELDS.includes(field)) fail(`unknown field ${field}`);
   }
+  if ('chromium' in property && (!property.chromium || property.chromium === property.css)) fail('chromium must be another name');
   if (typeof property.inherits !== 'boolean') fail('inherits must be true or false');
 
   const { omitted } = property;
@@ -205,6 +206,13 @@ export function checkContract(contract, schema) {
   contract.gaps.flatMap(gap => gap.css).forEach(place);
   if (contract.gaps.some(gap => gap.css.length === 0)) problems.push('gaps: one names no property');
   contract.unsupported.forEach(place);
+
+  const pairs = contract.differences.flatMap(({ css, values }) => css.flatMap(name => values.map(value => `${name} ${value}`)));
+  if (new Set(pairs).size !== pairs.length) problems.push('differences: a value is listed twice');
+  for (const { css, values, chromium, why, ...others } of contract.differences) {
+    const isWhole = css.length > 0 && css.every(name => seen.has(name)) && values.length > 0 && chromium !== undefined && why;
+    if (!isWhole || Object.keys(others).length > 0) problems.push(`differences: the entry of ${css} is not complete`);
+  }
 
   const names = contract.conditions.map(condition => condition.name);
   if (new Set(names).size !== names.length) problems.push('conditions: a name is listed twice');

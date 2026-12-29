@@ -505,11 +505,11 @@
     { "css": ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"], "values": ["initial"], "chromium": "3px", "why": "CSS hides this width behind border-style: none, which V1 cannot say. Tailwind's Preflight sets 0 too." },
     { "css": ["font-family"], "values": ["initial"], "chromium": "\"Times New Roman\"", "why": "CSS leaves it to the browser." },
     { "css": ["letter-spacing"], "values": ["10% inherited"], "chromium": "10%", "why": "Tailwind writes tracking in em, which is inherited as a length. V1 has no em, so the percentage takes its place." },
-    { "css": ["opacity"], "values": ["-1%", "0%", "5%"], "chromium": true, "why": "The compiler writes 5% as 0.05." },
+    { "css": ["opacity"], "values": ["-0.001%", "0%", "5%"], "chromium": true, "why": "The compiler writes 5% as 0.05." },
     { "css": ["font-weight"], "values": ["1.5"], "chromium": true, "why": "The wire kind for weights holds whole numbers, and Tailwind's weights are whole." },
     { "css": ["grid-template-columns", "grid-template-rows"], "values": ["0px", "5px", "0%", "5%"], "chromium": true, "why": "Track lists have no form yet." },
     { "css": ["grid-template-columns", "grid-template-rows"], "values": ["repeat(10001, minmax(0, 1fr))"], "chromium": true, "why": "CSS Grid lets an implementation limit a grid, but asks for 10,000 lines." },
-    { "css": ["grid-column", "grid-row"], "values": ["-1", "1", "1000", "1001", "10001"], "chromium": true, "why": "Lines and spans have no form yet." },
+    { "css": ["grid-column", "grid-row"], "values": ["nonsense", "-1", "1", "1000", "1001", "10000", "10001"], "chromium": true, "why": "Lines and spans have no form yet." },
     { "css": ["transform"], "values": ["rotate(10deg)"], "chromium": true, "why": "Transform functions have no form yet." }
   ]
 }
