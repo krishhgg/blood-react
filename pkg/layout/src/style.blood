@@ -24,9 +24,12 @@ pub const FACTOR_ONE: i64 = 1_048_576
 const LARGEST_FACTOR: i64 = 4_398_046_511_104
 
 @derive(Copy, Eq, Show)
-pub enum Display { None, Block }
+pub enum Display { None, Block, Flex }
 
-/// A width, a height, a limit of them or a margin.
+@derive(Copy, Eq, Show)
+pub enum Direction { Row, RowReverse, Column, ColumnReverse }
+
+/// A width, a height, a limit of them, a flex basis or a margin.
 /// Compare with `is`, because `==` calls a function. When 42 comparisons became `is`, layout of flex lists with
 /// 1,000 and 10,000 nodes took 5% to 10% less time. That was measured once grids were built.
 @derive(Copy, Eq, Show)
@@ -36,14 +39,20 @@ pub enum Size {
     MinContent
     MaxContent
     FitContent
+    /// Only for a flex basis.
+    Content
     Px(i32)
     /// Thousandths of a percent.
     Percent(i32)
 }
 
-/// A padding.
+/// A padding or a gap.
 @derive(Copy, Eq, Show)
 pub enum Length { Px(i32), Percent(i32) }
+
+/// `Stretch` is also `normal`.
+@derive(Copy, Eq, Show)
+pub enum Align { Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd }
 
 /// `justify-content`. `Stretch` is also `normal`.
 @derive(Copy, Eq, Show)
@@ -66,6 +75,16 @@ pub enum Distribute {
 @derive(Eq, Show)
 pub struct Style {
     pub display: Display = .Block
+    pub direction: Direction = .Row
+    pub justify_content: Distribute = .Stretch
+    pub align_items: Align = .Stretch
+    pub align_self: Option<Align> = .None
+    /// From `flex_factor`.
+    pub grow: i64 = 0
+    pub shrink: i64 = 1_048_576
+    pub basis: Size = .Auto
+    pub row_gap: Length = .Px(0)
+    pub column_gap: Length = .Px(0)
     pub width: Size = .Auto
     pub height: Size = .Auto
     pub min_width: Size = .Auto
@@ -76,6 +95,9 @@ pub struct Style {
     pub padding: [Length; 4] = [.Px(0), .Px(0), .Px(0), .Px(0)]
     /// Already whole device pixels.
     pub border: [i32; 4] = [0, 0, 0, 0]
+    /// Whether the computed `overflow-x` is `hidden`, `scroll` or `auto`.
+    pub scrolls_x: bool = false
+    pub scrolls_y: bool = false
 }
 
 /// What a node is for layout.
