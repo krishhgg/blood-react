@@ -729,7 +729,7 @@ export const FOCUS_WINDOW_LOST: number = 4;
 export const CLOSE_REASON_USER: number = 1;
 /** Application requested root unmount/close. */
 export const CLOSE_REASON_PROGRAMMATIC: number = 2;
-/** OS or runtime shutdown. */
+/** OS or runtime shutdown, or the host closed the root because a rebuild failed or a counter ran out. */
 export const CLOSE_REASON_SYSTEM_SHUTDOWN: number = 3;
 
 // --- Protocol control and reply frame kinds ---

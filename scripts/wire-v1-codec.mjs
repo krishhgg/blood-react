@@ -2986,6 +2986,7 @@ export class RootSim {
     const inc = coerceU64(ev.root_incarnation);
     const oldEp = coerceU64(ev.old_resize_epoch);
     const newEp = coerceNextU64(ev.new_resize_epoch);
+    const eventSeq = coerceU64(ev.event_seq);
     if (!this.alive) return { status: 'rejected', error_code: C.ERR_ROOT_CLOSED };
     if (ev.root_id !== undefined && ev.root_id !== this.root_id) {
       return { status: 'rejected', error_code: C.ERR_ROOT_MISMATCH };
@@ -2994,7 +2995,7 @@ export class RootSim {
     if (oldEp !== this.resize_epoch || newEp !== oldEp + 1n) {
       return { status: 'rejected', error_code: C.ERR_INVALID_HEADER_FIELD };
     }
-    if (newEp === PAST_LAST_U64 || ev.event_seq === CLOSE_EVENT_SEQ) return this.closeExhausted();
+    if (newEp === PAST_LAST_U64 || eventSeq === CLOSE_EVENT_SEQ) return this.closeExhausted();
     this.resize_epoch = newEp;
     const cancelledRequests = [];
     for (const [reqId, info] of Array.from(this.active_measures.entries())) {

@@ -938,11 +938,15 @@ function verifyEventAdmission() {
   }
   const blocked = key(C.MAX_PENDING_EVENT_ACKS + 1);
   const later = key(C.MAX_PENDING_EVENT_ACKS + 2, { phase: C.KEY_PHASE_UP });
-  function saturated() {
+  function filled() {
     const root = setup();
     for (let seq = 2; seq <= C.MAX_PENDING_EVENT_ACKS; seq++) {
       assert.equal(root.dispatchTreeEvent(key(seq)).ack_required, true);
     }
+    return root;
+  }
+  function saturated() {
+    const root = filled();
     assert.equal(root.dispatchTreeEvent(blocked).error_code, C.ERR_LIMIT_EXCEEDED);
     assert.equal(root.pending_event_acks.size, C.MAX_PENDING_EVENT_ACKS);
     return root;
@@ -961,15 +965,17 @@ function verifyEventAdmission() {
   assert.equal(full.dispatchTreeEvent(blocked).error_code, C.ERR_ROOT_CLOSED);
 
   const resizing = setup();
-  const resize = decodeFrame(encodeEventFrame({
-    root_id: 1, root_incarnation: 1n, event_seq: 2n, timestamp_us: 3n,
+  const resizeAt = (event_seq) => decodeFrame(encodeEventFrame({
+    root_id: 1, root_incarnation: 1n, event_seq, timestamp_us: 3n,
     event_kind: C.EV_RESIZE, old_resize_epoch: 1n, new_resize_epoch: 2n,
     width_milli: 1000, height_milli: 1000, dpi_scale_milli: 1000,
   }));
+  const resize = resizeAt(2n);
   const busy = saturated();
   assert.equal(busy.resize(resize).status, 'resized');
   assert.equal(busy.dispatchTreeEvent(later).error_code, C.ERR_LIMIT_EXCEEDED);
   assert.equal(busy.close(header).status, 'closed');
+  assert.equal(busy.blocked_tree_event, null, 'a closed root keeps no waiting event');
   const reset = saturated();
   recover(reset);
   assert.equal(reset.dispatchTreeEvent(key(C.MAX_PENDING_EVENT_ACKS + 2,
@@ -997,11 +1003,40 @@ function verifyEventAdmission() {
   // The last sequence is kept for the close. An event that would be refused anyway does not close the root.
   assert.equal(last.dispatchTreeEvent(key(C.U64_MAX_SENTINEL, { structural_epoch: 2n })).error_code, C.ERR_NODE_NOT_FOUND);
   assert.equal(last.alive, true);
-  assert.equal(last.resize({ ...resize, event_seq: C.U64_MAX_SENTINEL }).error_code, C.ERR_COUNTER_EXHAUSTED);
+  assert.equal(last.resize(resizeAt(C.U64_MAX_SENTINEL)).error_code, C.ERR_COUNTER_EXHAUSTED);
   assert.equal(last.alive, false);
-  const crowded = saturated();
-  assert.equal(crowded.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
-  assert.equal(crowded.alive, true);
+  for (const crowded of [saturated(), filled()]) {
+    assert.equal(crowded.dispatchTreeEvent(key(C.U64_MAX_SENTINEL)).error_code, C.ERR_LIMIT_EXCEEDED);
+    assert.equal(crowded.alive, true);
+    assert.ok(crowded.blocked_tree_event, 'the refused event waits for space');
+  }
+}
+
+// Each way to run out of a counter also answers the measures still open. Resync has none left to answer.
+function verifyExhaustionClosesMeasures() {
+  const LAST = C.U64_MAX_SENTINEL;
+  const root = { root_id: 1, root_incarnation: 1n, structural_epoch: 1n };
+  const exhaust = {
+    commit: (sim) => sim.bindCommit({ ...root, commit_seq: LAST + 1n }),
+    resize: (sim) => sim.resize({ ...root, event_seq: 1n, old_resize_epoch: LAST, new_resize_epoch: LAST + 1n }),
+    'event sequence on a resize': (sim) => sim.resize({ ...root, event_seq: LAST, old_resize_epoch: LAST - 1n, new_resize_epoch: LAST }),
+    'event sequence on a tree event': (sim) => sim.dispatchTreeEvent({ ...root, event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN,
+      event_seq: LAST, target_node: { index: 0, gen: 0 } }),
+  };
+  for (const [name, run] of Object.entries(exhaust)) {
+    const resize_epoch = name === 'resize' ? LAST : LAST - 1n;
+    const sim = new RootSim(1, 1n, 1n, resize_epoch);
+    sim.latest_applied_commit = LAST - 1n;
+    sim.last_bound_commit = LAST;
+    const measure = { ...root, resize_epoch, node_id: { index: 1, gen: 1 } };
+    assert.equal(sim.requestMeasure({ ...measure, request_id: 1n, commit_seq: LAST - 1n, defer_until_resize: true }).status, 'pending');
+    assert.equal(sim.requestMeasure({ ...measure, request_id: 2n, commit_seq: LAST }).waiting_for_commit, true);
+    const res = run(sim);
+    assert.equal(res.error_code, C.ERR_COUNTER_EXHAUSTED, name);
+    assert.deepEqual(res.cancelled_requests, ['1', '2'], `${name}: open measures must be answered when the root closes`);
+    assert.equal(sim.active_measures.size, 0, name);
+    assert.equal(sim.alive, false, name);
+  }
 }
 
 function verifySchedulerTraces() {
@@ -1345,7 +1380,7 @@ function verifyMeasureCompletion() {
     measure_after_next: measure(2n),
     finish_newest: finish((log) => log.issued > 0 && String(log.issued)),
     finish_oldest: finish((log) => [...log.open.keys()][0]),
-    resize: (sim) => sim.resize({ root_id: 1, root_incarnation: 1n,
+    resize: (sim) => sim.resize({ root_id: 1, root_incarnation: 1n, event_seq: 1n,
       old_resize_epoch: sim.resize_epoch, new_resize_epoch: sim.resize_epoch + 1n }),
     resync: (sim, log) => {
       const res = sim.resync(at(sim, 0n));
@@ -1543,9 +1578,9 @@ function verifyRecovery() {
       }
     },
     resize: (sim, want) => {
-      const res = sim.resize({ ...root, old_resize_epoch: want.resize, new_resize_epoch: want.resize + 1n });
+      const res = sim.resize({ ...root, event_seq: want.event + 1n, old_resize_epoch: want.resize, new_resize_epoch: want.resize + 1n });
       if (isClosed(want)) assert.equal(res.error_code, C.ERR_ROOT_CLOSED);
-      else if (want.resize === LAST) expectExhausted(res, want);
+      else if (want.resize === LAST || want.event === LAST - 1n) expectExhausted(res, want);
       else {
         assert.equal(res.status, 'resized', 'a resize works during recovery');
         want.resize += 1n;
@@ -1595,16 +1630,43 @@ function verifyRecovery() {
   });
 
   // Requests with a wrong or old label change nothing, whatever state the root is in.
+  // Where the next commit, size or event would be past its last value, a refused one still leaves the root open.
   function probe(sim, want) {
     const before = describe(sim);
-    for (const wrong of [{ root_id: 2 }, { root_incarnation: 2n }, { structural_epoch: want.epoch - 1n },
-      ...(want.epoch < LAST ? [{ structural_epoch: want.epoch + 1n }] : [])]) {
+    const refused = (res, code, rule) => {
+      assert.deepEqual([res.status, res.error_code], ['rejected', isClosed(want) ? C.ERR_ROOT_CLOSED : code], rule);
+    };
+    const failed = want.phase === 'failed';
+    const wrongMount = [[{ root_id: 2 }, C.ERR_ROOT_MISMATCH], [{ root_incarnation: 2n }, C.ERR_STALE_INCARNATION]];
+    const wrongEpoch = [{ structural_epoch: want.epoch - 1n }, ...(want.epoch < LAST ? [{ structural_epoch: want.epoch + 1n }] : [])]
+      .map((wrong) => [wrong, C.ERR_STALE_STRUCTURAL_EPOCH]);
+
+    for (const [wrong, code] of [...wrongMount, ...wrongEpoch]) {
       assert.equal(sim.resync({ ...label(want), ...wrong }).status, 'ignored', 'a resync must name the current root, mount and epoch');
-      assert.equal(sim.authorizePresent({ ...label(want), ...wrong, resize_epoch: want.resize, commit_seq: want.applied }).status, 'rejected',
-        'a presentation must name the current root, mount and epoch');
+      refused(sim.authorizePresent({ ...label(want), ...wrong, resize_epoch: want.resize, commit_seq: want.applied }),
+        failed && 'structural_epoch' in wrong ? C.ERR_RESYNC_REQUIRED : code, 'a presentation must name the current root, mount and epoch');
     }
-    const old = { structural_epoch: want.epoch - 1n };
-    assert.equal(sim.dispatchTreeEvent(event(want, old)).error_code, eventBarrier(want) || C.ERR_STALE_STRUCTURAL_EPOCH);
+
+    const nextCommit = want.bound + 1n;
+    const wrongCommits = [[want.applied, C.ERR_DUPLICATE_COMMIT_SEQ],
+      ...(nextCommit <= LAST ? [[nextCommit + 1n, C.ERR_COMMIT_SEQ_GAP], [LAST + 1n, C.ERR_COMMIT_SEQ_GAP]] : [])]
+      .map(([commit_seq, code]) => [{ commit_seq }, failed ? C.ERR_RESYNC_REQUIRED : code]);
+    if (failed) wrongCommits.push([{}, C.ERR_RESYNC_REQUIRED]);
+    for (const [wrong, code] of [...wrongMount, ...wrongEpoch, ...wrongCommits]) {
+      refused(sim.bindCommit({ ...label(want), commit_seq: nextCommit, ...wrong }), code, 'a commit must be the next one of the current epoch');
+    }
+
+    const size = want.resize;
+    const wrongSizes = [[size, size], [size - 1n, size], [size - 1n, size + 1n],
+      ...(size < LAST ? [[size, size + 2n], [size, LAST + 1n], [LAST, LAST + 1n]] : [])]
+      .map(([old_resize_epoch, new_resize_epoch]) => [{ old_resize_epoch, new_resize_epoch }, C.ERR_INVALID_HEADER_FIELD]);
+    for (const [wrong, code] of [...wrongMount, ...wrongSizes]) {
+      refused(sim.resize({ ...root, event_seq: LAST, old_resize_epoch: size, new_resize_epoch: size + 1n, ...wrong }), code,
+        'a resize must continue from the current size of the current root');
+    }
+
+    refused(sim.dispatchTreeEvent(event(want, { structural_epoch: want.epoch - 1n })),
+      eventBarrier(want) || C.ERR_STALE_STRUCTURAL_EPOCH, 'a tree event must name the current epoch');
     assert.equal(describe(sim), before, 'a request with an old or wrong label changed state');
   }
 
@@ -1661,6 +1723,7 @@ function main() {
   verifyCodecSafetyGuards();
   verifyEncoderConstraints();
   verifyEventAdmission();
+  verifyExhaustionClosesMeasures();
   verifyStagingAndDeepTreeRegressions();
   verifySparseAllocatorSnapshot();
   verifyTextMeasureReplayFencing();

@@ -730,7 +730,7 @@ pub const FOCUS_WINDOW_LOST: u8 = 4u8
 pub const CLOSE_REASON_USER: u8 = 1u8
 /// Application requested root unmount/close.
 pub const CLOSE_REASON_PROGRAMMATIC: u8 = 2u8
-/// OS or runtime shutdown.
+/// OS or runtime shutdown, or the host closed the root because a rebuild failed or a counter ran out.
 pub const CLOSE_REASON_SYSTEM_SHUTDOWN: u8 = 3u8
 
 // --- Protocol control and reply frame kinds ---

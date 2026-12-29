@@ -385,7 +385,7 @@
     "close_reasons": [
       { "name": "CLOSE_REASON_USER", "type": "u8", "value": 1, "doc": "User closed the window." },
       { "name": "CLOSE_REASON_PROGRAMMATIC", "type": "u8", "value": 2, "doc": "Application requested root unmount/close." },
-      { "name": "CLOSE_REASON_SYSTEM_SHUTDOWN", "type": "u8", "value": 3, "doc": "OS or runtime shutdown." }
+      { "name": "CLOSE_REASON_SYSTEM_SHUTDOWN", "type": "u8", "value": 3, "doc": "OS or runtime shutdown, or the host closed the root because a rebuild failed or a counter ran out." }
     ],
     "control_kinds": [
       { "name": "CTRL_COMMIT_ACCEPTED", "type": "u8", "value": 1, "payload_bytes": 44, "doc": "Host acknowledges atomic commit and deletion reuse watermark." },

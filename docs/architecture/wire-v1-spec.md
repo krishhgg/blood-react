@@ -170,7 +170,7 @@ When a slot at **`gen == MAX_NODE_GEN (0xFFFF_FFFF)`** is deleted and committed:
 | `event_seq` | Continues | Another event would be delivered and only the last value is left |
 | Bound and applied `commit_seq` | Restart at `0` | Another commit is to be bound |
 
-A tree event that would be refused anyway (§6.2) does not close the root. Node generations are different: they retire their slot (§3.3). Measure request IDs may be reused after they complete (§7), so they do not run out.
+A commit, resize or tree event that would be refused anyway does not close the root. Node generations are different: they retire their slot (§3.3). Measure request IDs may be reused after they complete (§7), so they do not run out.
 
 ---
 
