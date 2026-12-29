@@ -1,0 +1,105 @@
+/// Widths and heights as styles give them. All of them are of the border box.
+namespace breact.layout
+
+/// The limits that `min-height` and `max-height` set. A limit can be the height of the content.
+@derive(Copy)
+priv struct Limits {
+    low: i64 = 0
+    high: i64 = 2_147_483_647
+    low_is_content: bool = false
+    high_is_content: bool = false
+}
+
+priv fn is_free(limits: Limits) -> bool {
+    limits.low == 0 && limits.high == LARGEST && !limits.low_is_content && !limits.high_is_content
+}
+
+priv fn needs_content(limits: Limits) -> bool { limits.low_is_content || limits.high_is_content }
+
+/// A minimum wins over a maximum.
+priv fn clamp_height(limits: Limits, height: i64, content: i64) -> i64 {
+    let high = if limits.high_is_content { content } else { limits.high }
+    let low = if limits.low_is_content { content } else { limits.low }
+    std.num.max(std.num.min(height, high), low)
+}
+
+/// `containing` is the height that percentages refer to, if it is known.
+priv fn height_limits(style: Style, containing: Option<i64>) -> Limits {
+    let limits = Limits {}
+    match style.min_height {
+        .Auto => {}
+        .Px(px) => { limits.low = px.to_i64() }
+        .Percent(percent) => { if containing is .Some(whole) { limits.low = percent_of(percent, whole) } }
+        _ => { limits.low_is_content = true }
+    }
+    match style.max_height {
+        .Auto => {}
+        .Px(px) => { limits.high = px.to_i64() }
+        .Percent(percent) => { if containing is .Some(whole) { limits.high = percent_of(percent, whole) } }
+        _ => { limits.high_is_content = true }
+    }
+    limits
+}
+
+/// A height that does not depend on the content.
+priv fn given_height(height: Size, containing: Option<i64>) -> Option<i64> {
+    match height {
+        .Px(px) => .Some(px.to_i64()),
+        .Percent(percent) => match containing {
+            .Some(whole) => .Some(percent_of(percent, whole)),
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+priv fn asks_content(size: Size) -> bool {
+    size is .MinContent | .MaxContent | .FitContent
+}
+
+priv fn needs_widths(style: Style) -> bool {
+    asks_content(style.width) || asks_content(style.min_width) || asks_content(style.max_width)
+}
+
+/// The widths of the border box that the content asks for, and the space there is.
+@derive(Copy)
+priv struct Content {
+    min: i64
+    max: i64
+    space: i64
+}
+
+/// `auto` is `fit-content` here.
+priv fn width_of(content: Content, size: Size, containing: i64) -> i64 {
+    match size {
+        .Px(px) => px.to_i64(),
+        .Percent(percent) => percent_of(percent, containing),
+        .MinContent => content.min,
+        .MaxContent => content.max,
+        .Auto | .FitContent => std.num.max(content.min, std.num.min(content.space, content.max)),
+    }
+}
+
+/// `width` within the limits that `min-width` and `max-width` set.
+priv fn limit_width(content: Content, width: i64, style: Style, containing: i64, sides: i64) -> i64 {
+    let high = if style.max_width is .Auto { LARGEST } else { width_of(content, style.max_width, containing) }
+    let low = if style.min_width is .Auto { 0 } else { width_of(content, style.min_width, containing) }
+    std.num.max(std.num.max(std.num.min(width, high), low), sides)
+}
+
+/// `own` is the width of the content that is being added up, the smallest or the largest.
+priv fn block_child_width(style: Style, content: Content, own: i64, sides: i64) -> i64 {
+    let width = known_width(style.width, content, own) ?? own
+    let high = known_width(style.max_width, content, own) ?? LARGEST
+    let low = known_width(style.min_width, content, own) ?? 0
+    std.num.max(std.num.max(std.num.min(width, high), low), sides)
+}
+
+/// `.None` for `auto` and for percentages of a width that is being looked for.
+priv fn known_width(size: Size, content: Content, own: i64) -> Option<i64> {
+    match size {
+        .Auto | .Percent(_) => .None,
+        .FitContent => .Some(own),
+        _ => .Some(width_of(content, size, 0)),
+    }
+}

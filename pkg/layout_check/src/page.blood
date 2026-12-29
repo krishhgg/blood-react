@@ -1,0 +1,40 @@
+/// A tree of boxes for tests.
+namespace breact.layout_check
+
+/// Position 0 is the container of the page.
+priv struct Page {
+    nodes: Vec<Node>
+    width: i32
+    height: i32
+}
+
+priv struct Node {
+    style: breact.layout.Style
+    parent: u32 = 0xFFFF_FFFF
+    first_child: u32 = 0xFFFF_FFFF
+    next: u32 = 0xFFFF_FFFF
+}
+
+impl breact.layout.Source for Page {
+    fn count(source: Page) -> u64 { source.nodes.len() }
+    fn parent(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].parent }
+    fn first_child(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].first_child }
+    fn next(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].next }
+    fn style(source: Page, at: u32) -> view breact.layout.Style { source.nodes[at.to_u64()].style }
+}
+
+priv fn new_page(width: i32, height: i32) -> Page {
+    Page { nodes: [Node { style: breact.layout.Style {} }], width, height }
+}
+
+/// Adds the last child of `parent`. `last` is the child before it, or `NONE`.
+priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layout.Style) -> u32 {
+    let at = page.nodes.len().to_u32()
+    page.nodes.push(Node { style, parent })
+    if last == breact.layout.NONE {
+        page.nodes[parent.to_u64()].first_child = at
+    } else {
+        page.nodes[last.to_u64()].next = at
+    }
+    at
+}

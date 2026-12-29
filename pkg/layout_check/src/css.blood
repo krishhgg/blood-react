@@ -1,0 +1,113 @@
+/// Reads the pages that `scripts/layout-pages.mjs` writes. Whatever layout cannot do yet is refused
+/// here with its name, so that no test compares a box that is wrong in a known way.
+namespace breact.layout_check
+
+@derive(Eq, Show)
+priv struct Refused {
+    what: str
+}
+
+/// Each line is the depth of a node, a space and its declarations.
+priv fn read_page(text: str) -> Page fails { Refused } {
+    let lines = text.lines()
+    let page = new_page(400_000, 300_000)
+    // The last node at each depth. The root is at depth 0.
+    let open: Vec<u32> = [0]
+    for line in lines {
+        let space = line.find(" ") ?? line.len()
+        let depth = std.num.parse_u64(line[0..space]) ?? 0
+        if depth == 0 || depth > open.len() { fail Refused { what: "the line '$line'" } }
+        let rest = line[std.num.min(space + 1, line.len())..line.len()]
+        let tab = rest.find("\t") ?? rest.len()
+        let parent = open[depth - 1]
+        let style = read_style(rest[0..tab])?
+        if tab < rest.len() { fail Refused { what: "text" } }
+        let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
+        let at = add_node(mut page, parent, last, move style)
+        open.truncate(depth)
+        open.push(at)
+    }
+    page
+}
+
+priv fn read_style(css: str) -> breact.layout.Style fails { Refused } {
+    let style = breact.layout.Style {}
+    for declaration in css.split(";") {
+        if declaration.is_empty() { continue }
+        let colon = declaration.find(":") ?? 0
+        set(mut style, declaration[0..colon], declaration[colon + 1..declaration.len()])?
+    }
+    style
+}
+
+priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
+    if name == "display" {
+        style.display = if value == "none" { .None } else if value == "block" { .Block } else { fail refused(name, value) }
+    } else if name.starts_with("margin-") {
+        style.margin[side(name, name[7..name.len()])?] = size(name, value)?
+    } else if name.starts_with("padding-") {
+        style.padding[side(name, name[8..name.len()])?] = length(name, value)?
+    } else if name.starts_with("border-") && name.ends_with("-width") {
+        style.border[side(name, name[7..name.len() - 6])?] = match length(name, value)? {
+            .Px(px) => px,
+            .Percent(_) => { fail refused(name, value) }
+        }
+    } else {
+        set_size(mut style, name, value)?
+    }
+}
+
+priv fn set_size(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
+    let is_limit = name.starts_with("max-") && value == "none"
+    let parsed = if is_limit { breact.layout.Size.Auto } else { size(name, value)? }
+    if name == "width" {
+        style.width = parsed
+    } else if name == "height" {
+        style.height = parsed
+    } else if name == "min-width" {
+        style.min_width = parsed
+    } else if name == "min-height" {
+        style.min_height = parsed
+    } else if name == "max-width" {
+        style.max_width = parsed
+    } else if name == "max-height" {
+        style.max_height = parsed
+    } else {
+        fail refused(name, value)
+    }
+}
+
+priv fn refused(name: str, value: str) -> Refused { Refused { what: "$name:$value" } }
+
+priv fn side(name: str, value: str) -> u64 fails { Refused } {
+    if value == "top" { return breact.layout.TOP }
+    if value == "right" { return breact.layout.RIGHT }
+    if value == "bottom" { return breact.layout.BOTTOM }
+    if value == "left" { return breact.layout.LEFT }
+    fail refused(name, "")
+}
+
+priv fn number(name: str, value: str) -> f64 fails { Refused } {
+    std.num.parse_f64(value) ?? { fail refused(name, value) }
+}
+
+priv fn size(name: str, value: str) -> breact.layout.Size fails { Refused } {
+    if value == "auto" { return .Auto }
+    if value == "min-content" { return .MinContent }
+    if value == "max-content" { return .MaxContent }
+    if value == "fit-content" { return .FitContent }
+    match length(name, value)? {
+        .Px(px) => .Px(px),
+        .Percent(percent) => .Percent(percent),
+    }
+}
+
+/// Thousandths, rounded to the nearest for px and cut for percentages, as the style contract asks.
+priv fn length(name: str, value: str) -> breact.layout.Length fails { Refused } {
+    if value.ends_with("px") {
+        let milli = number(name, value[0..value.len() - 2])? * 1000.0
+        return .Px((if milli < 0.0 { milli - 0.5 } else { milli + 0.5 }).to_i32())
+    }
+    if value.ends_with("%") { return .Percent((number(name, value[0..value.len() - 1])? * 1000.0).to_i32()) }
+    fail refused(name, value)
+}
