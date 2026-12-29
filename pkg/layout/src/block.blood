@@ -46,7 +46,28 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
         child = displayed(source, source.next(child))
     }
     let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
-    Placed { height: height_of(given.height, height) }
+    if given.height is .Unknown | .Content { return Placed { height } }
+    let given_height = height_of(given.height, height)
+    let shift = content_shift(style, given_height - height)
+    if shift != 0 { shift_children(mut layout, source, at, shift) }
+    Placed { height: given_height }
+}
+
+/// How far `align-content` moves the content of a block down. Too much content stays at the top,
+/// whatever the alignment.
+priv fn content_shift(style: Style, free: i64) -> i64 {
+    let space = std.num.max(free, 0)
+    space_before(settled(style.align_content, false, space), space, 0, 1)
+}
+
+/// `align-content` moves all children of a block together.
+priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift: i64) {
+    let child = displayed(source, source.first_child(at))
+    while child != NONE {
+        let y = layout.cells[child.to_u64()].rect.y
+        layout.cells[child.to_u64()].rect.y = stored(y.to_i64() + shift)
+        child = displayed(source, source.next(child))
+    }
 }
 
 /// The height of the content box, if percentages may refer to it.

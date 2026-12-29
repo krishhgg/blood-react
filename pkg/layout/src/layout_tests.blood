@@ -41,6 +41,14 @@ test "small factors add up" {
     assert total(items) == 1_000_000
 }
 
+test "items that fit when each size is cut stay on one line" {
+    assert 3 * browser_units(33_334) <= browser_units(100_000)
+    assert 3 * browser_units(33_350) > browser_units(100_000)
+    // An eighth of 100.5px is 12.5625px, which layout stores as 12562.
+    assert browser_units(12_562) == 804
+    assert browser_units(-1_000) == -64
+}
+
 test "the largest sizes and factors do not overflow" {
     let grown: Vec<Item> = []
     let shrunk: Vec<Item> = []

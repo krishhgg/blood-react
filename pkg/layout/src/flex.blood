@@ -1,10 +1,12 @@
-/// Flex containers with one line, in the steps of CSS Flexbox 9. "Main" and "cross" are as there: `start` sides
-/// are the ones that `row-reverse` and `column-reverse` turn around.
+/// Flex containers, in the steps of CSS Flexbox 9. "Main" and "cross" are as there: `start` sides are
+/// the ones that `row-reverse`, `column-reverse` and `wrap-reverse` turn around.
 namespace breact.layout
 
 /// A flex container and the size of its content box. Heights are `.None` where the content gives them.
 priv struct Container {
+    wrap: Wrap
     justify_content: Distribute
+    align_content: Distribute
     align_items: Align
     axes: Axes
     left: i64
@@ -14,12 +16,14 @@ priv struct Container {
     /// Only if percentages may refer to it.
     definite_height: Option<i64>
     main_gap: i64
+    cross_gap: i64
 }
 
 @derive(Copy)
 priv struct Axes {
     is_row: bool
     is_reversed: bool
+    is_wrap_reversed: bool
     main_start: u64
     main_end: u64
     cross_start: u64
@@ -51,6 +55,8 @@ priv struct Item {
     /// The question that places the item.
     height: Height = .Content
     align: Align = .Stretch
+    /// Sorts the items by `order`, and those with the same one by their position.
+    rank: i64 = 0
 }
 
 @derive(Copy)
@@ -65,9 +71,10 @@ priv fn is_flex(style: Style) -> bool { style.display == .Flex }
 priv fn axes_of(style: Style) -> Axes {
     let is_row = is_row(style)
     let is_reversed = style.direction is .RowReverse | .ColumnReverse
+    let is_wrap_reversed = style.wrap == .Reverse
     let (main_start, main_end) = sides_of(is_row, is_reversed)
-    let (cross_start, cross_end) = sides_of(!is_row, false)
-    Axes { is_row, is_reversed, main_start, main_end, cross_start, cross_end }
+    let (cross_start, cross_end) = sides_of(!is_row, is_wrap_reversed)
+    Axes { is_row, is_reversed, is_wrap_reversed, main_start, main_end, cross_start, cross_end }
 }
 
 priv fn is_row(style: Style) -> bool { style.direction is .Row | .RowReverse }
@@ -84,9 +91,12 @@ priv fn container_of(style: Style, axes: Axes, across: Across, given: Height) ->
     let definite_height = definite_content(given, ends)
     let height = definite_height
     if given is .Loose(loose) { height = .Some(std.num.max(loose.to_i64() - ends, 0)) }
-    let gap = if axes.is_row { length_of(style.column_gap, width) } else { length_of(style.row_gap, definite_height ?? 0) }
+    let column_gap = length_of(style.column_gap, width)
+    let row_gap = length_of(style.row_gap, definite_height ?? 0)
     Container {
+        wrap: style.wrap,
         justify_content: style.justify_content,
+        align_content: style.align_content,
         align_items: style.align_items,
         axes,
         left: edge(style, LEFT, containing),
@@ -94,7 +104,8 @@ priv fn container_of(style: Style, axes: Axes, across: Across, given: Height) ->
         width,
         height,
         definite_height,
-        main_gap: gap,
+        main_gap: if axes.is_row { column_gap } else { row_gap },
+        cross_gap: if axes.is_row { row_gap } else { column_gap },
     }
 }
 
@@ -106,17 +117,28 @@ priv fn flex_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     let is_row = container.axes.is_row
 
     layout.items.clear()
+    let has_order = false
     let child = displayed(source, source.first_child(at))
     while child != NONE {
         let item = if is_row { row_item(mut layout, source, child, container) } else { column_item(mut layout, source, child, container) }
+        let order = source.style(child).order.to_i64()
+        item.rank = rank_of(order, layout.items.len())
+        has_order = has_order || order != 0
         layout.items.push(item)
         child = displayed(source, source.next(child))
     }
     if is_missing(layout) { return Placed {} }
+    if has_order { layout.items.sort_by { a, b => a.rank.cmp(b.rank) } }
 
     let main_room = if is_row { Option.Some(container.width) } else { container.height }
-    layout.lines.clear()
-    layout.lines.push(Line { from: 0, to: layout.items.len() })
+    // Without a known size there is one line (Flexbox 9.3).
+    find_lines(mut layout, source, Breaks {
+        start: container.axes.main_start,
+        end: container.axes.main_end,
+        containing: container.width,
+        gap: container.main_gap,
+        room: if container.wrap == .No { .None } else { main_room },
+    })
     let main_size = main_room ?? longest_line(layout, container.main_gap)
     if !is_row && given.height is .Unknown { return Placed { height: main_size + ends } }
     for i in 0..layout.lines.len() {
@@ -127,18 +149,21 @@ priv fn flex_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     if is_row { find_heights(mut layout, source, container) }
     if is_missing(layout) { return Placed {} }
     let cross_room = if is_row { container.height } else { Option.Some(container.width) }
-    let lines_size = find_line_size(mut layout, cross_room)
+    let lines_size = find_line_sizes(mut layout, container, cross_room)
     if given.height is .Unknown { return Placed { height: lines_size + ends } }
 
     let cross_size = cross_room ?? lines_size
+    if container.align_content == .Stretch && cross_size > lines_size { stretch_lines(mut layout, cross_size - lines_size) }
     stretch_items(mut layout, source, container)
     for item in layout.items { let _ = ask_place(mut layout, source, item.at, item.across, item.height) }
     if is_missing(layout) { return Placed {} }
 
-    place_line(mut layout, source, container, layout.lines[0], main_size)
+    set_rects(mut layout, source, container, main_size, cross_size)
     let height = height_of(given.height, (if is_row { cross_size } else { main_size }) + ends)
     Placed { height }
 }
+
+priv fn rank_of(order: i64, position: u64) -> i64 { order * 4_294_967_296 + position.to_i64() }
 
 priv fn row_item<S: Source>(mut layout: Layout, source: S, at: u32, container: Container) -> Item {
     let style = source.style(at)
@@ -171,7 +196,7 @@ priv fn definite_width(width: Size, containing: i64) -> Option<i64> {
 priv fn column_item<S: Source>(mut layout: Layout, source: S, at: u32, container: Container) -> Item {
     let style = source.style(at)
     let item = new_item(at, style, container)
-    let fills = stretches(style, container.axes, item.align)
+    let fills = container.wrap == .No && stretches(style, container.axes, item.align)
     // Without its width there is nothing to ask yet.
     let .Some(width) = width_in(mut layout, source, at, container.width, fills) else { return item }
     item.cross = width
@@ -237,6 +262,50 @@ priv fn stretches(style: Style, axes: Axes, align: Align) -> bool {
     align == .Stretch && size is .Auto
 }
 
+/// How items stand in lines: the sides of their margins, and the gap between them. Without `room` there is one
+/// line.
+@derive(Copy)
+priv struct Breaks {
+    start: u64
+    end: u64
+    /// The width that percentages in margins refer to.
+    containing: i64
+    gap: i64
+    room: Option<i64>
+}
+
+priv fn find_lines<S: Source>(mut layout: Layout, source: S, breaks: Breaks) {
+    layout.lines.clear()
+    let from: u64 = 0
+    if breaks.room is .Some(limit) {
+        let (used, used_cut) = (0 - breaks.gap, 0 - browser_units(breaks.gap))
+        for i in 0..layout.items.len() {
+            let item = layout.items[i]
+            let margin = source.style(item.at).margin
+            let size = item.hypothetical + item.main_margins
+            let size_cut = browser_units(item.hypothetical)
+                + browser_units(margin_of(margin[breaks.start], breaks.containing))
+                + browser_units(margin_of(margin[breaks.end], breaks.containing))
+            used += breaks.gap + size
+            used_cut += browser_units(breaks.gap) + size_cut
+            // What fits exactly never breaks, although the cut sizes can add up to more.
+            if i == from || used <= limit || used_cut <= browser_units(limit) { continue }
+            layout.lines.push(Line { from, to: i })
+            from = i
+            used = size
+            used_cut = size_cut
+        }
+    }
+    layout.lines.push(Line { from, to: layout.items.len() })
+}
+
+/// Browsers cut each length to 1/64 px. Rows such as three items of 33.34% break or don't break because of
+/// that, so only for this decision lengths are cut in the same way. Percentages have already lost up to a
+/// thousandth, and on average the half that is added here.
+priv fn browser_units(length: i64) -> i64 {
+    (length * 64 + (if length < 0 { -32i64 } else { 32 })) / 1_000
+}
+
 priv fn gaps_in(line: Line, gap: i64) -> i64 {
     if line.to > line.from { gap * (line.to - line.from - 1).to_i64() } else { 0 }
 }
@@ -253,7 +322,7 @@ priv fn longest_line(layout: Layout, gap: i64) -> i64 {
 
 /// The height of each item of a row as if it were alone (Flexbox 9.4, step 7).
 priv fn find_heights<S: Source>(mut layout: Layout, source: S, container: Container) {
-    let has_given_line = container.height is .Some(_)
+    let has_given_line = container.wrap == .No && container.height is .Some(_)
     for i in 0..layout.items.len() {
         let item = layout.items[i]
         let style = source.style(item.at)
@@ -271,12 +340,25 @@ priv fn find_heights<S: Source>(mut layout: Layout, source: S, container: Contai
     }
 }
 
-/// The cross size of the line (Flexbox 9.4, step 8), which is `room` if that is known.
-priv fn find_line_size(mut layout: Layout, room: Option<i64>) -> i64 {
-    let highest: i64 = 0
-    for item in layout.items { highest = std.num.max(highest, item.cross + item.cross_margins) }
-    layout.lines[0].cross = room ?? highest
-    room ?? highest
+/// The cross size of each line (Flexbox 9.4, step 8). Returns the size of all of them with the gaps.
+priv fn find_line_sizes(mut layout: Layout, container: Container, room: Option<i64>) -> i64 {
+    let total = container.cross_gap * (layout.lines.len() - 1).to_i64()
+    for line in mut layout.lines {
+        for j in line.from..line.to {
+            let item = layout.items[j]
+            line.cross = std.num.max(line.cross, item.cross + item.cross_margins)
+        }
+        if container.wrap == .No && room is .Some(size) { line.cross = size }
+        total += line.cross
+    }
+    total
+}
+
+priv fn stretch_lines(mut layout: Layout, free: i64) {
+    let count = layout.lines.len().to_i64()
+    for i in 0..layout.lines.len() {
+        layout.lines[i].cross += part(free, i.to_i64() + 1, count) - part(free, i.to_i64(), count)
+    }
 }
 
 /// The final cross sizes (Flexbox 9.4, step 11) and the heights to ask for.
@@ -323,7 +405,7 @@ priv fn stretch_width<S: Source>(mut layout: Layout, source: S, mut item: Item, 
     item.across = across_of(style, item.cross, container.width)
 }
 
-/// Flexbox 9.9.1 and 9.9.2, as browsers do it.
+/// Flexbox 9.9.1 and 9.9.2, as browsers do it. For a column that wraps, both are the width of one line.
 priv fn flex_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
     let style = source.style(at)
     if !is_row(style) { return block_widths(mut layout, source, at) }
@@ -333,9 +415,9 @@ priv fn flex_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, 
     let is_first = true
     let child = displayed(source, source.first_child(at))
     while child != NONE {
-        let (narrow, wide) = item_widths(mut layout, source, child)
+        let (narrow, wide) = item_widths(mut layout, source, child, style)
         let space = if is_first { 0 } else { gap }
-        min += space + narrow
+        min = if style.wrap == .No { min + space + narrow } else { std.num.max(min, narrow) }
         max += space + wide
         is_first = false
         child = displayed(source, source.next(child))
@@ -347,9 +429,10 @@ priv fn flex_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, 
 
 /// What an item of a row adds to the widths of its container. It is what the item would add to a block,
 /// unless its basis is a length from which it can't grow or shrink to that. Then it is the limited
-/// basis.
-priv fn item_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, i64) {
+/// basis. Browsers don't do this for the smallest width of a row that wraps.
+priv fn item_widths<S: Source>(mut layout: Layout, source: S, at: u32, container: Style) -> (i64, i64) {
     let style = source.style(at)
+    let wraps = container.wrap != .No
     let sides = edges(style, LEFT, RIGHT, 0)
     let around = margins(style, LEFT, RIGHT, 0)
     let (min, max) = ask_widths(mut layout, at) ?? (0i64, 0i64)
@@ -359,7 +442,7 @@ priv fn item_widths<S: Source>(mut layout: Layout, source: S, at: u32) -> (i64, 
     if (if style.basis is .Auto { style.width } else { style.basis }) is .Px(px) {
         let base = std.num.max(px.to_i64(), sides)
         let limited = std.num.max(limited_basis(style, content, base), sides)
-        if is_stuck(style, base, narrow) { narrow = limited }
+        if !wraps && is_stuck(style, base, narrow) { narrow = limited }
         if is_stuck(style, base, wide) { wide = limited }
     }
     (narrow + around, wide + around)

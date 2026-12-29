@@ -29,6 +29,9 @@ pub enum Display { None, Block, Flex }
 @derive(Copy, Eq, Show)
 pub enum Direction { Row, RowReverse, Column, ColumnReverse }
 
+@derive(Copy, Eq, Show)
+pub enum Wrap { No, Yes, Reverse }
+
 /// A width, a height, a limit of them, a flex basis or a margin. Compare with `is`: a call of `==` for each
 /// comparison made layout 6% slower.
 @derive(Copy, Eq, Show)
@@ -53,7 +56,7 @@ pub enum Length { Px(i32), Percent(i32) }
 @derive(Copy, Eq, Show)
 pub enum Align { Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd }
 
-/// `justify-content`. `Stretch` is also `normal`.
+/// `justify-content` and `align-content`. `Stretch` is also `normal`, and `baseline` is `FlexStart`.
 @derive(Copy, Eq, Show)
 pub enum Distribute {
     Stretch
@@ -75,13 +78,16 @@ pub enum Distribute {
 pub struct Style {
     pub display: Display = .Block
     pub direction: Direction = .Row
+    pub wrap: Wrap = .No
     pub justify_content: Distribute = .Stretch
     pub align_items: Align = .Stretch
     pub align_self: Option<Align> = .None
+    pub align_content: Distribute = .Stretch
     /// From `flex_factor`.
     pub grow: i64 = 0
     pub shrink: i64 = 1_048_576
     pub basis: Size = .Auto
+    pub order: i32 = 0
     pub row_gap: Length = .Px(0)
     pub column_gap: Length = .Px(0)
     pub width: Size = .Auto

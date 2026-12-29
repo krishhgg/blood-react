@@ -79,7 +79,7 @@ const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe ce
   'space-between', 'space-around', 'space-evenly', 'stretch', 'normal'];
 const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end'];
 
-/** A page made from a seed. */
+/** A page made from a seed. It has no column that wraps. */
 export function randomPage(seed) {
   const random = randomFrom(seed);
   const px = () => `${random.pick(PX)}px`;
@@ -103,6 +103,7 @@ export function randomPage(seed) {
       add(`flex-basis:${random.chance(0.6) ? px() : random.chance(0.6) ? percent() : random.pick(['content', ...CONTENT_SIZES])}`);
     }
     if (random.chance(0.25)) add(`align-self:${random.pick(ALIGN)}`);
+    if (random.chance(0.15)) add(`order:${random.pick([-1, 1, 1, 2])}`);
     if (random.chance(0.1)) add(`margin-${random.pick(SIDES)}:auto`);
     if (random.chance(0.2)) add('overflow:hidden');
   }
@@ -124,19 +125,25 @@ export function randomPage(seed) {
       add(`margin-${side}:${random.chance(0.7) ? px() : random.chance(0.5) ? '-10px' : percent()}`);
     }
     if (depth > 1 && (left <= 0 || random.chance(0.3))) {
+      if (random.chance(0.15)) add(`align-content:${random.pick(DISTRIBUTE)}`);
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');
       return [style(), words];
     }
     const own = { hasItems: false };
     if (isFlex) {
       const direction = random.pick(['row', 'row', 'column', 'column', 'row-reverse', 'column-reverse']);
+      const isRow = direction.startsWith('row');
+      // pkg/layout_check refuses a wrapping column without its own width and height.
+      const wrap = isRow && random.chance(0.4) ? random.pick(['wrap', 'wrap', 'wrap-reverse']) : 'nowrap';
       own.hasItems = true;
       add('display:flex');
       add(`flex-direction:${direction}`);
+      add(`flex-wrap:${wrap}`);
       if (random.chance(0.4)) add(`justify-content:${random.pick(DISTRIBUTE)}`);
       if (random.chance(0.4)) add(`align-items:${random.pick(ALIGN)}`);
       if (random.chance(0.3)) add(`gap:${random.chance(0.8) ? random.pick(['5px', '10px']) : '10%'}`);
     }
+    if (random.chance(isFlex ? 0.3 : 0.1)) add(`align-content:${random.pick(DISTRIBUTE)}`);
     const children = [];
     for (let n = random.below(5); n > 0 && left > 0 && depth < 7; n--) children.push(box(depth + 1, own));
     return [style(), ...children];
