@@ -28,7 +28,7 @@ What the repository checks now:
 
 - **Dependency versions.** [Both React versions load in one Node process](../../packages/reconciler/adapters/isolation.test.mjs), each with its own pinned reconciler and scheduler. This test does not render anything.
 - **Host callback order.** [Small trees rendered on an in-memory host](../../packages/reconciler/adapters/callback-order.test.mjs) show when each React version creates, places, updates and removes host nodes. The cases include Suspense, a layout effect that updates state, a failed host update and two roots. This tests React itself, not a Blood React adapter.
-- **Phase 0 spike.** [A separate prototype](../architecture/phase0-quickjs-spike.md) ran both versions in QuickJS-ng with `useState`, `useRef` and a measuring `useLayoutEffect`. It is not the planned adapter and does not cover the other features below.
+- **Phase 0 spike.** [An early prototype](../architecture/phase0-quickjs-spike.md) ran both versions in QuickJS-ng with `useState`, `useRef` and a measuring `useLayoutEffect`. It is gone. The bridge and the [recovery scenarios](../../packages/reconciler/adapters/bridge-recovery.scenarios.mjs) now run in QuickJS with both versions instead. They are not an adapter for applications, and do not cover the other features below.
 
 "Planned" in this table means designed for but not implemented or tested.
 
