@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+/**
+ * Asks Chromium where the boxes of the test pages are. The answers are kept in
+ * `layout/v1/chromium.json`.
+ *
+ * Usage:
+ *   node scripts/layout-chromium.mjs CHROMIUM          # ask again and write the answers
+ *   node scripts/layout-chromium.mjs CHROMIUM --check  # compare this Chromium with the record, write nothing
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { REPO_ROOT } from './style-contract.mjs';
+import { VIEWPORT, htmlOf, loadCases, randomPage } from './layout-pages.mjs';
+import { testFont } from './test-font.mjs';
+
+const RECORD_PATH = 'layout/v1/chromium.json';
+
+/** The seeds of the random pages in the record. */
+const SEEDS = Array.from({ length: 300 }, (_, i) => i + 1);
+
+/** All pages of the record: the cases by name, then random ones by seed. */
+export function recordedPages() {
+  return [
+    ...loadCases().map(({ name, page }) => ({ name, page })),
+    ...SEEDS.map((seed) => ({ name: `random ${seed}`, page: randomPage(seed) })),
+  ];
+}
+
+export function loadRecord() {
+  return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, RECORD_PATH), 'utf8'));
+}
+
+/** Runs in the page. A box is relative to its parent. One that is not displayed is null. */
+function ask(pages) {
+  const host = document.getElementById('host');
+  return pages.map((html) => {
+    host.innerHTML = html;
+    return [...host.querySelectorAll('div')].map((element) => {
+      if (element.getClientRects().length === 0) return null;
+      const [box, parent] = [element, element.parentElement].map((each) => each.getBoundingClientRect());
+      return [box.x - parent.x, box.y - parent.y, box.width, box.height];
+    });
+  });
+}
+
+/** The boxes of each page, in px. */
+export function askChromium(executable, pages) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-chromium-'));
+  try {
+    const file = path.join(dir, 'page.html');
+    // In the style contract every box is border-box and every border solid. Layout gives scrollbars no space.
+    fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>
+@font-face { font-family: Test; src: url(data:font/ttf;base64,${testFont().toString('base64')}) }
+body { margin: 0 }
+#host { width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px }
+#host { display: flow-root; font-size: 0; line-height: 0 }
+#host div { font: 20px/20px Test; display: flow-root; box-sizing: border-box; border: 0 solid; scrollbar-width: none }
+</style><body><div id="host"></div><script>
+${ask}
+const answer = (value) => { document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(value)) + ':end'; };
+document.fonts.load('20px Test').then(([font]) => answer(font ? ask(${JSON.stringify(pages.map((page) => htmlOf(page)))}) : 'no font'))
+  .catch((error) => answer(String(error)));
+</script>`);
+    const html = execFileSync(executable, [
+      '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', `--user-data-dir=${path.join(dir, 'profile')}`,
+      '--virtual-time-budget=10000', '--dump-dom', pathToFileURL(file).href,
+    ], { encoding: 'utf8', timeout: 50_000, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+    const match = html.match(/answers:([^\s']*):end/);
+    if (!match) throw new Error('Chromium gave no answers');
+    const answers = JSON.parse(decodeURIComponent(match[1]));
+    if (typeof answers === 'string') throw new Error(`Chromium failed: ${answers}`);
+    return answers;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+/** One line for each page, so that a change is easy to read. */
+const format = ({ browser, pages }) => `{
+  "browser": ${JSON.stringify(browser)},
+  "pages": [
+${pages.map((page) => `    ${JSON.stringify(page)}`).join(',\n')}
+  ]
+}
+`;
+
+function main() {
+  const [executable, ...rest] = process.argv.slice(2);
+  if (executable === undefined || executable.startsWith('--') || rest.some((arg) => arg !== '--check')) {
+    console.error('Usage: node scripts/layout-chromium.mjs CHROMIUM [--check]');
+    process.exit(2);
+  }
+  const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
+  const pages = recordedPages();
+  const answers = askChromium(executable, pages.map(({ page }) => page));
+  const record = { browser, pages: pages.map(({ name, page }, i) => ({ name, page, boxes: answers[i] })) };
+  if (!rest.includes('--check')) {
+    fs.writeFileSync(path.join(REPO_ROOT, RECORD_PATH), format(record));
+    console.log(`ok: recorded ${pages.length} pages from ${browser}`);
+    return;
+  }
+  const recorded = loadRecord();
+  const wrong = record.pages.filter((page, i) => JSON.stringify(page) !== JSON.stringify(recorded.pages[i]));
+  if (wrong.length > 0 || recorded.pages.length !== pages.length) {
+    console.error(`FAIL: ${browser} and the record of ${recorded.browser} disagree on ${wrong.map(({ name }) => name).join(', ')}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`ok: ${browser} agrees with the record of ${recorded.browser} on ${pages.length} pages`);
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main();
