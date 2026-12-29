@@ -1,0 +1,118 @@
+/// The text of a paragraph after the white-space rules, as it is shaped and drawn.
+namespace breact.text
+
+@derive(Copy, Eq, Show)
+pub enum WhiteSpace { Normal, Nowrap, Pre, PreWrap, PreLine, BreakSpaces }
+
+/// Whether runs of spaces become one.
+priv fn collapses(white_space: WhiteSpace) -> bool { white_space is .Normal | .Nowrap | .PreLine }
+priv fn wraps(white_space: WhiteSpace) -> bool { !(white_space is .Nowrap | .Pre) }
+priv fn keeps_newlines(white_space: WhiteSpace) -> bool { !(white_space is .Normal | .Nowrap) }
+
+const ZERO_WIDTH_SPACE: str = "\u{200B}"
+
+/// The part of the text from `from` to the next run belongs to a span.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub from: u32
+    pub span: u32
+}
+
+/// From `at` on, the text continues at `source` in the original.
+@derive(Copy)
+priv struct Cut {
+    at: u32
+    source: u32
+}
+
+pub struct Content {
+    pub text: str = ""
+    pub runs: Vec<Run> = []
+    priv white_space: WhiteSpace
+    priv cuts: Vec<Cut> = []
+    priv source: u64 = 0
+    /// Whether white space that follows is dropped.
+    priv after_space: bool = true
+}
+
+pub fn Content.new(white_space: WhiteSpace) -> Content { Content { white_space } }
+
+/// Adds the text of a span after the ones before. Offsets in the original count through all of them.
+pub fn Content.push(mut content: Content, span: u32, text: str) {
+    let from = content.text.len()
+    let at: u64 = 0
+    while at < text.len() {
+        let start = at
+        if collapses(content.white_space) && is_space(text.byte(at)) {
+            while at < text.len() && is_space(text.byte(at)) { at += 1 }
+            push_space(mut content, text, start, at)
+            continue
+        }
+        while at < text.len() && !(collapses(content.white_space) && is_space(text.byte(at))) { at += 1 }
+        keep(mut content, text, start, at)
+        content.after_space = false
+    }
+    content.source += text.len()
+    if content.text.len() > from { content.runs.push(Run { from: from.to_u32(), span }) }
+}
+
+/// A carriage return is white space, as in Chromium and Firefox.
+priv fn is_space(byte: u8) -> bool { byte == 32 || byte == 9 || byte == 10 || byte == 13 }
+
+/// White space from `from` to `to` becomes one space, or its line ends if they count.
+priv fn push_space(mut content: Content, text: str, from: u64, to: u64) {
+    let newlines: u64 = 0
+    for i in from..to {
+        if text.byte(i) != 10 { continue }
+        newlines += 1
+        if keeps_newlines(content.white_space) {
+            keep(mut content, text, i, i + 1)
+            content.after_space = true
+        }
+    }
+    // A line end beside a zero width space is no space.
+    let is_nothing = newlines > 0 && (content.text.ends_with(ZERO_WIDTH_SPACE) || text[to..text.len()].starts_with(ZERO_WIDTH_SPACE))
+    if content.after_space || is_nothing { return }
+    cut(mut content, from)
+    content.text.push(" ")
+    content.after_space = true
+}
+
+priv fn keep(mut content: Content, text: str, from: u64, to: u64) {
+    cut(mut content, from)
+    content.text.push(text[from..to])
+}
+
+/// Notes that the text goes on with `at` of the span that is added.
+priv fn cut(mut content: Content, at: u64) {
+    let source = content.source + at
+    let end = content.text.len()
+    if content.source_offset(end) != source {
+        content.cuts.push(Cut { at: end.to_u32(), source: source.to_u32() })
+    }
+}
+
+/// Where an offset of the text is in the original.
+pub fn Content.source_offset(content: Content, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = content.cuts.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if content.cuts[middle].at.to_u64() <= at { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return at }
+    at - content.cuts[low - 1].at.to_u64() + content.cuts[low - 1].source.to_u64()
+}
+
+/// Where an offset of the original is in the text. White space that was dropped is where the text goes on.
+pub fn Content.text_offset(content: Content, source: u64) -> u64 {
+    let low: u64 = 0
+    let high = content.cuts.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if content.cuts[middle].source.to_u64() <= source { low = middle + 1 } else { high = middle }
+    }
+    let at = if low == 0 { source } else { source - content.cuts[low - 1].source.to_u64() + content.cuts[low - 1].at.to_u64() }
+    let limit = if low < content.cuts.len() { content.cuts[low].at.to_u64() } else { content.text.len() }
+    std.num.min(at, limit)
+}
