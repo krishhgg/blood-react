@@ -76,6 +76,7 @@ node scripts/verify-wire-vectors.mjs --blood
 node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
 node scripts/compare-lane.mjs
+node scripts/compare-layout.mjs
 node scripts/check-wasm.mjs
 ```
 

@@ -2,7 +2,8 @@ Package {
     name: "breact.layout_check"
     version: "0.1.0"
     src: "src"
-    caps: []
+    entry: "breact.layout_check.main"
+    caps: [.Stdio]
     deps: [
         Dep { name: "breact.layout" }
     ]

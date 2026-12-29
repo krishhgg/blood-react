@@ -57,6 +57,21 @@ pub struct Style {
     pub border: [i32; 4] = [0, 0, 0, 0]
 }
 
+/// What a node is for layout.
+@derive(Copy, Eq, Show)
+pub enum Kind { Box, Text }
+
+/// The space in which text is measured.
+@derive(Copy, Eq, Show)
+pub enum Space { MinContent, MaxContent, Width(i64) }
+
+@derive(Copy, Eq, Show)
+pub enum Measured {
+    Ready { width: i64, height: i64 }
+    /// The answer comes from outside. Run layout again when it is there.
+    Pending
+}
+
 /// The tree as layout sees it. Positions are small numbers that stay the same while a node lives.
 /// `ROOT` is the container of the top nodes.
 pub trait Source {
@@ -67,6 +82,9 @@ pub trait Source {
     fn first_child(source: Self, at: u32) -> u32
     fn next(source: Self, at: u32) -> u32
     fn style(source: Self, at: u32) -> view Style
+    /// Layout asks `measure` for the size of a text, and ignores its children.
+    fn kind(source: Self, at: u32) -> Kind
+    fn measure(mut source: Self, at: u32, space: Space) -> Measured
 }
 
 /// Limits a length to what can be stored.

@@ -7,7 +7,7 @@ priv struct Refused {
     what: str
 }
 
-/// Each line is the depth of a node, a space and its declarations.
+/// Each line is the depth of a node, a space and its declarations. Then follow a tab and the text.
 priv fn read_page(text: str) -> Page fails { Refused } {
     let lines = text.lines()
     let page = new_page(400_000, 300_000)
@@ -21,9 +21,9 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let tab = rest.find("\t") ?? rest.len()
         let parent = open[depth - 1]
         let style = read_style(rest[0..tab])?
-        if tab < rest.len() { fail Refused { what: "text" } }
+        let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
         let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
-        let at = add_node(mut page, parent, last, move style)
+        let at = add_node(mut page, parent, last, move style, content)
         open.truncate(depth)
         open.push(at)
     }

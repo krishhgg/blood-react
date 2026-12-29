@@ -1,18 +1,37 @@
-/// A tree of boxes for tests.
+/// A tree of boxes and text for tests. Text uses a font in which every character is 10px wide and a
+/// line 20px high. It wraps at spaces.
 namespace breact.layout_check
+
+const ADVANCE: i64 = 10_000
+const LINE_HEIGHT: i64 = 20_000
 
 /// Position 0 is the container of the page.
 priv struct Page {
     nodes: Vec<Node>
     width: i32
     height: i32
+    /// If set, a question about text is only answered in the run after the one that asked it first.
+    delays: bool = false
+    asked: Vec<Asked> = []
+    run: u32 = 0
 }
 
 priv struct Node {
     style: breact.layout.Style
+    /// Text has no children.
+    text: Option<str> = .None
     parent: u32 = 0xFFFF_FFFF
     first_child: u32 = 0xFFFF_FFFF
     next: u32 = 0xFFFF_FFFF
+    /// How often the text was measured, without the questions that stayed open.
+    measured: u32 = 0
+}
+
+@derive(Copy)
+priv struct Asked {
+    at: u32
+    space: breact.layout.Space
+    run: u32
 }
 
 impl breact.layout.Source for Page {
@@ -21,6 +40,51 @@ impl breact.layout.Source for Page {
     fn first_child(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].first_child }
     fn next(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].next }
     fn style(source: Page, at: u32) -> view breact.layout.Style { source.nodes[at.to_u64()].style }
+    fn kind(source: Page, at: u32) -> breact.layout.Kind {
+        if source.nodes[at.to_u64()].text is .Some(_) { .Text } else { .Box }
+    }
+    fn measure(mut source: Page, at: u32, space: breact.layout.Space) -> breact.layout.Measured {
+        if source.delays && !was_asked(mut source, at, space) { return .Pending }
+        source.nodes[at.to_u64()].measured += 1
+        let text = source.nodes[at.to_u64()].text ?? ""
+        measure_text(text, space)
+    }
+}
+
+/// Whether an earlier run asked the same. Remembers the question if not.
+priv fn was_asked(mut page: Page, at: u32, space: breact.layout.Space) -> bool {
+    for asked in page.asked {
+        if asked.at == at && asked.space == space { return asked.run < page.run }
+    }
+    page.asked.push(Asked { at, space, run: page.run })
+    false
+}
+
+priv fn measure_text(text: [u8], space: breact.layout.Space) -> breact.layout.Measured {
+    let limit = match space {
+        .MinContent => 0,
+        .MaxContent => breact.layout.LARGEST,
+        // Chromium cuts the width to 1/64 px and lets a line be 1/64 px longer than that.
+        .Width(width) => (width * 64 / 1_000 + 1) * 1_000 / 64,
+    }
+    let lines: i64 = 1
+    let widest: i64 = 0
+    let line: i64 = 0
+    let start: u64 = 0
+    while start < text.len() {
+        let end = start
+        while end < text.len() && text[end] != 32 { end += 1 }
+        let word = (end - start).to_i64() * ADVANCE
+        if line > 0 && line + ADVANCE + word > limit {
+            lines += 1
+            line = word
+        } else {
+            line += if line > 0 { ADVANCE + word } else { word }
+        }
+        widest = std.num.max(widest, line)
+        start = end + 1
+    }
+    .Ready { width: widest, height: lines * LINE_HEIGHT }
 }
 
 priv fn new_page(width: i32, height: i32) -> Page {
@@ -28,9 +92,9 @@ priv fn new_page(width: i32, height: i32) -> Page {
 }
 
 /// Adds the last child of `parent`. `last` is the child before it, or `NONE`.
-priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layout.Style) -> u32 {
+priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layout.Style, move text: Option<str>) -> u32 {
     let at = page.nodes.len().to_u32()
-    page.nodes.push(Node { style, parent })
+    page.nodes.push(Node { style, text, parent })
     if last == breact.layout.NONE {
         page.nodes[parent.to_u64()].first_child = at
     } else {
@@ -39,7 +103,17 @@ priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layo
     at
 }
 
-priv fn lay_out(mut page: Page, mut layout: breact.layout.Layout) { layout.run(page, page.width, page.height) }
+/// Runs layout until no text is pending. Returns the number of runs.
+priv fn lay_out(mut page: Page, mut layout: breact.layout.Layout) -> u32 {
+    let runs: u32 = 0
+    while true {
+        runs += 1
+        page.run += 1
+        if layout.run(mut page, page.width, page.height) == .Done { return runs }
+        assert page.delays && runs < 1_000
+    }
+    runs
+}
 
 /// The boxes of all nodes but the root in the order of the page. A node without a box is a dash.
 priv fn boxes_of(page: Page, layout: breact.layout.Layout) -> str {

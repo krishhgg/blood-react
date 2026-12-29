@@ -74,6 +74,10 @@ priv struct Cell {
     widths: KeptWidths = KeptWidths {}
     kept: [Kept; 2] = [Kept {}, Kept {}]
 
+    /// The run in which text below was pending, and for which questions, as bits.
+    blocked_run: u32 = 0
+    blocked: u8 = 0
+
     rect: Rect = Rect {}
 }
 
@@ -113,6 +117,7 @@ priv fn claim(mut cell: Cell, given: Given, user: u8) -> u64 {
     }
     let slot = free ?? evict(mut cell, user)
     cell.kept[slot] = Kept { given, users: user }
+    cell.blocked = cell.blocked & (255 ^ slot_bit(slot))
     slot
 }
 
@@ -130,3 +135,8 @@ const HEIGHT_USERS: u8 = 0b0101
 priv fn height_user(asker: u64) -> u8 { [1u8, 4][asker] }
 
 priv fn place_user(asker: u64) -> u8 { height_user(asker) << 1 }
+
+priv fn slot_bit(slot: u64) -> u8 { [2u8, 4][slot] }
+
+/// The widths have a bit of their own.
+const WIDTHS_BIT: u8 = 1
