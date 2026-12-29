@@ -11,13 +11,15 @@
  *    per-item font_epoch, replayed consumed request_id, counter exhaustion).
  * 5. All golden stateful scheduler traces in `wire/v1/traces/scheduler_traces.json`
  *    replayed through actual binary wire frames.
- * 6. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
+ * 6. Measure completion over every short sequence of commits, failures, aborts, resizes and resyncs.
+ * 7. Exact parity of `pkg/wire/src/vectors_fixture.blood` with disk `.bin` vectors.
  */
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import v8 from 'node:v8';
 import {
   C,
   REPO_ROOT,
@@ -345,7 +347,7 @@ function verifyCodecSafetyGuards() {
 
 function verifyStagingAndDeepTreeRegressions() {
   // 1. P1 #1: Changed root_incarnation OR structural_epoch on chunk 1 MUST fail
-  // ERR_CHUNK_HEADER_MISMATCH, discard staging, latch requires_resync=true, and reject original continuation!
+  // ERR_CHUNK_HEADER_MISMATCH, discard staging, latch requires_resync=true, and refuse the original continuation without a second rejection!
   for (const mismatchKind of ['root_incarnation', 'structural_epoch']) {
     const sim = new RootSim(1, 1n, 1n, 1n);
     const fullOps = [
@@ -386,7 +388,9 @@ function verifyStagingAndDeepTreeRegressions() {
     assert.equal(sim.staged_chunks, null, `${mismatchKind} mismatch must discard staging`);
     assert.equal(sim.requires_resync, true, `${mismatchKind} mismatch must latch requires_resync`);
 
-    // Subsequent original continuation chunk 1 MUST now be rejected with ERR_RESYNC_REQUIRED!
+    assert.equal(rej.commit_seq, '1');
+
+    // The attempt is settled, so its original chunk 1 now fails locally and sends no control.
     const origF1 = encodeCommitChunk({
       root_id: 1,
       root_incarnation: 1n,
@@ -397,9 +401,11 @@ function verifyStagingAndDeepTreeRegressions() {
       op_count: 2,
       payload: part1,
     });
-    const contRes = sim.applyCommitFrameBytes(origF1);
+    const contRes = sim.applyCommitFrameBytes(origF1,
+      { root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n });
     assert.equal(contRes.status, 'rejected');
     assert.equal(contRes.error_code, C.ERR_RESYNC_REQUIRED);
+    assert.equal(contRes.ctrl_kind, undefined);
     assert.equal(sim.nodes.size, 0);
   }
 
@@ -1016,7 +1022,15 @@ function verifySchedulerTraces() {
           },
           step.ops
         );
-        res = sim.applyCommitFrameBytes(frameBytes);
+        res = sim.applyCommitFrameBytes(frameBytes, step.binding);
+      } else if (step.action === 'bind_commit') {
+        res = sim.bindCommit(step.binding);
+      } else if (step.action === 'deliver_bytes') {
+        res = sim.applyCommitFrameBytes(new Uint8Array(Buffer.from(step.frame_hex, 'hex')), step.binding);
+      } else if (step.action === 'transport_abort') {
+        res = sim.abortCommit(step.binding);
+      } else if (step.action === 'dequeue_measure') {
+        res = sim.dequeueMeasure(step.request_id);
       } else if (step.action === 'stage_chunk') {
         // Encode and decode as a genuine BRW1 binary commit chunk frame!
         const payload = new Uint8Array(Buffer.from(step.payload_hex, 'hex'));
@@ -1030,7 +1044,7 @@ function verifySchedulerTraces() {
           op_count: step.op_count,
           payload,
         });
-        res = sim.applyCommitFrameBytes(frameBytes);
+        res = sim.applyCommitFrameBytes(frameBytes, step.binding);
       } else if (step.action === 'capture') {
         queued = encodeEventFrame(step.event);
         dequeued = decodeFrame(queued, C.FRAME_KIND_EVENT);
@@ -1106,6 +1120,14 @@ function verifySchedulerTraces() {
       if (exp.error_name !== undefined) assert.equal(res.error_name, exp.error_name, `${ctx}: error_name`);
       if (exp.failed_op_index !== undefined) assert.equal(res.failed_op_index, exp.failed_op_index, `${ctx}: failed_op_index`);
       if (exp.requires_resync !== undefined) assert.equal(res.requires_resync, exp.requires_resync, `${ctx}: requires_resync`);
+      if (exp.rejected_commit_seq !== undefined) {
+        const rejectedSeq = res.ctrl_kind === C.CTRL_COMMIT_REJECTED ? res.commit_seq : null;
+        assert.equal(rejectedSeq, exp.rejected_commit_seq, `${ctx}: sequence named by CTRL_COMMIT_REJECTED`);
+      }
+      if (exp.chunk !== undefined) assert.deepEqual([res.chunk_index, res.chunk_count], exp.chunk, `${ctx}: chunk index and count`);
+      if (exp.pending_measures !== undefined) {
+        assert.deepEqual(Array.from(sim.active_measures.keys(), String), exp.pending_measures, `${ctx}: pending_measures`);
+      }
       if (exp.no_control_reply) {
         assert.equal(res.ctrl_kind, undefined, `${ctx}: unexpected control reply`);
         assert.equal(sim.requires_resync, false, `${ctx}: live root needs resync`);
@@ -1170,6 +1192,199 @@ function verifySchedulerTraces() {
   return doc.traces.length;
 }
 
+// Visit every state reachable in a few inputs. No measure may outlive its commit, and none may be answered twice.
+function verifyMeasureCompletion() {
+  const MAX_INPUTS = 7;
+  const MAX_REQUESTS = 3;
+  const frames = new Map();
+  const frame = (kind, binding) => {
+    const key = `${kind}:${binding.structural_epoch}:${binding.commit_seq}`;
+    if (!frames.has(key)) {
+      const payload = kind === 'whole' ? new Uint8Array(0)
+        : new Uint8Array(Buffer.from(kind === 'first' ? '010200000001000000' : '01000000', 'hex'));
+      const bytes = encodeCommitChunk({ ...binding, chunk_index: kind === 'last' ? 1 : 0,
+        chunk_count: kind === 'whole' ? 1 : 2, op_count: kind === 'whole' ? 0 : 1, payload });
+      frames.set(key, bytes);
+    }
+    return frames.get(key);
+  };
+  const at = (sim, commit_seq, structural_epoch = sim.structural_epoch) =>
+    ({ root_id: 1, root_incarnation: 1n, structural_epoch, commit_seq });
+  const next = (sim) => at(sim, sim.latest_applied_commit + 1n);
+  const deliver = (kind) => (sim) => [next(sim), (b) => sim.applyCommitFrameBytes(frame(kind, b), b)];
+  // Settled or stale attempts: skip when the sequence would be zero.
+  const old = (pick, send) => (sim, log) => {
+    const b = pick(sim, log);
+    return b.commit_seq > 0n && b.structural_epoch > 0n ? [b, (binding) => send(sim, binding)] : null;
+  };
+  const settled = (sim, log) => at(sim, log.rejected ?? log.accepted);
+  const lastEpoch = (sim) => at(sim, 1n, sim.structural_epoch - 1n);
+  const attempts = {
+    whole: deliver('whole'),
+    first_chunk: deliver('first'),
+    last_chunk: deliver('last'),
+    unreadable: (sim) => [next(sim), (b) => sim.applyCommitFrameBytes(new Uint8Array(3), b)],
+    abort: (sim) => [next(sim), (b) => sim.abortCommit(b)],
+    settled_frame: old(settled, (sim, b) => sim.applyCommitFrameBytes(frame('whole', b), b)),
+    settled_abort: old(settled, (sim, b) => sim.abortCommit(b)),
+    old_epoch_frame: old(lastEpoch, (sim, b) => sim.applyCommitFrameBytes(frame('whole', b), b)),
+    old_epoch_abort: old(lastEpoch, (sim, b) => sim.abortCommit(b)),
+  };
+  const measured = (log) => (log.created ? C.MEASURE_STATUS_OK : C.MEASURE_STATUS_INVALID_NODE);
+  const measure = (ahead, defer_until_resize = false) => (sim, log) => {
+    if (log.issued === MAX_REQUESTS) return null;
+    const commit_seq = sim.latest_applied_commit + ahead;
+    if (commit_seq === 0n) return null;
+    const request_id = BigInt(++log.issued);
+    const res = sim.requestMeasure({ root_id: 1, root_incarnation: 1n, structural_epoch: sim.structural_epoch,
+      resize_epoch: sim.resize_epoch, commit_seq, request_id, node_id: { index: 2, gen: 1 }, defer_until_resize });
+    const waiting = commit_seq > log.accepted;
+    if (log.rejected !== null || commit_seq > log.bound) assert.equal(res.measure_status, C.MEASURE_STATUS_CLOSED);
+    else if (waiting || defer_until_resize) {
+      assert.deepEqual([res.status, res.request_id], ['pending', request_id.toString()]);
+      log.open.set(request_id.toString(), { commit_seq, waiting });
+    } else assert.equal(res.measure_status, measured(log));
+    return res;
+  };
+  // Only the sequence after the last bound one can be bound, and only once.
+  const bind = (ahead) => (sim, log) => {
+    const commit_seq = log.bound + ahead;
+    if (commit_seq === 0n) return null;
+    const res = sim.bindCommit(at(sim, commit_seq));
+    const allowed = ahead === 1n && log.rejected === null;
+    assert.equal(res.status, allowed ? 'bound' : 'rejected', `binding ${commit_seq} after ${log.bound}`);
+    if (allowed) log.bound = commit_seq;
+    return res;
+  };
+  // Finishes a request, whether or not it is still open or its commit has applied.
+  const finish = (pick) => (sim, log) => {
+    const id = pick(log);
+    if (!id) return null;
+    const res = sim.dequeueMeasure(id);
+    const expected = !log.open.has(id) ? 'ignored' : log.open.get(id).waiting ? 'pending' : 'replied';
+    assert.equal(res.status, expected, 'only a request whose commit has applied can finish');
+    if (expected === 'replied') {
+      assert.equal(res.measure_status, measured(log));
+      log.open.delete(id);
+    }
+    return res;
+  };
+  const others = {
+    bind: bind(1n),
+    bind_again: bind(0n),
+    bind_past_next: bind(2n),
+    measure_applied: measure(0n),
+    measure_in_layout: measure(0n, true),
+    measure_next: measure(1n),
+    measure_after_next: measure(2n),
+    finish_newest: finish((log) => log.issued > 0 && String(log.issued)),
+    finish_oldest: finish((log) => [...log.open.keys()][0]),
+    resize: (sim) => sim.resize({ root_id: 1, root_incarnation: 1n,
+      old_resize_epoch: sim.resize_epoch, new_resize_epoch: sim.resize_epoch + 1n }),
+    resync: (sim, log) => {
+      const res = sim.resync();
+      Object.assign(log, { accepted: 0n, bound: 0n, rejected: null, staged: false, created: false });
+      return res;
+    },
+  };
+
+  // Equal states must give equal text. Raw v8.serialize bytes also depend on how V8 stores a value.
+  const describe = (value) => JSON.stringify(value, (_, v) => {
+    if (typeof v === 'bigint') return `${v}n`;
+    if (v instanceof Map) return ['Map', ...v];
+    if (v instanceof Set) return ['Set', ...v];
+    return ArrayBuffer.isView(v) ? ['Bytes', ...v] : v;
+  });
+
+  // What the next attempt must come to. The only operation creates the node that measures ask for.
+  const outcome = (name, { staged, created }) => {
+    if (name === 'whole') return staged ? 'rejected' : 'accepted';
+    if (name === 'first_chunk') return staged ? 'rejected' : 'staged';
+    return name === 'last_chunk' && staged && !created ? 'accepted' : 'rejected';
+  };
+
+  function step(name, sim, log) {
+    let res;
+    if (attempts[name]) {
+      const sent = attempts[name](sim, log);
+      if (!sent) return false;
+      const [binding, send] = sent;
+      const current = binding.structural_epoch === sim.structural_epoch;
+      const live = current && log.rejected === null && binding.commit_seq > log.accepted &&
+        binding.commit_seq <= log.bound;
+      const before = live ? null : describe(sim);
+      res = send(binding);
+      if (!live) {
+        assert.equal(res.ctrl_kind, undefined, 'an attempt without authority sent a control');
+        assert.equal(describe(sim), before, 'an attempt without authority changed state');
+      } else {
+        assert.equal(res.status, outcome(name, log), 'the outcome of the attempt');
+        log.staged = res.status === 'staged';
+        if (!log.staged) {
+          const accepted = res.status === 'accepted';
+          assert.equal(res.ctrl_kind, accepted ? C.CTRL_COMMIT_ACCEPTED : C.CTRL_COMMIT_REJECTED);
+          assert.equal(res.commit_seq, String(binding.commit_seq), 'the control must name the bound sequence');
+          if (accepted) assert.equal(res.acked_delete_seq, res.commit_seq);
+          if (name === 'last_chunk' && accepted) log.created = true;
+          log[res.status] = binding.commit_seq;
+        }
+      }
+    } else {
+      res = others[name](sim, log);
+      if (!res) return false;
+    }
+    for (const { request_id, measure_status } of res.resolved_measures ?? []) {
+      const { commit_seq, waiting } = log.open.get(request_id) ?? {};
+      assert.ok(waiting && commit_seq === log.accepted, `commit ${log.accepted} answered request ${request_id}`);
+      assert.equal(measure_status, measured(log));
+      log.open.delete(request_id);
+    }
+    for (const id of res.cancelled_requests ?? []) assert.ok(log.open.delete(id), `request ${id} was answered twice`);
+    // The log is kept from outputs alone, so a request lost inside the model also shows up here.
+    assert.deepEqual(Array.from(sim.active_measures.keys(), String).sort(), [...log.open.keys()].sort());
+    assert.equal(sim.last_bound_commit, log.bound, 'the last bound sequence');
+    assert.equal(sim.staged_chunks !== null, log.staged, 'chunks are staged only until their attempt settles');
+    if (log.rejected !== null) assert.equal(log.open.size, 0, 'a measure stayed open after a rejection');
+    for (const [id, { commit_seq, waiting }] of log.open) {
+      assert.ok(commit_seq <= log.bound, `request ${id} waits for a commit nobody submitted`);
+      assert.ok(!waiting || commit_seq > log.accepted, `request ${id} still waits after its commit settled`);
+    }
+    return true;
+  }
+
+  const start = [new RootSim(1, 1n), { issued: 0, open: new Map(), bound: 0n, accepted: 0n, rejected: null, staged: false, created: false }];
+  const save = ([sim, log]) => v8.serialize([{ ...sim }, log]);
+  let frontier = [{ saved: save(start), path: [] }];
+  const seen = new Set([describe(start)]);
+  const seenRaw = new Set();
+  for (let depth = 0; depth < MAX_INPUTS; depth++) {
+    const reached = [];
+    for (const { saved, path: inputs } of frontier) {
+      for (const name of [...Object.keys(attempts), ...Object.keys(others)]) {
+        const [state, log] = v8.deserialize(saved);
+        const sim = Object.assign(Object.create(RootSim.prototype), state);
+        const path = [...inputs, name];
+        try {
+          if (!step(name, sim, log)) continue;
+        } catch (err) {
+          err.message = `after inputs [${path.join(', ')}]: ${err.message}`;
+          throw err;
+        }
+        const after = save([sim, log]);
+        const raw = after.toString('latin1');
+        if (seenRaw.has(raw)) continue; // Cheap test for most repeats.
+        seenRaw.add(raw);
+        const key = describe([sim, log]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        reached.push({ saved: after, path });
+      }
+    }
+    frontier = reached;
+  }
+  return seen.size;
+}
+
 function verifyGeneratedFixtureDrift() {
   const { validSpecs, malformedSpecs, manifestJson, tracesJson, bloodFixtureSource } = buildAllArtifacts();
   for (const v of validSpecs) {
@@ -1202,9 +1417,10 @@ function main() {
   verifyTextMeasureReplayFencing();
   const { validCount, malformedCount } = verifyBinaryVectors();
   const traceCount = verifySchedulerTraces();
+  const measureStates = verifyMeasureCompletion();
   verifyGeneratedFixtureDrift();
   console.log(
-    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, and Blood fixture parity`
+    `ok: verified ${constCount} Blood+TS schema constants + 22-step precedence table, magic/control schema invariants, codec safety, staging/reused-buffer/12k-deep-chain regressions, text replay fencing, ${validCount} valid vectors (with U+FEFF + round-trip + >64KiB multi-chunk reassembly), ${malformedCount} malformed vectors, ${traceCount} binary-replayed stateful scheduler traces, ${measureStates} measure completion states, and Blood fixture parity`
   );
 }
 

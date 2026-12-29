@@ -739,7 +739,7 @@ pub const CLOSE_REASON_SYSTEM_SHUTDOWN: u8 = 3u8
 pub const CTRL_COMMIT_ACCEPTED: u8 = 1u8
 /// Host rejects commit with typed ErrorCode and requires_resync=1.
 pub const CTRL_COMMIT_REJECTED: u8 = 2u8
-/// JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD.
+/// JS requests synchronous layout measurement for (root_incarnation, structural_epoch, resize_epoch, commit_seq, node_id). Each outstanding request_id must be unique within the live root. After epoch checks, reject duplicates locally with ERR_INVALID_HEADER_FIELD. Then reply MEASURE_STATUS_CLOSED if the root needs a resync or commit_seq was never submitted.
 pub const CTRL_MEASURE_REQ: u8 = 3u8
 /// Host replies with milli-px rect or Closed/Cancelled/InvalidNode fenced by structural_epoch and resize_epoch.
 pub const CTRL_MEASURE_REPLY: u8 = 4u8
@@ -892,17 +892,17 @@ pub const ERR_INVALID_ENUM_VALUE: u16 = 23u16
 pub const ERR_CONFLICTING_FLAGS: u16 = 24u16
 /// Empty prop key in OP_SET_PROPS.
 pub const ERR_INVALID_PROP_KEY: u16 = 25u16
-/// Subsequent chunk header disagreed with chunk 0 metadata.
+/// A later chunk's header disagreed with chunk 0, or the chunk came from another attempt.
 pub const ERR_CHUNK_HEADER_MISMATCH: u16 = 40u16
 /// Chunk index did not match expected next sequential chunk.
 pub const ERR_CHUNK_OUT_OF_ORDER: u16 = 41u16
 /// Chunk index was already staged for this commit.
 pub const ERR_DUPLICATE_CHUNK: u16 = 42u16
-/// commit_seq <= latest_applied_commit for this root.
+/// commit_seq <= latest_applied_commit for this root, or the sequence is already bound.
 pub const ERR_DUPLICATE_COMMIT_SEQ: u16 = 43u16
-/// commit_seq > latest_applied_commit + 1.
+/// commit_seq is not the next one: past latest_applied_commit + 1, past the last bound sequence, or not the one bound to this attempt.
 pub const ERR_COMMIT_SEQ_GAP: u16 = 44u16
-/// Root is latched in requires_resync after prior CommitRejected.
+/// Root is latched in requires_resync after prior CommitRejected. A later commit in that epoch fails locally and is not reported again.
 pub const ERR_RESYNC_REQUIRED: u16 = 45u16
 /// root_incarnation did not match active mounted incarnation.
 pub const ERR_STALE_INCARNATION: u16 = 46u16
@@ -942,7 +942,7 @@ pub const ERR_NODE_KIND_MISMATCH: u16 = 69u16
 pub const ERR_STALE_PRESENT_AUTH: u16 = 80u16
 /// Presentation suppressed while measuring root awaits live-epoch Measure Ok or corrective commit.
 pub const ERR_PRESENT_SUPPRESSED: u16 = 81u16
-/// CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a future commit waits for application or cancellation.
+/// CTRL_PRESENT_AUTH references a commit_seq ahead of latest_applied_commit. A valid CTRL_MEASURE_REQ for a submitted commit waits until it applies or the request closes.
 pub const ERR_COMMIT_NOT_APPLIED: u16 = 82u16
 /// Monotonic 64-bit counter reached U64_MAX_SENTINEL and cannot wrap.
 pub const ERR_COUNTER_EXHAUSTED: u16 = 83u16
