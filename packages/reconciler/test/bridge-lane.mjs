@@ -2,11 +2,12 @@
 // directions and as bytes. Tests choose when each side gets to work.
 import assert from 'node:assert/strict';
 import {
-  C, RootSim, decodeFrame, encodeControlFrame, encodeEventFrame,
+  C, RootSim, ThreadSim, decodeFrame, encodeControlFrame, encodeEventFrame,
 } from '../../../scripts/wire-v1-codec.mjs';
 import { isInput, moveCaret, readEdit, typeInto } from './record-sim.mjs';
 
 const lastU64 = 2n ** 64n - 1n;
+const sizeOf = width_milli => ({ width_milli, height_milli: 600_000, dpi_scale_milli: 2000 });
 const closeReasons = [C.CLOSE_REASON_USER, C.CLOSE_REASON_PROGRAMMATIC, C.CLOSE_REASON_SYSTEM_SHUTDOWN];
 
 /** The host's bytes as the bridge takes them. */
@@ -14,7 +15,11 @@ function readMessage(bytes) {
   const kind = new DataView(bytes.buffer, bytes.byteOffset).getUint16(C.ENV_OFF_FLAGS, true);
   const frame = decodeFrame(bytes, kind);
   const root = { root_id: frame.root_id, root_incarnation: BigInt(frame.root_incarnation) };
-  if (kind === C.FRAME_KIND_EVENT) return { ...root, kind: 'closed', close_reason: frame.close_reason };
+  if (frame.event_kind === C.EV_CLOSE) return { ...root, kind: 'closed', close_reason: frame.close_reason };
+  if (frame.event_kind === C.EV_RESIZE) {
+    const { new_resize_epoch, width_milli, height_milli, dpi_scale_milli } = frame;
+    return { ...root, kind: 'resized', resize_epoch: BigInt(new_resize_epoch), size: { width_milli, height_milli, dpi_scale_milli } };
+  }
   const structural_epoch = BigInt(frame.structural_epoch);
   return frame.ctrl_kind === C.CTRL_COMMIT_ACCEPTED
     ? { ...root, kind: 'accepted', structural_epoch, acked_delete_seq: BigInt(frame.acked_delete_seq) }
@@ -38,15 +43,22 @@ export class BridgeLane {
   damage = 0; // How many of the next commits arrive unreadable.
   lose = 0; // How many of the next commits cannot be sent.
   goodChunks = 0; // How many chunks of such a commit still arrive.
+  width = 800_000; // Of the window, which Blood may not have heard of yet.
   endedEpoch = 0n; // The last epoch that JavaScript knows has failed.
   ended = false; // JavaScript closed the root, or knows that the host did.
   misuses = []; // Calls that JavaScript should have known better than to make.
   hostClosed = false; // The host closed the root for its own reasons.
   /** Throws when a frame sent now would not be ready. The driver of React knows. */
   checkReady = () => {};
+  /** Throws when Blood just measured a tree that was not ready for it. */
+  checkMeasured = () => {};
+  /** Throws when a frame that Blood just authorized shows an old layout. */
+  checkFrame = () => {};
 
   constructor({ root_id = 1, root_incarnation = 1n, pump = 'queued' } = {}) {
-    this.sim = new RootSim(root_id, root_incarnation);
+    this.sim = new RootSim(root_id, root_incarnation, 1n, 1n, sizeOf(800_000));
+    this.thread = new ThreadSim(); // Holds sizes and fonts until Blood can take them.
+    this.thread.mount(this.sim);
     this.pump = pump;
   }
 
@@ -110,7 +122,9 @@ export class BridgeLane {
     assert.equal(request.ctrl_kind, C.CTRL_MEASURE_REQ);
     this.runHost();
     const result = this.sim.requestMeasure(request);
+    this.thread.afterEntry(this.sim.root_id);
     assert.equal(result.status, 'replied', 'a measurement would wait forever');
+    if (result.measure_status === C.MEASURE_STATUS_OK && !this.sim.requires_resync) this.checkMeasured();
     if (this.pump !== 'queued') this.deliverAll();
     const reply = decodeFrame(encodeControlFrame({
       ...request, ctrl_kind: C.CTRL_MEASURE_REPLY, status: result.measure_status, ...result.rect,
@@ -139,7 +153,23 @@ export class BridgeLane {
 
   deliverAll() {
     while (this.inbox.length > 0) this.deliver();
+    while (this.hasNewLayout) this.deliverLayout();
   }
+
+  /** A font or size waits to be read. It has a place of its own, so other messages can overtake it. */
+  get hasNewLayout() {
+    return Boolean(this.thread.unread_font || this.thread.roots.get(this.sim.root_id)?.unread_resize);
+  }
+
+  deliverLayout() {
+    const { message } = this.thread.read(this.sim.root_id);
+    if (message.event_kind === C.EV_RESIZE) this.bridge.receive(readMessage(encodeEventFrame({ ...message, timestamp_us: 0n })));
+  }
+
+  /** The window changes. Each size is new, so a lost one shows. */
+  resize() { this.thread.resize(this.sim.root_id, sizeOf(this.width += 1000)); }
+
+  changeFont() { this.thread.changeFont({ dpi_scale_milli: 2000 }); }
 
   deliver() {
     const bytes = this.inbox.shift();
@@ -150,10 +180,14 @@ export class BridgeLane {
     this.bridge.receive(message);
   }
 
-  /** The host handles one thing. A failure that no test asked for is a mistake of the bridge. */
   hostStep() {
+    this.handle(this.queue.shift());
+    this.thread.afterEntry(this.sim.root_id);
+  }
+
+  /** The host handles one thing. A failure that no test asked for is a mistake of the bridge. */
+  handle({ name, binding, frame, damaged, target, auth, root }) {
     const { sim } = this;
-    const { name, binding, frame, damaged, target, auth, root } = this.queue.shift();
     if (name === 'bind') this.report(sim.bindCommit(binding), false);
     if (name === 'chunk') this.report(sim.applyCommitFrameBytes(frame, binding), damaged);
     if (name === 'abort') this.report(sim.abortCommit(binding), true);
@@ -166,9 +200,10 @@ export class BridgeLane {
     if (name === 'close') sim.close(root); // Already closed is fine: both sides can close at once.
     if (name === 'present') {
       const { error_code } = sim.authorizePresent(auth);
-      if (!error_code) return;
-      // The bridge can only be late in learning that the epoch or the root has ended.
-      assert.ok([C.ERR_RESYNC_REQUIRED, C.ERR_ROOT_CLOSED].includes(error_code), C.ERROR_NAMES[error_code]);
+      if (!error_code) return this.checkFrame();
+      // The bridge can only be late in learning of a new size, or that the epoch or the root has ended.
+      const late = error_code === C.ERR_STALE_PRESENT_AUTH && BigInt(auth.resize_epoch) < sim.resize_epoch;
+      assert.ok(late || [C.ERR_RESYNC_REQUIRED, C.ERR_ROOT_CLOSED].includes(error_code), C.ERROR_NAMES[error_code]);
       this.refusals.push(auth);
     }
   }
@@ -193,6 +228,7 @@ export class BridgeLane {
     if (this.sim.close({ root_id, root_incarnation }).status !== 'closed') return;
     this.hostClosed = true;
     this.sendClose(close_reason);
+    this.thread.afterEntry(root_id);
   }
 
   sendClose(close_reason) {
@@ -231,6 +267,9 @@ export class BridgeLane {
     this.inbox.push(Object.assign(act(input), { isInput: true }));
     return true;
   }
+
+  /** The text on screen in the first input. */
+  get inputText() { return [...this.sim.nodes.values()].find(isInput)?.text; }
 
   /** The newest commit that Blood let the host draw. */
   get lastFrame() {

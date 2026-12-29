@@ -1,13 +1,13 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, with [steps 1 and 2](#build-order) built, and step 3 in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [steps 1 to 3](#build-order) built.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
 ## What exists today
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
-- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts. [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of the first two. For resizing, the verifier has a small model of it. Capacity does not follow this page yet.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts. [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of all three. The verifier also has a small model of it, to check both sides together. Capacity does not follow this page yet.
 - The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
@@ -66,7 +66,7 @@ The bridge keeps the latest text and selection from each input's events, includi
 
 An input event with a new edit revision has new text. Without one only the selection is new, and its text can be older than what React has given the input since. The bridge remembers that selection but runs no handler, because the handler would take the old text for something the user typed. It also runs none for an input that React has removed, itself or with a node around it, even if the delete is not sent yet.
 
-React does not commit when a handler refuses an edit to a controlled input. So the bridge runs each input handler in `flushSync`, then puts back the text React last gave the input. If that differs from what the host shows, the bridge sends it in a commit of its own. This also happens when the handler throws.
+React does not commit when a handler refuses an edit to a controlled input. So the bridge runs each input handler in `flushSync`, then puts back the text React last gave the input. If that differs from what the host shows, the bridge sends it in a commit of its own. This also happens when the handler throws. Registered components then measure again, after that commit: they may have measured the text that went back, and React has nothing to tell them.
 
 A rebuild loses:
 
@@ -93,9 +93,11 @@ The wire flag gets a new meaning: every visible registered component has run aga
 - Ask to present after every resize event, commit and measuring pass, even if nothing changed or no component is registered.
 - After a resize, measure every visible registered component before asking to present anything else.
 
+The bridge acts on a resize event once no React commit is open. It tells the application the new size in `flushSync`, so that components measure what the application draws for it. Then it sends what no React commit sent, runs the registered components, also in `flushSync`, and asks to present. If another size arrives meanwhile, it does all of this again first. Until the application has heard of a size, measurements name the old resize epoch and return `CLOSED`, so no component mixes the new size with a tree drawn for the old one. A size that arrives with a rejection is handled in the same turn, right after the rebuild. An error in the application's handler is reported and stops neither the components nor the frame.
+
 Hidden subtrees need no list of their own. React cleans up layout effects when it hides a subtree and runs them again when it shows it, so its components unregister and register again. They measure after the commit that shows them is applied and before it is presented.
 
-**Limits.** Only components that register and update synchronously are covered. An update made in `startTransition`, `useEffect` or a timer, or by a one-off `measure()` call, can appear a frame or more after the new size.
+**Limits.** Only components that register and update synchronously are covered. An update made in `startTransition`, `useEffect` or a timer, or by a one-off `measure()` call, can appear a frame or more after the new size. In a root without `measured`, what the application draws for a size can appear at the next size, because Blood doesn't hold sizes for it. The last size always gets its own frame.
 
 ### Several resizes in a row
 
@@ -143,7 +145,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 
 1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
 2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. Done for the host in the spec, traces and reference model, and for the bridge in [`root-bridge.ts`](../../packages/reconciler/src/root-bridge.ts).
-3. The two resize flags and font changes, with the bridge's measuring rules on both versions. The flags, held sizes and fonts are done in the spec, traces and reference model. The bridge is not.
+3. The two resize flags and font changes, with the bridge's measuring rules on both versions. Done for the host in the spec, traces and reference model, and for the bridge in `root-bridge.ts`.
 4. Capacity with several roots.
 5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.
 6. The QuickJS host, then the native bridge.

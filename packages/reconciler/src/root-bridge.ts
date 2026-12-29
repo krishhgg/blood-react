@@ -39,10 +39,18 @@ export interface BridgeTransport {
   close(root: Omit<CommitIdentity, 'structural_epoch' | 'commit_seq'>, close_reason: number): void;
 }
 
+/** The space a root has, in thousandths of a pixel, and the display scale in thousandths. */
+export interface RootSize {
+  readonly width_milli: number;
+  readonly height_milli: number;
+  readonly dpi_scale_milli: number;
+}
+
 /** What the host tells one root. Pass on each message in the order it was sent. */
 export type HostMessage = Readonly<{ root_id: number; root_incarnation: bigint } & (
   | { kind: 'accepted'; structural_epoch: bigint; acked_delete_seq: bigint }
   | { kind: 'rejected'; structural_epoch: bigint; commit_seq: bigint; error_code: number }
+  | { kind: 'resized'; resize_epoch: bigint; size: RootSize }
   | { kind: 'closed'; close_reason: number }
 )>;
 
@@ -68,6 +76,11 @@ export interface RootBridgeOptions {
    * through `work`, so they reach whatever handles its errors.
    */
   readonly schedule: (work: () => void) => void;
+  /**
+   * Called in `flushSync` when the root gets a new size or font, before components measure
+   * again. The size can be the same as before.
+   */
+  readonly onResize: (size: RootSize) => void;
   /** Called once. The bridge never mounts the root again. */
   readonly onClose: (reason: CloseReason) => void;
 }
@@ -77,13 +90,14 @@ const unmeasured = (status: number): Measurement =>
 
 /**
  * Drives one mounted root: sends what React commits, and rebuilds the tree in a new
- * structural epoch when the host rejects a commit.
+ * structural epoch when the host rejects a commit. After a rebuild or a new size, components
+ * measure again before a frame is asked for.
  */
 export class RootBridge {
   readonly record = new TreeRecord();
   private readonly root: Readonly<{ root_id: number; root_incarnation: bigint }>;
   private structural_epoch = 1n;
-  private readonly resize_epoch = 1n;
+  private resize_epoch = 1n; // Of the last size the application heard of.
   private commit_seq = 0n; // The last one bound in this epoch.
   private request_id = 0n;
   private readonly measuring = new Set<{ readonly run: () => void }>();
@@ -94,6 +108,8 @@ export class RootBridge {
   private committing = false; // React is between prepareForCommit and resetAfterCommit.
   private changesDue = false; // The record holds some that no React commit will send.
   private presentDue = false;
+  private measureDue = false; // Components have not all measured in the current epochs.
+  private newSize: Readonly<{ resize_epoch: bigint; size: RootSize }> | null = null; // The application has not heard of it.
   private scheduled = false;
   private undelivered: { commit_seq: bigint; error: unknown } | null = null;
   private rejection: CloseReason['rejection'] = null;
@@ -140,6 +156,8 @@ export class RootBridge {
     } finally {
       if (this.record.restoreValue(node)) {
         this.changesDue = true;
+        // Some may have measured the text that goes back, and React has nothing to tell them.
+        this.measureDue = true;
         this.schedule();
       }
     }
@@ -147,7 +165,8 @@ export class RootBridge {
 
   /**
    * Call from a layout effect, and return the result from it. Runs `run` now, and again after
-   * each rebuild. It should measure and update state before it returns.
+   * each rebuild, new size or font, and when a controlled input does not accept what was typed.
+   * It should measure and update state before it returns.
    */
   registerMeasuring(run: () => void): () => void {
     if (this.closed) return () => {};
@@ -158,6 +177,10 @@ export class RootBridge {
     return () => { this.measuring.delete(entry); };
   }
 
+  /**
+   * Gives `MEASURE_STATUS_CLOSED` while a new size waits for the application. Registered
+   * components run again after that.
+   */
   measure(node: HostNode): Measurement {
     if (this.closed) return unmeasured(wire.MEASURE_STATUS_CLOSED);
     const node_id = this.record.nodeId(node);
@@ -173,6 +196,13 @@ export class RootBridge {
     if (this.closed || message.root_id !== root_id || message.root_incarnation !== root_incarnation) return;
     if (message.kind === 'closed') {
       this.end(message.close_reason);
+      return;
+    }
+    if (message.kind === 'resized') {
+      this.newSize = message;
+      this.measureDue = true;
+      this.presentDue = true;
+      this.schedule();
       return;
     }
     if (message.structural_epoch !== this.structural_epoch) return;
@@ -223,11 +253,9 @@ export class RootBridge {
   /** Brings the host up to date. Afterwards nothing waits for React to commit again. */
   private settle(): void {
     if (this.closed || this.committing) return; // endCommit schedules this again.
-    const rebuilding = this.rebuildDue;
-    if (rebuilding) this.rebuild();
+    if (this.rebuildDue) this.rebuild();
     if (!this.canSend()) return;
-    this.finishReactWork(rebuilding);
-    if (this.changesDue) this.sendChanges();
+    this.finishReactWork();
     this.present();
   }
 
@@ -245,17 +273,28 @@ export class RootBridge {
     this.undelivered = null;
     this.epochFailed = false;
     this.changesDue = false; // The rebuild has them.
+    this.measureDue = true;
     this.send(this.record.rebuild(this.structural_epoch));
   }
 
   /**
-   * After this, every registered component has measured in the current epoch and React has no
-   * synchronous work left. That is what makes it true that a frame needs no correction.
+   * After this, React has no synchronous work left, the host has every change, and every
+   * registered component has measured in the current epochs. That is what makes it true that a
+   * frame needs no correction. If something new came meanwhile, `measureDue` stays set.
    */
-  private finishReactWork(measureAgain: boolean): void {
+  private finishReactWork(): void {
+    const { newSize } = this;
+    this.newSize = null;
+    // Until now, a measurement named the old epoch, so Blood refused it. Components have to
+    // measure what the application draws for the new size.
+    if (newSize) this.resize_epoch = newSize.resize_epoch;
+    this.flush(() => { if (newSize) this.options.onResize(newSize.size); });
+    if (this.changesDue) this.sendChanges();
+    if (!this.measureDue || this.newSize || !this.canSend()) return;
+    this.measureDue = false;
     this.flush(() => {
-      if (!measureAgain) return;
       for (const entry of [...this.measuring]) {
+        if (this.measureDue || !this.canSend()) return; // They all measure again later.
         if (!this.measuring.has(entry)) continue; // An earlier one unmounted it.
         try {
           entry.run();
@@ -318,7 +357,8 @@ export class RootBridge {
   }
 
   private present(): void {
-    if (!this.presentDue || !this.canSend()) return;
+    // A size can come before there is anything to show.
+    if (!this.presentDue || this.measureDue || this.commit_seq === 0n || !this.canSend()) return;
     this.presentDue = false;
     this.options.transport.present(encodePresentAuthorization({
       ...this.identity(), resize_epoch: this.resize_epoch, ctrl_flags: wire.PRESENT_FLAG_NO_CORRECTION_NEEDED,

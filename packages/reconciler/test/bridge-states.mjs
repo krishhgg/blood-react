@@ -30,6 +30,9 @@ const inputs = {
   ...Object.fromEntries(Object.entries(answers).map(([name, answer]) =>
     [name, [app => !app.open && app.lane.edits.length > 0, app => app.edit(answer)]])),
   throw: [app => !app.open && app.lane.edits.length > 0, app => app.edit(() => { throw thrown; })],
+  resize: [app => app.resizes > 0, app => { app.resizes--; app.lane.resize(); }],
+  font: [app => app.fonts > 0, app => { app.fonts--; app.lane.changeFont(); }],
+  layout: [app => app.lane.hasNewLayout, app => app.lane.deliverLayout()],
   close: [app => app.closes.length === 0, app => app.bridge.close()],
 };
 const possible = app => Object.keys(inputs).filter(name => inputs[name][0](app));
@@ -53,20 +56,38 @@ const starts = {
     app.runTasks();
   },
   'an input without a value': app => { app.commit(() => app.add(C.NODE_KIND_INPUT)); app.drain(); },
+  'a window that resizes': app => {
+    starts['a frame on screen'](app);
+    Object.assign(app, { resizes: 3, fonts: 1 });
+  },
+  'a window that resizes and measures nothing': app => {
+    app.commit(() => app.add());
+    app.drain();
+    Object.assign(app, { resizes: 3, fonts: 1 });
+  },
+  'typing in a window that resizes': app => {
+    starts['an input on screen'](app);
+    starts['a frame on screen'](app);
+    Object.assign(app, { resizes: 1, fonts: 1 });
+  },
 };
 
 /** Everything that can change what happens next. */
-function describe({ bridge, record, lane, tasks, open, update, views, removed, closes }) {
+function describe(app) {
+  const { bridge, record, lane, tasks, open, update, valueChanged, views, removed, closes } = app;
   const { sim } = lane;
   return JSON.stringify([
-    open, update, tasks.length, closes, lane.damage, lane.lose, lane.ended, lane.endedEpoch,
-    [bridge.structural_epoch, bridge.commit_seq, bridge.request_id, bridge.closed, bridge.epochFailed, bridge.rebuildDue,
+    app.resizes, app.fonts, app.width, app.drawnWidth, lane.width,
+    open, update, valueChanged, tasks.length, closes, lane.damage, lane.lose, lane.ended, lane.endedEpoch,
+    [bridge.resize_epoch, bridge.measureDue, bridge.newSize, bridge.structural_epoch, bridge.commit_seq, bridge.request_id, bridge.closed, bridge.epochFailed, bridge.rebuildDue,
       bridge.committing, bridge.changesDue, bridge.presentDue, bridge.scheduled, bridge.rejection, bridge.undelivered],
     [record.structural_epoch, record.commit_seq, record.slots, record.removed.length, record.acknowledgments.length,
       record.restructured.size, record.updated.size],
-    removed.map(({ node }) => record.nodeId(node)).filter(Boolean), views.map(({ node, size, value, ranIn, unregister }) => [value, node.input, node.sealed?.input_text, record.nodeId(node), node.sealed?.fields.props.get('size'), size, ranIn, !unregister]),
+    removed.map(({ node }) => record.nodeId(node)).filter(Boolean), views.map(({ node, size, text, value, ranIn, unregister }) => [value, text, node.input, node.sealed?.input_text, record.nodeId(node), node.sealed?.fields.props.get('size'), size, ranIn, !unregister]),
     lane.queue.map(({ name, binding, damaged, frame }) => [name, binding, damaged, frame?.length]), lane.inbox.map(String), lane.edits,
     [...sim.nodes.values()].filter(isInput).map(node => [node.text, node.edit_rev, node.sel_start_utf16, node.sel_end_utf16]),
+    [sim.measured, sim.settle_required, sim.resize_epoch, sim.viewport, sim.latest_presented_resize_epoch, lane.thread.waiting_font,
+      lane.thread.unread_font, [...lane.thread.roots.values()].map(({ sim: _, ...root }) => root)],
     [sim.canonicalTreeHashHex(), sim.allocatorSnapshot(), sim.alive, sim.requires_resync, sim.rebuilding, sim.last_bound_commit,
       sim.last_tree_event_seq, sim.pending_event_acks.size, lane.lastFrame],
   ], (_key, value) => (typeof value === 'bigint' ? `${value}n` : value));

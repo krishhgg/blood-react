@@ -1,5 +1,6 @@
 // Loads one pinned React with a host config. The caller supplies the callbacks
 // that touch its tree. Everything React needs from a host besides that is here.
+import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -98,9 +99,15 @@ export function openReact(directory, callbacks) {
     }
   }
 
+  const flushSync = major === 18 ? reconciler.flushSync : reconciler.flushSyncFromReconciler;
+
   return {
     React, major, createPortal: reconciler.createPortal, createRoot, settle,
-    flushSync: major === 18 ? reconciler.flushSync : reconciler.flushSyncFromReconciler,
+    // React says nothing when it ignores a flushSync. React 18 can only be asked in development.
+    flushSync(work) {
+      assert.equal(reconciler.isAlreadyRendering(), false, 'React ignores flushSync while it renders or commits');
+      return flushSync(work);
+    },
     // Updates made inside get the priority of a click. React does them soon, but not at once.
     discreteUpdates: work => reconciler.discreteUpdates(work),
   };
