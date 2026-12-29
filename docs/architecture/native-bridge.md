@@ -44,14 +44,22 @@ This is safe because JavaScript never touches a tree. Its calls put entries into
 
 One run with React 19 in a production build, on a shared arm64 Linux server with 16 cores and a load of 10 from other work. A copy of 10,000 nodes takes 480 KB and one of 100,000 takes 4.8 MB, without long texts. [`run-measure-frames.mjs`](../../packages/reconciler/adapters/quickjs/run-measure-frames.mjs) measures this and the frames below.
 
-- **Lending** costs JavaScript nothing that can be measured. The lock is held for less than 3 µs at p99. It needs no memory for nodes. The list of changes takes one byte and at most 4 bytes for each node, for either way. Noting them takes up to 5% of the time to apply 10,000 new nodes.
+- **Lending** costs JavaScript nothing that can be measured. The lock is held for less than 3 µs at p99. It needs no memory for nodes. The list of changes takes one byte and at most 4 bytes for each node, for either way. Noting them takes about 2% of the time to apply 10,000 new nodes. Applying has become slower for [another reason](#the-time-to-apply).
 - **Copying** needs 48 bytes for each node, and the memory of texts longer than 15 bytes a second time. This is only what the stand-in reads. Styles and properties would add to it. JavaScript waits while the host copies: up to 1.2 ms at p99 for 100,000 nodes. After small changes the copy is short, but a rebuild or a first frame copies everything. Layout itself is faster on the small nodes of a copy, but not by as much as the copy costs, except when few nodes changed. There the medians are within 3 µs.
 - Copying is also easier to get wrong. A changed list of children changes the links of siblings that no operation named. Without them the races fail.
 - A copy would pay if layout had a third thread and commits had to go on meanwhile. Nothing here needs that.
 
-**A third way** is to move trees out of the lane for good, to the host's thread. Then applying a commit needs no lock either, which takes 4.2 ms for 10,000 new nodes today. It changes how the lane and the scheduler share a root. JavaScript only feels that time if it calls during it, so this stays [open](#open). Lending does not stand in its way.
+**A third way** is to move trees out of the lane for good, to the host's thread. Then applying a commit needs no lock either, which takes 5.2 ms for 10,000 new nodes today. It changes how the lane and the scheduler share a root. JavaScript only feels that time if it calls during it, so this stays [open](#open). Lending does not stand in its way.
 
 **Rejected:** layout under the lock (see the table), a lock for each tree (the same wait, and two locks to order), and nodes that are copied when they are written (every reader pays for it, and there is only one).
+
+### The time to apply
+
+Applying 10,000 new nodes takes 24% longer in the check program than before this work. Both programs ran in turn, 6 rounds each with 20 commits, at a load of 11 to 13. The medians of the rounds were 4.23 ms (4.13 to 4.26) before and 5.24 ms (5.10 to 5.27) now.
+
+- **The new code is a small part.** The new `pkg/core` in the old check program costs about 3%. Leaving out the notes saves about 2%.
+- **The rest comes from the compiler.** The check program has grown, and Clang no longer inlines the parts of `apply_op`: it shrinks from 20.9 KB to 2.9 KB. An app of that size would lose the same.
+- **`--lto=full` inlines them again.** In another run, 5 rounds each at a load of 20 to 23, the medians were 8.04 ms before (7.26 to 8.54), 9.05 ms now (8.16 to 9.72), and 7.12 ms now with `--lto=full` (5.26 to 7.64). Release builds should use it, as the build of `run-first-frame.mjs` already does.
 
 ### What changed
 
@@ -69,9 +77,36 @@ The tree notes each position that a commit or a typed text changed, once, from t
 - **`CHANGED_PLACE` is too broad for layout.** A node that moved below the same parent keeps its answers. Forgetting them is right, but slower. The step that joins layout decides by the parent that layout knows.
 - **Lists are cleared when they are handed on,** not when layout is done, because layout keeps its marks through `Pending`.
 
+**Nodes that are gone.** The list names the old parent of a deleted node, but neither the node nor what was below it. A test in `tree_tests.blood` says so. It need not name them, because the tree already says it: their positions have no parent, child or text, and `Tree.position` no longer finds their IDs. Some of them can be in the list for an earlier change. The view frees what it kept in four ways:
+
+| Kept | Freed |
+| --- | --- |
+| Hover path, focus, capture, scroll offsets, running animations | They are few and kept by ID. After each loan the view drops those that `Tree.position` doesn't find. An animation left behind would keep the clock running |
+| Numbers of blocks and inherited sets | By the sweep of the style page, which counts no users. For a position without a live node it must set the numbers to 0 and not mark them. `pkg/core` gets `is_live_at(at)` for this with the step for styles. A node that is only detached is live and keeps its numbers |
+| Layout's cells and the `users` in them | They stay until the position is used again, 100 bytes each. The `users` say which answers of the *parent* rest on a cell, and the noted parent asks again. If the node itself was marked, layout finds no parent and drops the mark |
+| Accessibility nodes | Below a noted parent, the last tree that was sent is compared with the new one |
+
+**A position used again** is noted as `CHANGED_NODE`, whatever else is noted for it, and `forget` starts its cell anew. This can't happen in one commit: the tree refuses it with `ERR_REUSE_BEFORE_ACK`. It can happen in two commits between two loans. Old IDs have another generation, so hover or focus never moves to the new node.
+
+**Rejected:** noting every deleted node. It costs 4 bytes and a write for each, and the view would still have to look after a rebuild.
+
 ## 2. The way of a frame
 
-`Present` is authorized inside `step`. The host makes the frame **right then**, before the next step. Waiting would save nothing: the next commit could put nodes into the tree that JavaScript has not measured.
+`Present` is authorized inside `step`. The host makes the frame **right then**, before the next step: stages 1 to 3 at once, 4 and 5 by the [clock](#4-the-frame-clock).
+
+**Rejected: noting that a frame is due,** and making it at the next refresh or before the next entry that changes the tree. It would have to come before the next commit, because that can bring nodes that nobody has measured. But the bridge asks for a frame after *every* commit, so as many are made. JavaScript asked for 1,000 per second, 3 seconds long:
+
+| Each frame takes the host longer by | Asked for | Made at once | Made when due | Refreshes with a frame |
+| --- | ---: | ---: | ---: | ---: |
+| 0 ms | 3,002 | 3,001 | 3,001 | 361 |
+| 1 ms | 3,002 | 2,930 | 2,930 | 361 |
+| 3 ms | 3,002 | 993 | 993 | 361 |
+
+One run each with 1,000 nodes, at a load of 13. "Made when due" is counted from the same run: it leaves out each frame whose commit was drawn already.
+
+Waiting can only leave out a frame of a commit that is drawn already, as after a new size. In the 400 races these were 18 of 29,285 authorized frames. If the kept list has the same commit, size and font, and nothing is noted, the host skips stages 1 to 3 for them without waiting. Waiting also needs more rules: the lane must stop before an entry, and a new font, a new size and typed text must make the due frame first.
+
+**What keeps a slow host up** is the lane. It keeps two requests for a root and replaces the second, so the slower hosts in the table made fewer frames. The first request keeps its place, so frames still come. **Rejected:** leaving out a frame because a newer request is behind it. That request can be refused, for example when this frame lets in a held size. In a drag no frame might ever come.
 
 | Stage | Reads | Kept for the next frame |
 | --- | --- | --- |
@@ -121,7 +156,7 @@ A measure is an entry of the lane. When it is its turn, every commit before it i
 - **Rejected: the layout of the last frame.** It would be older than the refs that JavaScript asks about.
 - **Pending text.** In a native host text never is: the host shapes it when layout asks. In a browser, the text questions go back to JavaScript inside the same call, and it calls again with the answers, at most 6 rounds. The last round uses an estimate and leaves the text dirty (spec §8). No measure ends as pending.
 - **Waiting.** A measure waits for a frame that is being made. To keep this short, the host handles all entries of the lane before it lowers and draws. A frame's stages 1 to 3 cannot be interrupted.
-- **A frame can be authorized for an older size.** The step that authorizes it may let in a size that was held back. The components have not measured it. So `LaneStep.Present` now carries the size of its frame, and layout uses that one. A held font is safe already: `Runtime.step` reports it before the next entry, and the host switches only then.
+- **A frame can be authorized for an older size.** The step that authorizes it may let in a size that was held back. The components have not measured it. So `.Authorized` now carries the size of its frame, and layout uses that one. A held font is safe already: `Runtime.step` reports it before the next entry, and the host switches only then.
 
 ## 4. The frame clock
 
@@ -135,7 +170,7 @@ One pure function decides, from the state and the time. It can be tested without
 | Another size of the window | In the resize callback, see below |
 | Window hidden or minimized | Never. JavaScript still gets its answers and authorizations |
 
-**Drawing again without JavaScript.** Stages 3 to 5 may run again without a new `Present` only if nothing in the tree is newer than the last authorized frame, the root is running, and `settle_required` is not set. This is `can_redraw` in the proof. If not, the host still can move groups of the old list. *This is a new rule for the scheduler, see [proposals](#proposals).*
+**Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list.
 
 **Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. Two things are missing in `pkg/js`:
 
@@ -216,7 +251,7 @@ read() -> pixels, only offscreen
 
 400 runs passed, half with each version of React: 44,664 commits, 33,221 authorized frames, 51,061 frames drawn again, 4,353 measures and 1,697 rebuilds. In 888 of the frames JavaScript used the lane while the host drew. 60 runs each with the thread and the address sanitizer gave no report.
 
-To see whether the checks work, we broke the code in six ways, with 40 runs each. Five were found: the newest size instead of the authorized one, drawing again although components must measure, an old parent that is not noted, a copy without the links of siblings, and a typed text that is not noted. **One was not:** keeping layout's answers over a rebuild. The stand-in repairs itself there, because each node of a rebuilt tree is noted as new. The real engine needs the new start, and its step needs its own test for it.
+To see whether the checks work, we broke the code in six ways, with 40 runs each. Five were found: the newest size instead of the authorized one, drawing again although components must measure, an old parent that is not noted, a copy without the links of siblings, and a typed text that is not noted. **One was not:** keeping layout's answers over a rebuild. The stand-in repairs itself there, because each node of a rebuilt tree is noted as new. Step 3 catches it with a unit test: after a rebuild, the view must have no answer, mark or scroll offset from the old tree.
 
 ## Steps
 
@@ -245,9 +280,23 @@ Styles join after step 5, when the tables are merged. Until then the view reads 
 
 These touch pages that this one does not own. Nothing in the wire format changes.
 
-1. **Scheduler:** the rule for [drawing again without JavaScript](#4-the-frame-clock).
-2. **Scheduler:** a frame is laid out at the size it was authorized for, and `Present` says it. This is built in `pkg/core`. The reference model does not report it yet.
-3. **Styles:** the bit for a change that only draws again.
+1. **Styles, accepted:** a bit for a change that only draws again.
+2. **Scheduler, open:** the rule for drawing again, as it would stand in §9.2 of the [spec](wire-v1-spec.md):
+
+> **`Redraw`** (host call, no frame). The host may draw a root again without a request, for example for hover, scrolling, an animation, typed text or a new size. It needs `alive == true`, `requires_resync == false`, `settle_required == false`, `structural_epoch == latest_presented_structural_epoch`, and `latest_applied_commit == latest_presented_commit`. It draws the current tree with the current viewport and font. It changes no state of the root and sends nothing. If it is not allowed, the host may only move, fade or transform parts of the last frame as a whole, without reading the tree.
+>
+> - **Typed text.** A local edit is no commit, so it does not prevent a redraw, and the frame shows it. While an applied commit waits for its presentation, the text waits too.
+> - **A root that must measure.** `settle_required` prevents it until a presentation clears it. After that a root with `measured` may be drawn again. If hover then moves a measured node, no component runs, as in a browser.
+> - **Sizes.** The epochs of the sizes are not compared. A root that never measured is drawn at a new size at once, also before JavaScript has read it. A held size is not the viewport yet, so it does not show.
+> - **Fonts.** A font that waits is not used. When it changes, each root gets a new `resize_epoch`, so one that has measured must settle first.
+> - **A rejected commit.** The tree is as before, but a redraw is refused until the first frame of the rebuilt epoch. Style numbers may already mean something else. Chunks of an unfinished commit are not in the tree and prevent nothing.
+> - **A new root** has no presented commit, so its first frame needs a request.
+
+The model would get `mayRedraw()`, and Blood the same function in `pkg/core`. These would check it:
+
+- **Both exhaustive searches** (one root, and two roots with sizes and fonts) and `compare-scheduler` ask it after each step. Whenever it says yes, the tree without local edits must hash as it did at the last authorized frame, and in a root that has measured every component must have run for the current epochs. Blood must give the same answer.
+- **Traces** for the six cases above, and for a refused presentation, which must change nothing.
+- **The races** already do it with frames. Without `settle_required` in the rule they fail.
 
 ## Open
 
