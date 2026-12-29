@@ -27,7 +27,7 @@ const LARGEST_FACTOR: i64 = 4_398_046_511_104
 pub enum Display { None, Block, Flex, Grid, InlineBlock, InlineFlex, InlineGrid }
 
 @derive(Copy, Eq, Show)
-pub enum Position { Static, Relative }
+pub enum Position { Static, Relative, Absolute, Fixed }
 
 @derive(Copy, Eq, Show)
 pub enum TextAlign { Left, Center, Right }
@@ -86,6 +86,8 @@ pub struct Style {
     pub position: Position = .Static
     /// `top`, `right`, `bottom` and `left`: `auto`, a length or a percentage.
     pub inset: [Size; 4] = [.Auto, .Auto, .Auto, .Auto]
+    /// Whether the box is the containing block of `absolute` and `fixed` boxes in it, as with a `transform`.
+    pub holds_placed: bool = false
     pub direction: Direction = .Row
     pub wrap: Wrap = .No
     pub justify_content: Distribute = .Stretch

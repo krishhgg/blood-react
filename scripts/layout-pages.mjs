@@ -61,6 +61,8 @@ const hasDisplay = (kinds) => ([style]) => new RegExp(`(^|;)display:(${kinds})(;
 const hasItems = hasDisplay('flex|inline-flex|grid|inline-grid');
 const isInline = hasDisplay('inline-block|inline-flex|inline-grid');
 const isHidden = hasDisplay('none');
+/** Whether the box is outside of the flow. */
+export const isOut = ([style]) => /(^|;)position:(absolute|fixed)(;|$)/.test(style);
 
 /** In the contract a row of inline boxes has no text, no spaces and no height of its own. */
 const ROW = 'font-size:0;line-height:0;';
@@ -78,6 +80,8 @@ export function htmlOf(page, areItems = false) {
     const hasRows = hasBoxes(box) && !hasItems(box) && box.slice(1).some(isInline);
     const html = imageOf(box) ? imageHtml(box) : `<div style="${hasRows ? ROW : ''}${longhands(box[0])}">${content}</div>`;
     if (isHidden(box)) return html;
+    // A box outside of the flow stays in a row of inline boxes. After a block it comes below its margin.
+    if (isOut(box)) return !areItems && last !== null && !isInline(last) ? SEPARATOR + html : html;
     const isApart = !areItems && last !== null && !(isInline(last) && isInline(box));
     last = box;
     return isApart ? SEPARATOR + html : html;
@@ -101,7 +105,7 @@ const alignOf = (box, parent) => [...parent.style.filter((declaration) => declar
 
 /**
  * Declarations that random pages never have, by the reason. Browsers disagree about most of them, and
- * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style, isImage, isInGrid }`, and its parent too.
+ * docs/architecture/layout-engine.md says which way layout goes. A box is `{ style, isImage, isInGrid, isInScroller }`, and its parent too.
  */
 export const LEFT_OUT = {
   'a limit in px beside a height in percent, on a grid item': (declaration, box, parent) =>
@@ -122,6 +126,8 @@ export const LEFT_OUT = {
     const [size, tracks] = has(parent, /^flex-direction:row/) ? ['min-width', /^grid-template-columns/] : ['min-height', /^grid-template-rows/];
     return declaration.startsWith(size) && has(parent, /^display:(inline-)?flex/) && isGridBox(box) && !has(box, tracks);
   },
+  'an `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls': (declaration, box) =>
+    /^align-self/.test(declaration) && box.isInScroller && has(box, /^position:(absolute|fixed)/) && has(box, /^top:/) && has(box, /^bottom:/),
 };
 
 const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
@@ -158,18 +164,25 @@ export function randomPage(seed) {
   }
 
   function position(add) {
-    if (placing.chance(0.8)) return;
-    add('position:relative');
+    if (placing.chance(0.04)) add('translate:0px');
+    if (placing.chance(0.65)) return;
+    const kind = placing.pick(['relative', 'absolute', 'absolute', 'fixed']);
+    add(`position:${kind}`);
+    // Without an inset on one axis, layout refuses a box outside of the flow.
+    const needed = kind === 'relative' ? [] : [placing.pick(['top', 'bottom']), placing.pick(['left', 'right'])];
     for (const side of SIDES) {
-      if (placing.chance(0.35)) add(`${side}:${placing.chance(0.6) ? `${placing.pick([0, 0, 5, 10, 30, 80, -15])}px` : `${placing.pick([0, 10, 50, 100, -20])}%`}`);
+      if (placing.chance(0.35) || needed.includes(side)) add(`${side}:${placing.chance(0.6) ? `${placing.pick([0, 0, 5, 10, 30, 80, -15])}px` : `${placing.pick([0, 10, 50, 100, -20])}%`}`);
     }
+    if (placing.chance(0.2)) add(`align-self:${placing.pick(ALIGN)}`);
+    if (placing.chance(0.2)) add(`margin-${placing.pick(SIDES)}:auto`);
   }
 
   function box(depth, parent) {
     left--;
     const declarations = [];
+    const isInScroller = parent.isInScroller || has(parent, /^overflow/);
     const style = (isImage = false) => {
-      const own = { style: declarations, isImage, isInGrid: parent.isInGrid };
+      const own = { style: declarations, isImage, isInGrid: parent.isInGrid, isInScroller };
       const reasons = Object.values(LEFT_OUT);
       return declarations.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent))).join(';');
     };
@@ -198,7 +211,7 @@ export function randomPage(seed) {
     if (depth > 1 && !isFlex && !isGrid && random.chance(0.15)) {
       return [style(true), { image: random.pick(IMAGES) }];
     }
-    const own = { style: declarations, isInGrid: isGrid || parent.isInGrid, hasItems: isGrid, hasRows: !isGrid && random.chance(0.4) };
+    const own = { style: declarations, isInGrid: isGrid || parent.isInGrid, isInScroller, hasItems: isGrid, hasRows: !isGrid && random.chance(0.4) };
     if (random.chance(0.1)) add(`text-align:${random.pick(['left', 'center', 'right'])}`);
     if (random.chance(0.05)) add(`white-space:${random.pick(['nowrap', 'pre-wrap', 'normal'])}`);
     if (isFlex) {

@@ -34,15 +34,26 @@ export function loadRecord() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, RECORD_PATH), 'utf8'));
 }
 
-/** Runs in the page. A box is relative to its parent. One that is not displayed is null. */
+/**
+ * Runs in the page. A box is relative to its parent, and one outside of the flow to its containing block. One that is not
+ * displayed is null.
+ */
 function ask(pages) {
   const host = document.getElementById('host');
+  const holds = (style, fixed) => style.translate !== 'none' || (!fixed && style.position !== 'static');
+  const holderOf = (element) => {
+    const { position } = getComputedStyle(element);
+    let above = element.parentElement;
+    if (position !== 'absolute' && position !== 'fixed') return above;
+    while (above !== host && !holds(getComputedStyle(above), position === 'fixed')) above = above.parentElement;
+    return above;
+  };
   return pages.map((html) => {
     host.innerHTML = html;
     return [...host.querySelectorAll('div, canvas')].map((element) => {
       if (element.getClientRects().length === 0) return null;
-      const [box, parent] = [element, element.parentElement].map((each) => each.getBoundingClientRect());
-      return [box.x - parent.x, box.y - parent.y, box.width, box.height];
+      const [box, holder] = [element, holderOf(element)].map((each) => each.getBoundingClientRect());
+      return [box.x - holder.x, box.y - holder.y, box.width, box.height];
     });
   });
 }
@@ -57,7 +68,7 @@ export function askChromium(executable, pages) {
 @font-face { font-family: Test; src: url(data:font/ttf;base64,${testFont().toString('base64')}) }
 body { margin: 0 }
 #host { width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px }
-#host { display: flow-root; font-size: 0; line-height: 0 }
+#host { display: flow-root; font-size: 0; line-height: 0; translate: 0px }
 #host div, #host canvas { font: 20px/20px Test; display: flow-root; box-sizing: border-box; border: 0 solid; scrollbar-width: none }
 </style><body><div id="host"></div><script>
 ${ask}

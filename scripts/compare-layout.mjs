@@ -34,9 +34,7 @@ const EXACT = 0.02;
 const ROUNDED = 0.04;
 const ROUNDED_PAGES = {
   'random 2': 'a width that is left over after three others, each of them cut',
-  'random 41': 'a margin of 120% of a width of 10%, both cut',
   'random 58': 'places after two gaps of 10% of a height that is the sum of cut ones',
-  'random 125': 'places after two shares of free space beside a margin of 25%, all cut',
   'random 152': '120% of 120% of a width, both cut',
 };
 
