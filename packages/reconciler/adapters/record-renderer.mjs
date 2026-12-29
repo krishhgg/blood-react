@@ -163,6 +163,7 @@ export function openRecordRenderer(directory) {
     prepareForCommit(container) {
       callbacks++;
       committing = container.record;
+      hosts.get(container).begin?.();
       return null;
     },
     clearContainer: () => committing.clear(),
@@ -200,12 +201,19 @@ export function openRecordRenderer(directory) {
       host.deliver(host, sealed);
       if (!host.sim.requires_resync) trees.push(host.tree({ hidden: false }));
     };
-    hosts.set(record.root, host);
-    return Object.assign(host, react.createRoot(record.root, kind => error => { errors.push({ kind, error }); }));
+    return attach(host);
+  }
+
+  /** Mounts a React root on `host.record`. React's commits reach `host.begin` and `host.commit`. */
+  function attach(host) {
+    const { root } = host.record;
+    hosts.set(root, host);
+    return Object.assign(host, react.createRoot(root, kind => error => { errors.push({ kind, error }); }));
   }
 
   return {
-    React, major, createPortal, createRoot, errors,
+    React, major, createPortal, createRoot, attach, errors,
+    flushSync: react.flushSync, discreteUpdates: react.discreteUpdates,
     settle: () => react.settle(() => callbacks),
     expected: (element, containers) => expectedTree(React, element, containers),
   };

@@ -1,0 +1,306 @@
+import * as wire from '../../../wire/v1/constants.js';
+import { encodeCommitFrames } from './commit-frames.js';
+import { encodeMeasureRequest, encodePresentAuthorization } from './control-frames.js';
+import { TreeRecord, type EventAcknowledgment, type HostNode, type SealedCommit } from './tree-record.js';
+import { checkU32, checkU64, type CommitIdentity } from './wire-fields.js';
+
+type Bytes = Uint8Array<ArrayBuffer>;
+
+/** What a synchronous measurement gives. The rectangle is zero unless `status` is `MEASURE_STATUS_OK`. */
+export interface Measurement {
+  readonly status: number;
+  readonly x_milli: number;
+  readonly y_milli: number;
+  readonly width_milli: number;
+  readonly height_milli: number;
+}
+
+/**
+ * The ordered lane from JavaScript to the host. Every call adds to its end. The host's
+ * messages go to `RootBridge.receive`, which may also be called while one of these runs.
+ * Only `sendChunk` may throw: the others use space that is reserved for the root.
+ */
+export interface BridgeTransport {
+  /**
+   * Names the commit that the next chunks belong to. The sequence can be one past the last
+   * that a frame can carry. The host then closes the root when it gets to the abort that follows.
+   */
+  bindCommit(binding: CommitIdentity): void;
+  /** Sends all of one chunk, or throws. */
+  sendChunk(frame: Bytes): void;
+  /** The bound commit will not be completed. */
+  abortCommit(binding: CommitIdentity): void;
+  resync(root: Omit<CommitIdentity, 'commit_seq'>): void;
+  /** Returns the host's answer. Closing the root has to end the wait. */
+  measure(request: Bytes): Measurement;
+  present(authorization: Bytes): void;
+  /** The owner closed the root. The host sends no close event back. */
+  close(root: Omit<CommitIdentity, 'structural_epoch' | 'commit_seq'>, close_reason: number): void;
+}
+
+/** What the host tells one root. Pass on each message in the order it was sent. */
+export type HostMessage = Readonly<{ root_id: number; root_incarnation: bigint } & (
+  | { kind: 'accepted'; structural_epoch: bigint; acked_delete_seq: bigint }
+  | { kind: 'rejected'; structural_epoch: bigint; commit_seq: bigint; error_code: number }
+  | { kind: 'closed'; close_reason: number }
+)>;
+
+export interface CloseReason {
+  /** One of the `CLOSE_REASON_*` values. */
+  readonly close_reason: number;
+  /** The last rejection, if no commit was accepted after it. A failed rebuild leaves one. */
+  readonly rejection: Readonly<{ error_code: number; cause?: unknown }> | null;
+}
+
+export interface RootBridgeOptions {
+  readonly root_id: number;
+  readonly root_incarnation: bigint;
+  readonly transport: BridgeTransport;
+  /**
+   * React's own `flushSync`. It gives updates made inside `work` synchronous priority, and
+   * finishes all synchronous work before it returns, including work that was already waiting.
+   */
+  readonly flushSync: (work: () => void) => void;
+  /**
+   * Runs `work` soon, once no React code is on the stack, and never before it returns. It must
+   * not throw. `queueMicrotask` does all that. Errors of components and of `onClose` leave
+   * through `work`, so they reach whatever handles its errors.
+   */
+  readonly schedule: (work: () => void) => void;
+  /** Called once. The bridge never mounts the root again. */
+  readonly onClose: (reason: CloseReason) => void;
+}
+
+const unmeasured = (status: number): Measurement =>
+  ({ status, x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 });
+
+/**
+ * Drives one mounted root: sends what React commits, and rebuilds the tree in a new
+ * structural epoch when the host rejects a commit.
+ */
+export class RootBridge {
+  readonly record = new TreeRecord();
+  private readonly root: Readonly<{ root_id: number; root_incarnation: bigint }>;
+  private structural_epoch = 1n;
+  private readonly resize_epoch = 1n;
+  private commit_seq = 0n; // The last one bound in this epoch.
+  private request_id = 0n;
+  private readonly measuring = new Set<{ readonly run: () => void }>();
+
+  private closed = false;
+  private epochFailed = false; // Nothing more can be sent until the rebuild.
+  private rebuildDue = false; // The host has reported that failure, so a resync will work.
+  private committing = false; // React is between prepareForCommit and resetAfterCommit.
+  private acknowledgmentsDue = false;
+  private presentDue = false;
+  private scheduled = false;
+  private undelivered: { commit_seq: bigint; error: unknown } | null = null;
+  private rejection: CloseReason['rejection'] = null;
+
+  constructor(private readonly options: RootBridgeOptions) {
+    const { root_id, root_incarnation } = options;
+    checkU32('root_id', root_id);
+    checkU64('root_incarnation', root_incarnation);
+    this.root = { root_id, root_incarnation };
+  }
+
+  /** Call from `prepareForCommit`. */
+  beginCommit(): void {
+    this.committing = true;
+  }
+
+  /** Call from `resetAfterCommit`. Layout effects run next, and can measure what this sent. */
+  endCommit(): void {
+    this.committing = false;
+    this.sendChanges();
+    this.schedule();
+  }
+
+  /** Call when a handler is done with an event that waits for an answer, even if it changed nothing. */
+  acknowledgeEvent(node: HostNode, ack: EventAcknowledgment): void {
+    if (this.closed) return;
+    this.record.acknowledgeEvent(node, ack);
+    this.acknowledgmentsDue = true;
+    this.schedule();
+  }
+
+  /**
+   * Call from a layout effect, and return the result from it. Runs `run` now, and again after
+   * each rebuild. It should measure and update state before it returns.
+   */
+  registerMeasuring(run: () => void): () => void {
+    if (this.closed) return () => {};
+    run();
+    if (this.closed) return () => {};
+    const entry = { run };
+    this.measuring.add(entry);
+    return () => { this.measuring.delete(entry); };
+  }
+
+  measure(node: HostNode): Measurement {
+    if (this.closed) return unmeasured(wire.MEASURE_STATUS_CLOSED);
+    const node_id = this.record.nodeId(node);
+    if (!node_id) return unmeasured(wire.MEASURE_STATUS_INVALID_NODE);
+    // Blood also answers for an epoch that failed, so that has no rule here.
+    return this.options.transport.measure(encodeMeasureRequest({
+      ...this.identity(), resize_epoch: this.resize_epoch, request_id: ++this.request_id, node_id,
+    }));
+  }
+
+  receive(message: HostMessage): void {
+    const { root_id, root_incarnation } = this.root;
+    if (this.closed || message.root_id !== root_id || message.root_incarnation !== root_incarnation) return;
+    if (message.kind === 'closed') {
+      this.end(message.close_reason);
+      return;
+    }
+    if (message.structural_epoch !== this.structural_epoch) return;
+    if (message.kind === 'accepted') {
+      this.rejection = null;
+      this.record.acknowledgeDeletes(message.structural_epoch, message.acked_delete_seq);
+    } else if (!this.rebuildDue) {
+      const { commit_seq, error_code } = message;
+      const local = this.undelivered?.commit_seq === commit_seq ? this.undelivered : null;
+      this.rejection = local ? { error_code, cause: local.error } : { error_code };
+      this.epochFailed = true;
+      this.rebuildDue = true;
+      this.schedule();
+    }
+  }
+
+  /** Closes the root from this side. The host follows when it reaches this in the lane. */
+  close(close_reason: number = wire.CLOSE_REASON_PROGRAMMATIC): void {
+    if (this.closed) return;
+    this.options.transport.close(this.root, close_reason);
+    this.end(close_reason);
+  }
+
+  private end(close_reason: number): void {
+    if (this.closed) return; // The host may have closed it while `close` told it to.
+    this.closed = true;
+    this.measuring.clear();
+    try {
+      this.options.onClose({ close_reason, rejection: this.rejection });
+    } catch (error) {
+      this.report(error); // The transport may be on the stack, and would take it for its own.
+    }
+  }
+
+  private identity(): CommitIdentity {
+    return { ...this.root, structural_epoch: this.structural_epoch, commit_seq: this.commit_seq };
+  }
+
+  private schedule(): void {
+    if (this.closed || this.scheduled) return;
+    this.scheduled = true;
+    this.options.schedule(() => {
+      this.scheduled = false;
+      this.settle();
+    });
+  }
+
+  /** Brings the host up to date. Afterwards nothing waits for React to commit again. */
+  private settle(): void {
+    if (this.closed || this.committing) return; // endCommit schedules this again.
+    const rebuilding = this.rebuildDue;
+    if (rebuilding) this.rebuild();
+    if (!this.canSend()) return;
+    this.finishReactWork(rebuilding);
+    if (this.acknowledgmentsDue) this.sendChanges();
+    this.present();
+  }
+
+  private canSend(): boolean {
+    return !this.closed && !this.epochFailed;
+  }
+
+  private rebuild(): void {
+    this.rebuildDue = false;
+    const { structural_epoch } = this;
+    this.options.transport.resync({ ...this.root, structural_epoch });
+    // With no epoch left, Blood closes the root instead.
+    if (this.closed || structural_epoch === wire.U64_MAX_SENTINEL) return;
+    this.structural_epoch++;
+    this.undelivered = null;
+    this.epochFailed = false;
+    this.acknowledgmentsDue = false; // They belonged to the old epoch.
+    this.send(this.record.rebuild(this.structural_epoch));
+  }
+
+  /**
+   * After this, every registered component has measured in the current epoch and React has no
+   * synchronous work left. That is what makes it true that a frame needs no correction.
+   */
+  private finishReactWork(measureAgain: boolean): void {
+    this.flush(() => {
+      if (!measureAgain) return;
+      for (const entry of [...this.measuring]) {
+        if (!this.measuring.has(entry)) continue; // An earlier one unmounted it.
+        try {
+          entry.run();
+        } catch (error) {
+          this.report(error);
+        }
+      }
+    });
+  }
+
+  /**
+   * All roots share React's synchronous work. React 18 stops at the first one that fails to
+   * render, takes it off the list and throws, so it is called again until it gets to the end.
+   */
+  private flush(work: () => void): void {
+    for (let next = work; ; next = () => {}) {
+      try {
+        this.options.flushSync(next);
+        return;
+      } catch (error) {
+        this.report(error);
+      }
+    }
+  }
+
+  /** One component that throws must not keep the others from measuring, or the frame from showing. */
+  private report(error: unknown): void {
+    this.options.schedule(() => { throw error; });
+  }
+
+  private sendChanges(): void {
+    if (!this.canSend()) return; // The record keeps the changes for the rebuild.
+    this.acknowledgmentsDue = false;
+    this.send(this.record.seal());
+  }
+
+  private send(commits: readonly SealedCommit[]): void {
+    const { transport } = this.options;
+    for (const { commit_seq, ops } of commits) {
+      // The host can answer while a call to it runs, so each call can end the epoch or the root.
+      if (!this.canSend()) return;
+      const binding = { ...this.identity(), commit_seq };
+      transport.bindCommit(binding);
+      try {
+        const frames = encodeCommitFrames({ ...binding, ops }); // Throws when no sequence is left.
+        this.commit_seq = commit_seq;
+        for (const frame of frames) {
+          if (!this.canSend()) return;
+          transport.sendChunk(frame);
+        }
+      } catch (error) {
+        if (!this.canSend()) return; // The host has already settled this commit.
+        this.epochFailed = true;
+        this.undelivered = { commit_seq, error };
+        transport.abortCommit(binding);
+        return;
+      }
+    }
+    this.presentDue = true;
+  }
+
+  private present(): void {
+    if (!this.presentDue || !this.canSend()) return;
+    this.presentDue = false;
+    this.options.transport.present(encodePresentAuthorization({
+      ...this.identity(), resize_epoch: this.resize_epoch, ctrl_flags: wire.PRESENT_FLAG_NO_CORRECTION_NEEDED,
+    }));
+  }
+}

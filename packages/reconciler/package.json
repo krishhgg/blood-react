@@ -5,8 +5,8 @@
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && tsc -p test/tsconfig.json && node --test test/control-frames.test.mjs test/commit-frames.test.mjs test/tree-record.test.mjs",
-    "test:react": "tsc -p tsconfig.json && NODE_ENV=development node --test adapters/tree-record.test.mjs && NODE_ENV=production node --test adapters/tree-record.test.mjs"
+    "test": "tsc -p tsconfig.json && tsc -p test/tsconfig.json && node --test test/control-frames.test.mjs test/commit-frames.test.mjs test/tree-record.test.mjs test/root-bridge.test.mjs test/bridge-states.test.mjs",
+    "test:react": "tsc -p tsconfig.json && NODE_ENV=development node --test adapters/tree-record.test.mjs adapters/bridge-recovery.test.mjs && NODE_ENV=production node --test adapters/tree-record.test.mjs adapters/bridge-recovery.test.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"

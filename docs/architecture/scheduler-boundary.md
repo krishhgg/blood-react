@@ -1,13 +1,13 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, with [step 1 and the host half of step 2](#build-order) in the reference model.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [steps 1 and 2](#build-order) in the reference model and a JavaScript bridge.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
 ## What exists today
 
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
-- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. It follows [When a commit fails](#when-a-commit-fails) and the host's side of [Rebuilding the tree](#rebuilding-the-tree): when a resync takes effect, when tree events are refused, and when a failed rebuild closes the root. The bridge's side is not modeled. Resizing and capacity do not follow this page yet: one measurement plus any later commit ends resize recovery.
+- The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) (`RootSim`) models one root. It follows [When a commit fails](#when-a-commit-fails) and the host's side of [Rebuilding the tree](#rebuilding-the-tree): when a resync takes effect, when tree events are refused, and when a failed rebuild closes the root. [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) has the bridge's side of both, and is tested against the model. Resizing and capacity do not follow this page yet: one measurement plus any later commit ends resize recovery.
 - The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
@@ -18,7 +18,7 @@
 | Host | Owns queues, buffers, threads, layout services and drawing. It carries out the effects Blood returns. |
 | Bridge | The JavaScript side. It turns React's callbacks into commits, issues node IDs, tracks components that measure, and rebuilds the tree after a failure. |
 
-Each JavaScript thread has one ordered lane to the host. Commits, measurements, presentation requests, aborts and resyncs all travel in it, so the host sees them in the order JavaScript sent them. A large commit on one root therefore delays the other roots on that thread.
+Each JavaScript thread has one ordered lane to the host. Commits, measurements, presentation requests, aborts, resyncs and closes all travel in it, so the host sees them in the order JavaScript sent them. A large commit on one root therefore delays the other roots on that thread.
 
 The host labels layout work with its root, mount, epochs and request, and drops a result whose label is no longer current. If drawing fails after a commit applied, the commit stands. The host draws again, or closes the root and reports the error.
 
@@ -48,7 +48,7 @@ Resync names the root, mount and epoch it is for. It works only while that root 
 - **Start.** Receiving the rejection schedules the rebuild, and it runs once no React commit is open. It cannot wait for React's next `resetAfterCommit`, because React 19 skips that callback when a commit has only passive effects.
 - **Source.** The bridge rebuilds from its own record of the host tree. React's current tree is private and is out of date while a commit is open. Each React callback updates the record completely or not at all.
 - **Commits.** The bridge first sends the whole tree as one or more small commits, without letting React commit in between. An empty tree still sends one empty commit.
-- **Measuring.** In the same turn, the registered components then measure again. They may cause ordinary React commits. The bridge asks to present only when they have all finished.
+- **Measuring.** In the same turn, the registered components then measure again inside React's `flushSync`, which commits what they change before it returns. The bridge then asks to present. `flushSync` also finishes other synchronous work, so an update from a click may commit a little early. React 18 throws from it when any root fails to render, and leaves the roots after that one for later. The bridge reports the error and calls it again until nothing is left. A component that throws while measuring counts as finished: its error is reported, and the others still measure.
 - **What the user sees.** From rejection until the first frame of the new epoch, the host keeps the last presented frame on screen and in the accessibility tree. Blood refuses tree events with `ERR_RESYNC_REQUIRED` for that whole time, not only until the resync. It ends when Blood authorizes the frame. The host labels each tree event with the epoch of the frame it was aimed at, so an event on the old frame is still refused if drawing the new one is delayed.
 - **Failure.** If any commit is rejected after the resync and before Blood authorizes that first frame, Blood closes the root in the same step. It drops a held size instead of admitting it. The host sends the rejection and then a close event, because the rejection alone does not say that the root closed. The root is not remounted automatically, because the same bad value would fail again. A new mount that has never been resynced recovers in the ordinary way.
 
@@ -58,7 +58,7 @@ The bridge assigns node IDs when it seals a commit, not when React creates an in
 
 A portal's content goes under a node that the bridge adds after the root's own children while there is content. A container works only in the root that made it: a portal into another root throws. Changes over the limits of one commit go out as several commits, one after the other.
 
-An ID is stored with its epoch. Deleting a node clears the IDs of its whole subtree once that commit is sealed. Event acknowledgments go before deletes, and one for an already deleted node is dropped. If a handler changes nothing, React commits nothing, so the bridge sends the acknowledgment in a commit of its own. A rebuild starts again at generation 1, and the epoch tells old IDs from new ones. Retired slots stay retired.
+An ID is stored with its epoch. Deleting a node clears the IDs of its whole subtree once that commit is sealed. Event acknowledgments go before deletes. One for a node that is deleted, or that the same change deletes, is dropped. If a handler changes nothing, React commits nothing, so the bridge sends the acknowledgment in a commit of its own. A rebuild starts again at generation 1, and the epoch tells old IDs from new ones. Retired slots stay retired.
 
 ### Text and what a rebuild loses
 
@@ -110,7 +110,7 @@ A DPI change counts as a resize. Font changes are an **open question** for step 
 - **Acceptance.** The record merges the latest sequence, delete acknowledgment and release counts of one epoch. Counts stop at their maximum. JavaScript reads it before a rejection, so it knows which deletes succeeded and which slots to retire. A resync clears it, and JavaScript ignores one from an older epoch.
 - **Presentation.** A newer request removes an older one that the host has not handled, and takes its own place at the end of the lane. It must not take the older one's place, because it would then run before the commit or resync it depends on and be refused, and nothing would ask again.
 - **Aborts.** An abort in a new epoch may wait for the host to free the last one.
-- **Closing.** Closing the root ends any wait for a slot or a record.
+- **Closing.** Closing the root ends any wait for a slot or a record. If the owner closes it, the bridge stops at once and sends a close through the lane. The host handles everything before it, then closes the root and sends no close event back.
 - **Measurements.** Each JavaScript thread has one reserved result.
 - **Events.** Events to JavaScript use a separate pool. The host reserves space before it applies an event's local effect or records its acknowledgment, so a full pool refuses the whole event and leaves nothing half done. Commits and measurements still move.
 
@@ -121,7 +121,7 @@ A Wasm host shares its thread with JavaScript, so it can never wait. Submission 
 ## Build order
 
 1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
-2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. The host half is done in the spec, traces and reference model. The bridge is not.
+2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. Done for the host in the spec, traces and reference model, and for the bridge in [`root-bridge.ts`](../../packages/reconciler/src/root-bridge.ts).
 3. The two resize flags, with the bridge's measuring rules on both versions, and a decision on fonts.
 4. Capacity with several roots.
 5. The same behavior in Blood, compared with the reference model on native, VM and Wasm.

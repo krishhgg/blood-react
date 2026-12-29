@@ -1,0 +1,582 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { C } from '../../../scripts/wire-v1-codec.mjs';
+import { RootBridge } from '../dist/packages/reconciler/src/root-bridge.js';
+import { BridgeApp } from './bridge-app.mjs';
+import { ageSlots } from './record-sim.mjs';
+
+const pumps = ['queued', 'measuring', 'direct', 'late'];
+
+/** An app with one plain view on screen, and an empty log. */
+function start(options) {
+  const app = new BridgeApp(options);
+  app.commit(() => app.add());
+  finish(app);
+  app.lane.log.length = 0;
+  return app;
+}
+function finish(app) {
+  app.drain();
+  app.checkDrained();
+}
+/** Changes that take more than one commit. */
+function addMany(app) {
+  const { root } = app.record;
+  // Each view takes three operations.
+  for (let i = 0; i < C.MAX_OPS_PER_COMMIT / 3; i++) {
+    app.record.insertBefore(root, app.record.createNode(C.NODE_KIND_VIEW, app.views[0].node.fields));
+  }
+}
+/** One node whose text takes several chunks. */
+function addLong(app) {
+  const text = 'x'.repeat(2 * C.MAX_CHUNK_PAYLOAD_BYTES);
+  app.record.insertBefore(app.record.root, app.record.createNode(C.NODE_KIND_TEXT, { text }));
+}
+/** Takes one good epoch to the point where the host has just reported its end. */
+function reject(app) {
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  app.runTasks();
+  app.lane.runHost();
+  app.lane.deliverAll();
+  app.lane.log.length = 0;
+}
+const count = (list, value) => list.filter(item => item === value).length;
+const last = list => list[list.length - 1];
+
+test('a commit is bound, sent and presented, in that order', () => {
+  const app = new BridgeApp();
+  app.commit(() => app.add());
+  assert.deepEqual(app.lane.log, ['bind', 'chunk']);
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  assert.equal(app.lane.lastFrame, '1/1');
+});
+
+test('a commit of several chunks has one binding', () => {
+  const app = start();
+  app.commit(() => addLong(app));
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'chunk', 'chunk', 'present']);
+});
+
+test('a rejection rebuilds the tree without another React commit', () => {
+  const app = start();
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present', 'resync', 'bind', 'chunk', 'present']);
+  assert.equal(app.lane.lastFrame, '2/1');
+  assert.equal(app.lane.sim.root_children.length, 2);
+});
+
+test('commits after a rejection stay local until the rebuild', () => {
+  const app = start();
+  reject(app);
+  app.commit(() => app.add());
+  app.commit(() => app.remove(app.views[0]));
+  assert.deepEqual(app.lane.log, []);
+  finish(app);
+  assert.deepEqual(app.lane.log, ['resync', 'bind', 'chunk', 'present']);
+});
+
+test('a rejection inside a commit waits for the end of that commit only', () => {
+  const app = start();
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  app.begin();
+  app.lane.runHost();
+  app.lane.deliverAll();
+  app.runTasks();
+  app.add();
+  assert.ok(!app.lane.log.includes('resync'));
+  app.end();
+  finish(app);
+  assert.equal(app.lane.sim.root_children.length, 3);
+});
+
+test('repeated, late and old rejections do nothing', () => {
+  const app = start();
+  reject(app);
+  const rejection = epoch => ({
+    root_id: 1, root_incarnation: 1n, kind: 'rejected', structural_epoch: epoch, commit_seq: 2n, error_code: C.ERR_TRUNCATED,
+  });
+  app.bridge.receive(rejection(1n));
+  assert.equal(app.tasks.length, 1);
+  finish(app);
+  // The first one also says why.
+  app.lane.lose = 1;
+  app.commit(() => app.add());
+  app.lane.runHost();
+  app.lane.deliverAll();
+  app.bridge.receive({ ...rejection(2n), commit_seq: 9n });
+  assert.equal(app.bridge.rejection.cause.message, 'no room for the commit');
+  finish(app);
+  app.bridge.receive(rejection(1n));
+  app.bridge.receive({ ...rejection(3n), root_incarnation: 2n });
+  app.bridge.receive({ ...rejection(3n), root_id: 2 });
+  assert.equal(app.tasks.length, 0);
+  app.commit(() => app.add());
+  finish(app);
+  assert.deepEqual(app.lane.log.filter(name => name === 'resync'), ['resync', 'resync']);
+});
+
+test('a commit that cannot be sent is aborted at once, and later ones stay local', () => {
+  for (const pump of pumps) {
+    const app = start({ pump });
+    app.lane.lose = 1;
+    app.begin();
+    app.add();
+    app.bridge.endCommit();
+    app.open = false;
+    assert.deepEqual(app.lane.log, ['bind', 'abort']);
+    app.commit(() => app.add());
+    assert.deepEqual(app.lane.log, ['bind', 'abort']);
+    finish(app);
+    assert.deepEqual(app.lane.log, ['bind', 'abort', 'resync', 'bind', 'chunk', 'present']);
+  }
+});
+
+test('a commit that breaks off after its first chunk is aborted', () => {
+  const app = start();
+  Object.assign(app.lane, { lose: 1, goodChunks: 1 });
+  app.commit(() => addLong(app));
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'abort', 'resync', 'bind', 'chunk', 'chunk', 'chunk', 'present']);
+});
+
+test('nothing more of a commit is sent once its epoch is known to have failed', () => {
+  // The host answers the first chunk during that call or the next one.
+  for (const [pump, chunks] of [['direct', 1], ['late', 2]]) {
+    const app = start({ pump });
+    app.lane.damage = 1;
+    app.commit(() => addLong(app));
+    assert.deepEqual(app.lane.log, ['bind', ...Array(chunks).fill('chunk')]);
+    finish(app);
+    assert.equal(app.lane.lastFrame, '2/1');
+  }
+  // The second chunk cannot be sent, and the host has already rejected the commit for the first.
+  const app = start({ pump: 'late' });
+  app.lane.damage = 1;
+  const { sendChunk } = app.lane;
+  let sent = 0;
+  app.lane.sendChunk = frame => {
+    sendChunk.call(app.lane, frame);
+    if (++sent === 2) throw new Error('no room');
+  };
+  app.commit(() => addLong(app));
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'chunk']);
+  finish(app);
+  assert.equal(app.lane.lastFrame, '2/1');
+});
+
+test('nothing is sent once the host closes the root during a commit', () => {
+  const calls = ['bindCommit', 'sendChunk'];
+  for (const [i, call] of calls.entries()) {
+    for (const fails of [false, true]) {
+      const app = start({ pump: 'direct' });
+      const original = app.lane[call];
+      app.lane[call] = argument => {
+        original.call(app.lane, argument);
+        app.lane.closeHost();
+        app.lane.deliverAll();
+        // The wait for space ends when the root closes.
+        if (fails && call === 'sendChunk') throw new Error('the root closed');
+      };
+      app.commit(() => addLong(app));
+      finish(app);
+      assert.deepEqual(app.lane.log, ['bind', 'chunk'].slice(0, i + 1));
+      assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_USER, rejection: null }]);
+    }
+  }
+});
+
+test('an owner that fails to handle a close does not look like a failed commit', () => {
+  const app = start({ pump: 'direct' });
+  const { sendChunk } = app.lane;
+  app.lane.sendChunk = frame => { app.lane.closeHost(); sendChunk.call(app.lane, frame); };
+  app.onClose = () => { throw new Error('the owner failed'); };
+  app.commit(() => addLong(app));
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk']);
+  assert.deepEqual(app.errors.map(error => error.message), ['the owner failed']);
+});
+
+test('a root with no commit sequence left closes', () => {
+  for (const pump of pumps) {
+    const app = start({ pump });
+    const max = 2n ** 64n - 1n;
+    app.bridge.commit_seq = app.record.commit_seq = max - 1n;
+    Object.assign(app.lane.sim, { last_bound_commit: max - 1n, latest_applied_commit: max - 1n });
+    app.commit(() => app.add());
+    finish(app);
+    assert.equal(app.lane.lastFrame, `1/${max}`);
+    app.lane.log.length = 0;
+    app.begin();
+    app.add();
+    app.end(() => {
+      // Layout effects still run, and get an answer.
+      assert.equal(app.bridge.measure(app.views[2].node).status, C.MEASURE_STATUS_CLOSED);
+    });
+    app.commit(() => app.add());
+    finish(app);
+    // In a browser the host has closed the root before there is anything to abort.
+    if (pump !== 'direct') assert.deepEqual(app.lane.log.filter(name => name !== 'measure'), ['bind', 'abort']);
+    assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_SYSTEM_SHUTDOWN, rejection: null }]);
+    assert.deepEqual(app.errors, []);
+  }
+});
+
+test('when one commit of a list fails, the rest stay local', () => {
+  const whole = start();
+  whole.commit(() => addMany(whole));
+  assert.equal(count(whole.lane.log, 'bind'), 2);
+  const chunks = whole.lane.log.indexOf('bind', 1) - 1;
+  // Only the last chunk of the first commit fails.
+  for (const [way, last] of [['damage', 'chunk'], ['lose', 'abort']]) {
+    const app = start({ pump: 'direct' });
+    Object.assign(app.lane, { [way]: 1, goodChunks: chunks - 1 });
+    app.commit(() => addMany(app));
+    assert.deepEqual(app.lane.log, ['bind', ...Array(chunks - 1).fill('chunk'), last]);
+    finish(app);
+    assert.equal(app.lane.lastFrame, '2/2');
+  }
+});
+
+test('a failed rebuild closes the root and reports it once', () => {
+  for (const pump of pumps) {
+    for (const way of ['damage', 'lose']) {
+      const app = start({ pump });
+      const component = app.mount();
+      finish(app);
+      const { ranIn } = component;
+      app.lane[way] = 2;
+      app.commit(() => app.add());
+      finish(app);
+      assert.equal(app.lane.sim.alive, false);
+      assert.deepEqual(app.closes.map(({ rejection }) => rejection.error_code), [C.ERR_TRUNCATED]);
+      // The bridge already knows of a failure on this side, so nothing measures.
+      if (way === 'lose') assert.equal(component.ranIn, ranIn);
+      // It also comes with its error.
+      assert.equal(app.closes[0].rejection.cause?.message, way === 'lose' ? 'no room for the commit' : undefined);
+      app.lane.log.length = 0;
+      app.commit(() => app.add());
+      app.drain();
+      assert.deepEqual(app.lane.log, []);
+    }
+  }
+});
+
+test('a commit that was not sent is not blamed for a later rejection', () => {
+  const app = new BridgeApp();
+  app.lane.lose = 1;
+  app.commit(() => app.add());
+  // The rebuild's first commit has the same sequence. It is sent, but arrives damaged.
+  app.lane.damage = 1;
+  finish(app);
+  assert.deepEqual(app.closes.map(({ rejection }) => rejection), [{ error_code: C.ERR_TRUNCATED }]);
+});
+
+test('a failure after the first new frame starts another recovery', () => {
+  const app = start();
+  for (const epoch of ['2/1', '3/1', '4/1']) {
+    reject(app);
+    finish(app);
+    assert.equal(app.lane.lastFrame, epoch);
+  }
+  assert.deepEqual(app.closes, []);
+});
+
+test('an empty tree still commits and presents', () => {
+  const app = start();
+  app.commit(() => app.remove());
+  finish(app);
+  app.lane.damage = 1;
+  app.commit();
+  finish(app);
+  assert.equal(app.lane.lastFrame, '2/1');
+  assert.deepEqual(app.lane.sim.root_children, []);
+});
+
+test('a rebuild over the operation limit goes out whole before anything measures', () => {
+  const app = start();
+  app.mount();
+  app.commit(() => addMany(app));
+  finish(app);
+  app.lane.damage = 1;
+  app.commit();
+  app.runTasks();
+  app.lane.runHost();
+  app.lane.deliverAll();
+  app.lane.log.length = 0;
+  finish(app);
+  const sent = app.lane.log.filter(name => name !== 'chunk');
+  assert.deepEqual(sent, ['resync', 'bind', 'bind', 'measure', 'bind', 'present']);
+});
+
+test('components measure again after a rebuild, and only then is a frame asked for', () => {
+  const app = start();
+  const views = [app.mount(), app.mount()];
+  finish(app);
+  reject(app);
+  assert.equal(app.tasks.length, 1);
+  app.runTask();
+  // One turn did it all. Both updates share one commit.
+  assert.deepEqual(app.lane.log, ['resync', 'bind', 'chunk', 'measure', 'measure', 'bind', 'chunk', 'present']);
+  assert.deepEqual(views.map(view => view.size), [2n, 2n]);
+  finish(app);
+});
+
+test('a component that throws while measuring does not stop the others or the frame', () => {
+  const app = start();
+  app.mount();
+  let fail = false;
+  app.bridge.registerMeasuring(() => { if (fail) throw new Error('measuring failed'); });
+  const after = app.mount();
+  finish(app);
+  fail = true;
+  reject(app);
+  finish(app);
+  assert.equal(after.size, 2n);
+  assert.deepEqual(app.errors.map(error => error.message), ['measuring failed']);
+  // One that throws at once is React's to handle, and is not kept.
+  assert.throws(() => app.bridge.registerMeasuring(() => { throw new Error('at once'); }), /at once/);
+  reject(app);
+  finish(app);
+  assert.equal(app.errors.length, 2);
+});
+
+test('an error out of flushSync does not stop the frame, or let it out early', () => {
+  const app = start();
+  const view = app.mount();
+  finish(app);
+  reject(app);
+  // React 18 throws here when another root fails to render, and leaves this one for later.
+  let failures = 2;
+  const { flushSync } = app;
+  app.flushSync = work => {
+    if (failures === 0) return flushSync.call(app, work);
+    work();
+    throw new Error(`other root ${failures--} failed`);
+  };
+  finish(app);
+  assert.equal(view.size, 2n);
+  assert.deepEqual(app.errors.map(error => error.message), ['other root 2 failed', 'other root 1 failed']);
+  assert.equal(count(app.lane.log, 'present'), 1);
+});
+
+test('a component unmounted by another one while measuring is skipped', () => {
+  const app = start();
+  let runs = 0;
+  let unregister;
+  let unmount = false;
+  app.bridge.registerMeasuring(() => { if (unmount) unregister(); });
+  unregister = app.bridge.registerMeasuring(() => { runs++; });
+  unmount = true;
+  reject(app);
+  finish(app);
+  assert.equal(runs, 1);
+});
+
+test('a component that closes the root while measuring is not kept', () => {
+  const app = start();
+  const unregister = app.bridge.registerMeasuring(() => app.bridge.close());
+  assert.equal(app.bridge.measuring.size, 0);
+  unregister();
+  finish(app);
+});
+
+test('accepted deletes free their slots, but not in a later epoch', () => {
+  const app = start();
+  app.commit(() => app.remove());
+  app.runTasks();
+  app.lane.runHost();
+  const [accepted] = app.lane.inbox;
+  app.lane.deliverAll();
+  app.commit(() => app.add());
+  assert.deepEqual(app.record.nodeId(last(app.views).node), { index: 1, gen: 2 });
+  reject(app);
+  finish(app);
+  // The same numbers now name a slot that is in use, and another whose delete is still on its way.
+  app.commit(() => app.remove());
+  app.lane.inbox.unshift(accepted);
+  app.lane.deliver();
+  assert.equal(app.record.slots.waiting.length, 1);
+  finish(app);
+});
+
+test('events that change nothing are acknowledged without a React commit', () => {
+  for (const pump of pumps) {
+    const app = start({ pump });
+    for (let i = 0; i < C.MAX_PENDING_EVENT_ACKS; i++) assert.ok(app.key());
+    assert.ok(!app.key(), 'Blood should hold back the next event');
+    finish(app);
+    assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+    assert.equal(app.lane.sim.event_ack_count, C.MAX_PENDING_EVENT_ACKS);
+  }
+});
+
+test('acknowledgments go out with a React commit that comes first', () => {
+  const app = start();
+  app.key();
+  app.commit(() => app.add());
+  finish(app);
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+});
+
+test('no frame is asked for while React has a synchronous update waiting', () => {
+  const app = start();
+  app.key();
+  app.update = true;
+  app.runTasks();
+  assert.deepEqual(app.lane.log, ['bind', 'chunk', 'present']);
+  finish(app);
+  assert.equal(app.lane.presents.length, 2);
+});
+
+test('acknowledgments of a failed epoch are dropped', () => {
+  const app = start();
+  app.lane.damage = 1;
+  app.commit(() => app.add());
+  app.key();
+  app.lane.runHost();
+  app.lane.deliverAll();
+  finish(app);
+  assert.equal(app.lane.sim.event_ack_count, 0);
+  assert.equal(app.lane.lastFrame, '2/1');
+});
+
+test('measuring always returns a result', () => {
+  const app = start();
+  const [shown] = app.views;
+  assert.equal(app.bridge.measure(shown.node).status, C.MEASURE_STATUS_OK);
+  assert.equal(app.bridge.measure(shown.node).width_milli, 120000);
+  assert.deepEqual(app.lane.measurements.map(({ request_id }) => request_id), ['1', '2']);
+
+  app.lane.log.length = 0;
+  const unsent = app.record.createNode(C.NODE_KIND_VIEW, {});
+  assert.deepEqual(app.bridge.measure(unsent),
+    { status: C.MEASURE_STATUS_INVALID_NODE, x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 });
+  assert.equal(app.bridge.measure(app.record.root).status, C.MEASURE_STATUS_INVALID_NODE);
+  assert.deepEqual(app.lane.log, []);
+
+  // The commit it needs fails while it waits.
+  app.lane.damage = 1;
+  app.begin();
+  const late = app.add();
+  app.end(() => {
+    assert.equal(app.bridge.measure(late.node).status, C.MEASURE_STATUS_CLOSED);
+  });
+  // The epoch is known to have failed, and then this node is not in it.
+  app.lane.deliverAll();
+  assert.equal(app.bridge.measure(shown.node).status, C.MEASURE_STATUS_CLOSED);
+  app.commit(() => app.add());
+  assert.equal(app.bridge.measure(last(app.views).node).status, C.MEASURE_STATUS_INVALID_NODE);
+  finish(app);
+
+  // Request IDs go on across epochs.
+  const used = app.lane.measurements.length;
+  assert.equal(app.bridge.measure(shown.node).status, C.MEASURE_STATUS_OK);
+  assert.equal(app.lane.measurements[used].request_id, String(used + 1));
+
+  // The host has closed the root, but has not said so yet.
+  app.lane.closeHost();
+  assert.equal(app.bridge.measure(shown.node).status, C.MEASURE_STATUS_CLOSED);
+});
+
+test('closing ends everything, for the owner and for the host', () => {
+  for (const [close, reason] of [
+    [app => app.bridge.close(), C.CLOSE_REASON_PROGRAMMATIC],
+    [app => { app.lane.closeHost(); app.lane.deliverAll(); }, C.CLOSE_REASON_USER],
+  ]) {
+    for (const before of [() => {}, app => app.begin(), app => { app.add(); app.key(); }, app => reject(app)]) {
+      const app = start();
+      const component = app.mount();
+      finish(app);
+      before(app);
+      app.lane.queue = [];
+      const { ranIn } = component;
+      close(app);
+      app.lane.log.length = 0;
+      if (app.open) app.end();
+      app.runTasks();
+      assert.equal(app.mount().ranIn, undefined);
+      app.bridge.acknowledgeEvent(component.node, { structural_epoch: 1n, node_id: component.node.record.nodeId(component.node), event_seq: 9n, event_bit: 1, prevented: false });
+      assert.equal(app.bridge.measure(component.node).status, C.MEASURE_STATUS_CLOSED);
+      app.bridge.close();
+      app.lane.closeHost();
+      app.drain();
+      assert.deepEqual(app.lane.log, []);
+      assert.equal(component.ranIn, ranIn);
+      assert.deepEqual(app.closes.map(({ close_reason }) => close_reason), [reason]);
+    }
+  }
+});
+
+test('an owner that closes tells the host once, after everything already sent', () => {
+  for (const pump of pumps) {
+    const app = start({ pump });
+    app.commit(() => app.add());
+    app.bridge.close(C.CLOSE_REASON_USER);
+    app.bridge.close();
+    finish(app);
+    assert.deepEqual(app.lane.log, ['bind', 'chunk', 'close']);
+    assert.equal(app.lane.sim.latest_applied_commit, 2n);
+    assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_USER, rejection: null }]);
+  }
+});
+
+test('the host and the owner can close at the same time', () => {
+  const app = start();
+  app.lane.closeHost();
+  app.bridge.close();
+  finish(app);
+  assert.deepEqual(app.closes.map(({ close_reason }) => close_reason), [C.CLOSE_REASON_PROGRAMMATIC]);
+
+  // The host answers inside the call.
+  const direct = start({ pump: 'direct' });
+  const { close } = direct.lane;
+  direct.lane.close = (...args) => { direct.lane.closeHost(); direct.lane.deliverAll(); close.apply(direct.lane, args); };
+  direct.bridge.close();
+  finish(direct);
+  assert.deepEqual(direct.closes.map(({ close_reason }) => close_reason), [C.CLOSE_REASON_USER]);
+});
+
+test('a close after a good commit does not blame an earlier rejection', () => {
+  const app = start();
+  reject(app);
+  finish(app);
+  app.lane.closeHost();
+  finish(app);
+  assert.deepEqual(app.closes, [{ close_reason: C.CLOSE_REASON_USER, rejection: null }]);
+});
+
+test('a root with no structural epoch left closes', () => {
+  const app = start();
+  const max = 2n ** 64n - 1n;
+  for (const owner of [app.bridge, app.record, app.lane.sim]) owner.structural_epoch = max;
+  app.record.root.sealed.structural_epoch = max;
+  reject(app);
+  finish(app);
+  assert.equal(app.closes.length, 1);
+  assert.deepEqual(app.lane.log, ['resync']);
+  assert.deepEqual(app.errors, []);
+});
+
+test('a retired slot stays retired in the rebuilt tree', () => {
+  const app = new BridgeApp();
+  ageSlots(app.record, app.lane.sim, 1, C.MAX_NODE_GEN - 1);
+  app.commit(() => app.add());
+  assert.equal(app.record.nodeId(app.views[0].node).gen, C.MAX_NODE_GEN);
+  app.commit(() => app.remove());
+  finish(app);
+  app.commit(() => app.add());
+  reject(app);
+  finish(app);
+  assert.deepEqual(app.lane.sim.root_children, [{ index: 2, gen: 1 }, { index: 3, gen: 1 }]);
+});
+
+test('a bridge checks the root it is given', () => {
+  assert.throws(() => new RootBridge({ root_id: 0, root_incarnation: 1n }), RangeError);
+  assert.throws(() => new RootBridge({ root_id: 1, root_incarnation: 0n }), RangeError);
+});

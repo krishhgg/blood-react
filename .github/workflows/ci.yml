@@ -47,7 +47,7 @@ jobs:
           node-version: '22'
       - name: Install locked compiler
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check TypeScript callers, encoded frames and the host tree record against Wire V1
+      - name: Check TypeScript callers, encoded frames, the host tree record and the root bridge against Wire V1
         run: corepack pnpm test
 
   reconciler-isolation:
@@ -79,7 +79,7 @@ jobs:
       - name: Install locked compiler
         working-directory: packages/reconciler
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check the tree record against both React versions in each mode
+      - name: Check the tree record and the root bridge against both React versions in each mode
         working-directory: packages/reconciler
         run: corepack pnpm test:react
 

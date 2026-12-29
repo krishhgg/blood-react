@@ -15,6 +15,9 @@ import {
   encodeMeasureRequest, encodePresentAuthorization, type MeasureRequest, type PresentAuthorization,
 } from '../src/control-frames.js';
 import type { NodeFields } from '../src/node-fields.js';
+import {
+  RootBridge, type BridgeTransport, type Measurement, type RootBridgeOptions,
+} from '../src/root-bridge.js';
 import { TreeRecord } from '../src/tree-record.js';
 import type { CommitIdentity, NodeId } from '../src/wire-fields.js';
 
@@ -236,3 +239,19 @@ record.createNode(1, { props: new Map([['tone', { kind: 'Remove' }]]) });
 record.createNode(1, { a11y: { controls: { index: 1, gen: 1 } } });
 // @ts-expect-error Wire V1 can set focusable only when it creates a node.
 record.update(record.createNode(1, {}), { focusable: true });
+
+// A bridge needs a transport for its lane, and gets plain messages back.
+const measured: Measurement = { status: 0, x_milli: 0, y_milli: 0, width_milli: 1, height_milli: 1 };
+const transport: BridgeTransport = {
+  bindCommit() {}, sendChunk() {}, abortCommit() {}, resync() {}, measure: () => measured, present() {}, close() {},
+};
+declare function queueMicrotask(work: () => void): void;
+const options: RootBridgeOptions = {
+  root_id: 1, root_incarnation: 1n, transport, flushSync: work => work(), schedule: queueMicrotask, onClose() {},
+};
+const bridge = new RootBridge(options);
+bridge.receive({ kind: 'accepted', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, acked_delete_seq: 1n });
+// @ts-expect-error A rejection has to name its error.
+bridge.receive({ kind: 'rejected', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n });
+// @ts-expect-error The owner has to hear that the root closed.
+new RootBridge({ root_id: 1, root_incarnation: 1n, transport, flushSync: options.flushSync, schedule: options.schedule });

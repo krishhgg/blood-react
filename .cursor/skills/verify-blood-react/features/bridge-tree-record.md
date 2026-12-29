@@ -18,13 +18,13 @@ From the checkout root, run `corepack pnpm test` and `corepack pnpm test:react` 
 Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as in the verification map and save each output and exit code under `$EVIDENCE_DIR/bridge-tree-record/`. Skip native builds and GPU setup.
 
 - **Install** — Run `cd packages/reconciler && corepack pnpm install --frozen-lockfile --ignore-scripts`, then install both adapters as described in [React dependency isolation](./react-isolation.md). No lockfile should change.
-- **Without React** — Run `corepack pnpm test`. Expect 94 passing tests with no skips. 17 of them are in `test/tree-record.test.mjs`. The others belong to [Wire V1 conformance](./wire-v1.md).
-- **With React** — Run `corepack pnpm test:react`. It builds the package and runs the same file in a development and then a production process. Expect 90 passing tests in each, 45 per React version, with no skips.
+- **Without React** — Run `corepack pnpm test`. Expect 135 passing tests with no skips. 17 of them are in `test/tree-record.test.mjs`. The others belong to [bridge recovery](./bridge-recovery.md) and [Wire V1 conformance](./wire-v1.md).
+- **With React** — Run `corepack pnpm test:react`. It builds the package and runs the same files in a development and then a production process. Expect 226 passing tests in each, with no skips. 90 of them are in `adapters/tree-record.test.mjs`, 45 per React version. The others belong to [bridge recovery](./bridge-recovery.md).
 - **One seed** — A failed random test starts its message with `TREE_SEED=<number>`. Run `TREE_SEED=<number> NODE_ENV=production node --test --test-name-pattern=random adapters/tree-record.test.mjs` to repeat it. Use the `NODE_ENV` of the run that failed.
 
 ## Gotchas
 
 - Running the React file directly uses the last build in `dist`. Run `corepack pnpm build` after changing a source file.
 - The trees are built in the JavaScript reference model. Nothing is drawn, and no commit goes through a host.
-- The tests ask for each rebuild themselves. They do not check when a renderer would start one.
+- The tests ask for each rebuild themselves. [Bridge recovery](./bridge-recovery.md) checks when one starts.
 - React 18 leaves a portal visible when it hides a host node around it. React 19.3 hides the portal's content too. The test expects this difference.
