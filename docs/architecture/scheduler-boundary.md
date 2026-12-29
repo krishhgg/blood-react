@@ -1,6 +1,6 @@
 # How the Blood scheduler publishes and recovers a commit
 
-**Status: design, with [steps 1 to 4](#build-order) built. Of step 5, the comparison on Wasm is left.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
+**Status: design, with [steps 1 to 5](#build-order) built.** A React commit should reach the screen whole or not at all. If one fails, no layout effect may wait forever and the root must be able to recover. This page sets the rules for that. No renderer code follows them yet.
 
 [Wire V1](wire-v1-spec.md) defines the bytes. This design keeps every frame layout, limit and error code. It changes scheduler behavior in §§4.3, 6.2, 7 and 9 of that spec, the matching notes in the [schema](../../wire/v1/schema.json), and many of the [reference traces](../../wire/v1/traces/scheduler_traces.json). Each [build step](#build-order) updates all of them together with the reference model. Until a step lands, the spec describes the current behavior.
 
@@ -145,13 +145,15 @@ In a browser, `measureText` uses a font as soon as the document has it. The host
 
 A Wasm host shares its thread with JavaScript, so it can never wait. Submission runs the host's step directly, which frees the slot or record. Text that needs JavaScript metrics returns to JavaScript and is retried, as in spec §8. The first try releases its request ID, so the retry is not refused as a duplicate. A native host must not call back into JavaScript to answer a synchronous measurement.
 
+The module imports nothing. It has no clock, so the host passes every time in. Any call can grow its memory, so JavaScript makes a new view for each use. A trap reaches JavaScript as an exception, a `RuntimeError` or, when the stack overflows, a `RangeError`. The instance must not be used again after either: later calls can look as if they work, but the state is half changed and each trap loses some of the stack.
+
 ## Build order
 
 1. Failure ownership, rejection, waiting measurements and aborts. Done in the spec, traces and reference model.
 2. Resync and rebuild, with a JavaScript-only bridge tested on React 18.3 and 19.3. Done for the host in the spec, traces and reference model, and for the bridge in [`root-bridge.ts`](../../packages/reconciler/src/root-bridge.ts).
 3. The two resize flags and font changes, with the bridge's measuring rules on both versions. Done for the host in the spec, traces and reference model, and for the bridge in `root-bridge.ts`.
 4. Capacity with several roots. Done for the host in the spec, traces and reference model. The bridge needed one rule: the owner hears that a root closed only when no commit is being sent. Its tests run on this model with several roots.
-5. The same behavior in Blood, compared with the reference model on native, VM and Wasm. The three parts in `pkg/core` are done: the [tree](../../pkg/core/src/apply.blood), with whole commits, rollback and clearing for a rebuild, the [scheduler of one root](../../pkg/core/src/root.blood), with bindings, chunks, measures, resizing, presenting, recovery, closing and tree events, and the [lane](../../pkg/core/src/lane.blood) of several roots, with their sizes and fonts. The golden traces run on native and the VM, and the random comparisons and searches on native. Nothing runs on Wasm yet.
+5. The same behavior in Blood, compared with the reference model on native, VM and Wasm. The three parts in `pkg/core` are done: the [tree](../../pkg/core/src/apply.blood), with whole commits, rollback and clearing for a rebuild, the [scheduler of one root](../../pkg/core/src/root.blood), with bindings, chunks, measures, resizing, presenting, recovery, closing and tree events, and the [lane](../../pkg/core/src/lane.blood) of several roots, with their sizes and fonts. The golden traces run on native, the VM and [Wasm](../../scripts/check-wasm.mjs), and the random comparisons and searches on native and Wasm.
 6. The QuickJS host, then the native bridge.
 
 Steps 1 to 4 change the reference model, its traces and the matching spec text. Each adds an exhaustive check over short input sequences to the [verifier](../../scripts/verify-wire-vectors.mjs). The renderer uses this scheduler only after all six steps pass.

@@ -17,6 +17,7 @@ const MEASURE_SCHEDULER: u8 = 10
 /// With the number of samples.
 const MEASURE_LARGEST: u8 = 11
 const MEASURE_LANE: u8 = 12
+const DEEP_TREE: u8 = 13
 
 @derive(Copy)
 priv struct Input {
@@ -47,25 +48,58 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         measure_largest(bytes.byte(1).to_u32())?
         return 0
     }
-    let input = Input { bytes }
-    if input.bytes[0] == SCHEDULER || input.bytes[0] == SCHEDULER_SEARCH {
-        input.pos = 1
-        run_all(mut input, input.bytes[0] == SCHEDULER)?
-        return 0
-    }
-    let root = read_root(mut input)
-    while input.pos < bytes.len() {
-        let line = run(mut root, mut input)
-        std.sys.Stdio.write_out("$line\n")?
-    }
+    let program = open_program(bytes)
+    while next_line(mut program) is .Some(line) { std.sys.Stdio.write_out("$line\n")? }
     0
+}
+
+/// The commands that are left, and what they run on. `web.blood` drives it for JavaScript, in place of `main`.
+priv struct Program {
+    bytes: Vec<u8>
+    pos: u64 = 0
+    mode: u8
+    root: Root
+    session: Session
+}
+
+priv fn open_program(bytes: [u8]) -> Program {
+    let program = Program { bytes: bytes.to_vec(), mode: bytes[0], root: new_root(1, 1, 1), session: new_session() }
+    if program.mode == NEW_ROOT {
+        let input = Input { bytes: program.bytes }
+        program.root = read_root(mut input)
+        program.pos = input.pos
+    } else {
+        program.pos = 1
+    }
+    program
+}
+
+/// The line of the next command, or `.None` after the last one.
+priv fn next_line(mut program: Program) -> Option<str> {
+    if program.mode == DEEP_TREE {
+        program.mode = SCHEDULER
+        check_deep_chain(DEEPEST)
+        return .Some("$DEEPEST levels: hashed, rolled back and deleted")
+    }
+    if program.pos >= program.bytes.len() { return .None }
+    let input = Input { bytes: program.bytes, pos: program.pos }
+    let line = match program.mode {
+        SCHEDULER => run_scheduler(mut program.session, mut input),
+        SCHEDULER_SEARCH => "${count_right_lines(mut program.session, mut input)}",
+        _ => run(mut program.root, mut input),
+    }
+    program.pos = input.pos
+    .Some(line)
 }
 
 priv fn read_root(mut input: Input) -> Root {
     assert next_u8(mut input) == NEW_ROOT
     let root_id = next_u32(mut input)
     let root_incarnation = next_u64(mut input)
-    let structural_epoch = next_u64(mut input)
+    new_root(root_id, root_incarnation, next_u64(mut input))
+}
+
+priv fn new_root(root_id: u32, root_incarnation: u64, structural_epoch: u64) -> Root {
     Root {
         tree: breact.core.Tree.new(),
         header: breact.core.CanonicalHeader { root_id, root_incarnation, structural_epoch, latest_applied_commit: 0 },

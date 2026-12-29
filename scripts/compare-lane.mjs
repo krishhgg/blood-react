@@ -8,11 +8,12 @@
  * that JavaScript reads and the whole state of the lane and its roots must be equal. A full run also
  * checks that every outcome occurred.
  *
- *   node scripts/compare-lane.mjs [--seeds N] [--first SEED] [--steps N] [--asan]
- *   node scripts/compare-lane.mjs --measure
+ *   node scripts/compare-lane.mjs [--seeds N] [--first SEED] [--steps N] [--asan | --wasm]
+ *   node scripts/compare-lane.mjs --measure [--wasm]
  *
- * --measure times one round of a small commit with 1 and with 32 roots.
- * Without --asan the program is a release build. It needs `blood` on PATH.
+ * --measure times one round of a small commit with 1 and with 32 roots. The module has no clock, so with
+ * --wasm JavaScript times each call, and an empty call shows how much of that is the call itself.
+ * Without --asan the program is a release build, and with --wasm a WebAssembly module. It needs `blood` on PATH.
  */
 
 import assert from 'node:assert/strict';
@@ -24,6 +25,7 @@ import { MirroredRoot, Recorder } from './mirrored-root.mjs';
 import { compareRandom, compareSeeds } from './random-comparison.mjs';
 import { NULL_ID, PRESET, randomCommit, randomFrom } from './random-commits.mjs';
 import { runMeasurement, withProgram } from './tree-check.mjs';
+import { WasmProgram } from './wasm-program.mjs';
 
 const LAST = C.U64_MAX_SENTINEL;
 const FULL = C.MAX_PENDING_EVENT_ACKS;
@@ -51,6 +53,7 @@ class Player {
     this.incarnations = [4n, 4n, 4n];
     this.requests = 0n;
     this.mounts = [];
+    this.hostCloses = seed;
     this.lane = new MirroredLane({
       slots: 1 + random.below(2),
       events: random.pick([1, 3, 40]),
@@ -281,7 +284,9 @@ class Player {
   }
 
   closeRoot(js = this.target()) {
-    this.lane.closeRoot(js.key, C.CLOSE_REASON_USER);
+    this.hostCloses += 1;
+    const reasons = [C.CLOSE_REASON_USER, C.CLOSE_REASON_PROGRAMMATIC, C.CLOSE_REASON_SYSTEM_SHUTDOWN];
+    this.lane.closeRoot(js.key, reasons[this.hostCloses % 3]);
   }
 
   // --- One turn ---
@@ -401,6 +406,36 @@ function checkCoverage(seen) {
 
 const MEASURE_ROUND = 12;
 
+const ROUND_STEPS = ['send the commit', 'handle it', 'read the reply', 'present'];
+const [NO_STEP, SAMPLES] = [ROUND_STEPS.length, 10000];
+
+function measureOnWasm(program) {
+  console.log('roots\tstep\tsamples\tmin\tmedian\tp99\tmax');
+  for (const roots of [1, 32]) {
+    const module = new WasmProgram(program);
+    const rounds = module.call('rounds_open', roots);
+    const times = new Map([...ROUND_STEPS, 'whole round', 'an empty call'].map((name) => [name, []]));
+    const timed = (name, step) => {
+      const start = process.hrtime.bigint();
+      const isRight = module.call('rounds_step', rounds, step);
+      const elapsed = Number(process.hrtime.bigint() - start);
+      assert.equal(isRight, 1);
+      times.get(name).push(elapsed);
+      return elapsed;
+    };
+    for (let i = 0; i < SAMPLES; i++) {
+      module.call('rounds_prepare', rounds);
+      times.get('whole round').push(ROUND_STEPS.reduce((sum, name, step) => sum + timed(name, step), 0));
+      timed('an empty call', NO_STEP);
+    }
+    for (const [name, all] of times) {
+      all.sort((a, b) => a - b);
+      const last = all.length - 1;
+      console.log([roots, name, all.length, all[0], all[last >> 1], all[Math.floor(last * 0.99)], all[last]].join('\t'));
+    }
+  }
+}
+
 function play(seed, length) {
   const recorder = MirroredRoot.recorder = new Recorder();
   const player = new Player(seed);
@@ -416,10 +451,12 @@ async function main() {
     first: { type: 'string', default: '1' },
     steps: { type: 'string', default: '500' },
     asan: { type: 'boolean', default: false },
+    wasm: { type: 'boolean', default: false },
     measure: { type: 'boolean', default: false },
   } });
   const [seeds, first, length] = [values.seeds, values.first, values.steps].map(Number);
-  await withProgram(values.asan, async (program) => {
+  await withProgram(values, async (program) => {
+    if (values.measure && values.wasm) return measureOnWasm(program);
     if (values.measure) return runMeasurement(program, Buffer.of(MEASURE_ROUND));
     await compareRandom({ url: import.meta.url, program, seeds, first, length, groups: Object.keys(EXPECTED), checkCoverage });
   });

@@ -29,7 +29,7 @@ priv fn rect() -> breact.wire.Rect {
     breact.wire.Rect { x_milli: 1, y_milli: 2, width_milli: 3, height_milli: 4 }
 }
 
-/// One view, which prevents the default action of keys.
+/// One view under the root.
 priv fn first_frame(root_id: u32) -> Vec<u8> {
     let payload: Vec<u8> = []
     push_create(mut payload, 1, breact.wire.NODE_KIND_VIEW)
@@ -208,6 +208,24 @@ test "a measure for a closed root is answered at once" {
     assert lane.close(mount_of(1))
     assert !lane.measure(first_measure(1))
     assert lane.take_measure_reply() == .Some(MeasureReply { request: first_measure(1), answer: .Closed })
+}
+
+test "a held size ends the measure that is open when it comes" {
+    let thread = Thread.new(1)
+    let mount = mount_of(1)
+    thread.mount(Root.new(mount, test_size(1)))
+    build_node(mut thread.roots[0].root)
+    assert thread.roots[0].root.request_measure(first_measure(1)) is .Ready
+    assert thread.resize(mount, test_size(2), 5) is .Resized(closed) && closed == [first_measure(1)]
+    assert thread.read(mount) is .Some(.Event(.Resize(_)))
+    assert thread.resize(mount, test_size(3), 6) is .Held
+
+    let open = breact.wire.MeasureRequest { resize_epoch: 2, ..first_measure(1) }
+    assert thread.roots[0].root.request_measure(open) is .Ready
+    assert thread.after_entry(mount).is_empty()
+    assert thread.roots[0].root.present(breact.wire.PresentRequest { resize_epoch: 2, ..presentation(epoch_of(1, 1), 1) }) is .Authorized
+    assert thread.after_entry(mount) == [open]
+    assert thread.roots[0].root.state().size == test_size(3)
 }
 
 test "each step names its root" {

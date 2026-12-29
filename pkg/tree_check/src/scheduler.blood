@@ -43,22 +43,19 @@ priv struct Reply {
     frames: Vec<Vec<u8>> = []
 }
 
-/// Writes a line for each command. A search over many states has too many lines for that, so there
-/// each command comes after the hash of its line, and only the number of the first wrong one is written.
-priv fn run_all(mut input: Input, writes_lines: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let session = new_session()
+/// A search over many states has too many lines. There each command comes after the hash of its line,
+/// and the program only counts the commands before the first wrong line.
+priv fn count_right_lines(mut session: Session, mut input: Input) -> u64 {
     let done: u64 = 0
     while input.pos < input.bytes.len() {
-        let expected = if writes_lines { 0u64 } else { next_u64(mut input) }
-        let line = run_scheduler(mut session, mut input)
-        if writes_lines {
-            std.sys.Stdio.write_out("$line\n")?
-        } else if line_hash(line) != expected {
-            break
+        let expected = next_u64(mut input)
+        if line_hash(run_scheduler(mut session, mut input)) != expected {
+            input.pos = input.bytes.len()
+            return done
         }
         done += 1
     }
-    if !writes_lines { std.sys.Stdio.write_out("$done\n")? }
+    done
 }
 
 /// Two sums of 32 bits, which JavaScript can also compute fast.

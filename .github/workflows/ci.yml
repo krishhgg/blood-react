@@ -34,7 +34,7 @@ jobs:
   reconciler-controls:
     name: TypeScript commits, control frames and tree record
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: packages/reconciler
@@ -228,9 +228,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
           if ! command -v wasm-ld >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends lld
+            sudo apt-get install -y --no-install-recommends "lld-${clang_major}"
+            echo "/usr/lib/llvm-${clang_major}/bin" >> "$GITHUB_PATH"
+            export PATH="/usr/lib/llvm-${clang_major}/bin:$PATH"
           fi
           wasm-ld --version
 
@@ -258,3 +261,20 @@ jobs:
               ;;
           esac
           wasm-ld --version
+
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
+
+      - name: Golden traces, memory, traps, depth and size on Wasm
+        run: node scripts/check-wasm.mjs
+
+      - name: Tree, scheduler and lane on Wasm against the reference model
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/compare-tree.mjs --wasm
+          node scripts/compare-scheduler.mjs --wasm --seeds 200
+          node scripts/compare-lane.mjs --wasm --seeds 420
+
+      - name: Scheduler and lane on Wasm in every state of the verifier's searches
+        run: node scripts/verify-wire-vectors.mjs --blood --wasm

@@ -2,7 +2,7 @@
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { count, reportFailure, runProgram } from './tree-check.mjs';
+import { count, isWasm, reportFailure, runProgram } from './tree-check.mjs';
 
 const WORKERS = 4;
 // A shorter run can't meet every case.
@@ -42,14 +42,14 @@ export async function compareRandom({ url, program, seeds, first, length, groups
   const results = await Promise.all(starts.map((start) => startWorker(url, { program, first: start, end: first + seeds, length })));
   const [failure] = results.flatMap((result) => (result.failure ? [result.failure] : [])).sort(([a], [b]) => a - b);
   if (failure) {
-    reportFailure(path.basename(fileURLToPath(url)), `--steps ${length}`, ...failure);
+    reportFailure(path.basename(fileURLToPath(url)), `--steps ${length}${isWasm(program) ? ' --wasm' : ''}`, ...failure);
     process.exitCode = 1;
     return;
   }
   const seen = new Map();
   for (const result of results) for (const [name, times] of result.seen) count(seen, name, times);
   const total = results.reduce((sum, result) => sum + result.total, 0);
-  console.log(`ok: ${total} steps from ${seeds} seeds match the model in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+  console.log(`ok: ${total} steps from ${seeds} seeds${isWasm(program) ? ' on Wasm' : ''} match the model in ${((performance.now() - started) / 1000).toFixed(1)} s`);
   for (const group of groups) {
     const times = [...seen].filter(([key]) => key.startsWith(`${group}: `)).map(([key, n]) => `${key.slice(group.length + 2)} ${n}`);
     console.log(`  ${group}: ${times.join('; ')}`);

@@ -52,6 +52,7 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 - Blood `0.0.23` (`blood --version`; pinned in `workspace.blood`)
 - Clang `16+` (for native `blood test` and `blood build`; pure-Blood packages support `blood test --engine vm pkg/core/` without Clang, while native FFI and host packages require native execution)
 - Node.js `22+` (for TypeScript packages, benchmark harness, and browser tests)
+- `wasm-ld` from `lld`, in the version of Clang (for `check-wasm.mjs` and the `--wasm` options)
 - Python `3.9+` (for cycle-safe size auditing and synthetic PE self-tests)
 
 ### Platform native UI build dependencies
@@ -73,6 +74,7 @@ node scripts/verify-wire-vectors.mjs --blood
 node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
 node scripts/compare-lane.mjs
+node scripts/check-wasm.mjs
 ```
 
 Use Node 22 with Corepack to compare TypeScript commits and control frames with the committed Wire V1 examples. The package pins pnpm and TypeScript. Its test command also type-checks [example callers](packages/reconciler/test/consumer.ts) without emitting test code.

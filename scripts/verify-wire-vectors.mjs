@@ -20,17 +20,18 @@
  *     `pkg/core/src/commits_fixture_tests.blood` and `pkg/tree_check/src/scheduler_fixture_tests.blood`
  *     with the golden commits and traces.
  *
- *   node scripts/verify-wire-vectors.mjs [--blood]
+ *   node scripts/verify-wire-vectors.mjs [--blood [--wasm]]
  *
- * --blood runs only the searches of 6, 7 and 8 and those for a full lane, and has the scheduler of `pkg/core` make every
- * transition of the model as well. It needs `blood` on PATH.
+ * --blood runs only the searches of 6, 7 and 8 and those for a full lane, and has the scheduler of
+ * `pkg/core` make every transition of the model as well, with --wasm as a WebAssembly module. It
+ * needs `blood` on PATH.
  */
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 import v8 from 'node:v8';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import {
@@ -60,7 +61,7 @@ import { MirroredLane } from './mirrored-lane.mjs';
 import { MirroredRoot, SearchRecorder } from './mirrored-root.mjs';
 import { MirroredThread } from './mirrored-thread.mjs';
 import { openLaneTrace, openSchedulerTrace, overTheWire, traceSize } from './trace-player.mjs';
-import { buildProgram, spawnWithInput } from './tree-check.mjs';
+import { execute, withProgram } from './tree-check.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
 const MANIFEST_PATH = path.join(VECTORS_DIR, 'manifest.json');
@@ -2724,24 +2725,20 @@ function searchWithBlood(name, program) {
   };
   const states = record();
   const { total, unframed, chunks } = recorder;
-  const run = spawnWithInput(program, [], Buffer.concat(chunks));
-  if (Number(run.stdout) !== total) {
-    if (run.status === 0) record(Number(run.stdout));
-    throw new Error(`the program ended with ${run.status ?? run.signal}\n${run.stderr}`);
+  const { lines: [right], status, stderr } = execute(program, Buffer.concat(chunks));
+  if (status !== 0 || Number(right) !== total) {
+    if (status === 0) record(Number(right));
+    throw new Error(`the program ended with ${status}\n${stderr}`);
   }
   return { states, total, unframed };
 }
 
-async function compareSearches() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scheduler-search-'));
-  try {
-    const program = buildProgram(dir, false);
+async function compareSearches(wasm) {
+  await withProgram({ wasm }, async (program) => {
     for (const [i, { states, total, unframed }] of (await Promise.all(BLOOD_SEARCHES.map((name) => search(name, program)))).entries()) {
-      console.log(`ok: ${BLOOD_SEARCHES[i]}: Blood makes the same ${total} steps in ${[states].flat().join(' + ')} states (${unframed} requests fit in no frame)`);
+      console.log(`ok: ${BLOOD_SEARCHES[i]}: Blood${wasm ? ' on Wasm' : ''} makes the same ${total} steps in ${[states].flat().join(' + ')} states (${unframed} requests fit in no frame)`);
     }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
 
 function search(name, program) {
@@ -2806,4 +2803,8 @@ async function main() {
 if (!isMainThread) {
   const { name, program } = workerData;
   parentPort.postMessage(program ? searchWithBlood(name, program) : SEARCHES[name]());
-} else await (process.argv.includes('--blood') ? compareSearches() : main());
+} else {
+  const { values: { blood, wasm } } = parseArgs({ options: { blood: { type: 'boolean' }, wasm: { type: 'boolean' } } });
+  if (wasm && !blood) throw new Error('--wasm only works together with --blood');
+  await (blood ? compareSearches(wasm) : main());
+}
