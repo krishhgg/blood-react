@@ -1,0 +1,227 @@
+/** Turns the text of one CSS value into a wire value of `style/v1/contract.json`. */
+
+import { calc } from '@csstools/css-calc';
+import { color } from '@csstools/css-color-parser';
+import {
+  isFunctionNode, isTokenNode, isWhitespaceNode, isCommentNode, parseComponentValue, parseListOfComponentValues,
+  type ComponentValue,
+} from '@csstools/css-parser-algorithms';
+import {
+  isTokenComma, isTokenDimension, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString, tokenize,
+} from '@csstools/css-tokenizer';
+import { STYLE_PROPERTIES, STYLE_WIDE_KEYWORDS } from '../../../style/v1/constants.js';
+
+export type StyleProperty = keyof typeof STYLE_PROPERTIES;
+export type Rgba = readonly [number, number, number, number];
+export type StyleValue =
+  | { readonly kind: 'enum' | 'milli_px' | 'percent_milli' | 'float64' | 'int32'; readonly value: number }
+  | { readonly kind: 'color_rgba8'; readonly value: Rgba }
+  | { readonly kind: 'string'; readonly value: string };
+
+/** Why V1 cannot carry a value. */
+export class Unsupported extends Error {}
+
+interface Range { readonly min?: number; readonly max?: number; readonly clamp?: boolean }
+interface Accepts {
+  readonly enum?: Readonly<Record<string, number>>;
+  readonly milli_px?: Range;
+  readonly percent_milli?: Range & { readonly of: string };
+  readonly float64?: Range;
+  readonly int32?: Range;
+  readonly color_rgba8?: object;
+  readonly string?: string;
+}
+
+const ROOT_FONT_SIZE_PX = 16;
+const I32_MIN = -(2 ** 31);
+const I32_MAX = 2 ** 31 - 1;
+
+const BORDER_WIDTHS = { thin: '1px', medium: '3px', thick: '5px' };
+const KEYWORD_VALUES: { readonly [css in StyleProperty]?: Readonly<Record<string, string>> } = {
+  'font-weight': { normal: '400', bold: '700' },
+  'font-size': {
+    'xx-small': '9px', 'x-small': '10px', small: '13px', medium: '16px', large: '18px', 'x-large': '24px',
+    'xx-large': '32px', 'xxx-large': '48px',
+  },
+  'border-top-width': BORDER_WIDTHS,
+  'border-right-width': BORDER_WIDTHS,
+  'border-bottom-width': BORDER_WIDTHS,
+  'border-left-width': BORDER_WIDTHS,
+};
+/** Where 1em is 100%. */
+const EM_IS_PERCENT: ReadonlySet<StyleProperty> = new Set(['font-size', 'line-height', 'letter-spacing']);
+
+export const parseList = (text: string): ComponentValue[] => parseListOfComponentValues(tokenize({ css: text }));
+const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
+
+/** Splits `1px calc(1px + 2px)` at the spaces outside of functions. */
+export function splitAtSpaces(text: string): string[] {
+  const parts: string[] = [];
+  let isInside = false;
+  for (const node of parseList(text)) {
+    if (isSpace(node)) {
+      isInside = false;
+    } else {
+      if (isInside) parts[parts.length - 1] += node.toString();
+      else parts.push(node.toString());
+      isInside = true;
+    }
+  }
+  return parts;
+}
+
+export function translateValue(property: StyleProperty, text: string): StyleValue {
+  const accepts: Accepts = STYLE_PROPERTIES[property].accepts;
+  const keyword = splitAtSpaces(text).join(' ').toLowerCase();
+  if (keyword === 'unset') return wideKeyword(STYLE_PROPERTIES[property].inherits ? 'inherit' : 'initial');
+  if (keyword === 'inherit' || keyword === 'initial') return wideKeyword(keyword);
+  const number = accepts.enum && Object.hasOwn(accepts.enum, keyword) ? accepts.enum[keyword] : undefined;
+  if (number !== undefined) return { kind: 'enum', value: number };
+  const meaning = KEYWORD_VALUES[property]?.[keyword];
+  if (meaning !== undefined) return translateValue(property, meaning);
+
+  if (accepts.color_rgba8) return { kind: 'color_rgba8', value: translateColor(text) };
+  if (accepts.string) return { kind: 'string', value: translateFamilies(text) };
+  if (property === 'grid-template-columns' || property === 'grid-template-rows') {
+    return { kind: 'int32', value: trackCount(keyword, accepts.int32 ?? {}) };
+  }
+  if (!accepts.milli_px && !accepts.float64 && !accepts.int32) throw noForm(text);
+  return translateNumber(property, accepts, text);
+}
+
+const wideKeyword = (name: 'inherit' | 'initial'): StyleValue => ({ kind: 'enum', value: STYLE_WIDE_KEYWORDS[name] });
+const noForm = (text: string) => new Unsupported(`V1 has no form for ${text.trim()}`);
+
+function trackCount(text: string, range: Range): number {
+  const count = /^repeat\( *(\d+) *, *minmax\( *0(?:px)? *, *1fr *\) *\)$/.exec(text)?.[1];
+  if (count === undefined) throw new Unsupported('V1 only has repeat(N, minmax(0, 1fr)) for grid tracks');
+  return intoRange(Number(count), range, false);
+}
+
+function translateNumber(property: StyleProperty, accepts: Accepts, text: string): StyleValue {
+  const { value, unit, isCalculated } = evaluate(text);
+  if (unit === '' && accepts.float64) {
+    return { kind: 'float64', value: intoRange(value, accepts.float64, isCalculated) };
+  }
+  if (unit === '' && accepts.int32) {
+    // calc() rounds halves up. Without it CSS rejects a fraction, except in font-weight.
+    if (!isCalculated && !Number.isInteger(value)) throw new Unsupported(`${text.trim()} is not a whole number`);
+    return { kind: 'int32', value: intoRange(intoI32(Math.floor(value + 0.5)), accepts.int32, isCalculated) };
+  }
+  if (unit === '%' && accepts.float64?.clamp) {
+    return { kind: 'float64', value: intoRange(value / 100, accepts.float64, isCalculated) };
+  }
+  if (accepts.milli_px && (unit === 'px' || (unit === '' && value === 0 && !isCalculated))) {
+    return { kind: 'milli_px', value: intoRange(milliPx(value), accepts.milli_px, isCalculated) };
+  }
+  const isPercent = unit === '%' || (unit === 'em' && EM_IS_PERCENT.has(property));
+  if (accepts.percent_milli && isPercent) {
+    const percent = unit === 'em' ? value * 100 : value;
+    return { kind: 'percent_milli', value: intoRange(milliPercent(percent), accepts.percent_milli, isCalculated) };
+  }
+  throw new Unsupported(unit === '' || unit === '%' || unit === 'px' ? `${property} does not take ${text.trim()}` :
+    `V1 has no unit ${unit} here`);
+}
+
+/** Removes the error that floating point leaves in the last digits, as in 0.29 * 100. */
+const withoutNoise = (value: number) => Number.isFinite(value) ? Number(value.toPrecision(13)) : value;
+const intoI32 = (value: number) => Math.min(Math.max(value, I32_MIN), I32_MAX) + 0;
+const milliPx = (px: number) => intoI32(Math.sign(px) * Math.floor(withoutNoise(Math.abs(px) * 1000) + 0.5));
+const milliPercent = (percent: number) => intoI32(Math.trunc(withoutNoise(percent * 1000)));
+
+function intoRange(value: number, { min = -Infinity, max = Infinity, clamp }: Range, isCalculated: boolean): number {
+  if (value >= min && value <= max) return value;
+  if (!clamp && !isCalculated) throw new Unsupported('the value is outside the range of the property');
+  return Math.min(Math.max(value, min), max);
+}
+
+interface Quantity { readonly value: number; readonly unit: string; readonly isCalculated: boolean }
+
+function evaluate(text: string): Quantity {
+  const nodes = parseList(text).filter(node => !isSpace(node));
+  const [node] = nodes;
+  if (node === undefined || nodes.length > 1 || !(isFunctionNode(node) || (isTokenNode(node) && isNumeric(node)))) {
+    throw noForm(text);
+  }
+  // The wrapper lets calc() also bring a plain 1in to px.
+  const result = calc(`calc(${withoutRem(text)})`, { precision: 17, toCanonicalUnits: true });
+  const { value, unit } = readResult(result, text);
+  if (Number.isNaN(value)) return { value: 0, unit, isCalculated: true };
+  return { value: unit === '' && !Number.isFinite(value) ? Math.sign(value) * Number.MAX_VALUE : value, unit, isCalculated: isFunctionNode(node) };
+}
+
+const isNumeric = (node: ComponentValue): boolean =>
+  isTokenNode(node) && (isTokenNumber(node.value) || isTokenPercentage(node.value) || isTokenDimension(node.value));
+
+const withoutRem = (text: string): string => tokenize({ css: text }).map(token =>
+  isTokenDimension(token) && token[4].unit.toLowerCase() === 'rem' ? `${token[4].value * ROOT_FONT_SIZE_PX}px` : token[1]).join('');
+
+/** Reads `4px`, or `calc(infinity * 1px)`, which has no shorter form. */
+function readResult(result: string, text: string): { value: number; unit: string } {
+  const special = /^calc\((-?infinity|NaN)(?: \* 1([a-z]+|%))?\)$/i.exec(result);
+  if (special) {
+    const [, name = '', unit = ''] = special;
+    return { value: name === 'NaN' ? NaN : name.startsWith('-') ? -Infinity : Infinity, unit };
+  }
+  const node = parseComponentValue(tokenize({ css: result }));
+  if (node && isTokenNode(node)) {
+    const token = node.value;
+    if (isTokenNumber(token)) return { value: token[4].value, unit: '' };
+    if (isTokenPercentage(token)) return { value: token[4].value, unit: '%' };
+    if (isTokenDimension(token)) return { value: token[4].value, unit: token[4].unit.toLowerCase() };
+  }
+  const units = new Set(tokenize({ css: result }).flatMap(token =>
+    isTokenDimension(token) ? [token[4].unit.toLowerCase()] : isTokenPercentage(token) ? ['%'] : []));
+  if (units.size > 1) throw new Unsupported(`V1 cannot mix the units ${[...units].join(' and ')}`);
+  throw noForm(text);
+}
+
+function translateColor(text: string): Rgba {
+  // The relative color brings every color space to sRGB and leaves the channels unclamped.
+  const node = parseComponentValue(tokenize({ css: `color(from ${text.trim()} srgb r g b / alpha)` }));
+  const parsed = node && color(node);
+  if (!parsed || typeof parsed.alpha !== 'number') {
+    if (/currentcolor/i.test(text)) throw new Unsupported('V1 has no currentcolor with an alpha or in a mix');
+    throw noForm(text);
+  }
+  const [red, green, blue] = parsed.channels;
+  return [channelByte(red), channelByte(green), channelByte(blue), channelByte(parsed.alpha)];
+}
+
+/** A channel written as `none` counts as 0. */
+const channelByte = (channel: number): number =>
+  Math.floor(withoutNoise(Math.min(Math.max(channel || 0, 0), 1) * 255) + 0.5);
+
+// Of the generic names, CSS keeps these out of the start of a longer name.
+const NOT_A_FAMILY =
+  /^(?:(?:inherit|initial|unset|revert|revert-layer|revert-rule|default)$|(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math) )/i;
+const PLAIN_NAME = /^(?:--|-?(?:[A-Za-z_]|[^\0-\x7f]))(?:[\w-]|[^\0-\x7f])*$/;
+
+function translateFamilies(text: string): string {
+  const families: ComponentValue[][] = [[]];
+  for (const node of parseList(text)) {
+    if (isTokenNode(node) && isTokenComma(node.value)) families.push([]);
+    else if (!isSpace(node)) families.at(-1)!.push(node);
+  }
+  return families.map(nodes => familyName(nodes, text)).join(', ');
+}
+
+function familyName(nodes: ComponentValue[], text: string): string {
+  const tokens = nodes.map(node => isTokenNode(node) ? node.value : undefined);
+  const [first] = tokens;
+  if (tokens.length === 1 && first && isTokenString(first)) return quote(first[4].value);
+  const words = tokens.map(token => {
+    if (!token || !isTokenIdent(token)) throw new Unsupported(`${text.trim()} is not a list of font families`);
+    return token[4].value;
+  });
+  const name = words.join(' ');
+  if (words.length === 0 || NOT_A_FAMILY.test(name)) throw new Unsupported(`${text.trim()} is not a list of font families`);
+  return words.every(word => PLAIN_NAME.test(word)) ? name : quote(name);
+}
+
+function quote(name: string): string {
+  if (/[\\\n\r\f]/.test(name) || (name.includes('"') && name.includes("'"))) {
+    throw new Unsupported('V1 cannot write this font family without an escape');
+  }
+  return name.includes('"') ? `'${name}'` : `"${name}"`;
+}
