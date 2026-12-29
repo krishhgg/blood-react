@@ -2114,6 +2114,7 @@ export function buildAllArtifacts() {
               event_ack_count: 1,
             },
           },
+          resync('1', { live_node_indices: [], event_ack_count: 0 }),
         ],
       },
       {

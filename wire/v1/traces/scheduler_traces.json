@@ -1451,6 +1451,19 @@
             "allocator_snapshot_equals": "after_all_ops",
             "event_ack_count": 1
           }
+        },
+        {
+          "action": "resync",
+          "target": {
+            "root_id": 1,
+            "root_incarnation": "1",
+            "structural_epoch": "1"
+          },
+          "expect": {
+            "status": "resynced",
+            "live_node_indices": [],
+            "event_ack_count": 0
+          }
         }
       ]
     },

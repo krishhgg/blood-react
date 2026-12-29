@@ -1572,6 +1572,7 @@ function verifyRecovery() {
     applied: sim.latest_applied_commit, bound: sim.last_bound_commit, acked: sim.acked_delete_seq,
     staged: sim.staged_chunks !== null,
     nodes: [...sim.nodes.keys()], acks: sim.pending_event_acks.size,
+    highest_slot: sim.high_water_index,
     retired: [...sim.slots.values()].filter((slot) => slot.state === C.SLOT_STATE_RETIRED).map((slot) => slot.index),
     frame: sim.presented_frames.map((f) => `${f.structural_epoch}/${f.resize_epoch}/${f.commit_seq}`).at(-1) ?? null,
   });
@@ -1582,6 +1583,7 @@ function verifyRecovery() {
     applied: want.applied, bound: want.bound, acked: want.applied,
     staged: want.staged,
     nodes: want.child ? [2] : [], acks: want.acks,
+    highest_slot: want.child ? 2 : want.slot1 === 'unused' ? 0 : 1,
     retired: want.slot1 === 'retired' ? [1] : [],
     frame: want.frame,
   });
@@ -1592,10 +1594,11 @@ function verifyRecovery() {
     for (const wrong of [{ root_id: 2 }, { root_incarnation: 2n }, { structural_epoch: want.epoch - 1n },
       ...(want.epoch < LAST ? [{ structural_epoch: want.epoch + 1n }] : [])]) {
       assert.equal(sim.resync({ ...label(want), ...wrong }).status, 'ignored', 'a resync must name the current root, mount and epoch');
+      assert.equal(sim.authorizePresent({ ...label(want), ...wrong, resize_epoch: want.resize, commit_seq: want.applied }).status, 'rejected',
+        'a presentation must name the current root, mount and epoch');
     }
     const old = { structural_epoch: want.epoch - 1n };
     assert.equal(sim.dispatchTreeEvent(event(want, old)).error_code, eventBarrier(want) || C.ERR_STALE_STRUCTURAL_EPOCH);
-    assert.equal(sim.authorizePresent({ ...label(want), ...old, resize_epoch: want.resize, commit_seq: 1n }).status, 'rejected');
     assert.equal(describe(sim), before, 'a request with an old or wrong label changed state');
   }
 
