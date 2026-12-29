@@ -150,6 +150,8 @@ priv fn align(name: str, value: str) -> breact.layout.Align fails { Refused } {
     if value == "end" { return .End }
     if value == "safe center" { return .SafeCenter }
     if value == "safe flex-end" { return .SafeFlexEnd }
+    if value == "baseline" { return .Baseline }
+    if value == "last baseline" { return .LastBaseline }
     fail refused(name, value)
 }
 

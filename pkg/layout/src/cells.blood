@@ -4,8 +4,35 @@
 /// rest on it. Nobody needs an answer that nothing rests on, so it makes room.
 namespace breact.layout
 
-/// How many answers a node keeps beside its widths: one for its height and one for its place.
+/// No baseline.
+const NO_BASELINE: i32 = -2_147_483_648
+
+/// Distances from the top border edge. A box has both the first and the last one, or none of them.
+@derive(Copy, Eq)
+priv struct Baselines {
+    first: i32 = NO_BASELINE
+    last: i32 = NO_BASELINE
+}
+
+priv fn is_none(baselines: Baselines) -> bool { baselines.first == NO_BASELINE }
+
+/// The baselines seen from `by` further up.
+priv fn moved(baselines: Baselines, by: i64) -> Baselines {
+    Baselines { first: moved_line(baselines.first, by), last: moved_line(baselines.last, by) }
+}
+
+priv fn moved_line(line: i32, by: i64) -> i32 { if line == NO_BASELINE { line } else { stored(line.to_i64() + by) } }
+
+/// For a box without one: its bottom edge.
+priv fn or_bottom(baselines: Baselines, height: i64) -> Baselines {
+    let bottom = stored(height)
+    if is_none(baselines) { Baselines { first: bottom, last: bottom } } else { baselines }
+}
+
+/// How many answers a node keeps beside its widths: one for its height and one for its place, or two of a
+/// kind if a container above is laid out in two ways. More are rarely needed.
 const KEPT: u64 = 2
+const NO_SLOT: u8 = 255
 
 /// The width of the border box, and the width that percentages in the padding refer to. The second
 /// is 0 for a node without such a padding, so that it makes no difference.
@@ -43,7 +70,8 @@ priv struct Given {
 priv enum Question {
     /// The smallest and the largest useful width of the content, without padding and border.
     Widths
-    /// The height at this size. Unless it is `Unknown`, also the places of the children.
+    /// The height at this size. Unless it is `Unknown`, also the first and the last baseline and the places of the
+    /// children.
     Size(Given)
 }
 
@@ -60,6 +88,7 @@ priv struct Kept {
     users: u8 = 0
     given: Given = Given {}
     height: i32 = 0
+    baselines: Baselines = Baselines {}
 }
 
 /// The smallest and the largest width of the content.
@@ -73,6 +102,10 @@ priv struct KeptWidths {
 priv struct Cell {
     widths: KeptWidths = KeptWidths {}
     kept: [Kept; 2] = [Kept {}, Kept {}]
+    /// The slot whose answer the parent used to place the node.
+    wanted: u8 = 255
+    /// The slot for which everything below is placed now. If it is not the wanted one, the boxes are wrong.
+    placed: u8 = 255
 
     /// The run in which text below was pending, and for which questions, as bits.
     blocked_run: u32 = 0
@@ -118,6 +151,8 @@ priv fn claim(mut cell: Cell, given: Given, user: u8) -> u64 {
     let slot = free ?? evict(mut cell, user)
     cell.kept[slot] = Kept { given, users: user }
     cell.blocked = cell.blocked & (255 ^ slot_bit(slot))
+    if cell.wanted.to_u64() == slot { cell.wanted = NO_SLOT }
+    if cell.placed.to_u64() == slot { cell.placed = NO_SLOT }
     slot
 }
 

@@ -55,6 +55,10 @@ priv struct Item {
     /// The question that places the item.
     height: Height = .Content
     align: Align = .Stretch
+    /// From the edge of the margin box that the item is aligned to, to its baseline.
+    shared_baseline: i64 = 0
+    /// The baselines in the item, and later in the container.
+    baselines: Baselines = Baselines {}
     /// Sorts the items by `order`, and those with the same one by their position.
     rank: i64 = 0
 }
@@ -64,6 +68,9 @@ priv struct Line {
     from: u64
     to: u64
     cross: i64 = 0
+    /// For the items with `baseline`, and for the ones with `last baseline`.
+    first_shared: i64 = 0
+    last_shared: i64 = 0
 }
 
 priv fn is_flex(style: Style) -> bool { style.display == .Flex }
@@ -155,12 +162,15 @@ priv fn flex_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     let cross_size = cross_room ?? lines_size
     if container.align_content == .Stretch && cross_size > lines_size { stretch_lines(mut layout, cross_size - lines_size) }
     stretch_items(mut layout, source, container)
-    for item in layout.items { let _ = ask_place(mut layout, source, item.at, item.across, item.height) }
+    for i in 0..layout.items.len() {
+        let item = layout.items[i]
+        layout.items[i].baselines = ask_place(mut layout, source, item.at, item.across, item.height).baselines
+    }
     if is_missing(layout) { return Placed {} }
 
     set_rects(mut layout, source, container, main_size, cross_size)
     let height = height_of(given.height, (if is_row { cross_size } else { main_size }) + ends)
-    Placed { height }
+    Placed { height, baselines: container_baselines(layout, container.axes) }
 }
 
 priv fn rank_of(order: i64, position: u64) -> i64 { order * 4_294_967_296 + position.to_i64() }
@@ -201,6 +211,8 @@ priv fn column_item<S: Source>(mut layout: Layout, source: S, at: u32, container
     let .Some(width) = width_in(mut layout, source, at, container.width, fills) else { return item }
     item.cross = width
     item.across = across_of(style, item.cross, container.width)
+    // The baseline of a column is the left border edge.
+    if is_baseline(item.align) { share_baseline(mut item, style, container, 0) }
 
     let given = given_height(if style.basis is .Auto { style.height } else { style.basis }, container.definite_height)
     let limits = height_limits(style, container.definite_height)
@@ -238,7 +250,18 @@ priv fn new_item(at: u32, style: Style, container: Container) -> Item {
 priv fn aligned(style: Style, align_items: Align, start: u64, end: u64) -> Align {
     let align = style.align_self ?? align_items
     let has_auto = style.margin[start] is .Auto || style.margin[end] is .Auto
-    if has_auto && align == .Stretch { .FlexStart } else { align }
+    if has_auto && (is_baseline(align) || align == .Stretch) { .FlexStart } else { align }
+}
+
+priv fn is_baseline(align: Align) -> bool { align is .Baseline | .LastBaseline }
+
+/// `own` is the distance from the top or left border edge to the baseline. `baseline` aligns to the start of
+/// the line and `last baseline` to its end, and `wrap-reverse` swaps the two sides.
+priv fn share_baseline(mut item: Item, style: Style, container: Container, own: i64) {
+    let is_from_start = (item.align == .Baseline) != container.axes.is_wrap_reversed
+    let side = if container.axes.is_row { TOP } else { LEFT }
+    let before = own + margin_of(style.margin[side], container.width)
+    item.shared_baseline = if is_from_start { before } else { item.cross + item.cross_margins - before }
 }
 
 /// As in browsers, the base size has room for padding and border. Flexbox 9.2 says it needs none.
@@ -320,7 +343,7 @@ priv fn longest_line(layout: Layout, gap: i64) -> i64 {
     longest
 }
 
-/// The height of each item of a row as if it were alone (Flexbox 9.4, step 7).
+/// The height of each item of a row as if it were alone, and the baselines (Flexbox 9.4, step 7).
 priv fn find_heights<S: Source>(mut layout: Layout, source: S, container: Container) {
     let has_given_line = container.wrap == .No && container.height is .Some(_)
     for i in 0..layout.items.len() {
@@ -334,7 +357,14 @@ priv fn find_heights<S: Source>(mut layout: Layout, source: S, container: Contai
             // The missing answer stops this step at its end.
             if height is .None { continue }
             item.height = height ?? .Content
-            item.cross = number_of(mut layout, source, item.at, item.across, item.height)
+            if is_baseline(item.align) {
+                let placed = ask_place(mut layout, source, item.at, item.across, item.height)
+                item.cross = placed.height
+                let own = baseline_for(or_bottom(placed.baselines, placed.height), item.align)
+                share_baseline(mut item, style, container, own.to_i64())
+            } else {
+                item.cross = number_of(mut layout, source, item.at, item.across, item.height)
+            }
         }
         layout.items[i] = item
     }
@@ -346,12 +376,32 @@ priv fn find_line_sizes(mut layout: Layout, container: Container, room: Option<i
     for line in mut layout.lines {
         for j in line.from..line.to {
             let item = layout.items[j]
-            line.cross = std.num.max(line.cross, item.cross + item.cross_margins)
+            if !is_baseline(item.align) { line.cross = std.num.max(line.cross, item.cross + item.cross_margins) }
         }
+        let (first, first_size) = shared_in(layout.items, line, .Baseline)
+        let (last, last_size) = shared_in(layout.items, line, .LastBaseline)
+        line.first_shared = first
+        line.last_shared = last
+        line.cross = std.num.max(line.cross, std.num.max(first_size, last_size))
         if container.wrap == .No && room is .Some(size) { line.cross = size }
         total += line.cross
     }
     total
+}
+
+/// Where the items of a line with this alignment have their baseline, and the size that they need. Both
+/// parts can be negative, for a baseline outside of its box.
+priv fn shared_in(items: [Item], line: Line, align: Align) -> (i64, i64) {
+    let before: Option<i64> = .None
+    let after: Option<i64> = .None
+    for i in line.from..line.to {
+        let item = items[i]
+        if item.align != align { continue }
+        let rest = item.cross + item.cross_margins - item.shared_baseline
+        before = .Some(std.num.max(before ?? item.shared_baseline, item.shared_baseline))
+        after = .Some(std.num.max(after ?? rest, rest))
+    }
+    (before ?? 0, (before ?? 0) + (after ?? 0))
 }
 
 priv fn stretch_lines(mut layout: Layout, free: i64) {
@@ -403,6 +453,33 @@ priv fn stretch_width<S: Source>(mut layout: Layout, source: S, mut item: Item, 
     let content = Content { min: min + sides, max: max + sides, space: container.width - item.cross_margins }
     item.cross = limit_width(content, size, style, container.width, sides)
     item.across = across_of(style, item.cross, container.width)
+}
+
+/// From the first and the last items that one sees (Flexbox 8.5).
+priv fn container_baselines(layout: Layout, axes: Axes) -> Baselines {
+    let (top, bottom) = if axes.is_wrap_reversed { (layout.lines.len() - 1, 0u64) } else { (0u64, layout.lines.len() - 1) }
+    let first = line_baseline(layout.items, layout.lines[top], axes, .Baseline)
+    Baselines { first, last: line_baseline(layout.items, layout.lines[bottom], axes, .LastBaseline) }
+}
+
+/// In a row, items aligned at a baseline give that one. If a line has both kinds, those with `align` come
+/// first, and with `wrap-reverse` the others. The draft leaves that open; Chromium does it so.
+priv fn line_baseline(items: [Item], line: Line, axes: Axes, align: Align) -> i32 {
+    if line.from == line.to { return NO_BASELINE }
+    let shared: Option<i32> = .None
+    let prefers_first = (align == .Baseline) != axes.is_wrap_reversed
+    for i in line.from..line.to {
+        let item = items[i]
+        if !axes.is_row || !is_baseline(item.align) { continue }
+        if (item.align == .Baseline) == prefers_first { return baseline_for(item.baselines, item.align) }
+        shared = .Some(shared ?? baseline_for(item.baselines, item.align))
+    }
+    let is_at_start = (align == .Baseline) != axes.is_reversed
+    shared ?? baseline_for(items[if is_at_start { line.from } else { line.to - 1 }].baselines, align)
+}
+
+priv fn baseline_for(baselines: Baselines, align: Align) -> i32 {
+    if align == .LastBaseline { baselines.last } else { baselines.first }
 }
 
 /// Flexbox 9.9.1 and 9.9.2, as browsers do it. For a column that wraps, both are the width of one line.

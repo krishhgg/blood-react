@@ -197,6 +197,7 @@ priv fn place_line<S: Source>(
             item,
         )
         layout.cells[item.at.to_u64()].rect = rect
+        layout.items[i].baselines = moved(or_bottom(item.baselines, rect.height.to_i64()), rect.y.to_i64())
     }
 }
 
@@ -226,6 +227,8 @@ priv fn cross_offset(item: Item, margin: [Size; 4], container: Container, line: 
             .End => free - start,
             .SafeCenter => if free < 0 { start } else { free / 2 },
             .SafeFlexEnd => if free < 0 { start } else { free },
+            .Baseline => line.first_shared - item.shared_baseline,
+            .LastBaseline => free - line.last_shared + item.shared_baseline,
         }
     })
 }
