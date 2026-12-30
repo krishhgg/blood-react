@@ -112,7 +112,7 @@ priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: 
         item.cross = placed.height
         let bottom = margin_of(style.margin[BOTTOM], space.width)
         // A box without a line stands on its margin.
-        let baseline = line_of(inline_baseline(style, placed, bottom), stored(placed.height + bottom))
+        let baseline = line_of(inline_baseline(source.kind(item.at), style, placed, bottom), stored(placed.height + bottom))
         item.shared_baseline = margin_of(style.margin[TOP], space.width) + baseline.to_i64()
         above = std.num.max(above, item.shared_baseline)
         below = std.num.max(below, item.cross + item.cross_margins - item.shared_baseline)
@@ -145,7 +145,7 @@ priv fn row_start(align: TextAlign, free: i64) -> i64 {
     }
 }
 
-/// A block that scrolls has the bottom edge of its margin in place of its lines (CSS 2, 10.8.1).
-priv fn inline_baseline(style: Style, placed: Placed, bottom: i64) -> i32 {
-    if (style.scrolls_x || style.scrolls_y) && style.display is .Block | .InlineBlock { stored(placed.height + bottom) } else { placed.baselines.inline }
+/// A block that scrolls has the bottom edge of its margin in place of its lines (CSS 2, 10.8.1). An image never scrolls.
+priv fn inline_baseline(kind: Kind, style: Style, placed: Placed, bottom: i64) -> i32 {
+    if kind != .Image && (style.scrolls_x || style.scrolls_y) && style.display is .Block | .InlineBlock { stored(placed.height + bottom) } else { placed.baselines.inline }
 }

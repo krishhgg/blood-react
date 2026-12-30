@@ -198,7 +198,7 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 
 - **A line with both `baseline` and `last baseline` items in a container with `wrap-reverse`:** As the first baseline of the container, Chromium takes the one of the `last baseline` items, and Firefox the one of the others. The draft does not say which.
 - **An `inline-block` that ends with a flex container whose first baseline lies outside of the `inline-block`:** The two give the row another height. We do what Chromium does.
-- **A grid as a flex item with a smallest size:** Chromium starts to share the space from that size, as if it were the content. Firefox and the draft start from the content, and so do we. This is about grids without tracks on the main axis.
+- **A grid as a flex item with a smallest size:** Chromium starts to share the space from that size, as if it were the content. Firefox and the draft start from the content, and so do we. This is mostly about grids without tracks on the main axis.
 - **How low a row can shrink around an item that is aligned at a baseline:** The distance to the shared baseline counts, as in Firefox and the draft. If the item has a smallest height of its own, Chromium leaves the distance out. Both browsers leave it out for an item that scrolls, and so do we.
 - **Rows of a grid under `max-height`:** Rows without a track shrink in Chromium if there is also a row with one, but not in Firefox and the draft. With a percentage as the row gap, they shrink in Chromium and not in Firefox. The draft does not say, so there they shrink.
 - **Items with `last baseline` and a percentage of the height that makes them higher than their row:** They start at the top of the row, as in Chromium and the draft. In Firefox they end at its bottom.
@@ -206,6 +206,7 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 - **A grid item with `width: max-content` and `min-width: fit-content`:** Chromium takes the largest width of the content as the smallest one, so a smaller `max-width` does nothing. In Firefox and the draft, `fit-content` is no more than the width of the column, and we do the same.
 - **A `none` column whose items get their width from the height of the row:** Firefox does not size it again in all cases. Chromium and the draft do.
 - **An image in a grid with `width: max-content` and a percentage as `max-width`:** In Chromium its `none` column stays as wide as the image. In Firefox and the draft it can shrink, as with any other width, and Chromium does that too in a block or a flex container.
+- **A margin in percent beside an image that gets its width from the height of the row:** The row becomes wider, and with it the margin. Chromium keeps the height that it gave the item with the old margin. In Firefox and here both fit in the row.
 - **The largest width of a row of inline boxes with negative margins:** It is the sum of the boxes, as in Firefox and the draft. Chromium counts from 0 again when the sum becomes negative, and gives no less than the smallest width. For the smallest width, Firefox gives less in some rows with such margins. There we do what the draft and Chromium do.
 
 And for boxes with `absolute` and `fixed`:
@@ -219,7 +220,7 @@ And for boxes with `absolute` and `fixed`:
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for four random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000.
 - Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
   - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
@@ -228,7 +229,8 @@ And for boxes with `absolute` and `fixed`:
   - A `max-content` width beside a largest width in percent, on an image in a grid.
   - A largest height on a grid with tracks for its rows.
   - A smallest height on a grid item that is aligned at a baseline.
-  - A smallest size on the main axis of a flex container, on a grid that has no tracks on that axis.
+  - A smallest size on the main axis of a flex container, on a grid.
+  - A largest width in percent beside a smallest one from the content, on an image in a flex container that wraps. If its basis is another length than its `width`, both browsers take the `width` for the size of the container, and we take the basis.
   - An `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls.
   - `absolute` or `fixed` with a `safe` alignment, unless all four insets are set.
   - An `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set.

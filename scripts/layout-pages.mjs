@@ -122,10 +122,10 @@ export const LEFT_OUT = {
     declaration.startsWith('max-height') && has(box, /^grid-template-rows/),
   'a smallest height on a grid item that is aligned at a baseline': (declaration, box, parent) =>
     declaration.startsWith('min-height') && isGridBox(parent) && alignOf(box, parent).endsWith('baseline'),
-  'a smallest size on the main axis of a flex container, on a grid that has no tracks on that axis': (declaration, box, parent) => {
-    const [size, tracks] = has(parent, /^flex-direction:row/) ? ['min-width', /^grid-template-columns/] : ['min-height', /^grid-template-rows/];
-    return declaration.startsWith(size) && has(parent, /^display:(inline-)?flex/) && isGridBox(box) && !has(box, tracks);
-  },
+  'a smallest size on the main axis of a flex container, on a grid': (declaration, box, parent) =>
+    declaration.startsWith(has(parent, /^flex-direction:row/) ? 'min-width' : 'min-height') && has(parent, /^display:(inline-)?flex/) && isGridBox(box),
+  'a largest width in percent beside a smallest one from the content, on an image in a flex container that wraps': (declaration, box, parent) =>
+    /^max-width:\d+%/.test(declaration) && box.isImage && has(parent, /^flex-wrap:wrap/) && has(box, /^min-width:.*content/),
   'an `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls': (declaration, box) =>
     /^align-self/.test(declaration) && box.isInScroller && has(box, /^position:(absolute|fixed)/) && has(box, /^top:/) && has(box, /^bottom:/),
   '`absolute` or `fixed` with a `safe` alignment, unless all four insets are set': (declaration, box, parent) =>

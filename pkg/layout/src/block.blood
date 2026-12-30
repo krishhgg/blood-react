@@ -79,7 +79,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
             let own = own_height(mut layout, source, child, child_style, child_across, child_ends, known)
             if own is .Some(height) && !(given.height is .Unknown) {
                 let placed = ask_place(mut layout, source, child, child_across, height)
-                placed.baselines.inline = inline_baseline(child_style, placed, margin_of(child_style.margin[BOTTOM], width))
+                placed.baselines.inline = inline_baseline(source.kind(child), child_style, placed, margin_of(child_style.margin[BOTTOM], width))
                 let x = left + block_offset(child_style, width, child_width)
                 let rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
                 set_box(mut layout, child_style, child, rect, width, known)
