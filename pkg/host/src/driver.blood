@@ -71,6 +71,13 @@ pub fn Window.drive_preedit(window: Window, text: str, from: u32, to: u32) needs
     if window.view != 0 { NativeDriver.preedit(window.view, std.bytes.of_str(text).view_of(), from, to) }
 }
 
+/// Whether the system still composes a text.
+pub fn Window.drive_is_composing(window: Window) -> bool needs { NativeDriver } {
+    let state: [i32; 6] = [-1; 6]
+    if window.view != 0 { NativeDriver.text_state(window.view, mut state) }
+    state[0] != -1
+}
+
 /// Gives the final text of an input method, in place of a part of the field if there is one.
 pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.view.Range16> = .None) needs { NativeDriver } {
     if window.view == 0 { return }

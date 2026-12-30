@@ -123,6 +123,15 @@ test "the first app" {
         // An input method.
         app.window.drive_preedit("に", 1, 1)
         app.expect(letters, "$FIELD|に|Add|Milk|Remove|Eggs|Remove")
+        // A click ends it for the system too, and keeps the text.
+        app.click(field)
+        assert app.run_until({ app => !app.window.drive_is_composing() }) is .None
+        assert !app.window.drive_is_composing()
+        app.expect(letters, "$FIELD|に|Add|Milk|Remove|Eggs|Remove")
+        app.press(0, "a", breact.host.COMMAND)
+        app.expect_selection(field)
+        app.window.drive_preedit("に", 1, 1)
+        assert app.window.drive_is_composing()
         app.window.drive_insert("日本")
         app.expect(letters, "$FIELD|日本|Add|Milk|Remove|Eggs|Remove")
 
