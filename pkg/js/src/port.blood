@@ -23,6 +23,12 @@ priv struct Port {
     message_mount: Option<breact.wire.Mount> = .None
     scripts: Vec<Script> = []
     frame_due: bool = false
+    /// Callbacks of `requestAnimationFrame` wait, and no frame has been promised to them.
+    frame_wanted: bool = false
+    /// The host has events that did not fit, so it wants to hear when JavaScript reads one.
+    room_wanted: bool = false
+    /// Something that the host has to hear of once.
+    has_news: bool = false
     logs: Vec<Log> = []
     lost_logs: u64 = 0
     /// JavaScript's thread runs nothing any more.
@@ -73,15 +79,24 @@ priv linear struct Line {
     host_bell: std.sync.Shared<std.sync.Semaphore>
     /// The runtime closes. Outside the lock, because JavaScript asks all the time.
     closing: std.sync.Shared<std.sync.Atomic<bool>>
+    wake: Wake
 }
 
-priv fn new_line(move lane: breact.core.Lane) -> Line {
+/// A C function `void wake(uint64_t arg)` that wakes the event loop of the host, or 0.
+@derive(Copy)
+priv struct Wake {
+    function: u64 = 0
+    arg: u64 = 0
+}
+
+priv fn new_line(move lane: breact.core.Lane, wake: Wake) -> Line {
     let seen_font = lane.thread().font_epoch()
     Line {
         port: std.sync.Shared.new_mutex(Port { lane, seen_font }),
         js_bell: std.sync.Shared.new(std.sync.Semaphore.new(0)),
         host_bell: std.sync.Shared.new(std.sync.Semaphore.new(0)),
         closing: std.sync.Shared.new_atomic(false),
+        wake,
     }
 }
 
@@ -91,30 +106,48 @@ priv fn share_line(line: Line) -> Line {
         js_bell: line.js_bell.share(),
         host_bell: line.host_bell.share(),
         closing: line.closing.share(),
+        wake: line.wake,
     }
 }
 
 priv fn drop_line(move line: Line) {
-    let Line { port, js_bell, host_bell, closing } = move line
+    let Line { port, js_bell, host_bell, closing, .. } = move line
     std.sync.Shared.release_mutex(move port)
     std.sync.Shared.release(move js_bell)
     std.sync.Shared.release(move host_bell)
     std.sync.Shared.release_atomic(move closing)
 }
 
-/// Lets one call in, and then wakes each thread whose wait is over.
+/// Lets one call in, and then wakes each thread whose wait is over. A host with `Config.wake` is only awake
+/// or asleep there, so it is JavaScript's thread that has to wake it, with `enter_js`.
 priv fn enter<R: std.Storable>(line: Line, work: (mut Port) -> R) -> R {
     let (result, wakes_js, wakes_host) = line.port.with_mutex { mut port =>
         let result = work(mut port)
         let wakes_js = is_js_wait_over(port, is_closing(line))
-        let wakes_host = port.host_waits && has_host_work(port)
         if wakes_js { port.js_wait = .None }
-        if wakes_host { port.host_waits = false }
-        (result, wakes_js, wakes_host)
+        (result, wakes_js, line.wake.function == 0 && end_host_wait(mut port))
     }
     if wakes_js { line.js_bell.with { bell => bell.release(1) } }
     if wakes_host { line.host_bell.with { bell => bell.release(1) } }
     result
+}
+
+/// `enter` for JavaScript's thread. The wake is called outside the lock, because it is not our code.
+priv fn enter_js<R: std.Storable>(line: Line, work: (mut Port) -> R) -> R needs { Engine } {
+    let (result, wakes_host) = enter(line) { mut port =>
+        let result = work(mut port)
+        (result, line.wake.function != 0 && end_host_wait(mut port))
+    }
+    if wakes_host { Engine.wake(line.wake.function, line.wake.arg) }
+    result
+}
+
+/// Whether the host waited and has something to do now.
+priv fn end_host_wait(mut port: Port) -> bool {
+    if !port.host_waits || !has_host_work(port) { return false }
+    port.host_waits = false
+    port.has_news = false
+    true
 }
 
 priv fn is_closing(line: Line) -> bool {
@@ -130,9 +163,13 @@ priv fn is_js_wait_over(port: Port, closing: bool) -> bool {
     }
 }
 
-/// The host has to answer a measure that has started, so that is no news.
 priv fn has_host_work(port: Port) -> bool {
-    if port.stopped || !port.logs.is_empty() || port.lane.thread().font_epoch() != port.seen_font { return true }
+    port.stopped || port.has_news || !port.logs.is_empty() || has_step(port)
+}
+
+/// The host has to answer a measure that has started, so that is no news.
+priv fn has_step(port: Port) -> bool {
+    if port.lane.thread().font_epoch() != port.seen_font { return true }
     let entries = port.lane.entries()
     !entries.is_empty() && !(entries[0] is .Measure { started: true, .. })
 }
@@ -182,6 +219,10 @@ priv fn fetch_message(mut port: Port) {
         if port.lane.read(mount) is .Some(message) {
             breact.wire.push_message(mut port.message, message)
             port.message_mount = if message is .FontEpoch(_) { .None } else { .Some(mount) }
+            if port.room_wanted && message is .Event(_) {
+                port.room_wanted = false
+                port.has_news = true
+            }
             if message is .Event(.Close(_)) { stop_listening(mut port, mount) } else { port.next_root += 1 }
             return
         }
