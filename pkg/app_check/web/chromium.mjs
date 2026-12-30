@@ -169,10 +169,11 @@ export async function runInChromium(executable, { entry, size, steps, scale = 1,
     const settle = () => send('Runtime.evaluate', { expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', awaitPromise: true });
     for (const { name, actions } of steps) {
       const done = [];
-      for (const [action, value] of actions) {
+      for (const [action, value, hurry] of actions) {
         const words = await does[action](value);
-        await settle();
-        done.push(Array.isArray(words) ? words : [action, ...(value === undefined ? [] : [value].flat())]);
+        if (!hurry) await settle();
+        const [first, ...rest] = Array.isArray(words) ? words : [action, ...(value === undefined ? [] : [value].flat())];
+        done.push([hurry ? `+${first}` : first, ...rest]);
       }
       const title = await evaluate('document.title');
       if (title) throw new Error(title);

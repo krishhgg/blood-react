@@ -11,6 +11,7 @@
 ///     type TEXT                        from an input method, without a key
 ///     compose TEXT FROM TO             what an input method shows, and what is selected in it
 ///     resize WIDTH HEIGHT
+///     +...                             any of these, but the next line comes before JavaScript is done
 ///     look                             prints what is where, the fields and the notes, and then `done`
 ///     draw                             prints the picture
 namespace breact.app_check
@@ -47,8 +48,9 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, brea
                 std.sys.Stdio.write_out("${picture_of(session.page.scene())}\n")?
             }
             _ => {
-                session.act(runtime, step)?
-                session.settle(runtime)
+                let is_hurried = step.starts_with("+")
+                session.act(runtime, if is_hurried { step[1..step.len()].clone() } else { step.clone() })?
+                if !is_hurried { session.settle(runtime) }
             }
         }
     }

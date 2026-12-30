@@ -78,6 +78,8 @@ const key = (name, count = 1) => Array.from({ length: count }, () => ['key', nam
 const letters = text => [...text].flatMap(each => key(each));
 /** From one letter of a field to another. */
 const drag = (name, from, to) => [['at', [name, from]], ['press'], ['at', [name, to]], ['release']];
+/** Faster than React can answer. Only after the last one does everything come to rest. */
+const inHurry = actions => actions.map(([name, value], i) => i < actions.length - 1 ? [name, value, 'hurry'] : [name, value]);
 const clickTwice = (name, column) => [['at', [name, column]], ['press'], ['release'], ['press', 2], ['release', 2]];
 
 /** Fields that React changes. A place in one is a column, and a line of a text area. */
@@ -118,6 +120,7 @@ const fieldSteps = [
   { name: 'digits: undo', actions: key('cmd+z') },
   { name: 'digits: a composition', actions: [...key('cmd+ArrowRight'), ['compose', ['ka', 2, 2]]] },
   { name: 'digits: the composition ends', actions: [['type', 'か']] },
+  { name: 'digits: typed in a hurry', actions: inHurry([...key('cmd+ArrowRight'), ...letters('4x5')]) },
 
   { name: 'message: typed', actions: [...click('message'), ...letters('hello')] },
   { name: 'message: sent with Enter', actions: key('Enter') },
@@ -128,6 +131,8 @@ const fieldSteps = [
   { name: 'message: undo of the composition', actions: key('cmd+z') },
   { name: 'message: redo of the composition', actions: key('shift+cmd+z') },
   { name: 'message: sent it', actions: key('Enter') },
+
+  { name: 'message: typed on right after Enter', actions: inHurry([...letters('one'), ...key('Enter'), ...letters('two')]) },
 
   { name: 'free: selected all', actions: [...click('free'), ...key('cmd+a')] },
   { name: 'free: typed over it', actions: letters('new text') },
@@ -153,6 +158,7 @@ const fieldSteps = [
 ];
 
 const CARET_STAYS = 'the caret stays where the user types, and in browsers it goes to the end when an app changes the text';
+const TYPING_GOES_ON = 'typing does not wait for React, so the app can hear of a text with a letter that it is about to refuse, and the text ends the same';
 const HOME_AND_END = 'on the Mac, Home and End scroll and leave the caret where it is';
 const UNDO_IN_FIELD = 'each field has its own undo, and Chromium has one list for the page, so that undo moves the focus to another field';
 
@@ -178,6 +184,7 @@ export const APPS = [
       'upper: typed over the selection': { what: CARET_STAYS, looks: /("ONXTWO THREE" from|has the selection) 3 to 3, in Chromium .*12 to 12$/ },
       'short: typed in the middle of a full field': { what: CARET_STAYS, looks: /("abxcd" from|has the selection) 3 to 3, in Chromium .*5 to 5$/ },
       'digits: a letter in the middle': { what: CARET_STAYS, looks: /("123" from|has the selection) 1 to 1, in Chromium .*3 to 3$/ },
+      'digits: typed in a hurry': { what: TYPING_GOES_ON, looks: /^event 7: change digits "124x5", in Chromium change digits "1245"$/ },
       Home: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 5 to 5, in Chromium .*0 to 0$/ },
       End: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 0 to 0, in Chromium .*5 to 5$/ },
       'undo beyond the first change of a field': {
