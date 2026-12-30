@@ -466,19 +466,19 @@ priv struct Random {
     state: u64
 }
 
-priv fn Random.below(mut random: Random, limit: u64) -> u64 {
+priv fn below(mut random: Random, limit: u64) -> u64 {
     random.state = random.state * 48_271 % 2_147_483_647
     random.state % limit
 }
 
 priv fn random_value(mut random: Random, prop_id: u16) -> Option<breact.core.StyleValue> {
     let rule = breact.style.RULES[prop_id.to_u64() - 1]
-    let small = random.below(4).to_i32()
-    match random.below(9) {
+    let small = below(mut random, 4).to_i32()
+    match below(mut random, 9) {
         0 => .None,
         1 => .Some(INHERIT),
         2 => .Some(.Enum(breact.style.KEYWORD_INITIAL)),
-        3 => if rule.keywords > 0 { .Some(.Enum(1 + random.below(rule.keywords.to_u64()).to_u32())) } else { .Some(INHERIT) },
+        3 => if rule.keywords > 0 { .Some(.Enum(1 + below(mut random, rule.keywords.to_u64()).to_u32())) } else { .Some(INHERIT) },
         4 => .Some(.PercentMilli(small * 50_000)),
         5 => .Some(if takes(rule, breact.wire.STYLE_VAL_INT32) { .Int32(small) } else { .Float64(small.to_f64() / 2.0) }),
         6 => .Some(.ColorRgba8(small.to_u32())),
@@ -489,18 +489,18 @@ priv fn random_value(mut random: Random, prop_id: u16) -> Option<breact.core.Sty
 
 /// One operation, which the tree may refuse.
 priv fn random_op(mut random: Random, mut ops: Ops) {
-    let at = 1 + random.below(NODES.to_u64()).to_u32()
-    let other = random.below(NODES.to_u64() + 1).to_u32()
-    match random.below(20) {
+    let at = 1 + below(mut random, NODES.to_u64()).to_u32()
+    let other = below(mut random, NODES.to_u64() + 1).to_u32()
+    match below(mut random, 20) {
         0 => op_start(mut ops, breact.wire.OP_DELETE_SUBTREE, at),
         1 => op_remove(mut ops, other, at),
-        2 => op_hide(mut ops, at, random.below(2) == 0),
+        2 => op_hide(mut ops, at, below(mut random, 2) == 0),
         3 | 4 => op_place(mut ops, breact.wire.OP_MOVE_BEFORE, other, at, 0),
         5 | 6 | 7 => op_create(mut ops, at, breact.wire.NODE_KIND_VIEW),
         8 | 9 | 10 | 11 => op_place(mut ops, breact.wire.OP_INSERT_BEFORE, other, at, 0),
         _ => {
             // Half of them of what is inherited or used by others.
-            let prop_id = if random.below(2) == 0 { [32u16, 33, 34, 36, 37, 44, 45, 47, 48, 57][random.below(10)] } else { 1 + random.below(60).to_u16() }
+            let prop_id = if below(mut random, 2) == 0 { [32u16, 33, 34, 36, 37, 44, 45, 47, 48, 57][below(mut random, 10)] } else { 1 + below(mut random, 60).to_u16() }
             op_style(mut ops, at, prop_id, random_value(mut random, prop_id))
         }
     }
@@ -539,7 +539,7 @@ priv fn check_random(seed: u64) -> u32 {
     let seq = 1u64
     for _ in 0..150 {
         let before = styles.clone()
-        for _ in 0..1 + random.below(4) {
+        for _ in 0..1 + below(mut random, 4) {
             let ops = Ops { gens: gens.clone() }
             random_op(mut random, mut ops)
             if tree_takes(ops, mut tree, seq) {
