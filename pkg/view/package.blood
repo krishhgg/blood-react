@@ -4,6 +4,10 @@ Package {
     src: "src"
     caps: []
     deps: [
+        Dep { name: "breact.core" },
+        Dep { name: "breact.layout" },
+        Dep { name: "breact.style" },
+        Dep { name: "breact.text" },
         Dep { name: "breact.wire" },
     ]
 }
