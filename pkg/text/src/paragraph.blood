@@ -45,13 +45,6 @@ pub struct Metrics {
     pub line_gap: i32 = 0
 }
 
-/// What the engine cannot lay out yet.
-@derive(Copy, Eq, Show)
-pub enum Refused {
-    /// Thai, Lao, Khmer and Burmese have no spaces between words. Their breaks need a dictionary.
-    WordsWithoutSpaces
-}
-
 @derive(Copy, Eq)
 priv enum StopKind {
     Visible
@@ -116,20 +109,25 @@ pub struct Paragraph {
     priv segments: Vec<Segment> = []
     priv metrics: Vec<Metrics>
     priv fallbacks: Vec<Fallback> = []
+    /// In the order of the text. Empty if the shaper gives none, as in a browser.
+    priv glyphs: Vec<PlacedGlyph> = []
+    /// It has Thai, Lao, Khmer or Burmese, whose words have no spaces between them. Lines end only at spaces and
+    /// other sure places, because finding the words needs a dictionary.
+    pub needs_dictionary: bool = false
 }
 
 /// `clusters` start at 0 and follow each other. A cluster can hold several letters, as in a ligature. `metrics` are
 /// the ones of the fonts that clusters name.
-pub fn Paragraph.new(move content: Content, move spans: Vec<Span>, move metrics: Vec<Metrics>, clusters: [Cluster]) -> Paragraph fails { Refused } {
+pub fn Paragraph.new(move content: Content, move spans: Vec<Span>, move metrics: Vec<Metrics>, clusters: [Cluster]) -> Paragraph {
     let paragraph = Paragraph { content, spans, metrics }
-    find_stops(mut paragraph)?
+    find_stops(mut paragraph)
     give_advances(mut paragraph, clusters)
     find_segments(mut paragraph)
     paragraph
 }
 
 /// Finds the clusters, what they are, and where a line may start.
-priv fn find_stops(mut paragraph: Paragraph) fails { Refused } {
+priv fn find_stops(mut paragraph: Paragraph) {
     let white_space = paragraph.content.white_space
     let clusters = Clusters {}
     let before = Before {}
@@ -140,7 +138,7 @@ priv fn find_stops(mut paragraph: Paragraph) fails { Refused } {
     while at < length {
         let char = std.text.decode_char(paragraph.content.text, at)
         let found = properties(char.c)
-        if line_class(found) == LINE_SA { fail Refused.WordsWithoutSpaces }
+        if line_class(found) == LINE_SA { paragraph.needs_dictionary = true }
         let starts = starts_cluster(mut clusters, found, at == 0)
         let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
         while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at { run += 1 }
