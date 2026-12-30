@@ -209,8 +209,12 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 
 // Temporary.
 static void note(const char *what, NSEvent *event, int buttons) {
-    if (getenv("BREACT_LOG_MOUSE")) fprintf(stderr, "MOUSE %s at %.6f (now %.6f) %.0f,%.0f buttons %x number %ld\n", what, event.timestamp, NSProcessInfo.processInfo.systemUptime,
-        event.locationInWindow.x, event.locationInWindow.y, buttons, (long)event.eventNumber);
+    if (!getenv("BREACT_LOG_MOUSE")) return;
+    // Who made the event: 0 is the system.
+    long source = event.CGEvent ? (long)CGEventGetIntegerValueField(event.CGEvent, kCGEventSourceUnixProcessID) : -1;
+    fprintf(stderr, "MOUSE %s at %.6f (now %.6f) %.1f,%.1f buttons %x, system %lx, event %ld, window %ld, from %ld (we are %d)\n", what, event.timestamp,
+        NSProcessInfo.processInfo.systemUptime, event.locationInWindow.x, event.locationInWindow.y, buttons, (long)NSEvent.pressedMouseButtons,
+        event ? (long)event.eventNumber : -1, (long)event.windowNumber, source, getpid());
 }
 
 @implementation BreactView
@@ -302,14 +306,14 @@ static void note(const char *what, NSEvent *event, int buttons) {
     }
     [self move:event];
 }
-- (void)mouseEntered:(NSEvent *)event { note("entered", NULL, buttons); [self move:event]; }
-- (void)mouseExited:(NSEvent *)event { note("exited", NULL, buttons); (void)event; [self leave]; }
+- (void)mouseEntered:(NSEvent *)event { note("entered", event, buttons); [self move:event]; }
+- (void)mouseExited:(NSEvent *)event { note("exited", event, buttons); (void)event; [self leave]; }
 - (void)leave {
     if (buttons || !isInside) return;
     isInside = false;
     PUSH_PLAIN(LEAVE);
 }
-- (void)mouseDragged:(NSEvent *)event { [self move:event]; }
+- (void)mouseDragged:(NSEvent *)event { note("dragged", event, buttons); [self move:event]; }
 - (void)rightMouseDragged:(NSEvent *)event { [self move:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self move:event]; }
 - (void)mouseDown:(NSEvent *)event { [self down:event button:BUTTON_LEFT]; }

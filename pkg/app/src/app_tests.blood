@@ -165,3 +165,26 @@ test "opening and closing an app many times takes no more memory" {
         std.test.assert_msg(first.0 > 1_000 && heap + gpu < first.0 + first.1 + 70, "heap ${first.0} KiB, and then $heap, and GPU ${first.1} KiB, and then $gpu")
     }
 }
+
+/// Temporary.
+test "what apps leave" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        for how in 0u32..4 {
+            let line = "LEFT app $how, heap and GPU KiB:"
+            for i in 0u32..40 {
+                if how == 0 {
+                    // Only JavaScript.
+                    breact.js.Runtime.start(breact.js.Config {})?.close()
+                } else {
+                    let app = opened("console.log('up')")?
+                    if how >= 2 { assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None }
+                    if how == 3 { for _ in 0..5 { assert app.turn(5) is .None } }
+                    app.close()
+                }
+                if i % 10 == 9 { line = "$line ${breact.host.NativeDriver.memory(0) / 1024}+${breact.host.NativeDriver.memory(1) / 1024}" }
+            }
+            provide { std.sys.Host } { std.sys.Stdio.eprintln(line) }
+        }
+    }
+}

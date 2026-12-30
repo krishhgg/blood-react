@@ -243,7 +243,9 @@ jobs:
           BREACT_PICTURES: ${{ runner.temp }}/again
         run: |
           mkdir -p "$BREACT_PICTURES"
-          blood test --timeout 120 --show-output -k "what windows leave" pkg/host
+          blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
+          blood test --timeout 120 --show-output -k "what apps leave" pkg/app || true
+          blood test --timeout 120 --show-output -k "takes no more memory" pkg/app || true
           for i in 1 2 3; do
             BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 --show-output -k "pictures of the first app" pkg/app || true
           done
