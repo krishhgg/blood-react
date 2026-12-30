@@ -9,6 +9,12 @@ Contributors install these dependencies locally. Their source is not included in
 the adapter directories, and the scripts that the tests bundle from them are
 deleted after each run.
 
+The build tool in [`packages/tailwind`](packages/tailwind/pnpm-lock.yaml) installs
+`tailwindcss@4.3.5`, `@csstools/css-calc@3.4.4`, `@csstools/css-color-parser@4.2.8`,
+`@csstools/css-parser-algorithms@4.0.3`, `@csstools/css-tokenizer@4.0.3` (all MIT) and
+`@csstools/color-helpers@6.1.3` (MIT-0) from its lockfile. Their source is not in this
+repository, and they are not part of any app.
+
 ## QuickJS-ng (`v0.19.0`)
 
 - **Location:** `third_party/quickjs-ng/`

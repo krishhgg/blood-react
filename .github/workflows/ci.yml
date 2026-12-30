@@ -50,6 +50,25 @@ jobs:
       - name: Check TypeScript callers, encoded frames, the host tree record and the root bridge against Wire V1
         run: corepack pnpm test
 
+  tailwind-classes:
+    name: Tailwind classes to style values
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/tailwind
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Tailwind, the CSS parser and the compiler from the lockfile
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check the translation
+        run: corepack pnpm test
+
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
     runs-on: ubuntu-latest
