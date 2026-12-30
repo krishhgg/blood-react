@@ -66,8 +66,30 @@ jobs:
           node-version: '22'
       - name: Install Tailwind, the CSS parser and the compiler from the lockfile
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check the translation
+      - name: Check the translation and the recorded answers of Chromium
         run: corepack pnpm test
+      - name: Check that broken code is noticed
+        run: corepack pnpm test:breaks
+
+  react-app:
+    name: React apps with Tailwind classes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install from the lockfiles
+        run: for each in tailwind reconciler core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+      - name: Build what the apps are built with
+        run: for each in tailwind reconciler core; do (cd "packages/$each" && corepack pnpm build); done
+      - name: Build apps and run them on the reference model of the host
+        run: cd packages/cli && corepack pnpm test
+      - name: Build the first app with its own script, and run its tests
+        run: demos/first-app/build.sh && cd demos/first-app && corepack pnpm test
 
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
@@ -177,11 +199,43 @@ jobs:
       - name: Blood lint
         run: blood lint
 
+      # The other window tests keep their windows hidden. This one needs a screen that is on, and the focus.
+      - name: A visible window on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 4
+        env:
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_VIRTUAL_DISPLAY: "1"
+          BREACT_PICTURE: ${{ runner.temp }}/window.png
+        run: blood test --timeout 60 -k "a visible window" pkg/host
+
+      - uses: actions/setup-node@v4
+        if: runner.os == 'macOS' && !cancelled()
+        with:
+          node-version: '22'
+
+      - name: The first app in a visible window on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        env:
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_PICTURES: ${{ runner.temp }}
+        run: |
+          demos/first-app/build.sh
+          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 -k "the first app" pkg/app
+
+      - name: Keep the pictures of the windows
+        if: runner.os == 'macOS' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window
+          path: ${{ runner.temp }}/*.png
+
       - name: Blood test
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/ pkg/view_check/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -216,6 +270,9 @@ jobs:
 
       - name: Layout against the recorded boxes of Chromium
         run: node scripts/compare-layout.mjs
+
+      - name: Boxes under a point against the recorded ones of Chromium
+        run: node scripts/compare-scene.mjs
 
       - name: What the random pages of layout have
         run: node --test scripts/layout-pages.test.mjs
@@ -266,6 +323,19 @@ jobs:
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
+          node adapters/quickjs/run-page.mjs --asan
+
+      - name: React apps with Tailwind classes in QuickJS on the native lane
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+          (cd packages/tailwind && corepack pnpm build)
+          (cd packages/cli && corepack pnpm test:native)
+          demos/first-app/build.sh
+          (cd demos/first-app && corepack pnpm test:native)
+          node scripts/compare-app.mjs
 
       - name: No-webview audit self-test
         shell: bash

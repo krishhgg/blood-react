@@ -1,0 +1,18 @@
+/// How the nodes of a lent tree become the boxes and glyphs of a scene.
+namespace breact.view
+
+impl Drawn for Nodes {
+    fn id(page: Nodes, at: u32) -> breact.wire.NodeId { page.tree.id_at(at) }
+
+    /// The first node of a text stands for all of it, but only its letters have its colors. Each letter knows
+    /// whether it is visible.
+    fn paint(page: Nodes, at: u32) -> Paint {
+        let own = page.styles.paint(at)
+        if is_run(page, at) { Paint { is_hit: own.is_hit && own.is_visible, ..Paint {} } } else { own }
+    }
+
+    fn draw(mut page: Nodes, at: u32, place: ContentPlace, mut scene: breact.scene.Scene) {
+        let rect = place.rect
+        page.texts.draw(page.tree, page.styles, at, rect.x.to_i64(), rect.y.to_i64(), rect.width.to_i64(), place.group, mut scene)
+    }
+}

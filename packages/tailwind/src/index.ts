@@ -8,6 +8,7 @@ import { translateNodes, type TranslatedClass } from './rules.js';
 import { loadDesign, themeVariables } from './tailwind.js';
 import { Unsupported, readImportant } from './values.js';
 
+export { finalValues, findConflicts, rulesInOrder, type StyleConflict } from './cascade.js';
 export { conditionText, type ConditionName, type StyleCondition } from './conditions.js';
 export type { StyleEntry, StyleGap, StyleRule, TranslatedClass } from './rules.js';
 export type { StyleValue } from './values.js';

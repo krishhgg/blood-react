@@ -21,9 +21,13 @@ const BREAKPOINTS = new Map(STYLE_CONDITIONS.flatMap(condition =>
 
 export const isState = (condition: StyleCondition): boolean => KINDS.get(condition.name) === 'state';
 
-/** The condition as a Tailwind variant, such as `group-data-[size=big]/card`. */
+/**
+ * The condition as a Tailwind variant, such as `group-data-[size=big]/card`. A value with a `]` is in quotes, so that
+ * different conditions never have the same text. No value has a `"` itself.
+ */
 export function conditionText({ name, attribute, value, group }: StyleCondition): string {
-  const test = attribute === undefined ? '' : value === undefined ? `[${attribute}]` : `[${attribute}=${value}]`;
+  const test = attribute === undefined ? '' : value === undefined ? `[${attribute}]`
+    : value.includes(']') ? `[${attribute}="${value}"]` : `[${attribute}=${value}]`;
   return name.replace('*', '') + test + (group === undefined ? '' : `/${group}`);
 }
 
@@ -61,6 +65,12 @@ function readSelector(selector: string, name: string): StyleCondition[] | undefi
   }
   const end = closingParenthesis(selector, 3);
   const inside = selector.slice(4, end);
+  if (inside.startsWith('.')) {
+    // Tailwind puts a class around which it sees a space in `:is()`, such as `.\32 xl\:p-1` for `2xl:p-1`.
+    const inner = readSelector(inside, name);
+    const own = readStates(selector.slice(end + 1));
+    return inner && own && [...inner, ...own];
+  }
   const [marker, groupClass] = GROUP.exec(inside) ?? [];
   if (marker === undefined || groupClass === undefined) return undefined;
   const [, group] = /^group(?:\/(.+))?$/s.exec(className(groupClass)) ?? [undefined, null];

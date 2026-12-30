@@ -117,6 +117,8 @@ export class TreeRecord {
   readonly root: HostNode;
   private commit_seq = 0n;
   private readonly slots = new NodeSlots();
+  /** The nodes that have an ID, by its index. */
+  private readonly nodes: (HostNode | undefined)[] = [];
   // Portal containers with content, in the order they first got some.
   private readonly portals = new Set<HostNode>();
   // Changes since the last seal. Only nodes that commit already knew appear here.
@@ -236,6 +238,13 @@ export class TreeRecord {
     return input.text !== sealed.input_text;
   }
 
+  /** Puts another text into an input, as if the app had just given it. A value of React's own stays what `restoreValue` returns to. */
+  setText(node: HostNode, text: string): void {
+    this.inputOf(node);
+    checkNode(node.kind, node.focusable, { value: text });
+    this.setInputText(node, text);
+  }
+
   /** Queues the answer to an event for the next commit. It is dropped if the target or epoch is gone. */
   acknowledgeEvent(node: HostNode, ack: EventAcknowledgment): void {
     this.checkOwn(node);
@@ -250,6 +259,12 @@ export class TreeRecord {
   /** Null until a commit that contains the node is sealed, and again once its delete is. */
   nodeId(node: HostNode): NodeId | null {
     return node === this.root ? null : this.sealedOf(node)?.id ?? null;
+  }
+
+  /** The node that an event of the host is about, or null if React has removed it or the epoch has ended. */
+  findNode(structural_epoch: bigint, { index, gen }: NodeId): HostNode | null {
+    const node = structural_epoch === this.structural_epoch ? this.nodes[index] : undefined;
+    return node && node.sealed?.id.gen === gen && this.attachedSeal(node) ? node : null;
   }
 
   /**
@@ -271,6 +286,7 @@ export class TreeRecord {
     this.structural_epoch = structural_epoch;
     this.commit_seq = 0n;
     this.slots.reset();
+    this.nodes.length = 0;
     this.restructured.clear();
     this.updated.clear();
     this.removed = [];
@@ -391,6 +407,7 @@ export class TreeRecord {
     const id = this.slots.allocate();
     const { structural_epoch } = this;
     const { hidden } = node;
+    this.nodes[id.index] = node;
     node.sealed = {
       structural_epoch, id, index: -1, children: [], fields: noFields, input_text: '', hidden, a11y: null,
     };
@@ -407,6 +424,7 @@ export class TreeRecord {
       const sealed = this.sealedOf(node);
       if (!sealed) continue;
       this.slots.release(sealed.id);
+      this.nodes[sealed.id.index] = undefined;
       if (sealed.fields.name !== undefined) this.names = null;
       this.related.delete(node);
       node.sealed = null;

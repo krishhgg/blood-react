@@ -1,0 +1,102 @@
+/// An app in QuickJS with everything that a window has but the window.
+namespace breact.app_check
+
+const MOUNT: breact.wire.Mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+
+/// How often JavaScript says that it has nothing to do before the host believes it. React's own tasks take turns
+/// with the scripts that ask.
+const QUIET_ROUNDS: u32 = 8
+
+/// Longer than anything takes on a loaded machine.
+const PATIENCE_NS: u64 = 60_000_000_000
+
+const MARK: str = "breact.app_check: quiet"
+
+pub struct Session {
+    boxes: breact.view.Boxes
+    /// What the last authorized frame was for.
+    frame: Option<breact.view.Frame> = .None
+    frames: u32 = 0
+    /// What the app wrote to the console, and what went wrong.
+    notes: Vec<str> = []
+}
+
+priv fn new_session() -> Session { Session { boxes: breact.view.Boxes.new() } }
+
+/// Lets JavaScript and the host finish everything.
+pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
+    let until = std.sys.Clock.now() + PATIENCE_NS
+    let quiet = 0u32
+    let is_asked = false
+    while quiet < QUIET_ROUNDS {
+        if std.sys.Clock.now() > until {
+            session.notes.push("the app never came to rest")
+            return
+        }
+        if session.step(runtime) {
+            quiet = 0
+            continue
+        }
+        if !is_asked {
+            is_asked = true
+            runtime.run_source("quiet.js", std.bytes.of_str("console.log('$MARK')"))
+        }
+        runtime.wait(100_000_000)
+        for log in runtime.take_logs() {
+            if log.text == MARK {
+                is_asked = false
+                quiet += 1
+            } else {
+                session.notes.push("${log.level}: ${log.text}")
+            }
+        }
+    }
+}
+
+/// Handles one entry of the lane. Returns whether there was one.
+pub fn Session.step(mut session: Session, runtime: breact.js.Runtime) -> bool needs { breact.text.Shaper } {
+    match runtime.step() {
+        .Font(_) => {}
+        .Lane(.Idle) => return false,
+        .Lane(.Measure(request)) => {
+            let rect = session.measure(runtime, request)
+            let _ = runtime.call { mut lane => lane.finish_measure(request, rect) }
+        }
+        .Lane(.Commit { result, .. }) => if !(result is .Accepted(_)) { session.notes.push("a commit was not accepted") },
+        .Lane(.Present { result: .Authorized { size }, .. }) => {
+            let frame = frame_of(runtime, size)
+            session.frame = .Some(frame)
+            session.frames += 1
+            let _ = runtime.with_tree(MOUNT) { mut tree => session.lay_out(mut tree, frame) }
+        }
+        .Lane(.Present { result: .Refused { code }, .. }) => if code != breact.wire.ERR_STALE_PRESENT_AUTH { session.notes.push("a frame was refused: $code") },
+        .Lane(_) => {}
+    }
+    true
+}
+
+priv fn frame_of(runtime: breact.js.Runtime, size: breact.wire.Size) -> breact.view.Frame {
+    let (structural_epoch, font_epoch) = runtime.call { mut lane =>
+        (lane.thread().roots()[0].root.state().structural_epoch, lane.thread().font_epoch())
+    }
+    breact.view.Frame { structural_epoch, font_epoch, scale: size.dpi_scale_milli, width: size.width_milli, height: size.height_milli }
+}
+
+pub fn Session.lay_out(mut session: Session, mut tree: breact.core.Tree, frame: breact.view.Frame) needs { breact.text.Shaper } {
+    session.boxes.swap_tree(mut tree)
+    let _ = session.boxes.update(frame)
+    session.boxes.swap_tree(mut tree)
+}
+
+pub fn Session.measure(mut session: Session, runtime: breact.js.Runtime, request: breact.wire.MeasureRequest) -> breact.wire.Rect needs { breact.text.Shaper } {
+    let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
+    let size = runtime.call { mut lane => lane.thread().roots()[0].root.state().size }
+    let frame = frame_of(runtime, size)
+    runtime.with_tree(MOUNT) { mut tree =>
+        session.boxes.swap_tree(mut tree)
+        let _ = session.boxes.update(frame)
+        let rect = if session.boxes.nodes.tree.position(request.node_id) is .Some(at) { session.boxes.rect_of(at, { _ => (0, 0) }) } else { nothing }
+        session.boxes.swap_tree(mut tree)
+        rect
+    } ?? nothing
+}

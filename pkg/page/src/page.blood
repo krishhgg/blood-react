@@ -1,0 +1,192 @@
+/// A React root in a window. This is all that the loop of a window calls:
+///
+/// 1. `input` for each thing that happened to the window, `resize` for a new size, and `frame` for each frame of
+///    the display if `wants_frames` asked for them.
+/// 2. `turn`, whenever JavaScript may have done something or `next_turn` says so.
+/// 3. If `take_frame` is true, draw `scene`. Set the cursor and the text field of the window. Take the logs.
+/// 4. Sleep until something happens to the window, `Config.wake` is called, or `next_turn`.
+///
+/// It handles everything that JavaScript puts into the lane, so a runtime has one page.
+namespace breact.page
+
+pub struct Page {
+    priv mount: breact.wire.Mount
+    priv view: breact.view.View
+    priv has_frame: bool = false
+    /// JavaScript brought something while the last call ended.
+    priv has_more: bool = false
+    priv is_open: bool = true
+}
+
+/// Opens a root in the lane. JavaScript can render into it after this.
+pub fn Page.open(runtime: breact.js.Runtime, root_id: u32, size: breact.wire.Size) -> Page {
+    let mount = breact.wire.Mount { root_id, root_incarnation: 1 }
+    assert runtime.call { mut lane => lane.mount(breact.core.Root.new(mount, size)) }
+    Page { mount, view: breact.view.View.new(mount) }
+}
+
+/// False once JavaScript or the host has closed the root. Nothing changes any more then.
+pub fn Page.is_open(page: Page) -> bool { page.is_open }
+
+/// What to draw now.
+pub fn Page.scene(page: Page) -> view breact.scene.Scene { page.view.scene }
+
+/// Whether `scene` is a new one since the last call.
+pub fn Page.take_frame(mut page: Page) -> bool { std.mem.replace(mut page.has_frame, false) }
+
+/// One of `breact.style.CURSOR_*`.
+pub fn Page.cursor(page: Page) -> u32 { page.view.cursor }
+
+/// Something happened to the window. A new scene can follow at once, without JavaScript.
+pub fn Page.input(mut page: Page, runtime: breact.js.Runtime, move input: breact.view.Input) needs { breact.text.Shaper, std.sys.Clock } {
+    let time = now()
+    let waiting = Option.Some(move input)
+    runtime.call { mut lane =>
+        if waiting.take() is .Some(taken) { page.view.take(lane, move taken, time) }
+    }
+    finish(mut page, runtime)
+}
+
+/// The window has another size, or another number of pixels for each CSS px.
+pub fn Page.resize(mut page: Page, runtime: breact.js.Runtime, size: breact.wire.Size) needs { breact.text.Shaper, std.sys.Clock } {
+    let time = now()
+    let mount = page.mount
+    let is_resized = runtime.call { mut lane => lane.resize(mount, size, time) is .Resized(_) }
+    if is_resized { page.view.needs_draw = true }
+    finish(mut page, runtime)
+}
+
+/// Handles all that JavaScript asked for.
+pub fn Page.turn(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
+    page.view.tick(now())
+    while page.is_open {
+        match runtime.step() {
+            .Font(_) => page.view.needs_draw = true,
+            .Lane(.Idle) => break,
+            .Lane(step) => handle(mut page, runtime, move step),
+        }
+    }
+    finish(mut page, runtime)
+}
+
+/// When to call `turn` even if nothing happens, on the clock of `std.sys.Clock` in microseconds. A time that is
+/// over means at once, and `.None` never.
+pub fn Page.next_turn(page: Page) -> Option<u64> {
+    if page.has_more { return .Some(0) }
+    let next = page.view.next_change()
+    if next == .Some(EACH_FRAME) { .None } else { next }
+}
+
+/// What `View.next_change` says while something fades.
+const EACH_FRAME: u64 = 0
+
+/// Whether to call `frame` at the next frame of the display. Ask after the last other call.
+pub fn Page.wants_frames(page: Page, runtime: breact.js.Runtime) -> bool {
+    page.is_open && (page.view.next_change() == .Some(EACH_FRAME) || runtime.wants_frame())
+}
+
+/// The display begins a frame. Runs the callbacks of `requestAnimationFrame`, whose changes come to a later `turn`.
+pub fn Page.frame(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
+    if runtime.wants_frame() { runtime.frame() }
+    page.turn(runtime)
+}
+
+/// The user closes the window. JavaScript hears of it, if the runtime runs on.
+pub fn Page.close(mut page: Page, runtime: breact.js.Runtime) {
+    let mount = page.mount
+    let _ = runtime.call { mut lane => lane.close_root(mount, breact.wire.CLOSE_REASON_USER) }
+    page.is_open = false
+}
+
+priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000 }
+
+priv fn handle(mut page: Page, runtime: breact.js.Runtime, move step: breact.core.LaneStep) needs { breact.text.Shaper, std.sys.Clock } {
+    match step {
+        .Commit { result: .Accepted(accepted), .. } => page.view.take_answers(accepted.event_acks),
+        .Present { result: .Authorized(size), .. } => draw(mut page, runtime, size),
+        .Measure(request) => {
+            let rect = measure(mut page, runtime, request.node_id)
+            let _ = runtime.call { mut lane => lane.finish_measure(request, rect) }
+        }
+        .Closed { mount } => if mount == page.mount { page.is_open = false },
+        _ => {}
+    }
+}
+
+/// Draws again if that needs no JavaScript, and sends what the view has for it. The last thing in each call.
+priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
+    let mount = page.mount
+    if page.view.needs_draw {
+        match (runtime.call { mut lane => state_of(lane, mount) }) {
+            .Some(state) => if can_redraw(state) { draw(mut page, runtime, state.size) },
+            .None => page.is_open = false,
+        }
+    }
+    page.has_more = runtime.rest { mut lane =>
+        page.view.go_on(mut lane)
+        page.view.is_waiting()
+    }
+}
+
+priv fn go_on(mut page: Page, runtime: breact.js.Runtime) {
+    runtime.call { mut lane => page.view.go_on(mut lane) }
+}
+
+/// The host makes no other call between looking at the state and taking the tree, so both are of one commit.
+priv fn draw(mut page: Page, runtime: breact.js.Runtime, size: breact.wire.Size) needs { breact.text.Shaper, std.sys.Clock } {
+    let mount = page.mount
+    let .Some(frame) = runtime.call { mut lane => frame_of(lane, mount, .Some(size)) } else { return }
+    let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return }
+    page.view.draw(mut tree, frame, now())
+    give_back(runtime, mount, move tree)
+    page.has_frame = true
+    go_on(mut page, runtime)
+}
+
+priv fn measure(mut page: Page, runtime: breact.js.Runtime, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
+    let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
+    let mount = page.mount
+    let .Some(frame) = runtime.call { mut lane => frame_of(lane, mount, .None) } else { return nothing }
+    let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return nothing }
+    let rect = page.view.measure(mut tree, frame, node)
+    give_back(runtime, mount, move tree)
+    rect
+}
+
+/// The tree of a root that closed meanwhile is freed here, without the lock.
+priv fn give_back(runtime: breact.js.Runtime, mount: breact.wire.Mount, move tree: breact.core.Tree) {
+    let waiting = Option<breact.core.Tree>.Some(move tree)
+    let _ = runtime.call { mut lane =>
+        if waiting.take() is .Some(lent) { lane.return_tree(mount, move lent) } else { Option<breact.core.Tree>.None }
+    }
+}
+
+/// With the size that the root has now, if there is no other.
+priv fn frame_of(lane: breact.core.Lane, mount: breact.wire.Mount, size: Option<breact.wire.Size>) -> Option<breact.view.Frame> {
+    let .Some(state) = state_of(lane, mount) else { return .None }
+    let breact.wire.Size { width_milli, height_milli, dpi_scale_milli } = size ?? state.size
+    .Some(breact.view.Frame {
+        structural_epoch: state.structural_epoch,
+        font_epoch: lane.thread().font_epoch(),
+        scale: dpi_scale_milli,
+        width: width_milli,
+        height: height_milli,
+    })
+}
+
+priv fn state_of(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<breact.core.RootState> {
+    for each in lane.thread().roots() {
+        let state = each.root.state()
+        if state.mount == mount && !(state.phase is .Closed) { return .Some(state.to_owned()) }
+    }
+    .None
+}
+
+/// Whether the host may draw the tree again without asking JavaScript: for scrolling, typing, or a new size of a
+/// root that never measured. Nothing in the tree may be newer than the last frame that JavaScript asked for, and
+/// no component may have to measure first.
+priv fn can_redraw(state: breact.core.RootState) -> bool {
+    let shown = state.presented
+    state.phase is .Running && !state.settle_required
+        && shown.structural_epoch == state.structural_epoch && shown.commit_seq == state.applied_commit
+}

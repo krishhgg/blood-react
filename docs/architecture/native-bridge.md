@@ -172,10 +172,7 @@ One pure function decides, from the state and the time. It can be tested without
 
 **Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list.
 
-**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. Two things are missing in `pkg/js`:
-
-- The bell of the port has to wake that event loop. `EventWake` in `pkg/host` can do it. Today it is a semaphore.
-- JavaScript has to tell the host that callbacks of `requestAnimationFrame` wait. Today the host calls `Runtime.frame` without knowing.
+**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, or room for an event that had none. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
 
 **Live resize** must never show an old frame stretched.
 
@@ -219,26 +216,54 @@ The browser has one thread and no lock, so it needs no port and no loan: it call
 
 ## 8. What stays of `pkg/host`, and the renderer
 
+The first demo is gone, with its frames in Blood's format, its bands, its fences and its accessibility batches. Accessibility comes back with the tree of `pkg/view`. What there is now:
+
 | Part | |
 | --- | --- |
-| `window.blood`: opening, closing, polling, IME, `EventWake` | stays |
-| `A11yBatch` | stays |
-| `retire.blood` | stays until each renderer reports finished frames |
-| `Frame` | becomes the output of lowering |
-| `BandPlanner` | goes. It compares each box with all before it and ends at 255 bands. Batches in paint order need neither |
-| `spike.blood` | goes with the first real window |
+| `window.blood` | opening, closing, size, title, waiting, frames, waking from another thread |
+| `view.blood`, `view.m` | the input, the cursor and the clipboard |
+| `renderer.blood`, `renderer.m` | drawing a frame of `pkg/paint` |
+| `driver.blood` | does what a user would do, for tests |
+
+**The input comes from a view of our own** (`BreactView` in [`view.m`](../../pkg/host/c/view.m)). It is transparent, lies over Blood's, and is the first responder. Blood hands the events of the mouse and the keyboard on to such a view and doesn't report them itself, and a test checks that. Blood's own events are not enough for a text field: they have no click counts, no commands of the key bindings, no replaced text, no `KeyDown` for a letter while a field has the focus, and they cut long texts. Blood keeps the menu, the size, closing and full screen. Modifiers are the exception: Blood keeps their events, so the view compares the flags of the last one.
+
+- A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
+- If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
+
+What the input lacks:
+
+- The system can't read the text around the caret, which some input methods use for better choices.
+- There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
+- The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
+- If the app is busy and a modifier goes down and up in that time, it can be missing. Keys and clicks still say which modifiers were down.
+- Not tried: a real Japanese or Chinese input method and its list, dictation, the emoji picker, and the menu with accents of a held key. The tests make the calls that these make.
 
 **The renderer** has the interface that the Vulkan spike proposes. Metal, D3D12 and WebGPU can implement it:
 
 ```text
-draw(frame) -> number, or skipped, failed, lost, bad frame
-finished() -> the last number that the GPU completed
-resize(width, height)
-upload_image(id, pixels)
-read() -> pixels, only offscreen
+draw(frame) -> drawn, skipped, or an error
+read() -> pixels
 ```
 
-`frame` has tables of quads, glyphs, strokes, triangles, images and clips, and batches that say what to draw in paint order. `draw` copies them, so the caller keeps nothing. It never waits for the screen: if no image is free, it answers `skipped`, and the clock tries again at the next tick. A renderer knows no node, style or tree. The first one behind this interface is today's `present_frame`.
+[`pkg/paint`](../../pkg/paint/src/frame.blood) turns a scene into a `frame`: tables of quads, sprites and clips, the pixels of the glyphs, and steps that say what to draw in paint order. A renderer knows no node, style or tree. It copies what it gets, so the caller keeps nothing. If no image is free, it answers `skipped`, and the clock tries again at the next tick. Each edge goes to the nearest device pixel, a border is whole pixels wide but at least one, and a glyph starts at a quarter of a pixel.
+
+**On the Mac we draw ourselves,** in [`renderer.m`](../../pkg/host/c/renderer.m). Blood 0.0.23 still opens the window and presents its frames. Its own shapes and text cannot show a scene:
+
+- Colors mix in linear light. Half black on white is 188 in Blood and 128 in CSS (measured; 127 with us, as 0x80 is a little more than half).
+- A shape has one rounded clip. Clips within clips need several.
+- There are no layers, so a group cannot fade as a whole.
+- A border has the same width on all sides.
+- Text is shaped by Blood. It takes no glyphs with positions.
+
+**We rely on `blood_mac_set_post_pass`,** a C function of Blood's `ui` package that is in its header but not in its Blood interface. Blood calls our pass at the end of each frame, with the command buffer and the target, and we draw into a view of the target without the sRGB conversion. Taking a picture of a window calls the pass again, so it must be able to repeat the last frame. A test in [`pkg/paint_check`](../../pkg/paint_check/src/paint_check_tests.blood) fails if the call does not come once for each frame, or if the size or format of the target is another one. If a new version of Blood drops the function, we stay with the old version until we have a `CAMetalLayer` of our own over Blood's window: `blood_mac_nswindow` gives the window, and only taking the target and presenting would be new. The passes stay as they are.
+
+**At most 8 groups that fade as a whole can be nested,** as each needs a layer of its own. In a deeper one each item fades by itself, so items that overlap show through each other.
+
+**What the GPU reads never changes.** Each frame has a new buffer. A new glyph is copied into its atlas by the GPU, in order with the frames, to a place that no glyph had before. A full atlas is replaced by a new one, and frames in flight keep the old one. So nothing has to be counted or waited for.
+
+All indexes and sizes are checked in Blood before the C side sees them. If a buffer or texture is refused, or the GPU fails, showing the frame gives an error, and the next frame sends all glyphs again.
+
+**The check** draws random scenes with nested groups, clips, layers, borders and glyphs, and compares each pixel with a second painter that works on the CPU straight from the scene. In 6,000 pictures at scale 1 and 2, pixels without a curved edge were off by less than 3 of 255, which is the rounding of the blends. At curved edges it was at most 10.4, and less than 3 in all but 1 % of the pictures.
 
 ## The proof
 

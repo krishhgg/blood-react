@@ -1,0 +1,208 @@
+namespace breact.coretext
+
+test "a list of families becomes names of fonts" {
+    assert installed_names("system-ui") == "\0"
+    assert installed_names(" ui-monospace, 'SF  Mono', \"a,b\" ,,Courier   New ,MONOSPACE") == "SF  Mono\0a,b\0Courier New\0Menlo\0"
+    // In quotes it is the name of a font.
+    assert installed_names("'serif', Sérif") == "serif\0Sérif\0"
+    assert installed_names("") == "" && installed_names("'") == "" && installed_names("\"\"") == ""
+}
+
+priv struct Shaped {
+    clusters: Vec<breact.text.Cluster> = []
+    glyphs: Vec<breact.text.ShapedGlyph> = []
+}
+
+priv fn request(families: str, size: i32) -> breact.text.FontRequest { breact.text.FontRequest { families: families.clone(), size } }
+
+priv fn shape(font: u32, text: str, is_right_to_left: bool) -> Shaped needs { breact.text.Shaper } {
+    let found = Shaped {}
+    breact.text.Shaper.shape(font, text, is_right_to_left, mut found.clusters, mut found.glyphs)
+    found
+}
+
+priv fn width(shaped: Shaped) -> i32 {
+    let width: i32 = 0
+    for cluster in shaped.clusters { width += cluster.advance }
+    width
+}
+
+priv fn is_near(a: i32, b: i32, by: i32) -> bool { a - b <= by && b - a <= by }
+
+priv fn starts(shaped: Shaped) -> Vec<u32> { [cluster.from for cluster in shaped.clusters] }
+
+@target(os: "macos")
+test "Helvetica has the widths and the heights of Chrome" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let font = breact.text.Shaper.font(request("Nowhere, sans-serif", 100_000))
+        assert breact.text.Shaper.font(request("Nowhere, sans-serif", 100_000)) == font
+        assert breact.text.Shaper.font(request("Nowhere, sans-serif", 101_000)) != font
+        let shaped = shape(font, "waffle", false)
+        // The `ffl` or `fl` of a font can be one glyph, but its clusters have all of the text.
+        assert shaped.clusters[0] == breact.text.Cluster { from: 0, advance: 72_217 }
+        assert width(shape(font, "mmmm", false)) == 333_203
+        // Browsers give 15% more to this family.
+        let small = breact.text.Shaper.span(breact.text.Shaper.font(request("sans-serif", 16_000)))
+        assert small.ascent + small.descent == 18_000 && small.space == 4_445
+    }
+}
+
+@target(os: "macos")
+test "heights are rounded to device px, and widths are not" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let cases: [(str, i32, (i32, i32), (i32, i32)); 2] = [("system-ui", 20_000, (19_000, 4_000), (19_500, 4_000)), ("Helvetica", 15_000, (14_000, 3_000), (14_000, 3_500))]
+        for (family, size, whole, half) in cases {
+            let one = breact.text.Shaper.span(breact.text.Shaper.font(request(family, size)))
+            let two = breact.text.Shaper.span(breact.text.Shaper.font(breact.text.FontRequest { scale: 2_000, ..request(family, size) }))
+            assert (one.ascent, one.descent) == whole && (two.ascent, two.descent) == half
+            assert one.device_px == 1_000 && two.device_px == 500 && one.font != two.font
+            assert one.space == two.space && one.hyphen == two.hyphen && one.least_tab == two.least_tab
+        }
+        // The fallback fonts too. The painter knows nothing of the scale.
+        let (one, two) = (shape(breact.text.Shaper.font(request("system-ui", 13_000)), "a日", false), shape(breact.text.Shaper.font(breact.text.FontRequest { scale: 2_000, ..request("system-ui", 13_000) }), "a日", false))
+        assert one.glyphs == two.glyphs && width(one) == width(two)
+        let (low, high) = (breact.text.Shaper.metrics(one.clusters[1].metrics), breact.text.Shaper.metrics(two.clusters[1].metrics))
+        assert low.ascent % 1_000 == 0 && low.descent % 1_000 == 0
+        assert (low.ascent, low.descent) != (high.ascent, high.descent) && is_near(low.ascent, high.ascent, 500) && is_near(low.descent, high.descent, 500)
+        // Any scale has an answer.
+        for (scale, device_px) in [(0u32, 1_000i32), (1_500, 1_000), (3_000, 333), (std.u32.MAX, 250)] {
+            assert breact.text.Shaper.span(breact.text.Shaper.font(breact.text.FontRequest { scale, ..request("Menlo", 15_000) })).device_px == device_px
+        }
+    }
+}
+
+@target(os: "macos")
+test "a word is as wide as its letters, to half a thousandth" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let one = width(shape(breact.text.Shaper.font(request("Menlo", 13_333)), "m", false))
+        let text = std.text.join(Vec.filled(1_000, "m"), "")
+        let shaped = shape(breact.text.Shaper.font(request("Menlo", 13_333)), text, false)
+        assert shaped.clusters.len() == 1_000 && is_near(width(shaped), 8_027_100, 1_000)
+        assert is_near(width(shaped), 1_000 * one, 501)
+        let sum: i32 = 0
+        for i in 0u64..1_000 {
+            assert shaped.glyphs[i].x == sum
+            sum += shaped.clusters[i].advance
+        }
+    }
+}
+
+@target(os: "macos")
+test "letter-spacing splits ligatures, but not joined letters or marks" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let plain = breact.text.Shaper.font(request("Times", 16_000))
+        let spaced = breact.text.Shaper.font(breact.text.FontRequest { letter_spacing: 1_000, ..request("Times", 16_000) })
+        assert shape(plain, "fi", false).glyphs.len() == 1 && shape(spaced, "fi", false).glyphs.len() == 2
+        // The font of its own number is no fallback, with and without ligatures.
+        assert shape(spaced, "fi", false).clusters[1].metrics == 0
+        let span = breact.text.Shaper.span(spaced)
+        assert span.space == breact.text.Shaper.span(plain).space + 1_000 && span.hyphen == breact.text.Shaper.span(plain).hyphen
+        assert starts(shape(spaced, "ae\u{30B}b", false)) == [0, 1, 4]
+        assert width(shape(spaced, "ae\u{30B}b", false)) == width(shape(plain, "ae\u{30B}b", false)) + 3_000
+        assert width(shape(spaced, "سلام", true)) == width(shape(plain, "سلام", true))
+        assert shape(spaced, "a\u{AD}b", false).clusters[1].advance == 0
+        // From right to left the space is at the left of a letter.
+        let hebrew = shape(spaced, "שלום", true)
+        assert hebrew.glyphs[0].x == 1_000 && hebrew.glyphs[0].from == 6
+        assert width(hebrew) == width(shape(plain, "שלום", true)) + 4_000
+    }
+}
+
+@target(os: "macos")
+test "fallback fonts and emoji are named" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let font = breact.text.Shaper.font(request("system-ui", 16_000))
+        let shaped = shape(font, "a日👨‍👩‍👧🇺🇸b", false)
+        assert starts(shaped) == [0, 1, 4, 22, 30] && shaped.glyphs.len() == 5
+        assert shaped.clusters[0].metrics == 0 && shaped.clusters[1].metrics > 0 && shaped.clusters[4].metrics == 0
+        assert shaped.clusters[2].metrics == shaped.clusters[3].metrics && shaped.clusters[2].metrics != shaped.clusters[1].metrics
+        assert shaped.glyphs[2].face == shaped.clusters[2].metrics
+        assert breact.text.Shaper.metrics(shaped.clusters[2].metrics).ascent > 10_000
+        // The list comes before the fonts of the system.
+        let listed = breact.text.Shaper.font(request("Helvetica, Menlo", 16_000))
+        let menlo = shape(breact.text.Shaper.font(request("Menlo", 16_000)), "✓", false)
+        assert width(shape(listed, "✓", false)) == width(menlo) && shape(listed, "✓", false).clusters[0].metrics > 0
+    }
+}
+
+@target(os: "macos")
+test "emoji have the room of their size in device px" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let faces: Vec<u32> = []
+        // At 16 px the emoji are 21 px wide, and at 32 px as wide as that.
+        for (scale, advance, height) in [(1_000u32, 21_000i32, (20_000i32, 6_000i32)), (2_000, 16_000, (16_000, 5_000))] {
+            let font = breact.text.Shaper.font(breact.text.FontRequest { scale, ..request("system-ui", 16_000) })
+            for is_right_to_left in [false, true] {
+                let shaped = shape(font, "😀👨‍👩‍👧b", is_right_to_left)
+                assert shaped.clusters[0].advance == advance && shaped.clusters[1].advance == advance
+                let letter = shaped.clusters[2].advance
+                assert [glyph.x for glyph in shaped.glyphs] == if is_right_to_left { [0, letter, letter + advance] } else { [0, advance, 2 * advance] }
+                let metrics = breact.text.Shaper.metrics(shaped.clusters[0].metrics)
+                assert (metrics.ascent, metrics.descent) == height
+                faces.push(shaped.glyphs[1].face)
+            }
+        }
+        // It is the same picture.
+        assert faces == Vec.filled(4, faces[0])
+    }
+}
+
+@target(os: "macos")
+test "emoji without a font of the list are those of browsers" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let named = shape(breact.text.Shaper.font(request("Menlo, Apple Color Emoji", 16_000)), "😀", false)
+        let found = shape(breact.text.Shaper.font(request("system-ui", 16_000)), "a😀b😀", false)
+        assert found.clusters[1].advance == named.clusters[0].advance && found.clusters[3].advance == named.clusters[0].advance
+        let (here, there) = (breact.text.Shaper.metrics(found.clusters[1].metrics), breact.text.Shaper.metrics(named.clusters[0].metrics))
+        assert here.ascent == there.ascent && here.descent == there.descent
+        // A sign that is a letter for the system stays one.
+        let heart = shape(breact.text.Shaper.font(request("system-ui", 16_000)), "❤", false)
+        assert breact.text.Shaper.metrics(heart.clusters[0].metrics).ascent != there.ascent
+    }
+}
+
+@target(os: "macos")
+test "a weight changes the width, also between the named ones" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        for family in ["system-ui", "Helvetica Neue"] {
+            let last: i32 = 0
+            for weight in [400u32, 500, 700] {
+                let here = width(shape(breact.text.Shaper.font(breact.text.FontRequest { weight, ..request(family, 40_000) }), "mill", false))
+                assert here > last
+                last = here
+            }
+        }
+        // The painter has to tell them apart, also at 16 px, where CoreText gives both the same name.
+        let faces = [shape(breact.text.Shaper.font(breact.text.FontRequest { weight, ..request("system-ui", 16_000) }), "m", false).glyphs[0].face for weight in [640u32, 650]]
+        assert faces[0] != faces[1]
+        let between = [width(shape(breact.text.Shaper.font(breact.text.FontRequest { weight, ..request("system-ui", 40_000) }), "mill", false)) for weight in [600u32, 650, 700]]
+        assert between[0] < between[1] && between[1] < between[2]
+    }
+}
+
+@target(os: "macos")
+test "any text and any size has an answer" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let nothing = breact.text.Shaper.font(request("system-ui", 0))
+        assert width(shape(nothing, "ab", false)) == 0 && shape(nothing, "ab", false).clusters.len() == 2
+        assert shape(nothing, "ab", false).glyphs.is_empty() && breact.text.Shaper.span(nothing).ascent == 0
+        let spaced = breact.text.Shaper.font(breact.text.FontRequest { families: "system-ui", size: 0, letter_spacing: 1_000 })
+        assert width(shape(spaced, "ab", false)) == 0
+        for size in [-5i32, 1, 16_000, std.i32.MAX] {
+            let font = breact.text.Shaper.font(breact.text.FontRequest { families: "x\0y", size, weight: 5_000, letter_spacing: std.i32.MIN })
+            for text in ["", "\0", "\u{AD}", "\u{200B}\u{FEFF}", "\u{301}", "\u{10FFFF}\u{FFFF}", "\u{202E}abc\u{202C}", "क्षि", "\u{200D}👨\u{200D}", "\r\n\t"] {
+                for is_right_to_left in [false, true] {
+                    let shaped = shape(font, text, is_right_to_left)
+                    assert shaped.clusters.is_empty() == text.is_empty()
+                    if !text.is_empty() { assert shaped.clusters[0].from == 0 }
+                    for i in 1..shaped.clusters.len() { assert shaped.clusters[i - 1].from < shaped.clusters[i].from }
+                    for i in 1..shaped.clusters.len() { assert text.is_char_boundary(shaped.clusters[i].from.to_u64()) }
+                }
+            }
+        }
+        // A soft hyphen shows nothing here.
+        let hyphen = shape(breact.text.Shaper.font(request("Menlo", 16_000)), "a\u{AD}b", false)
+        assert starts(hyphen) == [0, 1, 3] && hyphen.clusters[1].advance == 0 && hyphen.glyphs.len() == 2
+        assert starts(shape(nothing, "\u{200B}\u{AD}a\u{AD}", false)) == [0, 3, 5, 6]
+    }
+}

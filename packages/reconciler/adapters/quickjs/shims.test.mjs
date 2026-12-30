@@ -30,6 +30,7 @@ test('assertions throw when Node throws', () => {
   for (const [name, ...values] of [
     ['ok', 0], ['ok', 1], ['ok', ''], ['equal', 0, -0], ['equal', NaN, NaN], ['equal', 1, 1n], ['notEqual', 1, 1], ['notEqual', 1, 2],
     ['deepEqual', [1], [1]], ['deepEqual', [1], [2]], ['deepEqual', { a: 1n }, { a: 1n }],
+    ['match', 'abc', /b/], ['match', 'abc', /d/], ['match', 1, /1/],
     ['throws', () => {}], ['throws', () => { throw new Error('this'); }, /this/], ['throws', () => { throw new Error('this'); }, /that/],
   ]) {
     const throws = checks => { try { checks[name](...values); return false; } catch { return true; } };

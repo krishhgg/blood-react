@@ -1,0 +1,21 @@
+namespace breact.view_check
+
+/// The VM gives each test 64 MB, so the pages are spread over several tests.
+const PARTS: u64 = 4
+
+priv fn differences(part: u64) -> str {
+    let wrong = ""
+    let pages = recorded_pages()
+    let at = part
+    while at < pages.len() {
+        let (text, expected) = pages[at]
+        if check_page(text) != expected { wrong.push("page $at\n") }
+        at += PARTS
+    }
+    wrong
+}
+
+test "recorded pages, part 1" { assert differences(0) == "" }
+test "recorded pages, part 2" { assert differences(1) == "" }
+test "recorded pages, part 3" { assert differences(2) == "" }
+test "recorded pages, part 4" { assert differences(3) == "" }

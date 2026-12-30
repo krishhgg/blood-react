@@ -2,17 +2,24 @@ Package {
     name: "breact.host"
     version: "0.1.0"
     src: "src"
-    entry: "breact.host.main"
     caps: [.Env, .Stdio, .Scheduler]
     test_caps: [.Env, .Fs, .Stdio, .Scheduler]
     deps: [
+        Dep { name: "breact.paint" },
+        Dep { name: "breact.scene" },
+        Dep { name: "breact.wire" },
+        Dep { name: "breact.view" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.tokens", source: .Blood },
     ]
-    test_deps: [
-        Dep { name: "image", source: .Blood },
-    ]
     ffi: .Some { value: Ffi {
-        symbols: ["blood_ui_post_event"]
+        symbols: ["blood_ui_post_event", "breact_host_*"]
+        macos: Link {
+            c_sources: ["c/renderer.m", "c/view.m", "c/wake.c"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Carbon", "Cocoa", "Metal", "QuartzCore"]
+        }
+        linux: Link { c_sources: ["c/no_window.c", "c/wake.c"] }
+        windows: Link { c_sources: ["c/no_window.c", "c/wake.c"] }
     } }
 }
