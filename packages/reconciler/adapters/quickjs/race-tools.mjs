@@ -14,6 +14,17 @@ export function seeded(state) {
   return { random, oneIn: chance => random(chance) === 0, pick: list => list[random(list.length)] };
 }
 
+/**
+ * Whether React still has a node, and whether a Suspense hides it. An ID does not tell: after a lost commit, a node
+ * that React has removed keeps its ID until the tree is made again.
+ */
+export function placeOf(node, root) {
+  let isHidden = false;
+  let top = node;
+  for (; top.parent; top = top.parent) isHidden ||= top.hidden;
+  return top !== root ? 'removed' : isHidden ? 'hidden' : 'shown';
+}
+
 const noMemory = new Error('no memory for a chunk');
 
 /** Loses or damages a commit now and then, but not while `isCalm`. The host never hears of the first kind but by the abort. */
