@@ -1,0 +1,39 @@
+/// What is where, one line for each node in the order of the tree. Lengths are in 1/1000 px, colors 0xRRGGBBAA.
+namespace breact.app_check
+
+/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER BORDER_COLOR`, and strings `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`.
+priv fn describe(mut session: Session, mut tree: breact.core.Tree) -> str {
+    session.boxes.swap_tree(mut tree)
+    let lines: Vec<str> = []
+    let at = session.boxes.nodes.tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        lines.push(session.line_of(at))
+        at = after(session.boxes.nodes.tree, at)
+    }
+    session.boxes.swap_tree(mut tree)
+    std.text.join(lines, "\n")
+}
+
+/// The next node from the top down.
+priv fn after(tree: breact.core.Tree, from: u32) -> u32 {
+    let child = tree.first_child_at(from)
+    if child != breact.core.NONE { return child }
+    let at = from
+    while at != breact.core.ROOT {
+        if tree.next_at(at) != breact.core.NONE { return tree.next_at(at) }
+        at = tree.parent_at(at)
+    }
+    breact.core.NONE
+}
+
+pub fn Session.line_of(mut session: Session, at: u32) -> str {
+    let rect = session.boxes.rect_of(at, { _ => (0, 0) })
+    let place = "${rect.x_milli} ${rect.y_milli} ${rect.width_milli} ${rect.height_milli}"
+    if session.boxes.nodes.tree.kind_at(at) == breact.wire.NODE_KIND_TEXT {
+        let style = session.boxes.nodes.styles.text(at)
+        return "text $place ${style.color} ${style.size} ${style.weight} ${session.boxes.nodes.tree.text_at(at)}"
+    }
+    let paint = session.boxes.nodes.styles.paint(at)
+    let radius = if paint.radius is .Px(px) { px } else { -1 }
+    "box $place ${paint.background} $radius ${session.boxes.nodes.styles.layout(at).border[0]} ${paint.border_color}"
+}

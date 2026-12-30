@@ -20,8 +20,10 @@ Workspace {
         "pkg/coretext",
         "pkg/coretext_check",
         "pkg/host_ime_check",
+        "pkg/app",
         "pkg/js",
         "pkg/js_check",
+        "pkg/app_check",
         "pkg/js/spike",
         "spikes/text-shaping",
     ]

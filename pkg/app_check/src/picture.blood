@@ -1,0 +1,13 @@
+/// The scene as pixels, drawn by the slow painter: the width, the height, and then red, green and blue in hex.
+namespace breact.app_check
+
+priv fn picture_of(scene: breact.scene.Scene) -> str needs { breact.paint.GlyphSource } {
+    let (width, height) = (scene.width.to_i64() / 1_000, scene.height.to_i64() / 1_000)
+    let picture = breact.paint_check.draw_slowly(scene, 1_000, width, height)
+    let bytes: Vec<u8> = Vec.with_capacity((width * height * 3).to_u64())
+    for i in 0..(width * height).to_u64() {
+        let px = picture.at(i)
+        for channel in [px[2], px[1], px[0]] { bytes.push((channel + 0.5).to_u8()) }
+    }
+    "picture $width $height ${std.enc.hex_str(bytes)}"
+}
