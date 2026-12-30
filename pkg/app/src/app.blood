@@ -78,7 +78,7 @@ pub fn App.close(move app: App) needs { ui.WindowHost, breact.host.NativeView, b
 pub fn App.turn(mut app: App, most_ms: u64) -> Option<u8>
 needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock } {
     // Also if the window had no room for the last frame, or the renderer starts anew.
-    app.window.set_frames(app.is_due || app.page.wants_frames(app.runtime))
+    app.window.set_frames(!app.window.is_covered() && (app.is_due || app.page.wants_frames(app.runtime)))
     app.window.wait(std.num.min(most_ms, app.sleep_ms()))
     if app.window.is_closing { return .Some(0) }
     while app.window.next() is .Some(input) {
@@ -86,6 +86,8 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
         // The next key is for the field that has the focus now.
         app.tell()
     }
+    let is_covered = app.window.is_covered()
+    app.page.set_hidden(is_covered)
     app.fit()
     if app.window.take_frame() { app.page.frame(app.runtime) }
     app.page.turn(app.runtime)
@@ -97,7 +99,8 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
         app.lines.push(Line { is_error: true, text: "there is no memory for JavaScript" })
         return .Some(1)
     }
-    if app.is_due && !app.draw() { return .Some(1) }
+    // The system may keep a frame for a window that nobody sees waiting. It is drawn when somebody does.
+    if app.is_due && !is_covered && !app.draw() { return .Some(1) }
     // An app that shows nothing gets a window too, so that the user can close it.
     if app.is_loaded && !app.is_shown && !app.options.is_hidden && !app.is_due {
         app.is_shown = true

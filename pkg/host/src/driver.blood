@@ -15,6 +15,7 @@ pub extern service NativeDriver {
     fn insert(view: u64, text: [u8], from: i32, to: i32) = "breact_host_drive_insert"
     fn insert_later(view: u64, text: [u8], milliseconds: u32) = "breact_host_drive_insert_later"
     fn text_state(view: u64, mut out: [i32]) = "breact_host_drive_text_state"
+    fn cover(view: u64, is_covered: u32) = "breact_host_drive_cover"
     fn close(view: u64) = "breact_host_drive_close"
     fn resize(view: u64, width: u32, height: u32, width2: u32, height2: u32) = "breact_host_drive_resize"
 }
@@ -91,6 +92,11 @@ pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.vi
 /// The same after some time, while the window waits, and without an event of the window.
 pub fn Window.drive_insert_later(window: Window, text: str, milliseconds: u32) needs { NativeDriver } {
     if window.view != 0 { NativeDriver.insert_later(window.view, std.bytes.of_str(text).view_of(), milliseconds) }
+}
+
+/// Other windows cover this one, or no longer do, as far as the window can tell.
+pub fn Window.drive_cover(window: Window, is_covered: bool) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.cover(window.view, if is_covered { 1 } else { 0 }) }
 }
 
 /// Moves the window to a display with this scale, in thousandths, as far as the window and Blood can tell. `size`

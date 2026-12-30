@@ -88,6 +88,10 @@ pub fn Window.show(mut window: Window) needs { ui.WindowHost, NativeView } {
     if window.view != 0 { NativeView.focus(window.view) }
 }
 
+/// Whether nobody can see the window, because it is minimized or under other windows, or the screen is locked. It
+/// can change at each `wait`. A window that was never shown is not covered, so it can draw its first frame.
+pub fn Window.is_covered(window: Window) -> bool needs { NativeView } { window.view != 0 && NativeView.is_covered(window.view) == 1 }
+
 /// In CSS px.
 pub fn Window.set_size(mut window: Window, width: u32, height: u32) needs { ui.WindowHost } {
     window.inner.set_logical_size(width, height)

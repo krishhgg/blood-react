@@ -198,6 +198,8 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
     bool takesText;
     NSRange selected, marked;
+    // Nobody can see the window: it is minimized or under others, or the screen is locked.
+    bool isCovered;
     // The frames of the display that the link gave.
     uint32_t ticks;
     NSRect caret;
@@ -462,6 +464,12 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     PUSH(FOCUS, 0);
 }
 
+- (void)changedCover:(NSNotification *)note {
+    (void)note;
+    isCovered = !(self.window.occlusionState & NSWindowOcclusionStateVisible);
+    [self wake];
+}
+
 - (void)tick:(id)sender {
     (void)sender;
     ticks++;
@@ -489,6 +497,7 @@ uint64_t breact_host_view_open(uint64_t host) {
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:view selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:window];
         [center addObserver:view selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:window];
+        [center addObserver:view selector:@selector(changedCover:) name:NSWindowDidChangeOcclusionStateNotification object:window];
         if (window.isKeyWindow) [view becameKey:nil];
         return (uint64_t)CFBridgingRetain(view);
     }
@@ -566,6 +575,8 @@ void breact_host_view_text(uint64_t handle, uint32_t which, uint8_t *out, uint64
 uint32_t breact_host_view_scale(uint64_t handle) {
     return (uint32_t)lround(viewOf(handle).window.backingScaleFactor * 1000);
 }
+
+uint32_t breact_host_view_is_covered(uint64_t handle) { return viewOf(handle)->isCovered; }
 
 // Says whether a text field has the focus, with its selection in UTF-16 and its caret in thousandths of a px.
 void breact_host_view_set_text(uint64_t handle, uint32_t takesText, uint32_t from, uint32_t to, int32_t x, int32_t y, int32_t height) {
@@ -839,6 +850,12 @@ void breact_host_drive_text_state(uint64_t handle, int32_t *out, uint64_t length
                              (int32_t)selected.location, (int32_t)NSMaxRange(selected), (int32_t)at.x, (int32_t)at.y };
         memcpy(out, values, sizeof values);
     }
+}
+
+// As if other windows covered this one, or no longer.
+void breact_host_drive_cover(uint64_t handle, uint32_t isCovered) {
+    viewOf(handle)->isCovered = isCovered;
+    [viewOf(handle) wake];
 }
 
 // Clicks the red button of the title bar.
