@@ -9,7 +9,7 @@ test "a box that is moved by its insets changes nothing for its neighbors" {
     layout.mark_style(2)
     // The box, and its container, which reads its style.
     assert answers_of(mut page, mut layout) <= 5
-    assert boxes_of(page, layout) == "0,0,400000,20000 40000,30000,10000,20000 10000,0,10000,20000 0,20000,400000,20000"
+    assert boxes_of(page, layout) == "0,0,400000,20000,0,0,0,30000 40000,30000,10000,20000 10000,0,10000,20000 0,20000,400000,20000"
 }
 
 /// Counts the answers and the boxes that got a place in one layout.
@@ -305,14 +305,14 @@ test "boxes that go away leave the list of their containing block in order" {
 /// Chromium lets the box stand in the middle.
 test "with `safe`, a box that is too large for its spot stands at the start" {
     assert boxes_in("1 position:relative;display:flex;align-items:safe center;height:20px\n2 position:absolute;height:50px;width:10px\n")?
-        == "0,0,400000,20000 0,0,10000,50000"
+        == "0,0,400000,20000,0,0,0,30000 0,0,10000,50000"
 }
 
 /// The boxes of Firefox. Chromium lets them stand outside where one can scroll to them.
 test "an `align-self` moves a box that is too high into its containing block, also if that scrolls" {
     let above = "2 position:absolute;top:20px;bottom:20px;left:0px;width:10px;height:90px;align-self:"
     assert boxes_in("1 position:relative;height:50px;overflow:hidden\n${above}center\n2 position:absolute;top:10px;bottom:20px;left:40px;width:10px;height:45px;align-self:start\n")?
-        == "0,0,400000,50000 0,0,10000,90000 40000,5000,10000,45000"
+        == "0,0,400000,50000,0,0,0,40000 0,0,10000,90000 40000,5000,10000,45000"
     assert boxes_in("1 position:relative;height:50px;overflow:hidden;display:flex;flex-direction:column-reverse\n${above}end\n")?
         == "0,0,400000,50000 0,0,10000,90000"
 }

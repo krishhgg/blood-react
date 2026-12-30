@@ -7,6 +7,11 @@ namespace breact.layout
 
 /// The text or the list of children is another one.
 pub fn Layout.mark_content(mut layout: Layout, at: u32) {
+    mark(mut layout, at)
+    layout.cells[at.to_u64()].has_other_children = true
+}
+
+priv fn mark(mut layout: Layout, at: u32) {
     reserve_cells(mut layout, at.to_u64() + 1)
     let i = at.to_u64()
     outdate(mut layout.cells[i])
@@ -19,7 +24,7 @@ pub fn Layout.mark_content(mut layout: Layout, at: u32) {
 
 /// The resolved style is another one.
 pub fn Layout.mark_style(mut layout: Layout, at: u32) {
-    layout.mark_content(at)
+    mark(mut layout, at)
     layout.cells[at.to_u64()].tells_parent = true
 }
 
@@ -42,6 +47,8 @@ priv fn climb<S: Source>(mut layout: Layout, mut source: S, tries: bool) -> bool
         for i in 0..layout.dirty.len() {
             let at = layout.dirty[i]
             if layout.cells[at.to_u64()].tells_parent { restyle(mut layout, source, at) }
+            if layout.cells[at.to_u64()].has_other_children { drop_gone(mut layout, source, at) }
+            layout.cells[at.to_u64()].has_other_children = false
         }
         collect_due(mut layout, source)
     }
@@ -104,7 +111,7 @@ priv fn is_displayed<S: Source>(layout: Layout, source: S, at: u32) -> bool {
 priv fn leave_out<S: Source>(mut layout: Layout, source: S, at: u32) {
     let parent = source.parent(at)
     if parent != NONE && source.style(at).display == .None && layout.cells[at.to_u64()].tells_parent && !is_box(layout, at) {
-        layout.mark_content(parent)
+        mark(mut layout, parent)
     }
     layout.cells[at.to_u64()].dirty = false
     layout.cells[at.to_u64()].tells_parent = false
@@ -146,7 +153,7 @@ priv fn settle<S: Source>(mut layout: Layout, mut source: S, at: u32, tries: boo
         if again == .Differs {
             layout.cells[i].tells_parent = false
             let highest = std.num.max(layout.cells[parent.to_u64()].climbed, climbed + 1)
-            layout.mark_content(parent)
+            mark(mut layout, parent)
             layout.cells[parent.to_u64()].climbed = highest
         }
     }
@@ -187,12 +194,15 @@ priv fn answer_again<S: Source>(mut layout: Layout, mut source: S, at: u32) -> A
         let old = layout.cells[i].kept[slot]
         let is_moved = slot == wanted && layout.cells[i].placed != layout.cells[i].wanted
         if old.state == .Missing || (old.state == .Fresh && !is_moved) { continue }
+        let lines = lines_in(layout, at, slot)
         layout.compares = slot != wanted
         if !solve(mut layout, mut source, Task { at, question: .Size(old.given), places: slot == wanted }) {
             result = .Pending
         } else {
             let new = layout.cells[i].kept[slot]
-            if new.height != old.height || new.baselines != old.baselines { return .Differs }
+            // Only its parent notes how far a text sticks out.
+            let has_other_lines = lines_in(layout, at, slot) != lines
+            if new.height != old.height || new.baselines != old.baselines || has_other_lines { return .Differs }
         }
     }
     result

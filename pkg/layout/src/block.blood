@@ -65,7 +65,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
         }
         if starts_row || is_inline(child_style) {
             starts_row = false
-            let (next, rows) = place_rows(mut layout, source, style, child, RowSpace { left, width, height: known }, y)
+            let (next, rows) = place_rows(mut layout, source, style, child, RowSpace { left, width, height: known, is_first: in_flow(source, child) == first }, y)
             baselines = joined(baselines, rows.baselines)
             y += rows.height
             child = next
@@ -82,7 +82,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
                 placed.baselines.inline = inline_baseline(source.kind(child), child_style, placed, margin_of(child_style.margin[BOTTOM], width))
                 let x = left + block_offset(child_style, width, child_width)
                 let rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
-                set_box(mut layout, child_style, child, rect, width, known)
+                set_box(mut layout, source, child, rect, width, known)
                 baselines = joined(baselines, moved(placed.baselines, y))
                 y += placed.height
             } else if own is .Some(height) {
@@ -119,7 +119,7 @@ priv fn joined(above: Baselines, below: Baselines) -> Baselines {
 
 priv fn line_of(line: i32, other: i32) -> i32 { if line == NO_BASELINE { other } else { line } }
 
-/// `align-content` moves all children of a block together.
+/// `align-content` moves all children of a block together. They are lower than the block then.
 priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift: i64) {
     let child = source.first_child(at)
     while child != NONE {
@@ -130,8 +130,13 @@ priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift:
             let rect = layout.cells[child.to_u64()].rect
             set_rect(mut layout, child, Rect { y: stored(rect.y.to_i64() + shift), ..rect })
         }
+        shift_row_box(mut layout, child, shift)
         child = source.next(child)
     }
+    layout.extent.reach = moved_area(layout.extent.reach, 0, shift)
+    layout.extent.flow = moved_area(layout.extent.flow, 0, shift)
+    layout.extent.lines = moved_area(layout.extent.lines, 0, shift)
+    layout.extent.row_boxes = moved_area(layout.extent.row_boxes, 0, shift)
 }
 
 /// The height of the content box, if percentages may refer to it.

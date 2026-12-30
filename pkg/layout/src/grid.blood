@@ -67,6 +67,7 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     }
     place_items(mut layout, source, grid, columns, free, std.num.max(explicit, layout.lines.len()))
     if is_missing(layout) { return Placed {} }
+    if is_scroller(style) { layout.extent.flow = area_of_tracks(layout, grid, columns, free, explicit) }
     if has_boxes { note_boxes(mut layout, source, at, content_spot(grid, grid.width, grid.height ?? 0)) }
     let height = height_of(given.height, content + ends)
     Placed { height, baselines: container_baselines(layout, grid.axes) }
@@ -389,6 +390,19 @@ priv fn place_items<S: Source>(mut layout: Layout, source: S, grid: Container, c
     }
 }
 
+/// Browsers scroll to the end of all tracks, whatever the margins of the items are.
+priv fn area_of_tracks(layout: Layout, grid: Container, columns: Columns, free: i64, explicit: u64) -> Area {
+    let align = settled(grid.align_content, false, free)
+    let count = std.num.max(explicit, layout.lines.len())
+    let left = grid.left + columns.left
+    Area {
+        left,
+        top: grid.top,
+        right: left + columns.width,
+        bottom: grid.top + space_before(align, free, count - 1, count) + (grid.height ?? 0) - free,
+    }
+}
+
 priv fn shared_line(items: [Item], line: Line) -> Line {
     let (first, _) = shared_in(items, line, .Baseline)
     let (last, _) = shared_in(items, line, .LastBaseline)
@@ -445,7 +459,7 @@ priv fn set_item<S: Source>(mut layout: Layout, source: S, i: u64, area: Contain
         width: stored(item.main),
         height: stored(item.cross),
     }
-    set_box(mut layout, style, item.at, rect, area.width, area.definite_height)
+    set_box(mut layout, source, item.at, rect, area.width, area.definite_height)
     layout.items[i].baselines = moved(or_bottom(item.baselines, item.cross), rect.y.to_i64())
 }
 

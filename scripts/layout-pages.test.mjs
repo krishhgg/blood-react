@@ -16,8 +16,6 @@ const NEVER_MADE = {
   'height': ['min-content', 'max-content', 'fit-content'],
   'min-height': ['min-content', 'max-content', 'fit-content'],
   'max-height': ['min-content', 'max-content', 'fit-content'],
-  'overflow-x': ['clip', 'scroll', 'auto'],
-  'overflow-y': ['clip', 'scroll', 'auto'],
   'position': ['sticky'],
   'text-align': ['end'],
   'white-space': ['pre', 'pre-line', 'break-spaces'],

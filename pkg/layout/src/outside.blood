@@ -16,8 +16,8 @@ priv struct Spot {
     other_y: i32 = 0
 }
 
-/// What only few nodes need: boxes outside of the flow, their containing blocks, and the nodes between those.
-@derive(Copy)
+/// What only few nodes need: boxes outside of the flow, their containing blocks, the nodes between those, and
+/// what overflows.
 priv struct Extra {
     at: u32
     /// Whether the node is a box outside of the flow. The next fields are only for those.
@@ -43,6 +43,20 @@ priv struct Extra {
     is_between: bool = false
     /// Hidden, or not in the tree, while a box below it was due.
     hides: bool = false
+
+    /// The rest is for overflow.blood. Whether it is on the list there.
+    is_measured_later: bool = false
+    /// Whether the box was `fixed` when it got its place. The window leaves such a box out of what scrolls.
+    is_fixed: bool = false
+    /// Whether `area` is more than the padding box. From the border edge, as `flow`.
+    sticks_out: bool = false
+    area: Rect = Rect {}
+    /// Only for the first box of some rows, see `note_rows`.
+    row_box: Option<RowBox> = .None
+    /// The padding box and what the children in the flow need, if they were placed since the node has an extra.
+    flow: Rect = Rect {}
+    /// Only for a text: its widest line in each kept answer, or 0 if that fits in the box.
+    lines: [i32; 2] = [0, 0]
 }
 
 @derive(Copy, Eq)
@@ -96,9 +110,10 @@ priv fn drop_extra(mut layout: Layout, at: u32) {
         box = next
     }
     layout.cells[at.to_u64()].extra = NONE
-    // The list of due boxes can still name it.
-    layout.extras[i] = Extra { at: NONE, is_due: layout.extras[i].is_due }
-    if !layout.extras[i].is_due { layout.unused.push(extra) }
+    // The lists can still name it.
+    let (is_due, is_measured_later) = (layout.extras[i].is_due, layout.extras[i].is_measured_later)
+    layout.extras[i] = Extra { at: NONE, is_due, is_measured_later }
+    if !is_due && !is_measured_later { layout.unused.push(extra) }
 }
 
 priv fn link(mut layout: Layout, box: u64, holder: u64) {
@@ -109,6 +124,7 @@ priv fn link(mut layout: Layout, box: u64, holder: u64) {
     layout.extras[box].after = next
     if next != NONE { layout.extras[next.to_u64()].before = box.to_u32() }
     layout.extras[holder].first = box.to_u32()
+    measure_later(mut layout, holder)
 }
 
 priv fn unlink(mut layout: Layout, box: u64) {
@@ -119,6 +135,7 @@ priv fn unlink(mut layout: Layout, box: u64) {
     layout.extras[box].holder = NONE
     layout.extras[box].before = NONE
     layout.extras[box].after = NONE
+    measure_later(mut layout, holder.to_u64())
 }
 
 /// Notes the spot of a box while its parent is placed.
@@ -145,7 +162,10 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
     if layout.extras[box].is_due { return }
     let at = layout.extras[box].at
     let style = source.style(at)
-    if style.display == .None { return }
+    if style.display == .None {
+        unlink(mut layout, box)
+        return
+    }
     let holder = NONE
     let outer = NONE
     // How many boxes it stands in. Those come first.
@@ -155,6 +175,7 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
         let parent = source.parent(above)
         if parent == NONE || source.style(parent).display == .None {
             hide(mut layout, source, at, if parent == NONE { above } else { parent })
+            unlink(mut layout, box)
             return
         }
         above = parent
@@ -207,16 +228,44 @@ priv fn set_rect(mut layout: Layout, at: u32, rect: Rect) {
 
 /// The box of a child in the flow. `relative` moves it, and its neighbors don't see that. Percentages refer to `width`
 /// and `height`.
-priv fn set_box(mut layout: Layout, style: Style, at: u32, rect: Rect, width: i64, height: Option<i64>) {
-    if !(style.position is .Relative) {
-        set_rect(mut layout, at, rect)
-        return
-    }
+priv fn set_box<S: Source>(mut layout: Layout, source: S, at: u32, rect: Rect, width: i64, height: Option<i64>) {
+    let style = source.style(at)
+    let moved = if style.position is .Relative { moved_box(style, rect, width, height) } else { rect }
+    note_margins(mut layout, style, rect, moved, width)
+    if source.kind(at) == .Text { note_text(mut layout, style, at, rect, width) }
+    set_rect(mut layout, at, moved)
+    note_reach(mut layout, source, at)
+}
+
+priv fn moved_box(style: Style, rect: Rect, width: i64, height: Option<i64>) -> Rect {
     let right = given_height(style.inset[RIGHT], .Some(width)) ?? 0
     let bottom = given_height(style.inset[BOTTOM], height) ?? 0
     let x = given_height(style.inset[LEFT], .Some(width)) ?? 0 - right
     let y = given_height(style.inset[TOP], height) ?? 0 - bottom
-    set_rect(mut layout, at, Rect { x: stored(rect.x.to_i64() + x), y: stored(rect.y.to_i64() + y), ..rect })
+    Rect { x: stored(rect.x.to_i64() + x), y: stored(rect.y.to_i64() + y), ..rect }
+}
+
+/// Takes boxes out of the lists above `at` that are no longer in the tree, because a child is gone.
+priv fn drop_gone<S: Source>(mut layout: Layout, source: S, at: u32) {
+    let above = at
+    while above != NONE {
+        let extra = layout.cells[above.to_u64()].extra
+        if extra == NONE { return }
+        let box = layout.extras[extra.to_u64()].first
+        while box != NONE {
+            let i = box.to_u64()
+            box = layout.extras[i].after
+            if !is_below(source, layout.extras[i].at, above) { unlink(mut layout, i) }
+        }
+        if !layout.extras[extra.to_u64()].is_between { return }
+        above = source.parent(above)
+    }
+}
+
+priv fn is_below<S: Source>(source: S, at: u32, top: u32) -> bool {
+    let above = at
+    while above != NONE && above != top { above = source.parent(above) }
+    above == top
 }
 
 /// Looks at a node with another style before changes climb.
@@ -228,6 +277,10 @@ priv fn restyle<S: Source>(mut layout: Layout, source: S, at: u32) {
         layout.extras[i].hides = false
         layout.all_are_due = true
     }
+    // It can scroll another way, and clip what sticks out.
+    if layout.extras[i].first != NONE { measure_later(mut layout, i) }
+    let is_fixed = source.style(at).position is .Fixed
+    if (layout.extras[i].sticks_out || layout.extras[i].is_fixed != is_fixed) && layout.extras[i].holder != NONE { measure_later(mut layout, layout.extras[i].holder.to_u64()) }
     if layout.extras[i].first != NONE || layout.extras[i].is_between { layout.changed.push(Changed { at, change: .Restyled }) }
     if layout.extras[i].is_box && !is_out(source.style(at)) {
         unlink(mut layout, i)
@@ -245,7 +298,11 @@ priv fn collect_due<S: Source>(mut layout: Layout, source: S) {
     for box in left {
         let i = box.to_u64()
         layout.extras[i].is_due = false
-        if layout.extras[i].at == NONE { layout.unused.push(box) } else if layout.extras[i].is_box { make_due(mut layout, source, i) }
+        if layout.extras[i].at != NONE {
+            if layout.extras[i].is_box { make_due(mut layout, source, i) }
+        } else if !layout.extras[i].is_measured_later {
+            layout.unused.push(box)
+        }
     }
     if !layout.all_are_due { return }
     layout.all_are_due = false
@@ -346,12 +403,12 @@ priv fn ask_all_ahead<S: Source>(mut layout: Layout, mut source: S) {
 }
 
 priv fn ask_ahead<S: Source>(mut layout: Layout, mut source: S, box: u64) {
-    let extra = layout.extras[box]
-    if extra.at == NONE || extra.blocked_run == layout.run { return }
-    let style = source.style(extra.at)
-    let is_given = !(style.inset[LEFT] is .Auto) && !(style.inset[RIGHT] is .Auto) && source.kind(extra.at) != .Image
+    let at = layout.extras[box].at
+    if at == NONE || layout.extras[box].blocked_run == layout.run { return }
+    let style = source.style(at)
+    let is_given = !(style.inset[LEFT] is .Auto) && !(style.inset[RIGHT] is .Auto) && source.kind(at) != .Image
     if needs_widths(style) || (style.width is .Auto && !is_given) {
-        let _ = solve(mut layout, mut source, Task { at: extra.at, question: .Widths(NO_HEIGHT) })
+        let _ = solve(mut layout, mut source, Task { at, question: .Widths(NO_HEIGHT) })
     }
 }
 
@@ -381,7 +438,9 @@ priv struct Anchor {
 priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     let at = layout.extras[box].at
     let holder = layout.extras[layout.extras[box].holder.to_u64()].at
+    let old_reach = reach_from(layout, source, at)
     let style = source.style(at)
+    layout.extras[box].is_fixed = style.position is .Fixed
     let border = source.style(holder).border
     let outer = layout.cells[holder.to_u64()].rect
     let width = std.num.max(outer.width.to_i64() - border[LEFT].to_i64() - border[RIGHT].to_i64(), 0)
@@ -434,12 +493,15 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     } else {
         place_in(down_room, anchor_y, uses_spot && top is .None && bottom is .None, down_size)
     }
-    set_rect(mut layout, at, Rect {
+    let rect = Rect {
         x: stored(border[LEFT].to_i64() + x + margin_of(style.margin[LEFT], width)),
         y: stored(border[TOP].to_i64() + y + margin_of(style.margin[TOP], width)),
         width: stored(own_width),
         height: stored(placed.height),
-    })
+    }
+    if source.kind(at) == .Text { note_text(mut layout, style, at, rect, width) }
+    set_rect(mut layout, at, rect)
+    tell_around(mut layout, source, at, old_reach)
 }
 
 /// The room between two insets. If both are `auto`, the box stands at the spot of the flow. If there is less than
@@ -515,8 +577,8 @@ priv fn side_of_line(justify: Distribute, is_reversed: bool) -> Side {
 
 /// Where the flow would put a box, from the padding box of its containing block.
 priv fn anchors_of<S: Source>(layout: Layout, source: S, box: u64, holder: u32) -> (Anchor, Anchor) {
-    let extra = layout.extras[box]
-    let parent = source.parent(extra.at)
+    let at = layout.extras[box].at
+    let parent = source.parent(at)
     let border = source.style(holder).border
     let (x, y) = (0 - border[LEFT].to_i64(), 0 - border[TOP].to_i64())
     let above = parent
@@ -527,8 +589,8 @@ priv fn anchors_of<S: Source>(layout: Layout, source: S, box: u64, holder: u32) 
         // The place of a box outside of the flow is from its containing block, which is not above `holder`.
         above = if is_out(source.style(above)) { layout.container(above) } else { source.parent(above) }
     }
-    let spot = extra.spot
-    let (style, parent_style) = (source.style(extra.at), source.style(parent))
+    let spot = layout.extras[box].spot
+    let (style, parent_style) = (source.style(at), source.style(parent))
     let start_x = Anchor { from: x + spot.x.to_i64(), to: x + spot.x.to_i64() }
     if !is_flex(parent_style) && !is_grid(parent_style) {
         if is_inline(style) {

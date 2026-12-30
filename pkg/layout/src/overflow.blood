@@ -1,0 +1,400 @@
+/// What sticks out of a box: how far one can scroll in it, and how far what is in it reaches (Overflow 3, 3.3).
+///
+/// Most boxes hold all of their content, and nothing is stored for them. `Place` notices the others. When all boxes have
+/// their places, a last pass goes over these from the inside out. A box around one that reaches as far as before is left
+/// alone. No question is asked here, so scrolling content changes no size.
+namespace breact.layout
+
+/// A rect by its edges.
+@derive(Copy, Eq)
+priv struct Area {
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+}
+
+/// `around` with this changes nothing. The edges are further out than any stored length.
+const NOTHING: Area = Area { left: 1_099_511_627_776, top: 1_099_511_627_776, right: -1_099_511_627_776, bottom: -1_099_511_627_776 }
+
+/// Where one can scroll to in this box, from its padding edge. It contains the padding box. `x` and `y` are negative in
+/// a box that scrolls back from its end, such as one with `row-reverse`. `scrollWidth` and `scrollHeight` are the size
+/// of this, rounded to px. Transforms don't count.
+pub fn Layout.scroll_area<S: Source>(layout: Layout, source: S, at: u32) -> Rect {
+    let style = source.style(at)
+    let inner = padding_box(style, layout.cells[at.to_u64()].rect)
+    let area = area_of_content(layout, source, at)
+    let extra = layout.cells[at.to_u64()].extra
+    if has_outer_margins(style) && extra != NONE { area = around(area, area_of(layout.extras[extra.to_u64()].flow)) }
+    if !is_scroller(style) {
+        area.left = inner.left
+        area.top = inner.top
+    }
+    rect_of(moved_area(area, 0 - inner.left, 0 - inner.top))
+}
+
+/// All that is drawn in this box, from its border edge, without shadows, outlines and transforms. If this is not visible,
+/// one can skip the node with all nodes below. `.None` if a box with `absolute` or `fixed` below stands in a containing
+/// block above, because then it can be anywhere.
+pub fn Layout.reach<S: Source>(layout: Layout, source: S, at: u32) -> Option<Rect> {
+    let extra = layout.cells[at.to_u64()].extra
+    if extra != NONE && layout.extras[extra.to_u64()].is_between { return .None }
+    .Some(rect_of(reach_of(layout, source, at)))
+}
+
+/// Browsers have nothing smaller than 1/64 px.
+priv fn is_empty(area: Area) -> bool { area.right - area.left < 16 || area.bottom - area.top < 16 }
+
+/// The smallest area with both.
+priv fn around(a: Area, b: Area) -> Area {
+    Area {
+        left: std.num.min(a.left, b.left),
+        top: std.num.min(a.top, b.top),
+        right: std.num.max(a.right, b.right),
+        bottom: std.num.max(a.bottom, b.bottom),
+    }
+}
+
+priv fn moved_area(area: Area, x: i64, y: i64) -> Area {
+    Area { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y }
+}
+
+priv fn area_of(rect: Rect) -> Area {
+    let (x, y) = (rect.x.to_i64(), rect.y.to_i64())
+    Area { left: x, top: y, right: x + rect.width.to_i64(), bottom: y + rect.height.to_i64() }
+}
+
+priv fn rect_of(area: Area) -> Rect {
+    Rect { x: stored(area.left), y: stored(area.top), width: stored(area.right - area.left), height: stored(area.bottom - area.top) }
+}
+
+/// From the border edge, as all areas here.
+priv fn padding_box(style: Style, rect: Rect) -> Area {
+    let (left, top) = (style.border[LEFT].to_i64(), style.border[TOP].to_i64())
+    Area {
+        left,
+        top,
+        right: std.num.max(rect.width.to_i64() - style.border[RIGHT].to_i64(), left),
+        bottom: std.num.max(rect.height.to_i64() - style.border[BOTTOM].to_i64(), top),
+    }
+}
+
+priv fn is_scroller(style: Style) -> bool { style.scrolls_x || style.scrolls_y }
+
+/// The draft asks for the margins of the items here. But browsers don't pass them on to a box around this one.
+priv fn has_outer_margins(style: Style) -> bool { is_flex(style) && !is_scroller(style) }
+
+/// On which axes a box starts at its end, and scrolls back from there: where its items do.
+priv fn scrolls_back(style: Style) -> (bool, bool) {
+    if !is_flex(style) { return (false, false) }
+    let axes = axes_of(style)
+    if axes.is_row { (axes.is_reversed, axes.is_wrap_reversed) } else { (axes.is_wrap_reversed, axes.is_reversed) }
+}
+
+/// The padding box, or more if something sticks out of it.
+priv fn area_of_content<S: Source>(layout: Layout, source: S, at: u32) -> Area {
+    let extra = layout.cells[at.to_u64()].extra
+    if extra == NONE || !layout.extras[extra.to_u64()].sticks_out {
+        return padding_box(source.style(at), layout.cells[at.to_u64()].rect)
+    }
+    area_of(layout.extras[extra.to_u64()].area)
+}
+
+/// The border box and what can be seen of the content outside of it.
+priv fn reach_of<S: Source>(layout: Layout, source: S, at: u32) -> Area {
+    let cell = layout.cells[at.to_u64()]
+    let own = area_of(Rect { x: 0, y: 0, ..cell.rect })
+    if cell.extra == NONE || !layout.extras[cell.extra.to_u64()].sticks_out { return own }
+    let style = source.style(at)
+    let area = area_of(layout.extras[cell.extra.to_u64()].area)
+    if style.scrolls_x || style.clips_x { area = Area { left: own.left, right: own.right, ..area } }
+    if style.scrolls_y || style.clips_y { area = Area { top: own.top, bottom: own.bottom, ..area } }
+    around(own, area)
+}
+
+/// The same, seen from the box that its rect is relative to.
+priv fn reach_from<S: Source>(layout: Layout, source: S, at: u32) -> Area {
+    let rect = layout.cells[at.to_u64()].rect
+    moved_area(reach_of(layout, source, at), rect.x.to_i64(), rect.y.to_i64())
+}
+
+/// What `Place` sees of the children of one node.
+priv struct Extent {
+    /// How far they reach.
+    reach: Area = NOTHING
+    /// Their margin boxes, if those count. In a grid that scrolls, all tracks.
+    flow: Area = NOTHING
+    /// Lines that stick out of a box around them.
+    lines: Area = NOTHING
+    /// The boxes around rows that the last pass has to join.
+    row_boxes: Area = NOTHING
+    has_margins: bool = false
+    scrolls: bool = false
+    has_rows: bool = false
+}
+
+/// The box around rows, with its lines.
+@derive(Copy)
+priv struct RowBox {
+    area: Rect
+    /// Whether it counts without anything that sticks out of a box in it.
+    is_seen: bool
+}
+
+priv fn new_extent(style: Style) -> Extent {
+    Extent { has_margins: is_scroller(style) || is_flex(style), scrolls: is_scroller(style), has_rows: !is_flex(style) && !is_grid(style) }
+}
+
+/// Where a box scrolls, the margins of all children count, also around one without area, and where the flow put it.
+/// `rect` is that place, and `moved` the one after `relative`. Percentages refer to `width`.
+priv fn note_margins(mut layout: Layout, style: Style, rect: Rect, moved: Rect, width: i64) {
+    // The boxes in a row are part of its line.
+    if !layout.extent.has_margins || (layout.extent.has_rows && is_inline(style)) { return }
+    let own = area_of(if layout.extent.scrolls { rect } else { moved })
+    let area = Area {
+        // As in Chromium, a negative margin takes nothing away that a box does not have.
+        left: std.num.min(own.left - margin_of(style.margin[LEFT], width), own.right),
+        top: std.num.min(own.top - margin_of(style.margin[TOP], width), own.bottom),
+        right: std.num.max(own.right + margin_of(style.margin[RIGHT], width), own.left),
+        bottom: std.num.max(own.bottom + margin_of(style.margin[BOTTOM], width), own.top),
+    }
+    if layout.extent.scrolls || !is_empty(area) { layout.extent.flow = around(layout.extent.flow, area) }
+}
+
+/// A row of inline boxes with their margins. If the block has nothing but rows, its lines are its content.
+priv fn note_line(mut layout: Layout, line: Area, is_all: bool) {
+    if is_all && layout.extent.scrolls {
+        layout.extent.flow = around(layout.extent.flow, line)
+    } else if !is_empty(line) {
+        layout.extent.lines = around(layout.extent.lines, line)
+    }
+}
+
+/// Beside other children, the rows are a box of their own in CSS, which starts with the inline box `first`. A line that is
+/// too long only sticks out of that. `Extent.lines` has only the lines of these rows here. The last pass has to join them
+/// if something can lie before the start, or if the box has no area and counts only with something visible in it.
+priv fn note_rows(mut layout: Layout, first: u32, box: Area) {
+    let whole = around(box, layout.extent.lines)
+    let is_seen = !is_empty(box) || !is_empty(layout.extent.lines)
+    let is_joined_later = layout.extent.scrolls || !is_seen
+    if layout.extent.scrolls { layout.extent.flow = around(layout.extent.flow, box) }
+    if is_joined_later {
+        layout.extent.row_boxes = around(layout.extent.row_boxes, whole)
+        layout.extent.lines = NOTHING
+    } else {
+        layout.extent.lines = whole
+    }
+    if is_joined_later || layout.cells[first.to_u64()].extra != NONE {
+        let i = extra_of(mut layout, first)
+        layout.extras[i].row_box = if is_joined_later { .Some(RowBox { area: rect_of(whole), is_seen }) } else { .None }
+    }
+}
+
+priv fn shift_row_box(mut layout: Layout, at: u32, shift: i64) {
+    let extra = layout.cells[at.to_u64()].extra
+    if extra == NONE { return }
+    if layout.extras[extra.to_u64()].row_box is .Some(box) {
+        layout.extras[extra.to_u64()].row_box = .Some(RowBox { area: rect_of(moved_area(area_of(box.area), 0, shift)), ..box })
+    }
+}
+
+/// The child has its place.
+priv fn note_reach<S: Source>(mut layout: Layout, source: S, at: u32) {
+    let reach = reach_from(layout, source, at)
+    if !is_empty(reach) { layout.extent.reach = around(layout.extent.reach, reach) }
+}
+
+/// All children of `at` have their places. Puts it on the list if something sticks out, or did before.
+priv fn note_extent<S: Source>(mut layout: Layout, source: S, at: u32, given: Given, height: i64) {
+    let style = source.style(at)
+    let inner = padding_box(style, Rect { width: given.across.width, height: stored(height) })
+    let flow = layout.extent.flow
+    if is_scroller(style) { flow = with_padding(style, flow, given.across.containing.to_i64()) }
+    flow = around(inner, around(flow, layout.extent.lines))
+    let extra = layout.cells[at.to_u64()].extra
+    let fits = around(flow, around(layout.extent.reach, layout.extent.row_boxes)) == inner
+    if extra == NONE && fits { return }
+    let i = extra_of(mut layout, at)
+    // In a padding box of another size, boxes outside of the flow can stick out where they are.
+    let holds_boxes = layout.extras[i].first != NONE && layout.extras[i].flow != rect_of(flow)
+    layout.extras[i].flow = rect_of(flow)
+    if !fits || layout.extras[i].sticks_out || holds_boxes { measure_later(mut layout, i) }
+}
+
+/// The end of what scrolls keeps the distance of the padding.
+priv fn with_padding(style: Style, content: Area, containing: i64) -> Area {
+    Area {
+        left: content.left - length_of(style.padding[LEFT], containing),
+        top: content.top - length_of(style.padding[TOP], containing),
+        right: content.right + length_of(style.padding[RIGHT], containing),
+        bottom: content.bottom + length_of(style.padding[BOTTOM], containing),
+    }
+}
+
+/// Stores the widest line of a text for the answer that is being computed, if it is wider than its space.
+priv fn note_lines(mut layout: Layout, at: u32, width: i64, space: i64) {
+    let lines = if width > space { stored(width) } else { 0 }
+    if lines == 0 && layout.cells[at.to_u64()].extra == NONE { return }
+    let i = extra_of(mut layout, at)
+    layout.extras[i].lines[layout.asker] = lines
+}
+
+priv fn lines_in(layout: Layout, at: u32, slot: u64) -> i32 {
+    let extra = layout.cells[at.to_u64()].extra
+    if extra == NONE { 0 } else { layout.extras[extra.to_u64()].lines[slot] }
+}
+
+/// The lines of a text that gets this rect. `containing` is the width that percentages of its padding refer to.
+priv fn note_text(mut layout: Layout, style: Style, at: u32, rect: Rect, containing: i64) {
+    let given = Given { across: across_of(style, rect.width.to_i64(), containing), height: .Content }
+    let .Some(slot) = slot_of(layout.cells[at.to_u64()], given) else { return }
+    let height = layout.cells[at.to_u64()].kept[slot].height
+    if layout.cells[at.to_u64()].extra == NONE && height <= rect.height { return }
+    let (left, top) = (edge(style, LEFT, containing), edge(style, TOP, containing))
+    let lines = Area {
+        left,
+        top,
+        right: left + lines_in(layout, at, slot).to_i64(),
+        bottom: height.to_i64() - edge(style, BOTTOM, containing),
+    }
+    if is_scroller(style) { lines = with_padding(style, lines, containing) }
+    let inner = padding_box(style, rect)
+    let area = around(inner, lines)
+    let i = extra_of(mut layout, at)
+    layout.extras[i].sticks_out = area != inner
+    layout.extras[i].area = rect_of(area)
+}
+
+/// Puts the extra of a node on the list of this pass.
+priv fn measure_later(mut layout: Layout, extra: u64) {
+    if layout.extras[extra].is_measured_later { return }
+    layout.extras[extra].is_measured_later = true
+    layout.overflowing.push(extra.to_u32())
+}
+
+/// Goes over the list. In the flow, nodes joined it after the ones below them.
+priv fn measure_overflow<S: Source>(mut layout: Layout, source: S) {
+    let next: u64 = 0
+    while next < layout.overflowing.len() {
+        let i = layout.overflowing[next].to_u64()
+        next += 1
+        layout.extras[i].is_measured_later = false
+        let at = layout.extras[i].at
+        if at == NONE {
+            layout.unused.push(i.to_u32())
+            continue
+        }
+        let old = reach_from(layout, source, at)
+        let inner = padding_box(source.style(at), layout.cells[at.to_u64()].rect)
+        let area = measured_area(layout, source, at, inner)
+        layout.extras[i].sticks_out = area != inner
+        layout.extras[i].area = rect_of(area)
+        tell_around(mut layout, source, at, old)
+    }
+    layout.overflowing.clear()
+}
+
+/// The box around `at` has to look again, unless it is clear that this changes nothing for it. `old` is where `at` reached
+/// before.
+priv fn tell_around<S: Source>(mut layout: Layout, source: S, at: u32, old: Area) {
+    let new = reach_from(layout, source, at)
+    if at == ROOT || new == old { return }
+    let above = if is_box(layout, at) { layout.container(at) } else { source.parent(at) }
+    if above == NONE { return }
+    let area = area_of_content(layout, source, above)
+    let inner = padding_box(source.style(above), layout.cells[above.to_u64()].rect)
+    // An edge of the area can come from `at` only if it is at least as far out.
+    let gave_none = (old.left > area.left || area.left == inner.left) && (old.top > area.top || area.top == inner.top)
+        && (old.right < area.right || area.right == inner.right) && (old.bottom < area.bottom || area.bottom == inner.bottom)
+    let is_in_rows = is_in_row(source.style(above), source.style(at)) && !is_box(layout, at)
+    if !is_in_rows && (is_empty(old) || gave_none) && (is_empty(new) || around(area, new) == area) { return }
+    measure_later(mut layout, extra_of(mut layout, above))
+}
+
+priv fn measured_area<S: Source>(layout: Layout, source: S, at: u32, inner: Area) -> Area {
+    let style = source.style(at)
+    let i = layout.cells[at.to_u64()].extra.to_u64()
+    let flow = layout.extras[i].flow
+    // Without a `flow` nothing was placed that sticks out.
+    let has_flow = flow != (Rect {}) && !has_outer_margins(style)
+    let area = if !has_flow { inner } else { reachable(style, inner, around(inner, area_of(flow))) }
+    let has_row_boxes = !is_flex(style) && !is_grid(style) && !has_only_rows(source, at)
+    let child = in_flow(source, source.first_child(at))
+    while child != NONE {
+        if has_row_boxes && is_inline(source.style(child)) {
+            let rows = joined_rows(layout, source, child)
+            if rows.is_seen && !is_lost(style, inner, rows.area) { area = around(area, rows.area) }
+            child = rows.next
+            continue
+        }
+        let reach = reach_from(layout, source, child)
+        if !is_empty(reach) && !is_lost(style, inner, reach) { area = around(area, reach) }
+        child = in_flow(source, source.next(child))
+    }
+    let box = layout.extras[i].first
+    while box != NONE {
+        let held = layout.extras[box.to_u64()].at
+        // What is `fixed` to the window does not scroll with the page.
+        let reach = reach_from(layout, source, held)
+        let scrolls_along = at != ROOT || !(source.style(held).position is .Fixed)
+        if scrolls_along && !is_empty(reach) && !is_lost(style, inner, reach) { area = around(area, reach) }
+        box = layout.extras[box.to_u64()].after
+    }
+    area = reachable(style, inner, area)
+    // As in Chromium, content without a width or a height does not make a box scroll that has none either.
+    if is_empty(area) { inner } else { area }
+}
+
+@derive(Copy)
+priv struct JoinedRows {
+    /// The child after them.
+    next: u32
+    area: Area = NOTHING
+    is_seen: bool = false
+}
+
+/// The box around the rows from `first` on, with all that sticks out of it. As in Chromium, that counts together or not
+/// at all.
+priv fn joined_rows<S: Source>(layout: Layout, source: S, first: u32) -> JoinedRows {
+    let rows = JoinedRows { next: first }
+    let extra = layout.cells[first.to_u64()].extra
+    if extra != NONE && layout.extras[extra.to_u64()].row_box is .Some(box) {
+        rows.area = area_of(box.area)
+        rows.is_seen = box.is_seen
+    }
+    while rows.next != NONE && is_inline(source.style(rows.next)) {
+        let reach = reach_from(layout, source, rows.next)
+        if !is_empty(reach) {
+            rows.area = around(rows.area, reach)
+            rows.is_seen = true
+        }
+        rows.next = in_flow(source, source.next(rows.next))
+    }
+    rows
+}
+
+/// Without what lies before the start of a box that scrolls.
+priv fn reachable(style: Style, inner: Area, whole: Area) -> Area {
+    if !is_scroller(style) { return whole }
+    let area = whole
+    let (is_back_x, is_back_y) = scrolls_back(style)
+    if is_back_x { area.right = inner.right } else { area.left = inner.left }
+    if is_back_y { area.bottom = inner.bottom } else { area.top = inner.top }
+    area
+}
+
+/// Whether all of it lies before the start of a box that scrolls. Then it does not count on the other axis either.
+priv fn is_lost(style: Style, inner: Area, reach: Area) -> bool {
+    if !is_scroller(style) { return false }
+    let (is_back_x, is_back_y) = scrolls_back(style)
+    (if is_back_x { reach.left >= inner.right } else { reach.right <= inner.left })
+        || (if is_back_y { reach.top >= inner.bottom } else { reach.bottom <= inner.top })
+}
+
+priv fn is_in_row(parent: Style, child: Style) -> bool { is_inline(child) && !is_flex(parent) && !is_grid(parent) }
+
+priv fn has_only_rows<S: Source>(source: S, at: u32) -> bool {
+    let child = in_flow(source, source.first_child(at))
+    while child != NONE && is_inline(source.style(child)) { child = in_flow(source, source.next(child)) }
+    child == NONE
+}

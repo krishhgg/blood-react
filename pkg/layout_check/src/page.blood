@@ -134,7 +134,8 @@ priv fn lay_out(mut page: Page, mut layout: breact.layout.Layout) -> u32 {
     runs
 }
 
-/// The boxes of all nodes but the root in the order of the page. A node without a box is a dash.
+/// The boxes of all nodes but the root in the order of the page. A node without a box is a dash. If one can scroll out of
+/// the padding box, four numbers more say how far: to the left, up, to the right and down.
 priv fn boxes_of(page: Page, layout: breact.layout.Layout) -> str {
     let out = ""
     let at = node_after(page, 0, true)
@@ -146,6 +147,11 @@ priv fn boxes_of(page: Page, layout: breact.layout.Layout) -> str {
         } else {
             let rect = layout.rect(at)
             out.push("${rect.x},${rect.y},${rect.width},${rect.height}")
+            let area = layout.scroll_area(page, at)
+            let border = page.nodes[at.to_u64()].style.border
+            let right = area.x + area.width - std.num.max(rect.width - border[breact.layout.LEFT] - border[breact.layout.RIGHT], 0)
+            let bottom = area.y + area.height - std.num.max(rect.height - border[breact.layout.TOP] - border[breact.layout.BOTTOM], 0)
+            if area.x != 0 || area.y != 0 || right != 0 || bottom != 0 { out.push(",${-area.x},${-area.y},$right,$bottom") }
         }
         at = node_after(page, at, !is_hidden)
     }
