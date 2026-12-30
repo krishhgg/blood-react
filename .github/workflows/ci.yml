@@ -88,6 +88,8 @@ jobs:
         run: for each in tailwind reconciler core; do (cd "packages/$each" && corepack pnpm build); done
       - name: Build apps and run them on the reference model of the host
         run: cd packages/cli && corepack pnpm test
+      - name: Build the first app with its own script, and run its tests
+        run: demos/first-app/build.sh && cd demos/first-app && corepack pnpm test
 
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
@@ -292,6 +294,7 @@ jobs:
           for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
           (cd packages/tailwind && corepack pnpm build)
           (cd packages/cli && corepack pnpm test:native)
+          (cd demos/first-app && corepack pnpm test:native)
 
       - name: No-webview audit self-test
         shell: bash

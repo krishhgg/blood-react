@@ -20,6 +20,7 @@ Preconditions: Use Node 22.18 or newer with Corepack. Install and build `package
 
 - **Tests:** Run `corepack pnpm test` in `packages/cli`. Expect no failures and no skips, in a few seconds.
 - **The same in QuickJS and Blood:** Install `packages/reconciler/adapters/react19`, put `blood` on `PATH`, and run `corepack pnpm test:native` in `packages/cli`. Expect one line, `ok: N tests make the same steps in Node, in QuickJS and in Blood`, in under two minutes.
+- **The first app:** Run `demos/first-app/build.sh`, then `corepack pnpm test` and `corepack pnpm test:native` in `demos/first-app`. Expect no warning from the build, no failures, and `ok: N tests make the same steps in Node, in QuickJS and in Blood`.
 - **A mistake in an app:** Build a file with `<View className={'p-' + Math.random()} />`. Expect exit code 1, no output file, and one line `FILE:LINE:COLUMN: error: the build cannot know the classes of ...`.
 - **A class that the host cannot show:** Build one with `className="shadow-md"`. Expect exit code 0 and the warning ``FILE:LINE:COLUMN: warning: `shadow-md` does not all work: V1 has no box-shadow``.
 
