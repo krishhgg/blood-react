@@ -30,9 +30,15 @@ Chrome's smoothing on the Mac depends on the color of the text, but not on what 
 - The first two bits of each channel give a lightness with four steps, `shade` 1 to 4.
 - CoreText draws the glyph in black on white with its smoothing, which makes it thicker.
 - A curve for each step turns that into coverage. It undoes a gamma of 2, and then corrects for sRGB as if the text had a lightness of 0, 1/7, 2/7 or 3/7 on its opposite. This gives the measured curves to 1 of 255.
-- `shade` 0 is the plain coverage. Chrome takes it for `-webkit-font-smoothing: antialiased`. **Open:** the class `antialiased` of Tailwind does nothing yet.
+- `shade` 0 is the plain coverage. Chrome takes it for `-webkit-font-smoothing: antialiased`. **Not supported yet:** the class `antialiased` of Tailwind, and `-webkit-font-smoothing`. Text is always smoothed.
 
 Emoji are drawn with the font in the size that they have on the screen, as small ones have other proportions.
+
+## In a window
+
+`window_tests.blood` in `pkg/coretext_check` takes a text through all parts: shaping, lines, scene, painter and the Metal renderer. It reads the pixels of an offscreen window and compares them with the same glyphs that a few lines put together on the CPU. The text has three fonts, emoji, Arabic and Japanese, and three groups of colors. It is drawn plain, in a clip with round corners, in a group with an opacity of 0.4, and in both, at 1x and at 2x.
+
+No channel of any px was off by more than 2.0 of 255, or by more than 2.4 where the edge of the clip cuts a px (24 pictures with 6,012 to 20,139 px of ink each).
 
 ## Compared with Chrome
 

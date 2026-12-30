@@ -16,19 +16,22 @@ pub fn Picture.new(width: i32, height: i32, ground: u32) -> Picture {
 }
 
 /// Blue, green, red, and an alpha of 255.
-priv fn channel_of(color: u32, channel: u32) -> u8 { if channel == 3 { 255 } else { ((color >> (8 * channel)) & 255).to_u8() } }
+pub fn channel_of(color: u32, channel: u32) -> u8 { if channel == 3 { 255 } else { ((color >> (8 * channel)) & 255).to_u8() } }
 
 /// Draws a text in one direction. `x` is in 1/1000 CSS px, and `baseline` in device px.
 pub fn Picture.draw(mut picture: Picture, font: u32, text: str, color: u32, is_plain: bool, scale: u32, x: i32, baseline: i32) needs { breact.text.Shaper, breact.paint.GlyphSource } {
     let (clusters, glyphs): (Vec<breact.text.Cluster>, Vec<breact.text.ShapedGlyph>) = ([], [])
     breact.text.Shaper.shape(font, text, false, mut clusters, mut glyphs)
+    for glyph in glyphs { picture.draw_glyph(glyph.face, glyph.id, color, is_plain, scale, x.to_i64() + glyph.x.to_i64(), baseline, glyph.y.to_i64()) }
+}
+
+/// Draws a glyph `x` and `y` thousandths of a CSS px from the left end of a baseline.
+pub fn Picture.draw_glyph(mut picture: Picture, face: u32, id: u32, color: u32, is_plain: bool, scale: u32, x: i64, baseline: i32, y: i64) needs { breact.paint.GlyphSource } {
     let shade = if is_plain { 0u32 } else { breact.paint.GlyphSource.shade(channel_of(color, 2), channel_of(color, 1), channel_of(color, 0)) }
-    for glyph in glyphs {
-        let quarters = nearest((x + glyph.x).to_i64() * scale.to_i64() * 4)
-        let pixels: Vec<u8> = []
-        let mask = breact.paint.GlyphSource.mask(glyph.face, glyph.id, scale, (quarters & 3).to_u32(), shade, mut pixels)
-        picture.put(mask, pixels, (quarters >> 2) + mask.left, baseline + nearest(glyph.y.to_i64() * scale.to_i64()) + mask.top, color)
-    }
+    let quarters = nearest(x * scale.to_i64() * 4)
+    let pixels: Vec<u8> = []
+    let mask = breact.paint.GlyphSource.mask(face, id, scale, (quarters & 3).to_u32(), shade, mut pixels)
+    picture.put(mask, pixels, (quarters >> 2) + mask.left, baseline + nearest(y * scale.to_i64()) + mask.top, color)
 }
 
 /// Of a number in millionths. Halves go up, as in the painter.

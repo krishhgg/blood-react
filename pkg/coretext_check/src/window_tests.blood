@@ -1,0 +1,110 @@
+/// Text on its whole way: from strings to the pixels of a window, with the fonts of this Mac.
+namespace breact.coretext_check
+
+priv const NODE: breact.wire.NodeId = breact.wire.NodeId { index: 1, gen: 1 }
+
+/// The size of the window in CSS px.
+const WIDTH: i32 = 300
+const HEIGHT: i32 = 160
+/// It cuts through letters on all sides, and its corners through some more.
+const CLIP: breact.scene.Rect = breact.scene.Rect { x: 14_000, y: 8_000, width: 262_000, height: 84_000 }
+const RADIUS: i32 = 24_000
+
+/// Our picture and the renderer round at different times. The most that we saw was 2.0 and 2.4 of 255.
+const WHOLE_LIMIT: f64 = 2.5
+const CUT_LIMIT: f64 = 3.0
+
+/// How much of a device px is inside of `CLIP`, from 16 by 16 points in it.
+priv fn clip_share(scale: u32, x: i32, y: i32) -> f64 {
+    let inside: u32 = 0
+    for i in 0i32..256 {
+        // In thousandths of a CSS px, from the middle of the clip.
+        let across = ((x * 16 + i % 16) * 2 + 1).to_f64() * 31_250.0 / scale.to_f64() - (CLIP.x + CLIP.width / 2).to_f64()
+        let down = ((y * 16 + i / 16) * 2 + 1).to_f64() * 31_250.0 / scale.to_f64() - (CLIP.y + CLIP.height / 2).to_f64()
+        // How far it is beyond the middles of the corners.
+        let right = across.abs() - (CLIP.width / 2 - RADIUS).to_f64()
+        let below = down.abs() - (CLIP.height / 2 - RADIUS).to_f64()
+        let radius = RADIUS.to_f64()
+        if right <= radius && below <= radius && (right <= 0.0 || below <= 0.0 || right * right + below * below <= radius * radius) { inside += 1 }
+    }
+    inside.to_f64() / 256.0
+}
+
+/// Compares each px of a window with our own picture. Gives the largest step in whole px and in those that the edge
+/// of the clip cuts, and how many px have ink.
+priv fn compare(found: Vec<u8>, text: Picture, ground: u32, scale: u32, is_clipped: bool, opacity: f64) -> (f64, f64, u32) {
+    let (whole, cut, ink) = (0.0f64, 0.0f64, 0u32)
+    for y in 0..text.height {
+        for x in 0..text.width {
+            let at = (y * text.width + x).to_u64() * 4
+            let share = if is_clipped { clip_share(scale, x, y) } else { 1.0 }
+            let over = share * opacity
+            if text.pixels[at + 3] > 0 && share > 0.0 { ink += 1 }
+            for channel in 0u64..3 {
+                let under = channel_of(ground, channel.to_u32()).to_f64()
+                let expected = text.pixels[at + channel].to_f64() * over + under * (1.0 - text.pixels[at + 3].to_f64() / 255.0 * over)
+                let step = (found[at + channel].to_f64() - expected).abs()
+                if share == 0.0 || share == 1.0 { whole = std.num.max(whole, step) } else { cut = std.num.max(cut, step) }
+            }
+        }
+    }
+    (whole, cut, ink)
+}
+
+priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.host.NativeRenderer, breact.text.Shaper, breact.paint.GlyphSource, std.test.Asserts } fails { std.NotFound } {
+    let window = breact.host.Window.open_headless(WIDTH.to_f32(), HEIGHT.to_f32(), "text", ui.tokens.Theme.Light, backing)
+    defer window.close()
+    let size = window.pixel_size()
+    let scale = size.w * 1000 / WIDTH.to_u32()
+    let renderer = breact.host.Renderer.open(window).value()?
+    defer renderer.close()
+    let painter = breact.paint.Painter.new()
+
+    let spans: Vec<breact.text.Span> = []
+    for (families, size, weight, letter_spacing) in [("system-ui", 16_000i32, 400u32, 0i32), ("Georgia, serif", 23_500, 700, 500), ("Menlo", 13_000, 400, 0)] {
+        spans.push(breact.text.Shaper.span(breact.text.Shaper.font(breact.text.FontRequest { families: families.clone(), size, weight, letter_spacing })))
+    }
+    let content = breact.text.Content.new(.Normal, [(0, "My first app 🎉 says مرحبا "), (1, "Office AVATAR, déjà vu "), (2, "count += 1; // 日本 "), (0, "and wraps where the line is full 👋🏽")])
+    let words = breact.text.Words.new()
+    let paragraph = breact.text.Paragraph.shape(mut words, move content, move spans)
+    let lines = paragraph.lines(280_000, .None)
+    assert lines.lines.len() >= 3 && lines.height <= HEIGHT.to_i64() * 1000
+    let glyphs = paragraph.glyphs(lines, .Left, .Clip, mut words)
+    assert glyphs.len() > 60
+
+    // The colors have different shades. The second time, the glyphs come from the atlas.
+    for (ground, colors) in [(0xFFFFFFu32, [0x111827u32, 0xB91C1C, 0x2563EB]), (0x111827, [0xF9FAFB, 0x93C5FD, 0xFDE68A]), (0xFFFFFF, [0x111827, 0xB91C1C, 0x2563EB])] {
+        for (is_clipped, opacity) in [(false, 1.0f64), (true, 1.0), (false, 0.4), (true, 0.4)] {
+            let scene = breact.scene.Scene.new(WIDTH * 1000, HEIGHT * 1000)
+            scene.background = ground << 8 | 255
+            let clip: Option<breact.scene.Clip> = if is_clipped { Option<breact.scene.Clip>.Some(breact.scene.Clip { rect: CLIP, radius: [RADIUS, RADIUS, RADIUS, RADIUS] }) } else { Option<breact.scene.Clip>.None }
+            scene.groups.push(breact.scene.Group { x: 10_250, y: 3_000, clip, opacity: opacity.to_f32() })
+            // On nothing, so that it can fade as a whole.
+            let text = Picture { width: size.w.to_i32(), height: size.h.to_i32(), pixels: Vec.filled(size.w.to_u64() * size.h.to_u64() * 4, 0) }
+            for glyph in glyphs {
+                let color = colors[glyph.span.to_u64()]
+                text.draw_glyph(glyph.face, glyph.id, color, false, scale, glyph.x + 10_250, 0, glyph.y + 3_000)
+                let from = scene.glyphs.len().to_u32()
+                scene.glyphs.push(breact.scene.Glyph { id: glyph.id, x: glyph.x.to_i32(), y: glyph.y.to_i32() })
+                scene.items.push(.Text(breact.scene.Text { node: NODE, group: 1, font: glyph.face, color: color << 8 | 255, from, to: from + 1 }))
+            }
+            painter.paint(scene, scale, size.w, size.h)
+            assert painter.frame.lost_glyphs == 0
+            assert renderer.show(mut window, mut painter, breact.host.PresentOptions { offscreen: true }) is .Ok(.Drawn)
+            let found: Vec<u8> = Vec.filled(text.pixels.len(), 0)
+            let _ = window.read_pixels(mut found.items.slice_mut(0, text.pixels.len()))
+            let (whole, cut, ink) = compare(found, text, ground, scale, is_clipped, opacity)
+            std.test.assert_msg(ink > 4_000 && whole < WHOLE_LIMIT && cut < CUT_LIMIT, "scale $scale, clip $is_clipped, opacity $opacity: $ink px of ink, off by $whole, at the edge of the clip by $cut")
+        }
+    }
+}
+
+@target(os: "macos")
+test "a paragraph in a window has the pixels of its glyphs at 1x" {
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeRenderer } { check_window(ui.BackingScale.Scale1x)? }
+}
+
+@target(os: "macos")
+test "a paragraph in a window has the pixels of its glyphs at 2x" {
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeRenderer } { check_window(ui.BackingScale.Retina2x)? }
+}
