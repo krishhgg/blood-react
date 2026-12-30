@@ -1,7 +1,7 @@
 /// Random runs with nothing in step: JavaScript runs React as it likes (adapters/quickjs/race.mjs), and
 /// this thread handles the lane, changes sizes and fonts, sends events and closes roots as it likes.
 ///
-/// The seed fixes what each side tries, but not how the two threads meet. The threads only talk through
+/// The seed fixes the random numbers of both sides, but not how the two threads meet. They only talk through
 /// `Runtime`. JavaScript logs a line if it wants something, and the host answers with a script.
 ///
 /// The host also lays out and draws every frame that JavaScript may see, while JavaScript goes on: in a third of the
@@ -36,11 +36,16 @@ priv struct Seen {
     inputs: u32 = 0
 }
 
+/// JavaScript has all the time that it needs before each.
+const MOST_DELAYS: u32 = 100
+
 priv struct Race {
     random: u64
     mounts: Vec<breact.wire.Mount> = []
     way: Way
     screens: Vec<Screen> = []
+    /// The width of each root, at its ID.
+    widths: Vec<i32> = [0, 0, 0, 0]
     /// The last edit of each root's input, with its epoch.
     edits: Vec<(breact.wire.Epoch, u64)> = []
     /// JavaScript does nothing new any more, and neither does the host.
@@ -49,6 +54,8 @@ priv struct Race {
     /// What JavaScript said last, and whether the host has done nothing since it asked.
     last_answer: str = ""
     was_idle: bool = false
+    /// How often both sides were at rest but for what the user did.
+    delays: u32 = 0
     done: bool = false
     failure: str = ""
     seen: Seen = Seen {}
@@ -97,6 +104,7 @@ priv fn mount(mut race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mou
     race.mounts.retain { each => each.root_id != mount.root_id }
     race.mounts.push(mount)
     race.screens.push(Screen { mount, way: race.way, view: breact.view.View.new(mount) })
+    race.widths[mount.root_id.to_u64()] = size.width_milli
     run_script(runtime, "openRoot(${mount.root_id}, ${mount.root_incarnation}n)")
 }
 
@@ -120,7 +128,7 @@ priv fn take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Cl
         }
     }
     redraw(mut race, runtime)
-    if race.way is .View { for i in 0..race.screens.len() { send_waiting(mut race.screens[i], runtime) } }
+    if race.way is .View { for screen in mut race.screens { send_waiting(mut screen, runtime) } }
     free_screens(mut race, runtime)
     read_logs(mut race, runtime)
 }
@@ -217,7 +225,8 @@ priv fn disturb(mut race: Race, runtime: breact.js.Runtime) needs { breact.text.
     } else if choice < 15 {
         let width_milli = (400 + below(mut race, 800)).to_i32() * 1000
         let size = breact.wire.Size { width_milli, height_milli: 600_000, dpi_scale_milli: 1000 }
-        let _ = runtime.call { mut lane => lane.resize(mount, size, 0) is .Resized(_) }
+        if (runtime.call { mut lane => lane.resize(mount, size, 0) is .Ignored }) { return }
+        race.widths[mount.root_id.to_u64()] = width_milli
         race.seen.sizes += 1
     } else if race.way is .View {
         if find_screen(race, mount) is .Some(i) { use_view(mut race, runtime, i) }
@@ -340,6 +349,13 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
         race.last_answer = answer.clone()
         return
     }
+    // A key that had no room until now still gets its answer, and a last frame can move things under the pointer.
+    if race.way is .View && (race.screens.any({ screen => screen.view.is_waiting() }) || runtime.call({ mut lane => lane.unread_events().len() > 0 })) {
+        race.delays += 1
+        if race.delays > MOST_DELAYS { race.failure = "JavaScript has nothing to do, but does not take what the user did" }
+        race.last_answer = ""
+        return
+    }
     race.asked = true
     let problem = runtime.call { mut lane => find_unrest(lane) }
     if problem != "" {
@@ -354,7 +370,6 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
             // What React rendered is compared from the top.
             put_in(mut race.screens[i], runtime, .Wheel { x: 1_000, y: 300_000, delta_x: 0, delta_y: -1_000_000_000, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 })
             draw_frame(mut race, runtime, mount, state.size)
-            if race.screens[i].view.is_waiting() { race.failure = "root ${mount.root_id} still has something to tell JavaScript" }
             run_script(runtime, "checkLetters(${mount.root_id}, ${letters_json(race.screens[i].view.scene)})")
             continue
         }
@@ -365,7 +380,7 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
     if race.failure != "" { return }
     for mount in race.mounts {
         let bytes = runtime.call { mut lane => canonical_bytes(lane, mount) }
-        if !bytes.is_empty() { run_script(runtime, "check(${mount.root_id}, ${mount.root_incarnation}n, '${std.enc.hex_str(bytes)}')") }
+        if !bytes.is_empty() { run_script(runtime, "check(${mount.root_id}, ${mount.root_incarnation}n, '${std.enc.hex_str(bytes)}', ${race.widths[mount.root_id.to_u64()]})") }
     }
     run_script(runtime, "finish()")
 }

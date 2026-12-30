@@ -38,6 +38,9 @@ pub struct Layout {
     priv extent: Extent = Extent {}
     /// The nodes for `measure_overflow`, by their extras.
     priv overflowing: Vec<u32> = []
+    /// Whether text was pending in this run. From then on, nodes also ask what they will need only later or not at
+    /// all, so that one run finds most of the text to measure.
+    priv asks_all: bool = false
 }
 
 @derive(Copy)
@@ -87,6 +90,7 @@ pub fn Layout.gaps(layout: Layout) -> Vec<Gap> { layout.gaps.clone() }
 /// Lays out the whole tree, or what changed since the last run.
 pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, height: i32) -> Progress {
     layout.run += 1
+    layout.asks_all = false
     reserve_cells(mut layout, source.count())
     let given = Given { across: Across { width }, height: .Definite(height) }
     let same_size = slot_of(layout.cells[0], given) is .Some(slot) && layout.cells[0].kept[slot].state != .Missing
@@ -129,6 +133,7 @@ priv fn work_off<S: Source>(mut layout: Layout, mut source: S) {
         if !is_answered(layout.cells[task.at.to_u64()], task) {
             layout.waits = false
             layout.blocks = false
+            if layout.asks_all { ask_outside(mut layout, source, task.at) }
             answer(mut layout, mut source, task.at, task.question)
             if layout.waits { continue }
             if layout.blocks { block(mut layout, task) }
@@ -251,7 +256,7 @@ priv fn measured_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) -
     match (min, max) {
         (.Ready { width: narrow, .. }, .Ready { width: wide, .. }) => (narrow, wide),
         _ => {
-            layout.blocks = true
+            await_text(mut layout)
             (0i64, 0i64)
         }
     }
@@ -260,7 +265,7 @@ priv fn measured_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) -
 /// The width and the height of an image.
 priv fn own_size<S: Source>(mut layout: Layout, mut source: S, at: u32) -> (i64, i64) {
     if source.measure(at, .MaxContent) is .Ready { width, height, .. } { return (width, height) }
-    layout.blocks = true
+    await_text(mut layout)
     (0i64, 0i64)
 }
 
@@ -283,10 +288,15 @@ priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, giv
             }
         }
         .Pending => {
-            layout.blocks = true
+            await_text(mut layout)
             Placed {}
         }
     }
+}
+
+priv fn await_text(mut layout: Layout) {
+    layout.blocks = true
+    layout.asks_all = true
 }
 
 priv fn is_missing(layout: Layout) -> bool { layout.waits || layout.blocks }
@@ -308,7 +318,7 @@ priv fn ask_widths(mut layout: Layout, at: u32, height: Option<i64>) -> Option<(
 priv fn wait_for(mut layout: Layout, task: Task, bit: u8) {
     let cell = layout.cells[task.at.to_u64()]
     if cell.blocked_run == layout.run && (cell.blocked & bit) != 0 {
-        layout.blocks = true
+        await_text(mut layout)
     } else {
         layout.work.push(task)
         layout.waits = true

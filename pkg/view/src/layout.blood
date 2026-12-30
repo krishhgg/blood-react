@@ -1,5 +1,5 @@
 /// Where the nodes of a lent tree are. This joins the resolved styles, the texts and `breact.layout`.
-/// docs/architecture/native-bridge.md says when the host does this.
+/// docs/architecture/view.md explains it.
 namespace breact.view
 
 /// The tree as layout and drawing see it.
@@ -159,6 +159,26 @@ priv fn relist(mut boxes: Boxes, container: u32) {
 /// scrolled to the right and down. The shift of `sticky` boxes is not in it.
 pub fn Boxes.rect_of(mut boxes: Boxes, at: u32, scrolled: |u32| -> (i32, i32)) -> breact.wire.Rect {
     if !is_shown(boxes.nodes, at) { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    let (below, x, y, width, height) = own_rect(mut boxes, at)
+    while below != breact.core.ROOT {
+        let rect = boxes.layout.rect(below)
+        x += rect.x.to_i64()
+        y += rect.y.to_i64()
+        let position = boxes.nodes.style(below).position
+        let holder = box_around(boxes, below)
+        // A box that is fixed to the window does not scroll with the page.
+        if holder != breact.core.ROOT || position != .Fixed {
+            let offset = scrolled(holder)
+            x -= offset.0.to_i64()
+            y -= offset.1.to_i64()
+        }
+        below = holder
+    }
+    breact.wire.Rect { x_milli: short(x), y_milli: short(y), width_milli: width, height_milli: height }
+}
+
+/// Where a node is in a box of layout, with its size: in itself, or for a string or an inline span in that of its text.
+priv fn own_rect(mut boxes: Boxes, at: u32) -> (u32, i64, i64, i32, i32) {
     let below = at
     let own = boxes.layout.rect(at)
     let (width, height) = (own.width, own.height)
@@ -174,21 +194,12 @@ pub fn Boxes.rect_of(mut boxes: Boxes, at: u32, scrolled: |u32| -> (i32, i32)) -
         height = letters.height
         below = text
     }
-    while below != breact.core.ROOT {
-        let rect = boxes.layout.rect(below)
-        x += rect.x.to_i64()
-        y += rect.y.to_i64()
-        let position = boxes.nodes.style(below).position
-        let holder = if position is .Absolute | .Fixed { boxes.layout.container(below) } else { boxes.nodes.tree.parent_at(below) }
-        // A box that is fixed to the window does not scroll with the page.
-        if holder != breact.core.ROOT || position != .Fixed {
-            let offset = scrolled(holder)
-            x -= offset.0.to_i64()
-            y -= offset.1.to_i64()
-        }
-        below = holder
-    }
-    breact.wire.Rect { x_milli: short(x), y_milli: short(y), width_milli: width, height_milli: height }
+    (below, x, y, width, height)
+}
+
+/// The box that the place of another one counts from.
+priv fn box_around(boxes: Boxes, at: u32) -> u32 {
+    if boxes.nodes.style(at).position is .Absolute | .Fixed { boxes.layout.container(at) } else { boxes.nodes.tree.parent_at(at) }
 }
 
 /// Whether the node has a box: it is in the tree, and nothing above it is hidden.

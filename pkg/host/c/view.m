@@ -198,6 +198,8 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
     bool takesText;
     NSRange selected, marked;
+    // Nobody can see the window: it is minimized or under others, or the screen is locked.
+    bool isCovered;
     // The frames of the display that the link gave.
     uint32_t ticks;
     NSRect caret;
@@ -231,7 +233,16 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     if (count) memcpy(event->values, values, count * sizeof(int32_t));
     if (insertAt < 0) [queue addObject:event];
     else [queue insertObject:event atIndex:(NSUInteger)insertAt++];
+    // The mouse and the keys come as events, and those let Blood's poll return. Text also comes without one, for
+    // example from the picker for emoji, and so do the menu and the focus.
+    if (insertAt < 0 && kind >= INSERT) [self wake];
     return event;
+}
+
+// Lets Blood's poll return.
+- (void)wake {
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                    windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
 #define PUSH(kind_, ...) [self push:(kind_) values:(int32_t[]){ __VA_ARGS__ } count:sizeof((int32_t[]){ __VA_ARGS__ }) / sizeof(int32_t)]
 #define PUSH_PLAIN(kind_) [self push:(kind_) values:NULL count:0]
@@ -453,12 +464,16 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     PUSH(FOCUS, 0);
 }
 
+- (void)changedCover:(NSNotification *)note {
+    (void)note;
+    isCovered = !(self.window.occlusionState & NSWindowOcclusionStateVisible);
+    [self wake];
+}
+
 - (void)tick:(id)sender {
     (void)sender;
     ticks++;
-    // Lets Blood's poll return.
-    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
-                                    windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    [self wake];
 }
 
 @end
@@ -482,6 +497,7 @@ uint64_t breact_host_view_open(uint64_t host) {
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:view selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:window];
         [center addObserver:view selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:window];
+        [center addObserver:view selector:@selector(changedCover:) name:NSWindowDidChangeOcclusionStateNotification object:window];
         if (window.isKeyWindow) [view becameKey:nil];
         return (uint64_t)CFBridgingRetain(view);
     }
@@ -559,6 +575,8 @@ void breact_host_view_text(uint64_t handle, uint32_t which, uint8_t *out, uint64
 uint32_t breact_host_view_scale(uint64_t handle) {
     return (uint32_t)lround(viewOf(handle).window.backingScaleFactor * 1000);
 }
+
+uint32_t breact_host_view_is_covered(uint64_t handle) { return viewOf(handle)->isCovered; }
 
 // Says whether a text field has the focus, with its selection in UTF-16 and its caret in thousandths of a px.
 void breact_host_view_set_text(uint64_t handle, uint32_t takesText, uint32_t from, uint32_t to, int32_t x, int32_t y, int32_t height) {
@@ -807,6 +825,17 @@ void breact_host_drive_insert(uint64_t handle, const uint8_t *text, uint64_t len
     }
 }
 
+// The same after some time and from inside of the event loop, as the picker for emoji does it.
+void breact_host_drive_insert_later(uint64_t handle, const uint8_t *text, uint64_t length, uint32_t milliseconds) {
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(milliseconds * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [view insertText:string replacementRange:NSMakeRange(NSNotFound, 0)];
+        });
+    }
+}
+
 // What an input method sees: start and end of its text or -1, start and end of the selection, and the place of the
 // caret in the window in CSS px.
 void breact_host_drive_text_state(uint64_t handle, int32_t *out, uint64_t length) {
@@ -821,6 +850,12 @@ void breact_host_drive_text_state(uint64_t handle, int32_t *out, uint64_t length
                              (int32_t)selected.location, (int32_t)NSMaxRange(selected), (int32_t)at.x, (int32_t)at.y };
         memcpy(out, values, sizeof values);
     }
+}
+
+// As if other windows covered this one, or no longer.
+void breact_host_drive_cover(uint64_t handle, uint32_t isCovered) {
+    viewOf(handle)->isCovered = isCovered;
+    [viewOf(handle) wake];
 }
 
 // Clicks the red button of the title bar.
@@ -870,10 +905,11 @@ void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
 
 // The bytes that the process has on its heap and on the GPU. What the system counts against the process goes up and
 // down by tens of MiB, as it takes memory back late.
-uint64_t breact_host_drive_memory(void) {
+uint64_t breact_host_drive_memory(uint32_t isGpu) {
     @autoreleasepool {
+        if (isGpu) return MTLCreateSystemDefaultDevice().currentAllocatedSize;
         malloc_statistics_t heap;
         malloc_zone_statistics(NULL, &heap);
-        return heap.size_in_use + MTLCreateSystemDefaultDevice().currentAllocatedSize;
+        return heap.size_in_use;
     }
 }

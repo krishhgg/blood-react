@@ -2,7 +2,8 @@
 /// window, colors 0xRRGGBBAA.
 namespace breact.app_check
 
-/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR`, and strings
+/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR TEXT` with the glyphs of
+/// a field, and strings
 /// `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`, with the text of the glyphs. `none` is a node that is not in the scene.
 priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
     // An app that has not rendered yet has no nodes at all.
@@ -15,6 +16,24 @@ priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
         at = after(tree, at)
     }
     std.text.join(lines, "\n")
+}
+
+/// `field FROM TO TEXT` for each text field, with its selection in the units of JavaScript.
+priv fn fields_of(tree: breact.core.Tree) -> str {
+    if tree.position_count() == 0 { return "" }
+    let lines = ""
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        let kind = tree.kind_at(at)
+        if kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA {
+            let (_, selection) = tree.edit_at(at)
+            let (start, end) = (selection.start_utf16, selection.end_utf16)
+            let text = tree.text_at(at).to_owned()
+            lines.push("field\t${std.num.min(start, end)}\t${std.num.max(start, end)}\t${text.replace("\n", "\\n")}\n")
+        }
+        at = after(tree, at)
+    }
+    lines
 }
 
 /// The next node from the top down.
@@ -37,9 +56,19 @@ priv fn box_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
         let (x, y) = scene.origin(box.group)
         let rect = box.rect
         let border = box.border
-        return "box ${x + rect.x.to_i64()} ${y + rect.y.to_i64()} ${rect.width} ${rect.height} ${box.fill} ${box.radius[0]} ${border[0]} ${border[1]} ${border[2]} ${border[3]} ${box.border_color}"
+        return "box ${x + rect.x.to_i64()} ${y + rect.y.to_i64()} ${rect.width} ${rect.height} ${box.fill} ${box.radius[0]} ${border[0]} ${border[1]} ${border[2]} ${border[3]} ${box.border_color} ${letters_of(scene, node)}"
     }
     "none"
+}
+
+priv fn letters_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+    let letters: Vec<str> = []
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        if text.node != node { continue }
+        for glyph in scene.glyphs[text.from.to_u64()..text.to.to_u64()] { letters.push(std.text.from_scalar(glyph.id)) }
+    }
+    std.text.join(letters, "")
 }
 
 /// The glyphs of the test font are numbered as their letters. The `…` of a line that is cut off belongs to the

@@ -202,8 +202,8 @@ export class TreeRecord {
 
   /**
    * Records an edit the host has already made, or a selection it moved. Call this for each
-   * such input event, before React handles it. Returns whether React should hear of it: not
-   * if only the selection is new, nor if the event is out of date or its node was removed.
+   * such input event, before React handles it. Returns whether React should hear of it: only
+   * of a text that it does not know, and not if the event is out of date or its node was removed.
    */
   recordEdit(node: HostNode, edit: InputEdit): boolean {
     this.checkOwn(node);
@@ -215,14 +215,15 @@ export class TreeRecord {
     if (!sealed) return false;
     const edit_rev = this.editRevision(input);
     if (edit.edit_rev < edit_rev) return false;
-    // At the same revision only the selection is new. The text may be from before
-    // a commit that is on its way, and that commit will still apply.
-    const typed = edit.edit_rev > edit_rev;
-    if (typed) input.text = sealed.input_text = edit.text;
+    // At the same revision the text may be from before a commit that is on its way, and that
+    // commit will still apply. A new selection can have a new revision too.
+    const isNewer = edit.edit_rev > edit_rev;
+    const isChanged = isNewer && edit.text !== input.text;
+    if (isNewer) input.text = sealed.input_text = edit.text;
     input.selection = moveSelection([edit.sel_start_utf16, edit.sel_end_utf16], edit.text, input.text);
     input.structural_epoch = edit.structural_epoch;
     input.edit_rev = edit.edit_rev;
-    return typed;
+    return isChanged;
   }
 
   /**

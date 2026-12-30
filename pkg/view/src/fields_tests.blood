@@ -164,8 +164,9 @@ test "the keys of a composition say so, also the one that ends it" {
 
 test "a composition that the view ends is told to the input method, and its text stays" {
     provide { breact.text.Shaper.Fixed } {
-        // A click elsewhere in the field, Tab, a click into another field, and another text from React.
-        for how in 0..4 {
+        // A click elsewhere in the field, Tab, a click into another field, and another text from React,
+        // which can also come right before the next letter. Last, the app makes the field read-only.
+        for how in 0..6 {
             let on = form(64)
             on.input(press(75, 5))
             on.input(preedit("ni"))
@@ -180,11 +181,18 @@ test "a composition that the view ends is told to the input method, and its text
                     on.input(press(5, 65))
                 }
                 2 => on.input(press(5, 65)),
+                5 => {
+                    let ops = Ops {}
+                    op_true(mut ops, 1, "readOnly")
+                    on.commit(ops)
+                    on.draw()
+                    on.input(preedit(""))
+                }
                 _ => {
                     let ops = Ops {}
                     op_value(mut ops, 1, 9, "new", 3)
                     on.commit(ops)
-                    on.draw()
+                    if how == 3 { on.draw() } else { on.input(preedit("nih")) }
                     expected = "new"
                 }
             }
@@ -276,6 +284,22 @@ test "dragging selects, a double click takes a word, and shift moves the end" {
         // The right button does not take the selection away.
         on.input(.PointerDown { x: 60_000, y: 5_000, button: breact.wire.POINTER_BUTTON_RIGHT, clicks: 1, mods: breact.wire.MOD_BUTTON_RIGHT })
         assert selected(on) == (1, 5)
+    }
+}
+
+test "typing with the button down leaves nothing of the old text for the mouse to select" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let button = breact.wire.POINTER_BUTTON_LEFT
+        on.input(.PointerDown { x: 41_000, y: 5_000, button, clicks: 2, mods: breact.wire.MOD_BUTTON_LEFT })
+        assert selected(on) == (4, 7)
+        on.input(.Edit(.SelectAll))
+        on.input(insert("a"))
+        on.draw()
+        let _ = on.read()
+        on.input(.PointerMove { x: 60_000, y: 5_000, mods: breact.wire.MOD_BUTTON_LEFT })
+        let (from, to) = selected(on)
+        assert from <= to && to <= 1 && value_of(on, 1) == "a"
     }
 }
 
@@ -411,5 +435,181 @@ test "a field that goes takes its focus, its caret and its composition with it" 
         on.input(press(75, 45))
         on.input(insert("x"))
         assert value_of(on, 3) == "threex"
+    }
+}
+
+test "the input method hears that no field takes its text" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(preedit("a"))
+        assert on.view.take_end_preedit()
+        let ops = Ops {}
+        op_true(mut ops, 1, "readOnly")
+        on.commit(ops)
+        on.draw()
+        on.input(press(5, 5))
+        on.input(preedit("a"))
+        assert on.view.take_end_preedit() && value_of(on, 1) == "one two"
+        // It is over already.
+        on.input(preedit(""))
+        assert !on.view.take_end_preedit()
+    }
+}
+
+test "what waits of a composition does not begin another one in the next field" {
+    provide { breact.text.Shaper.Fixed } {
+        // JavaScript has not read the first events yet, so the rest waits. Then there is room for as many again.
+        let on = form(3)
+        on.input(press(75, 5))
+        let _ = on.read()
+        for text in ["a", "ab", "abc", "abcd"] { on.input(preedit(text)) }
+        on.input(press(75, 65))
+        on.input(preedit("abcde"))
+        assert !on.view.take_end_preedit() && on.view.is_waiting()
+        let _ = on.read()
+        on.go_on()
+        assert on.view.take_end_preedit() && on.view.focus().index == 3
+        let _ = on.read()
+        on.go_on()
+        assert !on.view.is_waiting() && !on.view.shown.fields.is_composing(on.view.focus())
+        assert value_of(on, 1) == "one twoabcd" && value_of(on, 3) == "three"
+    }
+}
+
+test "after a text from React ended a composition, what waits of it does not begin it again" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(1)
+        on.input(press(75, 5))
+        let _ = on.read()
+        on.input(preedit("a"))
+        on.input(preedit("ab"))
+        let ops = Ops {}
+        op_value(mut ops, 1, 9, "new", 3)
+        on.commit(ops)
+        let _ = on.read()
+        on.go_on()
+        assert on.view.take_end_preedit() && !on.view.shown.fields.is_composing(on.view.focus())
+        assert value_of(on, 1) == "new"
+    }
+}
+
+test "the fields of a rebuilt tree are other ones" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.input(preedit("ni"))
+        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, 9)
+        let _ = on.lane.return_tree(mount_one(), move tree)
+        assert on.view.take_end_preedit() && on.view.text_target().is_none()
+        assert !(on.view.shown.fields.all.any { entry => entry.editor.marked.is_some() })
+    }
+}
+
+test "a commit can move the caret and leave the text" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(25, 5))
+        on.input(insert("s"))
+        assert selected(on) == (4, 4)
+        let ops = Ops {}
+        op_value(mut ops, 1, 2, "ones two", 1)
+        on.commit(ops)
+        on.draw()
+        assert selected(on) == (1, 1)
+        on.input(insert("!"))
+        assert value_of(on, 1) == "o!nes two"
+    }
+}
+
+test "a key asks for a new frame, and so does a text of React, which ends no composition that is not there" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(25, 5))
+        on.draw()
+        assert !on.view.needs_draw
+        on.input(insert("s"))
+        assert on.view.needs_draw
+        let ops = Ops {}
+        op_value(mut ops, 3, 0, "new", 0)
+        on.commit(ops)
+        on.draw()
+        assert shown_letters(on) == "onestwo new"
+        assert !on.view.take_end_preedit()
+    }
+}
+
+test "a click finds the letter in a field of a page that is scrolled to the side" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 4, 10, false)
+        op_style(mut ops, 4, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(400_000)))
+        on.commit(ops)
+        on.time = 1_000_000
+        on.draw()
+        on.input(wheel_across(85, 40))
+        on.draw()
+        // 45 px from the left of the field.
+        on.input(press(5, 5))
+        assert on.read() == "text:one two(6-6)@1"
+        // The caret blinks before the scroll bars fade.
+        on.draw()
+        let .Some(next) = on.view.next_change() else { assert false; return }
+        assert next > 1_400_000 && next <= 1_510_000
+    }
+}
+
+test "a field knows its padding without the border" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let ops = Ops {}
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_BORDER_LEFT_WIDTH, .Some(.MilliPx(2_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_BORDER_RIGHT_WIDTH, .Some(.MilliPx(3_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_PADDING_LEFT, .Some(.MilliPx(5_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_PADDING_RIGHT, .Some(.MilliPx(7_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_PADDING_TOP, .Some(.MilliPx(1_000)))
+        on.commit(ops)
+        on.draw()
+        assert on.view.shown.fields.all[0].look.padding == [1_000, 7_000, 0, 5_000]
+    }
+}
+
+test "only the last drag waits while JavaScript has not read the one before" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(1, 5))
+        let _ = on.read()
+        for x in [17i32, 25, 33, 41] { on.input(.PointerMove { x: x * 1_000, y: 5_000, mods: PRESSED }) }
+        assert on.read() == "text:one two(0-2)@1"
+        on.go_on()
+        assert on.read() == "text:one two(0-5)@1" && !on.view.is_waiting()
+    }
+}
+
+test "a key of the input method holds nothing back" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.input(preedit("´"))
+        let _ = on.read()
+        on.time += 1
+        for input in [key("e"), Input.KeyUp { key: "e", code: "e", mods: 0 }] { on.view.take(on.lane, input.clone(), on.time) }
+        on.view.go_on(mut on.lane)
+        assert on.read() == "key:e(composing)@1 key-up:e(composing)@1"
+    }
+}
+
+test "a key right after a text from React sees the lines of that text" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        let _ = on.read()
+        let ops = Ops {}
+        op_value(mut ops, 1, 1, "ab", 0)
+        on.commit(ops)
+        // No frame was drawn since.
+        on.input(.Edit(.Move { by: .LineEnd, extends: false }))
+        assert on.read() == "text:ab(2-2)@1"
     }
 }

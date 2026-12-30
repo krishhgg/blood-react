@@ -10,4 +10,8 @@ uint64_t page_check_wake(void);
 /* Sleeps until the next wake, but not longer than `most_ms`. Returns its argument, or 0 without one. */
 uint64_t page_check_sleep(uint32_t most_ms);
 
+/* A clock that stands still until `pass`. Only one thread uses it. */
+uint64_t page_check_now_us(void);
+void page_check_pass(uint64_t us);
+
 #endif

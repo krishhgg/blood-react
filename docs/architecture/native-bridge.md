@@ -1,6 +1,6 @@
 # Native bridge
 
-**Status: design, with a proof of its first part.** This page says how a commit of React becomes a frame in a window, and how the host's events come back. It builds on the [scheduler boundary](scheduler-boundary.md), which decides *what* may be shown. Lending the tree and the list of changes are built and run in random races. There is no window yet, and layout is a stand-in. Style tables, the layout engine and the Vulkan renderer are on branches of their own and not merged. What this page says about them comes from their pages.
+**Status: built for one window on a Mac.** This page says how a commit of React becomes a frame in a window, and how the host's events come back. It builds on the [scheduler boundary](scheduler-boundary.md), which decides *what* may be shown. [`pkg/view`](../../pkg/view/src/view.blood) has the styles, layout, scene and input of a root, and [`pkg/page`](../../pkg/page/src/page.blood) joins it with JavaScript. [Steps](#steps) says what is not built, and [Limits](#limits) what works differently from a browser.
 
 ## The idea
 
@@ -160,7 +160,7 @@ A measure is an entry of the lane. When it is its turn, every commit before it i
 
 ## 4. The frame clock
 
-One pure function decides, from the state and the time. It can be tested without a window.
+One pure function decides, from the state and the time: `decide` in [`clock.blood`](../../pkg/page/src/clock.blood). It is tested without a window. "In this refresh" means less than 8 ms after the last frame, unless the display has begun a new one since.
 
 | Cause | When the frame goes out |
 | --- | --- |
@@ -168,9 +168,9 @@ One pure function decides, from the state and the time. It can be tested without
 | Hover, scrolling, caret, typed text | The same, if the host may draw without JavaScript |
 | Animation | Each tick, until it ends |
 | Another size of the window | In the resize callback, see below |
-| Window hidden or minimized | Never. JavaScript still gets its answers and authorizations |
+| Window hidden or minimized | Never, once the window says so with `Page.set_hidden`. JavaScript still gets its answers and authorizations. Callbacks of `requestAnimationFrame` wait |
 
-**Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list.
+**Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list, so scrolling goes on while a commit waits for its frame.
 
 **Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, or room for an event that had none. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
 
@@ -180,7 +180,7 @@ One pure function decides, from the state and the time. It can be tested without
 - **A root that measured** needs JavaScript, and the lane holds sizes until it is done. Until then the old frame stays unscaled at the top left, and the rest shows the background color. The callback does not wait for JavaScript, because nothing bounds that.
 - **macOS:** `contentsGravity` top left, `presentsWithTransaction` during the drag, and a timer in the modal loop that goes on with the lane. **Wayland:** acknowledge a size together with a buffer that has it. **X11:** the sync request protocol. **Windows:** `DXGI_SCALING_NONE`, and a timer in the modal loop.
 
-None of this has been tried yet. It is the part of the page most likely to change.
+The first two points are built. The third has not been tried yet.
 
 ## 5. Events
 
@@ -201,7 +201,10 @@ The list also has the structural epoch of its frame. The target is a node ID wit
 - **Focus** is a node ID in the view. If the node is gone, focus is empty and the host sends blur to no one.
 - **Typed text:** `dispatch` and `record_local_edit` in one `Runtime.call`, as now. The edit is in the change list, so the text is drawn without waiting for React.
 - **Pointer moves:** the host sends the next one when JavaScript has read the last, and keeps only the newest. Down, up and keys are never merged, and a waiting move goes out before them.
-- **Default actions** wait for JavaScript only if the target's `prevent_default_mask` asks for it.
+- **Default actions** wait for JavaScript only if the target's `prevent_default_mask` asks for it. What the user does next waits behind such a key, in order.
+- **A text field** has an `Editor` of [`pkg/text`](../../pkg/text/src/editor.blood) with the undo list and the composition. The text itself is in the tree. What React stores wins over what the field had, also in the middle of a composition, which then ends.
+- **Tab** goes on from the focus, or from where the user pressed last. If that node is gone, it goes on from its place. The next scene scrolls to the new focus as Chromium does: to the middle if nothing of it showed, else no further than needed. Tab selects all of an `Input` and keeps the caret of a `TextArea`. Keys of a composition can't be prevented, and Tab doesn't move the focus then.
+- A text over 4 MiB doesn't fit into a message, so an edit that makes one is refused.
 
 ## 6. Several windows, closing and memory
 
@@ -220,7 +223,7 @@ The first demo is gone, with its frames in Blood's format, its bands, its fences
 
 | Part | |
 | --- | --- |
-| `window.blood` | opening, closing, size, title, waiting, frames, waking from another thread |
+| `window.blood` | opening, closing, size, waiting, frames, waking from another thread |
 | `view.blood`, `view.m` | the input, the cursor and the clipboard |
 | `renderer.blood`, `renderer.m` | drawing a frame of `pkg/paint` |
 | `driver.blood` | does what a user would do, for tests |
@@ -232,6 +235,7 @@ The first demo is gone, with its frames in Blood's format, its bands, its fences
 
 What the input lacks:
 
+- A click doesn't wait until React has answered the one before. Two clicks in the same instant on a button that removes its row remove one row, and two in Chrome (measured), which lays out in between. The fix would hold the second click back until the commit of the first has come, with a time limit.
 - The system can't read the text around the caret, which some input methods use for better choices.
 - There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
 - The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
@@ -242,7 +246,7 @@ What the input lacks:
 **The program** is [`pkg/app`](../../pkg/app/src/app.blood): one window, one runtime and one page, in the loop of section 4. It does not do **live resize** as section 4 wants it. While the user drags an edge, the old frame stays unscaled at the top left, and the app gets its size when the drag ends.
 
 - **The reason:** during the drag macOS runs a loop of its own and only calls a C function of ours. Such a function gets its state from a box of `std.hot`, and these boxes refuse linear types. `breact.js.Runtime` is linear.
-- **The fix:** `pkg/js` gives a second, copyable handle for the calls of the page. Then the page and the painter go into such a box, and the callback does one `App.turn`.
+- **The fix:** `pkg/js` gives a second, copyable handle for the calls of the page. Then the page and the painter go into such a box, and the callback, given to Blood's `poll_live`, does one `App.turn`.
 
 **The renderer** has the interface that the Vulkan spike proposes. Metal, D3D12 and WebGPU can implement it:
 
@@ -263,7 +267,7 @@ read() -> pixels
 - A border has the same width on all sides.
 - Text is shaped by Blood. It takes no glyphs with positions.
 
-**We rely on `blood_mac_set_post_pass`,** a C function of Blood's `ui` package that is in its header but not in its Blood interface. Blood calls our pass at the end of each frame, with the command buffer and the target, and we draw into a view of the target without the sRGB conversion. Taking a picture of a window calls the pass again, so it must be able to repeat the last frame. A test in [`pkg/paint_check`](../../pkg/paint_check/src/paint_check_tests.blood) fails if the call does not come once for each frame, or if the size or format of the target is another one. If a new version of Blood drops the function, we stay with the old version until we have a `CAMetalLayer` of our own over Blood's window: `blood_mac_nswindow` gives the window, and only taking the target and presenting would be new. The passes stay as they are.
+**We rely on `blood_mac_set_post_pass`,** a C function of Blood's `ui` package that is in its header but not in its Blood interface. Blood calls our pass at the end of each frame, with the command buffer and the target, and we draw into a view of the target without the sRGB conversion. Taking a picture of a window calls the pass again, so it must be able to repeat the last frame. A test in [`pkg/render_check`](../../pkg/render_check/src/render_check_tests.blood) fails if the call does not come once for each frame, or if the size or format of the target is another one. If a new version of Blood drops the function, we stay with the old version until we have a `CAMetalLayer` of our own over Blood's window: `blood_mac_nswindow` gives the window, and only taking the target and presenting would be new. The passes stay as they are.
 
 **At most 8 groups that fade as a whole can be nested,** as each needs a layer of its own. In a deeper one each item fades by itself, so items that overlap show through each other.
 
@@ -275,39 +279,65 @@ All indexes and sizes are checked in Blood before the C side sees them. If a buf
 
 ## The proof
 
-`run-races.mjs` runs React in QuickJS on its thread and the host on another, with random commits, failures, sizes, fonts, keys, typing, measures and closing. Now the host also draws each authorized frame with a [stand-in for layout](../../pkg/js_check/src/rows.blood): rows as wide as the window, 8 px for each byte of text. It works from the change list, and waits at random during a loan. It draws again when `can_redraw` allows it. Half of the runs lend and half copy. Checked are:
+`run-races.mjs` runs React in QuickJS on its thread and the host on another, with random commits, failures, sizes, fonts, keys, typing, measures and closing. The host draws each authorized frame, and draws again when `can_redraw` allows it. It waits at random during a loan. A third of the runs use the real view, and a user who points, drags, scrolls, types and deletes. The others use a [stand-in for layout](../../pkg/js_check/src/rows.blood): rows as wide as the window, 8 px for each byte of text. Half of these lend the tree and half copy it. Checked are:
 
-- each list, against one made from nothing by [other code](../../pkg/js_check/src/list.blood) that walks the tree by ID,
+- each scene of the real view, against one that a new view makes of the same tree,
+- each list of the stand-in, against one made from nothing by [other code](../../pkg/js_check/src/list.blood) that walks the tree by ID,
 - the width in a frame of a root that measured, against the width that the app has rendered,
 - the answers to measures, against the width of the app,
-- the last frame of each root, against what React rendered.
+- the last frame of each root, against what React rendered,
+- at the end, that nothing that the user did still waits.
 
-400 runs passed, half with each version of React: 44,664 commits, 33,221 authorized frames, 51,061 frames drawn again, 4,353 measures and 1,697 rebuilds. In 888 of the frames JavaScript used the lane while the host drew. 60 runs each with the thread and the address sanitizer gave no report.
+1,200 runs passed, half with each version of React: 116,929 commits, 87,344 authorized frames, 135,771 frames drawn again, 12,803 measures, 4,545 rebuilds, and 43,892 times that the user of the real view did something. In 9,284 of the frames JavaScript used the lane while the host drew. 148 of the runs ended in the middle, as they should. 120 runs with the address sanitizer gave no report.
 
-To see whether the checks work, we broke the code in six ways, with 40 runs each. Five were found: the newest size instead of the authorized one, drawing again although components must measure, an old parent that is not noted, a copy without the links of siblings, and a typed text that is not noted. **One was not:** keeping layout's answers over a rebuild. The stand-in repairs itself there, because each node of a rebuilt tree is noted as new. Step 3 catches it with a unit test: after a rebuild, the view must have no answer, mark or scroll offset from the old tree.
+The races with the real view found two crashes that no unit test had: Tab before the first commit, and dragging after a double click when typing had made the text shorter.
+
+To see whether the checks of the stand-in work, we broke the code in six ways, with 40 runs each. Five were found: the newest size instead of the authorized one, drawing again although components must measure, an old parent that is not noted, a copy without the links of siblings, and a typed text that is not noted. **One was not:** keeping layout's answers over a rebuild. The stand-in repairs itself there, because each node of a rebuilt tree is noted as new. A unit test of `pkg/view` catches it: after a rebuild, the view must have no answer, mark or scroll offset from the old tree.
 
 ## Steps
-
-Each is a pull request of a few hundred lines.
 
 | | Step | Check |
 | --- | --- | --- |
 | 1 | Lend the tree, note changes, size of a frame | tests of the tree and lane (done) |
 | 2 | Races and measurements with a stand-in | `run-races.mjs`, also with sanitizers (done) |
-| 3 | `pkg/view`: the layout engine over a lent tree | races with the real engine, against a layout from nothing |
-| 4 | Real display list with clips and groups, and hit testing | random trees against a slow test of each point |
-| 5 | Lowering to tables and batches | pixels against a reference drawn on the CPU |
-| 6 | Frame clock, waking the event loop, waiting `requestAnimationFrame` | a table of cases with a fake clock, and no CPU time when idle |
+| 3 | `pkg/view`: the layout engine over a lent tree | races with the real engine, against a layout from nothing (done) |
+| 4 | Real display list with clips and groups, and hit testing | random pages against Chromium (done) |
+| 5 | Lowering to tables and batches | pixels against a reference drawn on the CPU (done) |
+| 6 | Frame clock, waking the event loop, waiting `requestAnimationFrame` | a table of cases with a fake clock, and no CPU time when idle (done) |
 | 7 | Renderer interface over `present_frame`, first real window | screenshot of a React app |
-| 8 | Measuring with the real layout | the measuring tests of the bridge |
-| 9 | Pointer, keys, focus and capture | recorded inputs, with commits between frame and event |
-| 10 | Typed text and IME | typing while React is slow |
+| 8 | Measuring with the real layout | races, and an app in `pkg/page_check` (done) |
+| 9 | Pointer, keys, focus and capture | recorded inputs, with commits between frame and event (done) |
+| 10 | Typed text and IME | typing while React is slow (done) |
 | 11 | Scrolling by groups | no layout and no JavaScript in a trace of it |
 | 12 | Live resize, one pull request per system | a recorded drag without a stretched frame |
 | 13 | Several windows, closing in any order | races with windows |
 | 14 | Browser host | the same scenes, compared as pixels |
 
-Styles join after step 5, when the tables are merged. Until then the view reads the properties that layout needs straight from the node.
+## Limits
+
+What the view does differently from a browser, or not at all.
+
+**Drawing**
+
+- A box in a group with opacity is cut off by a scroller between it and its containing block, although the block is outside of the scroller.
+- Corners are circles, and a radius in percent takes the shorter side. If only one axis clips, it clips without round corners.
+- `sticky` boxes move along with a scroll until the next scene, which puts them right.
+- Backgrounds of spans inside of a text are not drawn.
+- The wire format has no `order` for flex items.
+
+**Scrolling**
+
+- Scroll bars show where one is, but can't be dragged.
+- Where Tab scrolls to, the shift of `sticky` boxes does not count.
+- Dragging past the edge of a field scrolls only while the pointer moves.
+- A box that is entirely left of the page still counts for how far one can scroll down.
+
+**Input**
+
+- Only text in fields can be selected and copied.
+- JavaScript gets the text of a composition as edits. It gets no events for its start and end.
+- If JavaScript never answers a key that it could prevent, all later input of the window waits.
+- While such a key waits, or JavaScript has no room for events, `text_target` still says where the caret was before.
 
 ## Proposals
 

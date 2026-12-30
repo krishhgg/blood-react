@@ -29,3 +29,7 @@ uint64_t page_check_sleep(uint32_t most_ms) {
     pthread_mutex_unlock(&lock);
     return arg;
 }
+
+static uint64_t now_us;
+uint64_t page_check_now_us(void) { return now_us; }
+void page_check_pass(uint64_t us) { now_us += us; }

@@ -297,6 +297,24 @@ test "deleting goes as far as the motion, and at the end of a line it joins two"
     }
 }
 
+test "if the text changes while the mouse button is down, dragging goes on by letters" {
+    provide { Shaper.Fixed } {
+        for clicks in 2u32..4 {
+            let desk = desk_of("|ab cdef", true)
+            desk.press(30, 5, clicks, false)
+            desk.editor.select_all()
+            desk.editor.insert("é", .None)
+            desk.drag(1, 5)
+            assert desk.shown() == "|é["
+            // Also if the old text comes back.
+            desk.press(1, 5, clicks, false)
+            assert desk.editor.undo()
+            desk.drag(33, 5)
+            assert desk.shown() == "[ab c|def"
+        }
+    }
+}
+
 test "clicks select a character, a word or a paragraph, and dragging goes on by the same" {
     provide { Shaper.Fixed } {
         let desk = desk_of("|ab cde fg\nhi", true)

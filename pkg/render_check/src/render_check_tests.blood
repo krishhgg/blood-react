@@ -1,4 +1,6 @@
-namespace breact.paint_check
+namespace breact.render_check
+
+priv const NODE: breact.wire.NodeId = breact.wire.NodeId { index: 1, gen: 1 }
 
 /// No renderer is right on systems that have none yet, and wrong on a Mac.
 priv fn has_renderer(mut stage: Stage) -> bool needs { ui.WindowHost, breact.host.NativeRenderer, breact.paint.GlyphSource } {
@@ -12,7 +14,7 @@ priv fn check_seeds(scale: ui.BackingScale, first: u64, last: u64) needs { ui.Wi
     if !has_renderer(mut stage) { return }
     defer stage.window.close()
     for seed in first..last + 1 {
-        let scene = random_scene(seed)
+        let scene = breact.paint_check.random_scene(seed)
         assert stage.show(scene) is .Ok(.Drawn)
         let off = stage.compare(scene)
         std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "seed $seed: $off")
@@ -20,11 +22,11 @@ priv fn check_seeds(scale: ui.BackingScale, first: u64, last: u64) needs { ui.Wi
 }
 
 test "random scenes have the px of the slow way at scale 1" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } { check_seeds(ui.BackingScale.Scale1x, 1, 60) }
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } { check_seeds(ui.BackingScale.Scale1x, 1, 60) }
 }
 
 test "random scenes have the px of the slow way at scale 2" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } { check_seeds(ui.BackingScale.Retina2x, 61, 100) }
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } { check_seeds(ui.BackingScale.Retina2x, 61, 100) }
 }
 
 priv fn plain(fill: u32) -> breact.scene.Scene {
@@ -34,7 +36,7 @@ priv fn plain(fill: u32) -> breact.scene.Scene {
 }
 
 test "Blood 0.0.23 calls our pass once for each frame, with the target that we expect" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Retina2x)
         if !has_renderer(mut stage) { return }
         defer stage.window.close()
@@ -55,7 +57,7 @@ test "Blood 0.0.23 calls our pass once for each frame, with the target that we e
 }
 
 test "frames that the GPU has not finished keep their glyphs" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let window = breact.host.Window.open(96.0, 96.0, "paint")
         if !window.is_open() { return }
         let stage = Stage.on(move window)
@@ -64,7 +66,7 @@ test "frames that the GPU has not finished keep their glyphs" {
         // Nothing waits between these frames. Each brings glyphs, and the atlas starts anew several times.
         let versions = stage.painter.glyphs.coverage.version
         for seed in 1u64..400 {
-            let scene = random_scene(seed)
+            let scene = breact.paint_check.random_scene(seed)
             for i in 0u32..60 { scene.glyphs.push(breact.scene.Glyph { id: seed.to_u32() * 60 + i, x: (i % 10).to_i32() * 9000, y: (i / 10).to_i32() * 15_000 + 15_000 }) }
             let count = scene.glyphs.len().to_u32()
             scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: count - 60, to: count }))
@@ -82,7 +84,7 @@ test "frames that the GPU has not finished keep their glyphs" {
 }
 
 test "a second window gets the glyphs that the painter already has" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Scale1x)
         if !has_renderer(mut stage) { return }
         defer stage.window.close()
@@ -98,7 +100,7 @@ test "a second window gets the glyphs that the painter already has" {
 }
 
 test "a frame that points outside of its tables is refused" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Scale1x)
         if !has_renderer(mut stage) { return }
         defer stage.window.close()
@@ -132,7 +134,7 @@ test "a frame that points outside of its tables is refused" {
 }
 
 test "a closed window gives an error" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Scale1x)
         if !has_renderer(mut stage) { return }
         stage.window.close()

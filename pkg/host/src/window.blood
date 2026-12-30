@@ -88,7 +88,9 @@ pub fn Window.show(mut window: Window) needs { ui.WindowHost, NativeView } {
     if window.view != 0 { NativeView.focus(window.view) }
 }
 
-pub fn Window.set_title(window: Window, title: str) -> bool needs { ui.WindowHost } { window.inner.set_title(title) }
+/// Whether nobody can see the window, because it is minimized or under other windows, or the screen is locked. It
+/// can change at each `wait`. A window that was never shown is not covered, so it can draw its first frame.
+pub fn Window.is_covered(window: Window) -> bool needs { NativeView } { window.view != 0 && NativeView.is_covered(window.view) == 1 }
 
 /// In CSS px.
 pub fn Window.set_size(mut window: Window, width: u32, height: u32) needs { ui.WindowHost } {
@@ -111,12 +113,11 @@ pub fn Window.size(window: Window) -> Size needs { ui.WindowHost, NativeView } {
 /// Waits until something happens, but not longer than `wait_ms`. It uses no CPU while it waits. Then `next` gives
 /// the input, and `size` and `is_closing` may have changed.
 ///
-/// While the user drags an edge, the system doesn't return from here. It calls `on_live` with `context` for each
-/// new size, and that has to draw before it returns, or the old picture stays.
-pub fn Window.wait(mut window: Window, wait_ms: u64, on_live: std.ffi.CFn<ui.LiveEventCAbi> = std.ffi.CFn.null<ui.LiveEventCAbi>(), context: u64 = 0) needs { ui.WindowHost, NativeView } {
+/// While the user drags an edge, the system doesn't return from here, so the old picture stays until the drag ends.
+pub fn Window.wait(mut window: Window, wait_ms: u64) needs { ui.WindowHost, NativeView } {
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     let longest = if window.has_frames && !window.has_link { std.num.min(wait_ms, window.next_frame_ms()) } else { wait_ms }
-    let count = window.inner.poll_live(longest, mut events, on_live, context)
+    let count = window.inner.poll(longest, mut events)
     window.count_frame()
     for event in events[0..count] {
         if event.kind == ui.engine.EV_QUIT { window.is_closing = true }

@@ -33,6 +33,7 @@ uint32_t breact_host_view_set_frames(uint64_t view, uint32_t is_on) { (void)view
 uint32_t breact_host_view_copy(uint64_t view, const uint8_t *text, uint64_t length) { (void)view; (void)text; (void)length; return 0; }
 uint32_t breact_host_selection_color(uint32_t is_active) { return is_active ? 0xB3D7FFFF : 0xDCDCDCFF; }
 
+uint32_t breact_host_view_is_covered(uint64_t view) { (void)view; return 0; }
 uint32_t breact_host_view_frames(uint64_t view) { (void)view; return 0; }
 void breact_host_drive_clipboard(uint64_t view) { (void)view; }
 void breact_host_drive_mouse(uint64_t view, uint32_t kind, int32_t x, int32_t y, uint32_t clicks, uint64_t flags) {
@@ -55,10 +56,14 @@ uint32_t breact_host_drive_is_us(uint64_t view) { (void)view; return 0; }
 void breact_host_drive_insert(uint64_t view, const uint8_t *text, uint64_t length, int32_t from, int32_t to) {
     (void)view; (void)text; (void)length; (void)from; (void)to;
 }
+void breact_host_drive_insert_later(uint64_t view, const uint8_t *text, uint64_t length, uint32_t milliseconds) {
+    (void)view; (void)text; (void)length; (void)milliseconds;
+}
 void breact_host_drive_text_state(uint64_t view, int32_t *out, uint64_t length) { (void)view; (void)out; (void)length; }
+void breact_host_drive_cover(uint64_t view, uint32_t is_covered) { (void)view; (void)is_covered; }
 void breact_host_drive_close(uint64_t view) { (void)view; }
 void breact_host_drive_resize(uint64_t view, uint32_t width, uint32_t height, uint32_t width2, uint32_t height2) {
     (void)view; (void)width; (void)height; (void)width2; (void)height2;
 }
 void breact_host_drive_scale(uint64_t view, uint32_t scale) { (void)view; (void)scale; }
-uint64_t breact_host_drive_memory(void) { return 0; }
+uint64_t breact_host_drive_memory(uint32_t is_gpu) { (void)is_gpu; return 0; }
