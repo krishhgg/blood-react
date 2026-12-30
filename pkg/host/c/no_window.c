@@ -1,0 +1,52 @@
+// Systems for which there is no renderer and no input yet: `open` answers 0, and then nothing else is called.
+#include <stdint.h>
+
+uint64_t breact_host_renderer_open(uint64_t host) { (void)host; return 0; }
+void breact_host_renderer_close(uint64_t renderer, uint64_t host) { (void)renderer; (void)host; }
+void breact_host_renderer_add_glyphs(uint64_t renderer, uint32_t which, uint32_t version, uint32_t size,
+                                     const void *pixels, uint64_t length, const void *parts, uint64_t count) {
+    (void)renderer; (void)which; (void)version; (void)size; (void)pixels; (void)length; (void)parts; (void)count;
+}
+void breact_host_renderer_set_frame(uint64_t renderer, uint32_t background, const void *quads, uint64_t quad_count,
+                                    const void *sprites, uint64_t sprite_count, const void *clips, uint64_t clip_count,
+                                    const void *steps, uint64_t step_count) {
+    (void)renderer; (void)background; (void)quads; (void)quad_count; (void)sprites; (void)sprite_count;
+    (void)clips; (void)clip_count; (void)steps; (void)step_count;
+}
+void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t length) { (void)renderer; (void)out; (void)length; }
+
+uint64_t breact_host_view_open(uint64_t host) { (void)host; return 0; }
+void breact_host_view_close(uint64_t view) { (void)view; }
+void breact_host_view_focus(uint64_t view) { (void)view; }
+uint32_t breact_host_view_next(uint64_t view, int32_t *out, uint64_t length) { (void)view; (void)out; (void)length; return 0; }
+void breact_host_view_text(uint64_t view, uint32_t which, uint8_t *out, uint64_t length) { (void)view; (void)which; (void)out; (void)length; }
+uint32_t breact_host_view_scale(uint64_t view) { (void)view; return 1000; }
+void breact_host_view_set_text(uint64_t view, uint32_t takes_text, uint32_t from, uint32_t to, int32_t x, int32_t y, int32_t height) {
+    (void)view; (void)takes_text; (void)from; (void)to; (void)x; (void)y; (void)height;
+}
+void breact_host_view_end_preedit(uint64_t view) { (void)view; }
+void breact_host_view_set_cursor(uint64_t view, uint32_t css) { (void)view; (void)css; }
+uint32_t breact_host_view_set_frames(uint64_t view, uint32_t is_on) { (void)view; (void)is_on; return 0; }
+uint32_t breact_host_view_copy(uint64_t view, const uint8_t *text, uint64_t length) { (void)view; (void)text; (void)length; return 0; }
+
+void breact_host_drive_clipboard(uint64_t view) { (void)view; }
+void breact_host_drive_mouse(uint64_t view, uint32_t kind, int32_t x, int32_t y, uint32_t clicks, uint64_t flags) {
+    (void)view; (void)kind; (void)x; (void)y; (void)clicks; (void)flags;
+}
+void breact_host_drive_wheel(uint64_t view, int32_t x, int32_t y, int32_t dx, int32_t dy, uint32_t phase, uint32_t momentum) {
+    (void)view; (void)x; (void)y; (void)dx; (void)dy; (void)phase; (void)momentum;
+}
+void breact_host_drive_key(uint64_t view, uint32_t kind, uint32_t code, uint64_t flags, const uint8_t *text, uint64_t length, uint32_t is_repeat) {
+    (void)view; (void)kind; (void)code; (void)flags; (void)text; (void)length; (void)is_repeat;
+}
+void breact_host_drive_preedit(uint64_t view, const uint8_t *text, uint64_t length, uint32_t from, uint32_t to) {
+    (void)view; (void)text; (void)length; (void)from; (void)to;
+}
+void breact_host_drive_insert(uint64_t view, const uint8_t *text, uint64_t length, int32_t from, int32_t to) {
+    (void)view; (void)text; (void)length; (void)from; (void)to;
+}
+void breact_host_drive_text_state(uint64_t view, int32_t *out, uint64_t length) { (void)view; (void)out; (void)length; }
+void breact_host_drive_close(uint64_t view) { (void)view; }
+void breact_host_drive_resize(uint64_t view, uint32_t width, uint32_t height, uint32_t width2, uint32_t height2) {
+    (void)view; (void)width; (void)height; (void)width2; (void)height2;
+}

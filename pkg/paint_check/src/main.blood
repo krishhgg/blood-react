@@ -6,16 +6,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
     let words = input.trim().split(" ")
     let (first, last) = (std.num.parse_u64(words[0])?, std.num.parse_u64(words[1])?)
-    provide { ui.WindowHost, breact.host.NativeRenderer, RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, RandomGlyphs } {
         for scale in [ui.BackingScale.Scale1x, ui.BackingScale.Retina2x] {
-            let stage = match Stage.open(scale) {
-                .Ok(stage) => stage
-                .Err(error) => {
-                    std.sys.Stdio.write_out("no renderer: $error\n")?
-                    return 1
-                }
-            }
-            defer stage.close()
+            let stage = Stage.open(scale)
+            defer stage.window.close()
             // How many scenes are how far off, in whole steps of a channel.
             let flat = Vec.filled(256, 0u32)
             let curved = Vec.filled(256, 0u32)

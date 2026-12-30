@@ -48,35 +48,13 @@ pub struct Pass {
 /// `MTLPixelFormatBGRA8Unorm_sRGB`, the target that Blood 0.0.23 has.
 pub const TARGET_FORMAT: u64 = 81
 
-pub struct Renderer {
-    priv handle: u64
-    priv host: u64
-    /// A version of each atlas that the renderer has, or 0.
-    priv versions: [u32; 2]
-}
-
 /// Whether a frame reached its target. A window without a free picture skips it, and it has to be shown again.
 @derive(Copy, Eq, Show)
 pub enum Shown { Drawn, Skipped }
 
-/// Draws all frames of this window from now on.
-pub fn Renderer.open(window: Window) -> Result<Renderer, RenderError> needs { NativeRenderer } {
-    let host = window.host_handle()
-    if host == 0 { return .Err(.Unavailable) }
-    let handle = NativeRenderer.open(host)
-    if handle == 0 { return .Err(.Unavailable) }
-    .Ok(Renderer { handle, host, versions: [0, 0] })
-}
-
-/// Before or after the window closes.
-pub fn Renderer.close(mut renderer: Renderer) needs { NativeRenderer } {
-    if renderer.handle != 0 { NativeRenderer.close(renderer.handle, renderer.host) }
-    renderer.handle = 0
-}
-
-pub fn Renderer.last_pass(renderer: Renderer) -> Pass needs { NativeRenderer } {
+pub fn Window.last_pass(window: Window) -> Pass needs { NativeRenderer } {
     let state = [0u64, 0, 0, 0, 0]
-    if renderer.handle != 0 { NativeRenderer.state(renderer.handle, mut state) }
+    if window.renderer != 0 { NativeRenderer.state(window.renderer, mut state) }
     let error: Option<RenderError> = match state[4] {
         0 => .None
         1 => .Some(.Shaders)
@@ -87,31 +65,35 @@ pub fn Renderer.last_pass(renderer: Renderer) -> Pass needs { NativeRenderer } {
     Pass { count: state[0], width: state[1], height: state[2], format: state[3], error }
 }
 
-/// Draws the frame of the painter. After an error, the next call starts with all glyphs again.
-pub fn Renderer.show(mut renderer: Renderer, mut window: Window, mut painter: breact.paint.Painter, options: PresentOptions = PresentOptions {}) -> Result<Shown, RenderError> needs { ui.WindowHost, NativeRenderer } {
-    if renderer.handle == 0 || window.host_handle() != renderer.host { return .Err(.Unavailable) }
+/// Draws the frame of the painter. Each window needs a painter of its own. After an error, the next call starts
+/// with all glyphs again.
+pub fn Window.draw(mut window: Window, mut painter: breact.paint.Painter, options: PresentOptions = PresentOptions {}) -> Result<Shown, RenderError> needs { ui.WindowHost, NativeRenderer } {
+    let handle = window.renderer
+    if handle == 0 || !window.is_open() { return .Err(.Unavailable) }
     if !check_frame(painter.frame, painter.glyphs.coverage.size, painter.glyphs.colors.size) { return .Err(.BadFrame) }
-    renderer.send(0, mut painter.glyphs.coverage)
-    renderer.send(1, mut painter.glyphs.colors)
+    window.send(0, mut painter.glyphs.coverage)
+    window.send(1, mut painter.glyphs.colors)
     let frame = painter.frame
-    NativeRenderer.set_frame(renderer.handle, frame.background, frame.quads.view_of(), frame.sprites.view_of(), frame.clips.view_of(), frame.steps.view_of())
-    let before = renderer.last_pass().count
-    let _ = window.present(Frame.new(), options)
-    let pass = renderer.last_pass()
+    NativeRenderer.set_frame(handle, frame.background, frame.quads.view_of(), frame.sprites.view_of(), frame.clips.view_of(), frame.steps.view_of())
+    let before = window.last_pass().count
+    // Blood's own part of the frame is empty. Bit 1 says that it is not a new layout, for its statistics.
+    let flags = 2 | (if options.offscreen { ui.PRESENT_OFFSCREEN } else { 0 })
+    let _ = ui.WindowHost.present_frame(window.inner.host_handle(), [], [], [], [], [], [], [], [], flags, 0)
+    let pass = window.last_pass()
     if pass.error is .Some(error) {
-        renderer.versions = [0, 0]
+        window.atlas_versions = [0, 0]
         return .Err(error)
     }
     .Ok(if pass.count == before { .Skipped } else { .Drawn })
 }
 
-priv fn Renderer.send(mut renderer: Renderer, which: u64, mut atlas: breact.paint.Atlas) needs { NativeRenderer } {
+priv fn Window.send(mut window: Window, which: u64, mut atlas: breact.paint.Atlas) needs { NativeRenderer } {
     let whole = [breact.paint.Part { x: 0, y: 0, width: atlas.size, height: atlas.size }]
-    let is_new = renderer.versions[which] != atlas.version
+    let is_new = window.atlas_versions[which] != atlas.version
     if atlas.is_empty() || (!is_new && atlas.added.is_empty()) { return }
     let parts = if is_new { whole[..] } else { atlas.added.view_of() }
-    NativeRenderer.add_glyphs(renderer.handle, which.to_u32(), atlas.version, atlas.size, atlas.pixels.view_of(), parts)
-    renderer.versions[which] = atlas.version
+    NativeRenderer.add_glyphs(window.renderer, which.to_u32(), atlas.version, atlas.size, atlas.pixels.view_of(), parts)
+    window.atlas_versions[which] = atlas.version
     atlas.sent()
 }
 
