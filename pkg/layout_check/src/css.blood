@@ -17,6 +17,10 @@ priv fn read_page(text: str) -> Page fails { Refused } {
     for line in lines {
         let space = line.find(" ") ?? line.len()
         let depth = std.num.parse_u64(line[0..space]) ?? 0
+        if line.starts_with("0 ") {
+            page.more_room = std.num.parse_i64(line[2..line.len()]) ?? 0
+            continue
+        }
         if depth == 0 || depth > open.len() { fail Refused { what: "the line '$line'" } }
         let rest = line[std.num.min(space + 1, line.len())..line.len()]
         let tab = rest.find("\t") ?? rest.len()

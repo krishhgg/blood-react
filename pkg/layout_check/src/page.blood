@@ -15,6 +15,8 @@ priv struct Page {
     delays: bool = false
     asked: Vec<Asked> = []
     run: u32 = 0
+    /// How many 1/64 px longer than usual a line can be.
+    more_room: i64 = 0
     /// Whether layout asked for text that is not displayed.
     asked_hidden: bool = false
 }
@@ -55,7 +57,7 @@ impl breact.layout.Source for Page {
         source.nodes[at.to_u64()].measured += 1
         if source.nodes[at.to_u64()].image is .Some((width, height)) { return .Ready { width, height, baseline: 0, last_baseline: 0 } }
         let text = source.nodes[at.to_u64()].text ?? ""
-        measure_text(text, if source.nodes[at.to_u64()].style.rows_wrap { space } else { .MaxContent })
+        measure_text(text, if source.nodes[at.to_u64()].style.rows_wrap { space } else { .MaxContent }, source.more_room)
     }
 }
 
@@ -77,12 +79,12 @@ priv fn was_asked(mut page: Page, at: u32, space: breact.layout.Space) -> bool {
     false
 }
 
-priv fn measure_text(text: [u8], space: breact.layout.Space) -> breact.layout.Measured {
+priv fn measure_text(text: [u8], space: breact.layout.Space, more_room: i64) -> breact.layout.Measured {
     let limit = match space {
         .MinContent => 0,
         .MaxContent => breact.layout.LARGEST,
         // Chromium cuts the width to 1/64 px and lets a line be 1/64 px longer than that.
-        .Width(width) => (width * 64 / 1_000 + 1) * 1_000 / 64,
+        .Width(width) => (width * 64 / 1_000 + 1 + more_room) * 1_000 / 64,
     }
     let lines: i64 = 1
     let widest: i64 = 0
