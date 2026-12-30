@@ -32,6 +32,9 @@ test('the comparison sees the smallest wrong values', () => {
     ['font-family', '"A\\"B", "C\\\\"', 'string', `'A"B', "C\\\\"`, [`"A'B", "C\\\\"`]],
     ['font-family', 'Arial', 'string', '"Arial"', ['Arial, serif', 'Aria']],
     ['width', '12.5px', 'milli_px', 12500, [12499, 12501]],
+    ['width', '0.0625px', 'milli_px', 63, [62, 64]],
+    ['left', '-0.0625px', 'milli_px', -63, [-62, -64]],
+    ['left', '-0.0004px', 'milli_px', 0, [-1, 1]],
     ['width', '100000px', 'milli_px', 100000000, [99999500, 99999990, 100000010]],
     ['width', '10000px', 'milli_px', 10000000, [9999999, 10000001]],
     ['height', '20000%', 'percent_milli', 20000000, [19999998, 20000002]],
@@ -41,6 +44,7 @@ test('the comparison sees the smallest wrong values', () => {
     // 0.123459em and 33.3339% of 16px.
     ['letter-spacing', '1.975344px', 'percent_milli', 12345, [12344, 12346]],
     ['line-height', '5.333424px', 'percent_milli', 33333, [33332, 33334]],
+    ['flex-grow', '11000003', 'float64', 11000003, [11000002, 11000004]],
     ['line-height', '1.25', 'float64', 1.25, [1.250001, 20]],
     ['min-width', 'auto', 'enum', STYLE_PROPERTIES['min-width'].accepts.enum.auto, [STYLE_PROPERTIES['min-width'].accepts.enum['max-content'] ?? 1000]],
     ['opacity', '0.37', 'float64', 0.37, [0.37001, 0.36999]],

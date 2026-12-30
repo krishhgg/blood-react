@@ -54,6 +54,9 @@ function compute(values, fontPx) {
     const { percent } = values[css];
     if (percent !== undefined) values[css] = { percent, wholePx };
   }
+  // Chromium keeps this number as a percentage.
+  const { number } = values['line-height'];
+  if (number !== undefined) values['line-height'] = { number: Math.fround(number * 100) / 100 };
   if (values['letter-spacing'] === 'normal') values['letter-spacing'] = { px: 0 };
   for (const css of ['border-color', 'background-color']) {
     if (values[css] === 'currentcolor') values[css] = values.color;
@@ -73,24 +76,29 @@ function compute(values, fontPx) {
   values.opacity = { number: Math.min(Math.max(values.opacity.number, 0), 1) };
 }
 
-/** Is `value` between two others, in either order? */
 const isBetween = (value, one, other) => (one < value && value < other) || (other < value && value < one);
 
 /**
- * Compares after the calculation of Chromium, which keeps 32 bits, so that only its own rounding is allowed for.
- * The compiler rounds lengths to 0.001px. The wire ends at about 2147483.
+ * The compiler rounds lengths to 0.001px and half a step away from zero, and Chromium to 32 bits.
+ * Where the answer has at most half a step, it says which wire value is right. Otherwise its source can be any that both round so.
  */
 function isLength(px, found) {
+  const answer = Math.fround(found);
+  if (answer === Math.fround(px)) return true;
+  // The wire ends at about 2147483.
+  if (Math.abs(px) >= LONGEST_PX) return found / px > 1;
+  const halfSteps = Math.abs(Number((found * 2000).toPrecision(14)));
+  if (Number.isInteger(halfSteps)) return Math.round(px * 1000) === Math.sign(found) * Math.floor((halfSteps + 1) / 2);
   const [low, high] = [px - 0.0005, px + 0.0005].map(Math.fround);
-  if (Math.abs(px) >= LONGEST_PX) return found / px >= 1;
-  return low <= Math.fround(found) && Math.fround(found) <= high;
+  return low <= answer && answer <= high;
 }
 
-/** The compiler cuts percentages to 0.001%. A result on a step has started there: 50% can only be 50000. */
+/** The compiler cuts percentages to 0.001%. An answer on a step has started there. `stored` repeats the calculation of Chromium. */
 function isPercent(percent, found, stored) {
+  const answer = Math.fround(found);
   const step = Math.abs(percent) >= LONGEST_PX ? Infinity : 0.001;
-  const value = Math.fround(found);
-  return value === stored(percent) || isBetween(value, stored(percent), stored(percent + Math.sign(percent || found) * step));
+  const next = Number((percent + step * Math.sign(percent || found)).toFixed(3));
+  return answer === stored(percent) || isBetween(answer, stored(percent), stored(next));
 }
 
 /** `"serif"` is a font of that name, and `serif` is any serif font. */
@@ -107,8 +115,7 @@ function isSame(expected, found) {
   if (wholePx !== undefined) return isPercent(percent, found.px, value => Math.fround(value / 100 * Math.fround(wholePx)));
   if (percent !== undefined) return isPercent(percent, found.percent, Math.fround);
   if (expected.integer !== undefined) return expected.integer === found.integer;
-  // Chromium keeps the number of a line height as a percentage.
-  if (number !== undefined) return [number, Math.fround(number * 100) / 100].map(Math.fround).includes(Math.fround(found.number));
+  if (number !== undefined) return Math.fround(number) === Math.fround(found.number);
   if (expected.families !== undefined) return familyNames(expected.families) === familyNames(found.families);
   // Its matrices for lab() are a little off: 156.487 where the definitions give 156.509. Alpha needs none, and half a step is rounded up.
   const [red, green, blue, alpha] = expected.rgba.map((channel, i) => Math.min(Math.max(found.rgba[i], 0), 255) - channel);
