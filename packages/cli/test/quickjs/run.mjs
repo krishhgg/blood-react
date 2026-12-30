@@ -32,7 +32,7 @@ const { opened } = await import('../open-app.mjs');
 let expectsError = false;
 process.on('uncaughtException', error => {
   if (expectsError && error.message === 'broken') return;
-  console.error(error);
+  console.error(error.message, error); // The stack of an app has no message.
   process.exit(1);
 });
 const expected = [];
@@ -42,6 +42,8 @@ for (const [i, each] of cases.entries()) {
   const line = await runCase(each, nativeHost());
   expected.push({ line, apps: [...opened] });
 }
+
+delete Error.prepareStackTrace; // The apps set it.
 
 const script = await bundle(join(here, 'main.mjs'), 'react19', 'production', {
   // Tests in other folders name the same file by another way.
