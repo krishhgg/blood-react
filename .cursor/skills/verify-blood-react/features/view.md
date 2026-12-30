@@ -10,7 +10,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-layout` checks boxes, texts and text fields of small trees in px, also after another size, font or scale and after a resync.
 - `view-layout-changes` applies random commits and sizes, and compares every measure with one of a layout from nothing.
 - `view-pointer` sends moves, enter and leave, down, up and click to the node under the pointer, keeps them there while a button is down, and sets the cursor.
-- `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away.
+- `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away. Tab goes on from there, and scrolls to what gets the focus.
 - `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one.
 - `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer.
