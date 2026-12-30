@@ -38,8 +38,9 @@ pub enum Direction { Row, RowReverse, Column, ColumnReverse }
 @derive(Copy, Eq, Show)
 pub enum Wrap { No, Yes, Reverse }
 
-/// A width, a height, a limit of them, a flex basis, a margin or an inset. Compare with `is`: a call of `==` for each
-/// comparison made layout 6% slower.
+/// A width, a height, a limit of them, a flex basis, a margin or an inset.
+/// Compare with `is`, because `==` calls a function. When 42 comparisons became `is`, layout of flex lists with
+/// 1,000 and 10,000 nodes took 5% to 10% less time. That was measured once grids were built.
 @derive(Copy, Eq, Show)
 pub enum Size {
     /// Also `none` for a maximum.
@@ -171,9 +172,9 @@ priv fn stored(length: i64) -> i32 {
     std.num.clamp(length, 0 - LARGEST, LARGEST).to_i32()
 }
 
-/// Cut toward zero, as the style contract asks. `whole` is a stored length, so nothing overflows.
+/// Cut toward zero, as the style contract asks, and limited like all lengths that a style gives.
 priv fn percent_of(percent: i32, whole: i64) -> i64 {
-    percent.to_i64() * stored(whole).to_i64() / 100_000
+    stored(percent.to_i64() * stored(whole).to_i64() / 100_000).to_i64()
 }
 
 priv fn length_of(length: Length, whole: i64) -> i64 {
