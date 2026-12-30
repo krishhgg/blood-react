@@ -47,6 +47,9 @@ test('classes that change each other are found', async () => {
     'border-4 md:[border-style:var(--tw-leading,solid)] leading-6': ['md:[border-style:var(--tw-leading,solid)] < leading-6'],
     '[border-style:var(--tw-leading,none)] [--tw-leading:none]': [],
     '[border-style:var(--tw-leading,none)] [--tw-leading:solid]': ['[border-style:var(--tw-leading,none)] < [--tw-leading:solid]'],
+    // A value that is no CSS.
+    'border-2 [--tw-border-style:"solid]': ['border-2 < [--tw-border-style:"solid]'],
+    'border-2 [--tw-border-style:solid\\]': ['border-2 < [--tw-border-style:solid\\]'],
   };
   for (const [list, expected] of Object.entries(cases)) assert.deepEqual(conflicts(list), expected, list);
   const [conflict] = findConflicts(plain.translate(['leading-6', 'md:text-lg']).values());

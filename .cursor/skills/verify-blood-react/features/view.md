@@ -13,7 +13,8 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away. Tab goes on from there, and scrolls to what gets the focus.
 - `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one.
 - `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
-- `view-wheel` scrolls the text of a field or the scroller under the pointer.
+- `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
+- `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
 - `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
 
 ## How to get to it (user POV)
@@ -32,7 +33,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 
 ## Gotchas
 
-- With `--engine vm`, leave out the tests with random commits (`--skip-tag native`), because they need more memory than the VM allows.
+- With `--engine vm`, leave out the tests that are tagged `native` (`--skip-tag native`), because they need more memory than the VM allows.
 - The text comes from a simple font of the tests, in which each letter is 8 px wide at 16 px. Real fonts need a Mac.
 - The place of a `sticky` box is the one without scrolling, also in a measure.
 - Style tables, `hover` and other conditions are not there yet. A node has only the values that `OP_SET_STYLE` gives it.

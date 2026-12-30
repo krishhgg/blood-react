@@ -53,7 +53,7 @@ jobs:
   tailwind-classes:
     name: Tailwind classes to style values
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: packages/tailwind
@@ -66,7 +66,7 @@ jobs:
           node-version: '22'
       - name: Install Tailwind, the CSS parser and the compiler from the lockfile
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check the translation and the recorded answers of Chromium
+      - name: Check the translation, the recorded answers of Chromium and the page of utilities
         run: corepack pnpm test
       - name: Check that broken code is noticed
         run: corepack pnpm test:breaks
@@ -277,14 +277,17 @@ jobs:
       - name: Layout against the recorded boxes of Chromium
         run: node scripts/compare-layout.mjs
 
-      - name: Boxes under a point against the recorded ones of Chromium
-        run: node scripts/compare-scene.mjs
-
       - name: What the random pages of layout have
         run: node --test scripts/layout-pages.test.mjs
 
       - name: Layout with 100,000 levels
         run: node scripts/compare-layout.mjs --measure
+
+      - name: Painted boxes, clips and groups against the recorded pictures of Chromium
+        run: node scripts/compare-paint.mjs
+
+      - name: Boxes under a point against the recorded ones of Chromium
+        run: node scripts/compare-scene.mjs
 
       - name: Scheduler and lane in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood
@@ -306,42 +309,6 @@ jobs:
           node scripts/compare-tree.mjs --asan
           node scripts/compare-scheduler.mjs --asan --seeds 200
           node scripts/compare-lane.mjs --asan --seeds 420
-          blood test --asan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
-          blood test --tsan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
-
-      - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
-        with:
-          node-version: '22'
-
-      - name: Bridge recovery with React in QuickJS on the native lane
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: packages/reconciler
-        run: |
-          set -euo pipefail
-          command -v localedef >/dev/null && [ -e /usr/share/i18n/locales/de_DE ] || { sudo apt-get update; sudo apt-get install -y --no-install-recommends locales; }
-          corepack pnpm install --frozen-lockfile --ignore-scripts
-          (cd adapters/react18 && corepack pnpm install --frozen-lockfile --ignore-scripts)
-          (cd adapters/react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
-          corepack pnpm test:native
-          node adapters/quickjs/run.mjs --tsan
-          node adapters/quickjs/run-races.mjs
-          node adapters/quickjs/run-races.mjs --tsan
-          node adapters/quickjs/run-first-frame.mjs
-          node adapters/quickjs/run-page.mjs --asan
-
-      - name: React apps with Tailwind classes in QuickJS on the native lane
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
-          (cd packages/tailwind && corepack pnpm build)
-          (cd packages/cli && corepack pnpm test:native)
-          demos/first-app/build.sh
-          (cd demos/first-app && corepack pnpm test:native)
-          node scripts/compare-app.mjs
 
       - name: No-webview audit self-test
         shell: bash
@@ -354,6 +321,109 @@ jobs:
       - name: Startup harness self-test
         shell: bash
         run: node benchmarks/harness/run-startup.mjs --self-test
+
+  react-in-quickjs:
+    name: React in QuickJS on the native lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure Clang 16+
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major=0
+          if command -v clang >/dev/null 2>&1; then
+            clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+            clang_major=${clang_major:-0}
+          fi
+          if [ "$clang_major" -lt 16 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+            clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+            clang_major=${clang_major:-0}
+          fi
+          clang --version
+          if [ "$clang_major" -lt 16 ]; then
+            echo "Clang 16+ is required, found version ${clang_major}" >&2
+            exit 1
+          fi
+
+      - name: Cache Blood release archive
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood-ci
+          key: blood-archive-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: bash scripts/install-blood-ci.sh
+
+      - name: Verify Blood version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_output=$(blood --version)
+          echo "${version_output}"
+          case "${version_output}" in
+            "blood ${BLOOD_VERSION}"|"blood ${BLOOD_VERSION} "*) ;;
+            *)
+              echo "Expected Blood ${BLOOD_VERSION}, got: ${version_output}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Fetch locked Blood packages
+        if: hashFiles('package.lock') != ''
+        run: blood pkg fetch
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: JavaScript's thread under the address and the thread sanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+          if [ ! -e "$(clang -print-file-name=libclang_rt.tsan-$(uname -m).a)" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
+          fi
+          blood test --asan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
+          blood test --tsan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
+
+      - name: Bridge recovery with React in QuickJS on the native lane
+        shell: bash
+        working-directory: packages/reconciler
+        run: |
+          set -euo pipefail
+          command -v localedef >/dev/null && [ -e /usr/share/i18n/locales/de_DE ] || { sudo apt-get update; sudo apt-get install -y --no-install-recommends locales; }
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          (cd adapters/react18 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+          (cd adapters/react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+          corepack pnpm test:native
+
+          node adapters/quickjs/run.mjs --tsan
+          node adapters/quickjs/run-races.mjs
+          node adapters/quickjs/run-races.mjs --tsan
+          node adapters/quickjs/run-first-frame.mjs
+          node adapters/quickjs/run-page.mjs --asan
+
+      - name: React apps with Tailwind classes in QuickJS on the native lane
+        shell: bash
+        run: |
+          set -euo pipefail
+          for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+          (cd packages/tailwind && corepack pnpm build)
+          (cd packages/cli && corepack pnpm test:native)
+          demos/first-app/build.sh
+          (cd demos/first-app && corepack pnpm test:native)
+          node scripts/compare-app.mjs
 
   wasm-check:
     name: Wasm toolchain check

@@ -95,6 +95,19 @@ test "all that is in a box with an opacity is in one group, also what is fixed t
     assert (origin.0 + rect.x.to_i64(), origin.1 + rect.y.to_i64()) == (9_000i64, 7_000i64)
 }
 
+test "what is fixed to the window stays there if the page is scrolled, also in a group with an opacity" {
+    let page = page_of([(1, block(900, 900)), (2, block(10, 10))])
+    page.nodes[0].scroll = breact.view.Scroll { x: 40_000, y: 60_000 }
+    page.nodes[1].paint.opacity = 0.5
+    page.nodes[2].style.position = .Fixed
+    page.nodes[2].style.inset = [.Px(7_000), .Auto, .Auto, .Px(9_000)]
+    let (scene, _maker) = made(mut page)
+    let box = box_of(scene, 2)
+    let origin = scene.origin(box.group)
+    assert box.group == box_of(scene, 1).group
+    assert (origin.0 + box.rect.x.to_i64(), origin.1 + box.rect.y.to_i64()) == (9_000i64, 7_000i64)
+}
+
 test "radii shrink until they fit, and a clip has the ones of the padding box" {
     let page = page_of([(1, scroller(100, 40)), (2, block(200, 200)), (1, block(100, 40)), (1, block(60, 60))])
     page.nodes[1].paint.radius = .Px(8_000)

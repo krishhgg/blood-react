@@ -21,12 +21,18 @@ let unanswered = 0; // Key events whose handler runs later.
 let activity = 0; // Grows with everything that happens, so the host can see that nothing does any more.
 
 const { random, oneIn } = seeded(globalThis.raceSeed * 2 + 1); // The host's numbers start from the seed itself.
+const damage = [wire.ERR_TRUNCATED, wire.ERR_BAD_MAGIC];
 let calm = false;
 
 function openRoot(root_id, root_incarnation) {
   const app = { root_id, root_incarnation, state: { items: [], value: 'start', width: 800_000 } };
   const listener = {
-    receive(message) { activity++; bridge.receive(message); },
+    receive(message) {
+      activity++;
+      // These are what a damaged chunk leads to. Another one is a bug that a rebuild would hide.
+      must(message.kind !== 'rejected' || damage.includes(message.error_code), `Blood rejected a commit with ${message.error_code}`);
+      bridge.receive(message);
+    },
     onEvent(event) { activity++; onEvent(app, event); },
   };
   const bridge = app.bridge = new RootBridge({
@@ -160,12 +166,26 @@ async function rest() {
   console.log(`rest ${busy ? 'busy' : activity}`);
 }
 
-function check(root_id, root_incarnation, hex) {
+/** Whether the record has what the application last asked for. The host knows how wide the window is. */
+function checkContent({ bridge, state: { items, value, width } }, host_width) {
+  const children = [];
+  for (let child = bridge.record.root.first; child; child = child.next) children.push(child);
+  const prop = (node, name) => node.fields.props.get(name)?.value;
+  const [input, , ...rest] = children; // The second has the width as a text, which the frames are checked for.
+  must(width === host_width && prop(input, 'width') === width, `the window is ${host_width} wide, and the application has ${width}`);
+  must(input.input.text === value, `the input has the text ${input.input.text}, and the application ${value}`);
+  const found = JSON.stringify(rest.slice(0, items.length).map(node => prop(node, 'label')));
+  must(found === JSON.stringify(items.map(({ label }) => label)), 'the application has other items');
+  must(rest.length === items.length + (isDeep ? 1 : 0), 'the tree has more than the items');
+}
+
+function check(root_id, root_incarnation, hex, host_width) {
   const app = roots.get(root_id);
   must(app && app.root_incarnation === root_incarnation, `root ${root_id}/${root_incarnation} is only open in Blood`);
   const { bridge } = app;
   const difference = sameTree(hex, bridge);
   must(!difference, `root ${root_id}/${root_incarnation} differs: ${difference}`);
+  checkContent(app, host_width);
   roots.delete(root_id);
 }
 

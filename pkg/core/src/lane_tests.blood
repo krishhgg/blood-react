@@ -271,7 +271,7 @@ test "an event that waits isn't sent once JavaScript has closed the root" {
     assert lane.unread_events().is_empty() && lane.thread().roots()[0].root.state().last_event_seq == 0
 }
 
-test "what the user typed stays until JavaScript answers it" {
+test "what the user typed is kept on a live node of an open root" {
     let lane = lane_with([1])
     let payload: Vec<u8> = []
     push_create(mut payload, 2, breact.wire.NODE_KIND_INPUT)
@@ -286,7 +286,11 @@ test "what the user typed stays until JavaScript answers it" {
     assert content.text == "ab" && content.edit.rev == 1 && content.edit.selection == selection
     assert !lane.record_local_edit(mount_of(1), breact.wire.NodeId { gen: 2, ..id }, 2, "c", selection)
     assert !lane.record_local_edit(mount_of(2), id, 2, "c", selection)
-    assert lane.close_root(mount_of(1), breact.wire.CLOSE_REASON_USER)
+    let closed_by_host = lane.clone()
+    assert closed_by_host.close_root(mount_of(1), breact.wire.CLOSE_REASON_USER)
+    assert !closed_by_host.record_local_edit(mount_of(1), id, 2, "c", selection)
+    // The host has not handled this close yet.
+    assert lane.close(mount_of(1))
     assert !lane.record_local_edit(mount_of(1), id, 2, "c", selection)
 }
 
