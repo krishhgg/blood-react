@@ -60,7 +60,7 @@ An imported CSS file is for Tailwind: `@theme` and `@utility` count, and all els
 
 - `View` is a box, `Text` a paragraph, `Button` a button, `TextInput` a field for one line, `TextArea` one for many lines, and `ScrollView` a box that scrolls. A `Text` inside of a `Text` is a part of that text, with its own font and color only.
 - `onClick`, `onKeyDown`, `onFocus` and `onBlur` go up from the target as in the DOM, and `stopPropagation()` ends that. Enter and Space click a button that has the focus.
-- A field with `value` shows what React says, and one with `defaultValue` or neither keeps its own text. `onChange` runs after each edit, and `event.target.value` or `ref.current.value` has the text.
+- A field with `value` shows what React says, and one with `defaultValue` or neither keeps its own text. `onChange` runs after each edit, and `event.target.value` or `ref.current.value` has the text. If the app changes or refuses what was typed, the caret stays where the user types, where a browser puts it at the end.
 - `preventDefault()` in `onKeyDown` stops what the key does to a field, if the field itself had an `onKeyDown` when it was made: the host waits for an answer only from such fields.
 - A handler that throws does not stop the others. The error goes to the log of the host, with its place in the source of the app.
 

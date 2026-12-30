@@ -529,7 +529,7 @@ test('a rejected edit is taken back, and an unrelated update leaves it alone', (
   assert.deepEqual(shown(node), ['ba', 1, 1]);
   record.restoreValue(node);
   assert.deepEqual(kinds(commit()), ['SetText', 'SetEditState']);
-  assert.deepEqual(shown(node), ['a', 1, 1]);
+  assert.deepEqual(shown(node), ['a', 0, 0]); // The caret is where it was before the edit.
   record.restoreValue(node);
   assert.deepEqual(commit().ops, []);
 
@@ -538,11 +538,11 @@ test('a rejected edit is taken back, and an unrelated update leaves it alone', (
   record.restoreValue(node);
   const late = type(node, 'd');
   commit();
-  assert.deepEqual(shown(node), ['acd', 3, 3]);
+  assert.deepEqual(shown(node), ['cda', 2, 2]);
   receive(node, late);
   record.restoreValue(node);
   commit();
-  assert.deepEqual(shown(node), ['a', 1, 1]);
+  assert.deepEqual(shown(node), ['a', 0, 0]);
 });
 
 test('an input React does not control keeps its text and selection through two rebuilds', () => {
@@ -636,6 +636,8 @@ test('edits that are out of date change nothing', () => {
   assert.equal(record.recordEdit(node, readEdit(older)), false);
   assert.equal(record.recordEdit(node, readEdit(select(node, 0))), false); // The selection is new, but not the text.
   assert.equal(record.recordEdit(node, readEdit(type(node, 'e'))), true);
+  const same = readEdit(select(node, 0));
+  assert.equal(record.recordEdit(node, { ...same, edit_rev: same.edit_rev + 1n }), false); // Nor with a revision of its own.
   record.update(node, { value: 'set' });
   commit();
   assert.equal(shown(node)[0], 'set');
@@ -698,7 +700,25 @@ test('a selection event does not undo the text React sent for the same revision'
   receive(node, select(node, 1));
   fail();
   rebuild();
-  assert.deepEqual(shown(node), ['😺', 0, 0]);
+  assert.deepEqual(shown(node), ['😺', 2, 2]);
+});
+
+test('the caret stays beside what React left as it was', () => {
+  const { record, field, commit, type, select, receive, shown } = setup();
+  const node = field({ value: '' });
+  commit();
+  for (const [typed, caret, text, expected] of [
+    ['12x3', 3, '123', 2], ['ONxTWO', 3, 'ONXTWO', 3], ['abxcde', 3, 'abxcd', 3], ['12345', 4, '12,345', 5], ['one', 2, 'ONE', 2],
+    ['5', 1, '5 €', 3], ['aaXa', 3, 'aaa', 2], ['hello', 0, '', 0],
+  ]) {
+    receive(node, select(node, 0, shown(node)[0].length));
+    receive(node, type(node, typed));
+    receive(node, select(node, caret));
+    record.update(node, { value: text });
+    record.restoreValue(node);
+    commit();
+    assert.deepEqual(shown(node), [text, expected, expected], `${typed} at ${caret}`);
+  }
 });
 
 test('a selection is always a place in the text it is sent with', () => {
