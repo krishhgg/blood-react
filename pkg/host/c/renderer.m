@@ -1,3 +1,4 @@
+#include <stdlib.h>
 // Draws the frames of breact.paint with Metal, in a pass of its own at the end of Blood's frame.
 //
 // Blood calls `pass` for each frame it presents, with its command buffer and target. We draw into a view of
@@ -180,6 +181,14 @@ static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> 
 static bool makePipelines(BreactRenderer *r, id<MTLDevice> device) {
     if (r->device == device) return r->layer != nil;
     r->device = device;
+    static BreactRenderer *first;
+    if (getenv("BREACT_SHARE")) {
+        if (first && first != r && first->device == device) {
+            r->quads = first->quads; r->glyphs = first->glyphs; r->colorGlyphs = first->colorGlyphs; r->layer = first->layer;
+            return r->layer != nil;
+        }
+        if (!first) first = r;
+    }
     NSError *error = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:SHADERS options:nil error:&error];
     if (!library) {
@@ -384,4 +393,19 @@ void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t lengt
     out[2] = r->height;
     out[3] = r->format;
     out[4] = r->failed ? r->failed : atomic_exchange(&r->gpuFailed, false) ? FAILED_GPU : FAILED_NONE;
+}
+
+// Temporary: Metal without a window.
+void breact_host_drive_metal(uint32_t kind) {
+    @autoreleasepool {
+        static id<MTLDevice> device;
+        static id<MTLLibrary> kept;
+        if (!device) device = MTLCreateSystemDefaultDevice();
+        if (!kept) kept = [device newLibraryWithSource:SHADERS options:nil error:nil];
+        if (kind == 0) { BreactRenderer *r = [BreactRenderer new]; makePipelines(r, device); }
+        if (kind == 1) (void)[device newLibraryWithSource:SHADERS options:nil error:nil];
+        if (kind == 2) (void)pipeline(device, kept, @"quad_corner", @"quad_px");
+        if (kind == 3) (void)[device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+        if (kind == 4) (void)[device newCommandQueue];
+    }
 }

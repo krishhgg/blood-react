@@ -744,36 +744,59 @@ test "a hidden window that wants frames gets them from the clock, and none after
 /// Temporary: which part leaves memory on this Mac.
 test "what windows leave" {
     if !is_mac() { return }
+    let how = provide { std.sys.SystemEnv } { asked("BREACT_HOW") }
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, NoGlyphs } {
-        for how in 0u32..11 {
-            let line = "LEFT how $how, heap and GPU KiB:"
-            for i in 0u32..40 {
-                if how >= 7 {
-                    // Only Blood's window, and then with one of our two parts.
-                    let bare = ui.Window.open(300.0, 200.0, "test", ui.tokens.Theme.Light, ui.SurfaceMode.Standard { start_hidden: true })
-                    let host = bare.host_handle()
-                    if how == 8 {
-                        let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
-                        for _ in 0..3 { let _ = bare.poll(5, mut events) }
-                    }
-                    if how == 9 { NativeView.close(NativeView.open(host)) }
-                    if how == 10 { NativeRenderer.close(NativeRenderer.open(host), host) }
-                    bare.close()
-                } else {
-                    let window = if how == 5 { Window.open_picture(300.0, 200.0, ui.BackingScale.Scale1x) } else { Window.open(300.0, 200.0, "test") }
-                    let painter = breact.paint.Painter.new()
-                    let size = window.size()
-                    painter.paint(a_button(), size.scale, size.device_width, size.device_height)
-                    if how >= 1 { let _ = window.draw(mut painter, PresentOptions { offscreen: how == 2 || how == 3 || how == 5 }) }
-                    if how == 3 { let _ = window.read_pixels() }
-                    if how == 4 { for _ in 0..3 { window.wait(5); let _ = window.draw(mut painter) } }
-                    if how == 6 { window.set_frames(true); window.wait(20) }
-                    window.close()
-                }
-                if i % 10 == 9 { line = "$line ${NativeDriver.memory(0) / 1024}+${NativeDriver.memory(1) / 1024}" }
+        let line = "LEFT $how, heap and GPU KiB:"
+        for i in 0u32..100 {
+            if how.starts_with("metal") {
+                for kind in 0u32..5 { if how == "metal$kind" { NativeDriver.metal(kind) } }
+            } else {
+                let window = Window.open(300.0, 200.0, "test")
+                let painter = breact.paint.Painter.new()
+                let size = window.size()
+                painter.paint(a_button(), size.scale, size.device_width, size.device_height)
+                // Blood presents, and nothing of ours draws.
+                if how == "blood" { NativeRenderer.close(window.renderer, window.inner.host_handle()) }
+                if how == "blood" { let _ = ui.WindowHost.present_frame(window.inner.host_handle(), [], [], [], [], [], [], [], [], 2 | ui.PRESENT_OFFSCREEN, 0) }
+                if how == "blood" { window.renderer = 0 }
+                if how == "draw" { let _ = window.draw(mut painter, PresentOptions { offscreen: true }) }
+                window.wait(5)
+                window.close()
             }
-            assert NativeDriver.memory(0) > 0
-            provide { std.sys.Host } { std.sys.Stdio.eprintln(line) }
+            if i % 20 == 19 { line = "$line ${NativeDriver.memory(0) / 1024}+${NativeDriver.memory(1) / 1024}" }
+        }
+        assert NativeDriver.memory(0) > 0
+        provide { std.sys.Host } { std.sys.Stdio.eprintln(line) }
+    }
+}
+
+/// Temporary.
+test "clicks on a window without the focus" {
+    if !is_mac() || provide { std.sys.SystemEnv } { asked("BREACT_RUN_VISIBLE_TESTS") } != "1" { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        for _ in 0..3 {
+            let one = Window.open(300.0, 200.0, "one")
+            one.show()
+            for _ in 0..10 { one.wait(50) }
+            let two = Window.open(300.0, 200.0, "two")
+            two.show()
+            for _ in 0..10 { two.wait(50) }
+            while one.next() is .Some(_) {}
+            for is_key in [false, true] {
+                if is_key { one.show(); for _ in 0..10 { one.wait(50) } }
+                while one.next() is .Some(_) {}
+                let had = one.drive_is_key()
+                one.drive_mouse(MOUSE_MOVED, 100.0, 90.0)
+                one.drive_mouse(MOUSE_DOWN, 100.0, 90.0)
+                for _ in 0..5 { one.wait(50) }
+                let got = one.inputs()
+                one.drive_mouse(MOUSE_UP, 100.0, 90.0)
+                for _ in 0..5 { one.wait(50) }
+                assert got.len() < 100
+                provide { std.sys.Host } { std.sys.Stdio.eprintln("CLICK had the focus $had, has it ${one.drive_is_key()}: $got and then ${one.inputs()}") }
+            }
+            one.close()
+            two.close()
         }
     }
 }

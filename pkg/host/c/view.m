@@ -200,7 +200,6 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     NSRange selected, marked;
     // Nobody can see the window: it is minimized or under others, or the screen is locked.
     bool isCovered;
-    NSTimeInterval pressedAt;
     // The frames of the display that the link gave.
     uint32_t ticks;
     NSRect caret;
@@ -281,7 +280,6 @@ static void note(const char *what, NSEvent *event, int buttons) {
     if (button <= BUTTON_MIDDLE) buttons |= MOD_BUTTON_LEFT << (button - 1);
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     isInside = true;
-    pressedAt = event.timestamp;
     PUSH(DOWN, thousandths(at.x), thousandths(at.y), button, (int32_t)MAX(event.clickCount, 1), [self mods:event.modifierFlags]);
 }
 
@@ -297,8 +295,6 @@ static void note(const char *what, NSEvent *event, int buttons) {
 
 - (void)mouseMoved:(NSEvent *)event {
     note("moved", event, buttons);
-    // From before the press, but handed on after it.
-    if (buttons && event.timestamp <= pressedAt) return;
     // No button is down, so the system kept a release for itself.
     if (buttons) {
         buttons = 0;
@@ -731,6 +727,10 @@ static void drive(NSEvent *event) {
     static id monitor;
     if (!monitor) monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *each) {
         NSWindow *window = each.window;
+        if (each.type <= NSEventTypeMouseMoved && getenv("BREACT_LOG_MOUSE")) {
+            fprintf(stderr, "MOUSE event of type %ld at %.6f for window %ld: visible %d, key %d, program active %d\n", (long)each.type, each.timestamp,
+                (long)each.windowNumber, window.isVisible, window.isKeyWindow, NSApp.isActive);
+        }
         if (each.type == NSEventTypeScrollWheel && !window) {
             NSWindow *meant = [NSApp windowWithWindowNumber:CGEventGetIntegerValueField(each.CGEvent, kCGEventSourceUserData)];
             if (![meant.firstResponder isKindOfClass:BreactView.class]) return each;
@@ -919,6 +919,8 @@ void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
         tellScale(window.contentView);
     }
 }
+
+uint32_t breact_host_drive_is_key(uint64_t handle) { return getenv("BREACT_NO_WAIT") || viewOf(handle).window.isKeyWindow; }
 
 // The bytes that the process has on its heap and on the GPU. What the system counts against the process goes up and
 // down by tens of MiB, as it takes memory back late.

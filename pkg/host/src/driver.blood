@@ -4,6 +4,8 @@ namespace breact.host
 pub extern service NativeDriver {
     fn scale(view: u64, scale: u32) = "breact_host_drive_scale"
     fn memory(is_gpu: u32) -> u64 = "breact_host_drive_memory"
+    fn is_key(view: u64) -> u32 = "breact_host_drive_is_key"
+    fn metal(kind: u32) = "breact_host_drive_metal"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
     fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"
@@ -38,6 +40,9 @@ pub const COMMAND: u64 = 0x100008
 pub fn Window.drive_clipboard(window: Window) needs { NativeDriver } {
     if window.view != 0 { NativeDriver.clipboard(window.view) }
 }
+
+/// Whether the window has the focus. A click on a visible window without it only gives it the focus.
+pub fn Window.drive_is_key(window: Window) -> bool needs { NativeDriver } { window.view != 0 && NativeDriver.is_key(window.view) == 1 }
 
 /// Positions are in CSS px.
 pub fn Window.drive_mouse(window: Window, kind: u32, x: f64, y: f64, clicks: u32 = 1, flags: u64 = 0) needs { NativeDriver } {

@@ -239,15 +239,22 @@ jobs:
         if: runner.os == 'macOS' && !cancelled()
         env:
           BREACT_LOG_MOUSE: "1"
+          BLOOD_NO_VERDICT_CACHE: "1"
           BREACT_RUN_VISIBLE_TESTS: "1"
           BREACT_PICTURES: ${{ runner.temp }}/again
         run: |
           mkdir -p "$BREACT_PICTURES"
-          blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
-          blood test --timeout 120 --show-output -k "what apps leave" pkg/app || true
-          blood test --timeout 120 --show-output -k "takes no more memory" pkg/app || true
+          for how in bare blood draw metal0 metal1 metal2 metal3 metal4; do
+            BREACT_HOW=$how blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
+          done
+          BREACT_SHARE=1 BREACT_HOW=draw blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
+          blood test --timeout 60 --show-output -k "clicks on a window without" pkg/host || true
+          export BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js"
           for i in 1 2 3; do
-            BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 --show-output -k "pictures of the first app" pkg/app || true
+            echo "without waiting for the focus"
+            BREACT_NO_WAIT=1 blood test --timeout 60 --show-output -k "the first app" pkg/app || true
+            echo "waiting for it"
+            blood test --timeout 60 --show-output -k "the first app" pkg/app || true
           done
 
       - name: Keep the pictures of the windows
