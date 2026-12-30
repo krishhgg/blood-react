@@ -38,6 +38,7 @@ const BREAKS = [
   ['values.js', 'if (!Number.isInteger(weight))', 'if (false)'],
   ['values.js', 'if (isSign &&', 'if (false &&'],
   ['values.js', 'Math.min(Math.max(value, I32_MIN), I32_MAX)', 'value'],
+  ['values.js', 'return quote(first[4].value);', 'return PLAIN_NAME.test(first[4].value) ? first[4].value : quote(first[4].value);'],
   ['declarations.js', 'parts[i] ?? parts[i - 2] ?? parts[0]', 'parts[i] ?? parts[0]'],
   ['declarations.js', "parts[at] ?? '0%'", "parts[at] ?? 'auto'"],
   ['declarations.js', "property !== 'max-lines'", 'true'],

@@ -40,6 +40,6 @@ For the values it uses four packages of [CSSTools](https://github.com/csstools/p
 ```sh
 corepack pnpm install --frozen-lockfile --ignore-scripts
 corepack pnpm test                         # tests, with the recorded answers of Chromium
-corepack pnpm test:breaks                  # breaks the code in 137 ways and expects each to be noticed
+corepack pnpm test:breaks                  # breaks the code in 138 ways and expects each to be noticed
 node test/chromium.mjs "$CHROMIUM" --check # compares again with a browser
 ```

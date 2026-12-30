@@ -15,13 +15,13 @@ const INITIAL = contract.wide_keywords.initial;
 
 const keywordOf = (property, number) => Object.entries(property.accepts.enum).find(([, value]) => value === number)?.[0];
 
-/** What CSS would call the value: a keyword, `{ px }`, `{ percent }`, `{ number }`, `{ rgba }` or `{ families }`. */
+/** What CSS would call the value: a keyword, `{ px }`, `{ percent }`, `{ number }`, `{ integer }`, `{ rgba }` or `{ families }`. */
 function fromWire(property, { kind, value }, plain) {
   switch (kind) {
     case 'milli_px': return { px: value / 1000 };
     case 'percent_milli': return { percent: value / 1000 };
     case 'float64': return { number: value };
-    case 'int32': return property.css.startsWith('grid-template') ? `repeat(${value}, minmax(0px, 1fr))` : { number: value };
+    case 'int32': return property.css.startsWith('grid-template') ? `repeat(${value}, minmax(0px, 1fr))` : { integer: value };
     case 'color_rgba8': return { rgba: value };
     case 'string': return { families: value };
     default:
@@ -44,6 +44,7 @@ function fromChromium(property, text) {
   if (property.accepts.string) return { families: text };
   const number = /^(-?[\d.]+(?:e[+-]\d+)?)(px|%)?$/.exec(text);
   if (!number) return text;
+  if (property.accepts.int32) return { integer: Number(number[1]) };
   return { [{ px: 'px', '%': 'percent' }[number[2]] ?? 'number']: Number(number[1]) };
 }
 
@@ -77,9 +78,14 @@ function compute(values) {
   values.opacity = { number: Math.min(Math.max(values.opacity.number, 0), 1) };
 }
 
-// Chromium prints six digits.
-const isNear = (a, b, step) => Math.abs(a - b) <= step + 1e-5 * Math.max(Math.abs(a), Math.abs(b));
-const familyNames = text => text.replace(/["']/g, '').replace(/BlinkMacSystemFont/g, 'system-ui');
+/** Chromium prints six digits, so half of the last one can be missing. */
+const lostDigits = value => value === 0 ? 0 : 0.501 * 10 ** (Math.floor(Math.log10(Math.abs(value))) - 5);
+const isNear = (a, b, step) => Math.abs(a - b) <= step + lostDigits(b);
+
+/** Chromium leaves the quotes out where they change nothing. `"serif"` is a font of that name, and `serif` is any serif font. */
+const GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math)$/i;
+const familyNames = text => [...text.matchAll(/\s*(?:"([^"]*)"|'([^']*)'|([^,]*))\s*(?:,|$)/g)].map(([, double, single, bare]) =>
+  GENERIC.test(bare) ? bare : JSON.stringify(double ?? single ?? bare)).join();
 
 function isSame(expected, found) {
   if (typeof expected === 'string' || typeof found === 'string') return expected === found;
@@ -87,6 +93,7 @@ function isSame(expected, found) {
   // The compiler rounds lengths to 0.001px and cuts percentages to 0.001%.
   if (expected.px !== undefined) return isNear(expected.px, found.px, 0.000501);
   if (expected.percent !== undefined) return isNear(expected.percent, found.percent, 0.001);
+  if (expected.integer !== undefined) return expected.integer === found.integer;
   if (expected.number !== undefined) return isNear(expected.number, found.number, 0);
   if (expected.families !== undefined) return familyNames(expected.families) === familyNames(found.families);
   // Its matrices for lab() are a little off: 156.487 where the definitions give 156.509.

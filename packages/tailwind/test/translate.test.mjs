@@ -88,6 +88,7 @@ test('shorthands', () => {
 
 test('font families', () => {
   assert.deepEqual(values('font-["Open_Sans",Arial_Black,serif]'), { 'font-family': ['string', '"Open Sans", Arial Black, serif'] });
+  assert.deepEqual(values(`font-['serif',Arial]`), { 'font-family': ['string', '"serif", Arial'] });
   assert.deepEqual(values(String.raw`[font-family:\33_a]`), { 'font-family': ['string', '"3a"'] });
   // In browsers every character outside of ASCII can be part of a name.
   for (const name of ['My©Font', 'x®', 'a\u00a0b', '©\\2a', '\u{1f600}']) {
