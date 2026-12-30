@@ -198,7 +198,8 @@ static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> 
 }
 
 // All windows of a device share one set, which stays. A virtual GPU keeps memory of each set that has drawn, also when
-// it is gone.
+// it is gone. It needs no lock: Blood calls the pass on the thread that shows a frame or reads the pixels, and its
+// compiler refuses a `fork` that does so, as neither service of a window is `shareable`.
 static BreactShaders *shadersOf(id<MTLDevice> device) {
     static BreactShaders *all;
     if (all && all->device == device) return all;
