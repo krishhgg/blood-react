@@ -2,26 +2,32 @@
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <objc/runtime.h>
 
 static NSWindow *newest(void) {
     NSWindow *found = nil;
     for (NSWindow *window in NSApp.windows) {
-        if ([window.contentView conformsToProtocol:@protocol(NSTextInputClient)] || window.contentView.subviews.count > 0) {
-            if (!found || window.windowNumber > found.windowNumber) found = window;
-        }
+        if (![window.firstResponder conformsToProtocol:@protocol(NSTextInputClient)]) continue;
+        if (!found || window.windowNumber > found.windowNumber) found = window;
     }
     return found;
 }
 
-static NSView *client_in(NSView *view) {
-    if ([view conformsToProtocol:@protocol(NSTextInputClient)]) return view;
-    for (NSView *each in view.subviews) {
-        if ([each conformsToProtocol:@protocol(NSTextInputClient)]) return each;
-    }
-    return nil;
-}
+static NSView<NSTextInputClient> *client(void) { return (NSView<NSTextInputClient> *)newest().firstResponder; }
 
-static NSView<NSTextInputClient> *client(void) { return (NSView<NSTextInputClient> *)client_in(newest().contentView); }
+// The app hands keys only to the window that has the focus. Ours is hidden and must not take the focus of the user,
+// so in this process the app hands them to the window that they name. Shortcuts are left out, as they go to the menu first.
+static void handKeysToHiddenWindows(void) {
+    static bool isDone;
+    if (isDone) return;
+    isDone = true;
+    Method method = class_getInstanceMethod(NSApplication.class, @selector(sendEvent:));
+    void (*original)(id, SEL, NSEvent *) = (void (*)(id, SEL, NSEvent *))method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(id app, NSEvent *event) {
+        if (event.type == NSEventTypeKeyDown && event.window && !event.window.isKeyWindow) [event.window sendEvent:event];
+        else original(app, @selector(sendEvent:), event);
+    }));
+}
 
 static NSString *string(const uint8_t *text, size_t len) {
     return [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
@@ -35,6 +41,7 @@ int32_t breact_coretext_ime_check_is_us(void) {
     TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
     NSString *name = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
     BOOL is_us = [@[@"com.apple.keylayout.US", @"com.apple.keylayout.ABC", @"com.apple.keylayout.USExtended"] containsObject:name];
+    if (!is_us) fprintf(stderr, "LEFT OUT: the dead keys were not tested. They need the keyboard layout U.S. or ABC, and this is %s.\n", name.UTF8String);
     CFRelease(source);
     return is_us;
 }
@@ -43,8 +50,8 @@ int32_t breact_coretext_ime_check_press(uint32_t key_code, int32_t is_option) {
     NSWindow *window = newest();
     NSView *view = client();
     if (!view) return 0;
-    // The system does this for the window with the focus. Ours is hidden and never takes the focus of the user.
-    [window makeFirstResponder:view];
+    handKeysToHiddenWindows();
+    // The system does this for the window with the focus. Without it there are no dead keys.
     [view.inputContext activate];
     // An event made by NSEvent has the characters it was given, so the layout and its dead keys play no part. This
     // one has only a key, like a real one. It is not sent to the system.
@@ -60,8 +67,8 @@ int32_t breact_coretext_ime_check_press(uint32_t key_code, int32_t is_option) {
     return 1;
 }
 
-int32_t breact_coretext_ime_check_mark(const uint8_t *text, size_t len, int32_t from, int32_t length) {
-    [client() setMarkedText:string(text, len) selectedRange:range(from, length) replacementRange:range(-1, 0)];
+int32_t breact_coretext_ime_check_mark(const uint8_t *text, size_t len, int32_t from, int32_t length, int32_t replaced_from, int32_t replaced_length) {
+    [client() setMarkedText:string(text, len) selectedRange:range(from, length) replacementRange:range(replaced_from, replaced_length)];
     return client() != nil;
 }
 
