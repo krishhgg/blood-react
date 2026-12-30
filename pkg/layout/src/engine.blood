@@ -34,6 +34,10 @@ pub struct Layout {
     /// The level that is being placed, or 0 in the flow.
     priv level: u64 = 0
     priv sweep: u32 = 0
+    /// Of the node that is being answered.
+    priv extent: Extent = Extent {}
+    /// The nodes for `measure_overflow`, by their extras.
+    priv overflowing: Vec<u32> = []
 }
 
 @derive(Copy)
@@ -93,7 +97,9 @@ pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, heig
     }
     set_rect(mut layout, ROOT, Rect { width, height })
     // In a box outside of the flow, text can still be pending after the climb.
-    if place_due(mut layout, mut source) && layout.dirty.is_empty() { .Done } else { .Pending }
+    if !place_due(mut layout, mut source) || !layout.dirty.is_empty() { return .Pending }
+    measure_overflow(mut layout, source)
+    .Done
 }
 
 priv fn flow<S: Source>(mut layout: Layout, mut source: S, given: Given) -> bool {
@@ -172,6 +178,7 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     layout.places = is_placed && !layout.compares
     if is_placed { layout.cells[i].placed = NO_SLOT }
     let kind = source.kind(at)
+    if layout.places && kind == .Box { layout.extent = new_extent(source.style(at)) }
     let placed = if kind != .Box {
         measured_size(mut layout, mut source, at, given, kind)
     } else if is_flex(source.style(at)) {
@@ -186,7 +193,10 @@ priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: 
     if is_missing(layout) { return }
     if is_placed {
         layout.counts.places += 1
-        if layout.places { layout.cells[i].placed = slot.to_u8() }
+        if layout.places {
+            layout.cells[i].placed = slot.to_u8()
+            if kind == .Box { note_extent(mut layout, source, at, given, placed.height) }
+        }
     } else {
         layout.counts.heights += 1
     }
@@ -261,11 +271,15 @@ priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, giv
         let own = own_size(mut layout, mut source, at)
         return Placed { height: image_height(own, std.num.max(given.across.width.to_i64() - sides, 0)) + ends }
     }
-    match source.measure(at, .Width(std.num.max(given.across.width.to_i64() - sides, 0))) {
-        .Ready { height, baseline, last_baseline, .. } => Placed {
-            height: height + ends,
-            baselines: moved(Baselines { first: stored(baseline), last: stored(last_baseline), inline: stored(last_baseline) }, top),
-        },
+    let space = std.num.max(given.across.width.to_i64() - sides, 0)
+    match source.measure(at, .Width(space)) {
+        .Ready { width, height, baseline, last_baseline } => {
+            note_lines(mut layout, at, width, space)
+            Placed {
+                height: height + ends,
+                baselines: moved(Baselines { first: stored(baseline), last: stored(last_baseline), inline: stored(last_baseline) }, top),
+            }
+        }
         .Pending => {
             layout.blocks = true
             Placed {}

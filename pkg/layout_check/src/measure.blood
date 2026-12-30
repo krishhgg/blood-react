@@ -27,7 +27,7 @@ priv fn measure() needs { std.sys.Stdio } fails { std.sys.IoError } {
             report("$nodes", name_of(step), mut times, answers)?
         }
     }
-    for step in [CanvasStep.FromNothing, .MoveOne, .TextInOne, .MoveCanvas, .ResizeCanvas] {
+    for step in [CanvasStep.FromNothing, .MoveOne, .TextInOne, .MoveCanvas, .PanCanvas, .ResizeCanvas] {
         let (times, answers) = sample_canvas(step)
         report("2000 boxes", canvas_name(step), mut times, answers)?
     }
@@ -160,7 +160,7 @@ priv fn time_chain(depth: u32) -> (u64, u64) {
 const CANVAS_BOXES: u64 = 2_000
 
 @derive(Copy)
-priv enum CanvasStep { FromNothing, MoveOne, TextInOne, MoveCanvas, ResizeCanvas }
+priv enum CanvasStep { FromNothing, MoveOne, TextInOne, MoveCanvas, PanCanvas, ResizeCanvas }
 
 priv fn canvas_name(step: CanvasStep) -> str {
     match step {
@@ -168,6 +168,7 @@ priv fn canvas_name(step: CanvasStep) -> str {
         .MoveOne => "one box moves",
         .TextInOne => "text of one box, other width",
         .MoveCanvas => "the canvas moves",
+        .PanCanvas => "`top` of the canvas",
         .ResizeCanvas => "the canvas gets another size",
     }
 }
@@ -211,6 +212,10 @@ priv fn change_canvas(mut page: Page, mut layout: breact.layout.Layout, step: Ca
         .MoveCanvas => {
             page.nodes[1].style.height = .Px(amount)
             layout.mark_style(1)
+        }
+        .PanCanvas => {
+            page.nodes[2].style.inset[breact.layout.TOP] = .Px(amount)
+            layout.mark_style(2)
         }
         .ResizeCanvas => {
             page.nodes[2].style.height = .Px(amount)

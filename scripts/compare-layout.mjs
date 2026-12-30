@@ -19,7 +19,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
-import { LEFT_OUT, boxesOf, encodePage, randomPage } from './layout-pages.mjs';
+import { LEFT_OUT, boxesOf, encodePage, hasLostMargins, randomPage } from './layout-pages.mjs';
 import { askChromium, loadRecord, recordedPages } from './layout-chromium.mjs';
 
 const FIXTURE_PATH = 'pkg/layout_check/src/pages_fixture.blood';
@@ -62,13 +62,28 @@ function runProgram(program, pages) {
 const parseBoxes = (line) => (line === '' ? [] : line.split(' ').map((box) =>
   (box === '-' ? null : box.split(',').map((value) => Number(value) / 1000))));
 
+/** Browsers give whole px for how far one can scroll, and round them in more than one way. */
+const SCROLL = 1.01;
+/** The boxes of the cases stand on whole px. */
+const SCROLL_IN_CASES = 0.51;
+
+/** Whether one can scroll as far as expected. Where Chromium leaves margins out, it can be further. */
+function scrollsAsFar(box, found, expected, tolerance) {
+  const canBeMore = hasLostMargins(box);
+  return [4, 5, 6, 7].every((i) => {
+    const more = (found[i] ?? 0) - (expected[i] ?? 0);
+    return more >= -tolerance && (more <= tolerance || canBeMore);
+  });
+}
+
 /** What is wrong with the boxes of a page, or null. */
-function differenceOf(page, line, expected, tolerance) {
+function differenceOf(page, line, expected, tolerance, scroll = SCROLL) {
   if (/^[a-z]/.test(line)) return line;
   const found = parseBoxes(line);
   const boxes = boxesOf(page);
   const wrong = expected.findIndex((box, i) => (box === null || found[i] === null
-    ? box !== found[i] : box.some((value, j) => !(Math.abs(value - found[i][j]) <= tolerance))));
+    ? box !== found[i] : box.slice(0, 4).some((value, j) => !(Math.abs(value - found[i][j]) <= tolerance))
+      || !scrollsAsFar(boxes[i].box, found[i], box, scroll)));
   if (wrong < 0 && found.length === expected.length) return null;
   return `box ${wrong} (${boxes[wrong]?.box[0]}): expected ${JSON.stringify(expected[wrong])}, found ${JSON.stringify(found[wrong])}`;
 }
@@ -83,11 +98,22 @@ function isAtEdge(program, page, boxes) {
   return runProgram(program, inputs).some((line) => differenceOf(page, line, boxes, LIVE) === null);
 }
 
+/**
+ * Whether only the scroll sizes differ, on a page where a box without a width or a height has a little of it in Chromium. It
+ * comes from cutting: three rows of 50/3 px leave 1/64 px to an empty fourth one. Such a box counts for scrolling, and one
+ * without an area does not.
+ */
+function hasSliver(page, line, boxes) {
+  if (differenceOf(page, line, boxes, LIVE, Infinity) !== null) return false;
+  const found = parseBoxes(line);
+  return boxes.some((box, i) => box !== null && [2, 3].some((side) => found[i][side] === 0 && box[side] > 0 && box[side] <= MOST_CUTS / 64));
+}
+
 /** Compares pages with the boxes they should have. Returns whether all agree. */
 function compare(pages, lines, toleranceOf) {
   let failed = 0;
   for (const [i, { name, page, boxes }] of pages.entries()) {
-    const difference = differenceOf(page, lines[i], boxes, toleranceOf(name));
+    const difference = differenceOf(page, lines[i], boxes, toleranceOf(name), name.startsWith('random') ? SCROLL : SCROLL_IN_CASES);
     if (difference === null) continue;
     failed++;
     if (failed <= 10) console.error(`FAIL: ${name}: ${difference}\n  ${JSON.stringify(page)}`);
@@ -155,10 +181,16 @@ function compareLive(program, chromium, first, seeds) {
   const answers = askChromium(chromium, made.map(({ page }) => page));
   const all = runProgram(program, made.map(({ page }) => encodePage(page)));
   const isRefused = (line) => line.startsWith('refused');
-  const isOut = all.map((line, i) => isRefused(line)
-    || (differenceOf(made[i].page, line, answers[i], LIVE) !== null && isAtEdge(program, made[i].page, answers[i])));
+  const whyNot = ({ page }, line, boxes) => {
+    if (isRefused(line)) return 'refused';
+    if (differenceOf(page, line, boxes, LIVE) === null) return null;
+    if (hasSliver(page, line, boxes)) return 'a box without a size has 1/64 px of it in Chromium';
+    return isAtEdge(program, page, boxes) ? 'a line of text just fits or just does not' : null;
+  };
+  const reasons = made.map((page, i) => whyNot(page, all[i], answers[i]));
+  const isOut = reasons.map((reason) => reason !== null);
   for (const [i, { name }] of made.entries()) {
-    if (isOut[i] && !isRefused(all[i])) console.log(`not compared, a line of text just fits or just does not: ${name}`);
+    if (isOut[i] && !isRefused(all[i])) console.log(`not compared, ${reasons[i]}: ${name}`);
   }
   const pages = made.map((page, i) => ({ ...page, boxes: answers[i] })).filter((_, i) => !isOut[i]);
   const lines = all.filter((_, i) => !isOut[i]);

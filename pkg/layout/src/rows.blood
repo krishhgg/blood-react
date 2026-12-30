@@ -9,6 +9,8 @@ priv struct RowSpace {
     width: i64
     /// The height that percentages refer to, if it is known.
     height: Option<i64>
+    /// Whether no other child is above.
+    is_first: bool
 }
 
 priv fn is_inline(style: Style) -> bool { style.display is .InlineBlock | .InlineFlex | .InlineGrid }
@@ -39,12 +41,18 @@ priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first
         room: if block.rows_wrap { .Some(space.width) } else { .None },
     })
     let rows = Placed {}
+    let lines_above = layout.extent.lines
+    layout.extent.lines = NOTHING
     for i in 0..layout.lines.len() {
-        let row = place_row(mut layout, source, block, layout.lines[i], space, y + rows.height)
+        let row = place_row(mut layout, source, block, layout.lines[i], space, y + rows.height, space.is_first && child == NONE)
         rows.baselines = joined(rows.baselines, row.baselines)
         layout.lines[i].cross = row.height
         rows.height += row.height
     }
+    if layout.places && !(space.is_first && child == NONE) {
+        note_rows(mut layout, in_flow(source, first), Area { left: space.left, top: y, right: space.left + space.width, bottom: y + rows.height })
+    }
+    layout.extent.lines = around(layout.extent.lines, lines_above)
     if has_boxes && layout.places { note_in_rows(mut layout, source, first, child, block, space, y) }
     (child, rows)
 }
@@ -99,7 +107,8 @@ priv fn inline_item<S: Source>(mut layout: Layout, source: S, at: u32, space: Ro
     }
 }
 
-priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: Line, space: RowSpace, y: i64) -> Placed {
+/// `is_all` says whether the block has nothing but rows.
+priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: Line, space: RowSpace, y: i64, is_all: bool) -> Placed {
     let (above, below) = (0i64, 0i64)
     let free = space.width
     for i in line.from..line.to {
@@ -131,9 +140,11 @@ priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: 
         layout.items[i].main = x
         x += margin_of(margin[LEFT], space.width)
         let rect = Rect { x: stored(x), y: stored(top), width: stored(item.hypothetical), height: stored(item.cross) }
-        set_box(mut layout, source.style(item.at), item.at, rect, space.width, space.height)
+        set_box(mut layout, source, item.at, rect, space.width, space.height)
         x += item.hypothetical + margin_of(margin[RIGHT], space.width)
     }
+    let start = space.left + row_start(block.text_align, free)
+    note_line(mut layout, Area { left: start, top: y, right: std.num.max(x, start), bottom: y + row.height }, is_all)
     row
 }
 

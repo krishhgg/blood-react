@@ -109,6 +109,13 @@ priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style
         let colon = declaration.find(":") ?? 0
         set(mut style, declaration[0..colon], declaration[colon + 1..declaration.len()])?
     }
+    // Beside an axis that scrolls, `visible` is `auto` and `clip` is `hidden`.
+    if style.scrolls_x || style.scrolls_y {
+        style.scrolls_x = true
+        style.scrolls_y = true
+        style.clips_x = false
+        style.clips_y = false
+    }
     style
 }
 
@@ -149,9 +156,17 @@ priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refus
         style.row_gap = length(name, value)?
     } else if name == "column-gap" {
         style.column_gap = length(name, value)?
-    } else if name == "overflow" {
-        style.scrolls_x = if value == "hidden" || value == "auto" { true } else if value == "visible" || value == "clip" { false } else { fail refused(name, value) }
-        style.scrolls_y = style.scrolls_x
+    } else if name == "overflow" || name == "overflow-x" || name == "overflow-y" {
+        let scrolls = value == "hidden" || value == "scroll" || value == "auto"
+        if !scrolls && value != "visible" && value != "clip" { fail refused(name, value) }
+        if name != "overflow-y" {
+            style.scrolls_x = scrolls
+            style.clips_x = value == "clip"
+        }
+        if name != "overflow-x" {
+            style.scrolls_y = scrolls
+            style.clips_y = value == "clip"
+        }
     } else if name == "text-align" {
         style.text_align = if value == "center" { .Center } else if value == "right" || value == "end" { .Right } else { .Left }
     } else if name == "white-space" {

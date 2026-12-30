@@ -146,6 +146,8 @@ priv struct Cell {
     dirty: bool = false
     /// The parent has to look again, whatever the answers are.
     tells_parent: bool = false
+    /// Boxes outside of the flow can have left the tree with the old ones.
+    has_other_children: bool = false
     /// The rest is only used while changes climb up the tree.
     path: Path = .No
     waiting: u32 = 0

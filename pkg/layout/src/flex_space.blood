@@ -196,7 +196,7 @@ priv fn place_line<S: Source>(
             if axes.is_wrap_reversed { cross_size - cross - item.cross } else { cross },
             item,
         )
-        set_box(mut layout, source.style(item.at), item.at, rect, container.width, container.definite_height)
+        set_box(mut layout, source, item.at, rect, container.width, container.definite_height)
         layout.items[i].baselines = moved(or_bottom(item.baselines, rect.height.to_i64()), rect.y.to_i64())
     }
 }

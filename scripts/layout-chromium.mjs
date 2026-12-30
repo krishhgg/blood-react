@@ -36,7 +36,7 @@ export function loadRecord() {
 
 /**
  * Runs in the page. A box is relative to its parent, and one outside of the flow to its containing block. One that is not
- * displayed is null.
+ * displayed is null. If one can scroll in a box, four numbers more say how far.
  */
 function ask(pages) {
   const host = document.getElementById('host');
@@ -48,13 +48,23 @@ function ask(pages) {
     while (above !== host && !holds(getComputedStyle(above), position === 'fixed')) above = above.parentElement;
     return above;
   };
+  // How far one can scroll to the left, up, to the right and down, or nothing.
+  const scrollOf = (element) => {
+    const [across, down] = [element.scrollWidth - element.clientWidth, element.scrollHeight - element.clientHeight];
+    if (across === 0 && down === 0) return [];
+    element.scrollTo(-1e7, -1e7);
+    const [isBack, isUp] = [element.scrollLeft < 0, element.scrollTop < 0];
+    element.scrollTo(0, 0);
+    return [isBack ? across : 0, isUp ? down : 0, isBack ? 0 : across, isUp ? 0 : down];
+  };
   return pages.map((html) => {
     host.innerHTML = html;
-    return [...host.querySelectorAll('div, canvas')].map((element) => {
+    const elements = [...host.querySelectorAll('div, canvas')];
+    return elements.map((element) => {
       if (element.getClientRects().length === 0) return null;
       const [box, holder] = [element, holderOf(element)].map((each) => each.getBoundingClientRect());
       return [box.x - holder.x, box.y - holder.y, box.width, box.height];
-    });
+    }).map((box, i) => (box === null || elements[i].tagName === 'CANVAS' ? box : [...box, ...scrollOf(elements[i])]));
   });
 }
 

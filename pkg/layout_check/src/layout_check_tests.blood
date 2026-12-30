@@ -87,7 +87,7 @@ test "a grid starts to grow from its content, whatever its smallest size" {
 test "a row leaves room for the shift to a baseline above a smallest height" {
     let grid = "1 width:200px;height:60px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:last baseline\n"
     assert boxes_in("${grid}2 min-height:5px;margin-top:20px;padding-top:7px\n2 margin-bottom:80px\n2 height:5px\n")?
-        == "0,0,200000,60000 0,20000,100000,7000 100000,27000,100000,0 0,107000,100000,5000"
+        == "0,0,200000,60000,0,0,0,52000 0,20000,100000,7000 100000,27000,100000,0 0,107000,100000,5000"
 }
 
 test "a smallest width of `fit-content` in a grid is no wider than the column" {

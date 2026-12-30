@@ -1,8 +1,8 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers, grids with equal tracks, images, and boxes outside of the flow, with text that may be pending. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers, grids with equal tracks, images, and boxes outside of the flow, with text that may be pending. It also says how far one can scroll in a box. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
-The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/) and [Position](https://drafts.csswg.org/css-position-3/). This page only says how the engine gets there.
+The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/), [Position](https://drafts.csswg.org/css-position-3/) and [Overflow](https://drafts.csswg.org/css-overflow-3/). This page only says how the engine gets there.
 
 ## The idea
 
@@ -134,6 +134,13 @@ The layer that resolves styles calls `mark_style`, not the undo journal of a com
 
 **What the display list reads:** `rect(at)` and `container(at)`, in one walk down the tree. The containing block of a box is always above it. So the walk keeps the origin and the clips of each node on its way, and takes the ones of the container for a box outside of the flow, but the ones of the parent for others. What lies between the box and its container does not clip it.
 
+Two functions answer from what is stored, so the display list needs no second walk:
+
+- `scroll_area(at)` is where one can scroll to in a box, from its padding edge. The scroll offsets of a group go from `area.x` to `area.x + area.width` minus the width of the padding box, and the same down.
+- `reach(at)` is all that is drawn in a box, from its border edge. If that is outside of the clip, the walk skips the node with everything below it. It is `.None` if a box below stands in a containing block above, because then it can be anywhere. After an edit it can stay `.None` although that box is gone.
+
+Shadows, outlines and transforms are not part of either. Whoever draws them has to add them.
+
 **`vw` and `vh`** stay in `Style`, as the contract asks. They make even `Widths` depend on the window, so layout has to keep a list of the nodes that use them, and to treat those as marked when the window has another size. That is not built yet, and the test driver refuses them.
 
 ## What is done again after a commit
@@ -178,8 +185,8 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 
 | List | Grows with | When |
 | --- | --- | --- |
-| Cells, 144 bytes each | Positions in the tree | At the start of `run`, and when a new position is marked |
-| Data for boxes outside of the flow, 60 bytes each | Those boxes, their containing blocks and the nodes between them | In `run` |
+| Cells, 148 bytes each | Positions in the tree | At the start of `run`, and when a new position is marked |
+| Data that few nodes need, 124 bytes each | Boxes outside of the flow, their containing blocks and the nodes between them, and boxes out of which something sticks | In `run` |
 | Tasks | Open questions | In `run` |
 | Items and lines | Children of the largest flex container | In `run` |
 | Nodes to do again | Changed nodes and those above them | When a node is marked, and in `run` |
@@ -208,6 +215,7 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 - **An image in a grid with `width: max-content` and a percentage as `max-width`:** In Chromium its `none` column stays as wide as the image. In Firefox and the draft it can shrink, as with any other width, and Chromium does that too in a block or a flex container.
 - **A margin in percent beside an image that gets its width from the height of the row:** The row becomes wider, and with it the margin. Chromium keeps the height that it gave the item with the old margin. In Firefox and here both fit in the row.
 - **The largest width of a row of inline boxes with negative margins:** It is the sum of the boxes, as in Firefox and the draft. Chromium counts from 0 again when the sum becomes negative, and gives no less than the smallest width. For the smallest width, Firefox gives less in some rows with such margins. There we do what the draft and Chromium do.
+- **An inline box without a width after a row that is too long:** It starts a new row, as in Chromium. In Firefox it stays behind the last box.
 
 And for boxes with `absolute` and `fixed`:
 
@@ -217,11 +225,19 @@ And for boxes with `absolute` and `fixed`:
 - **The room for the content at a centered spot, or between insets with less than no room:** As in Chromium and the draft. Firefox gives other widths. The same holds for an image with `align-self: stretch`.
 - **A box that is too high between two insets, in a containing block that scrolls:** An `align-self` moves it into the containing block, as in Firefox and the draft. Chromium lets it stand outside where one can scroll to it.
 
+And for how far one can scroll:
+
+- **The margins of items in a flex container that does not scroll itself:** The draft and Firefox count them in its `scrollWidth`, and so do we. Chromium does not. The draft would also count them for a box that scrolls around it, and in a grid that does not scroll. Neither browser does, and neither do we.
+- **Padding at the end:** The draft adds it where one can scroll, and so do we and Chromium. Firefox adds it for all boxes.
+- **A row of inline boxes beside other children that is too long:** In Firefox the padding comes after its end. In Chromium and the draft only the box of all rows gets it, and so here.
+- **A box where only one axis of `overflow` scrolls:** As an item, it has no automatic smallest size in both axes, as in Firefox and the draft. Chromium keeps it in the other axis.
+- **Rows of inline boxes beside other children, before the start of something that scrolls:** All that is in the box around the rows counts together, or nothing, as in Chromium. In Firefox the width of each box in them counts. The draft does not say.
+
 ## How it is checked
 
-- [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000.
-- Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
+- [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and for how far one can scroll in each, and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. Browsers give how far one can scroll in whole px. The cases agree with that, and random pages within 1 px. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000. In the same way, cut rows can leave 1/64 px to an empty one, and then a box without a height counts for scrolling in Chromium. The script names those pages too, if nothing but how far one can scroll differs.
+- Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
   - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
   - A smallest width of `fit-content` beside a width of `max-content`, on a grid item.
@@ -231,12 +247,14 @@ And for boxes with `absolute` and `fixed`:
   - A smallest height on a grid item that is aligned at a baseline.
   - A smallest size on the main axis of a flex container, on a grid.
   - A largest width in percent beside a smallest one from the content, on an image in a flex container that wraps. If its basis is another length than its `width`, both browsers take the `width` for the size of the container, and we take the basis.
+  - A value of `overflow` that scrolls on only one axis, on an item.
   - An `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls.
   - `absolute` or `fixed` with a `safe` alignment, unless all four insets are set.
   - An `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set.
 - For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change may cost at most four answers, or none if it is not displayed.
 - To see what these random edits are worth, we broke the rules for relayout, for asking and for naming doubtful grids in 43 ways, one at a time, such as leaving out one comparison or not telling the parent of a new node. The tests notice each of them. Some need rare edits, so the tests also change four pages made for this: one whose containers are laid out in two ways, one with rows of inline boxes, one with images and one with grids. Of 1,200 seeds for each, the tests keep the ones that notice the rarest mistakes.
 - For boxes outside of the flow we broke 42 more rules, such as the order of the lists or one side of an alignment. The tests or the recorded pages notice each of them.
+- For what overflows we broke 83 more rules, with the same result.
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
 
@@ -246,16 +264,16 @@ And for boxes with `absolute` and `fixed`:
 
 | Nodes | Step | Samples | Min | Median | p99 | Max | Answers |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | from nothing | 500 | 379 | 381 | 3,393 | 3,405 | 2,274 |
-| 1,000 | text of one row, same height | 5,000 | 0.83 | 0.88 | 0.95 | 87.1 | 5 |
-| 1,000 | text of one row, other height | 5,000 | 27.6 | 28.1 | 31.8 | 353 | 9 |
-| 1,000 | width of the window | 500 | 285 | 287 | 298 | 395 | 854 |
-| 10,000 | from nothing | 500 | 3,844 | 9,964 | 18,389 | 33,163 | 22,850 |
-| 10,000 | text of one row, same height | 5,000 | 0.83 | 0.90 | 1.17 | 6,012 | 5 |
-| 10,000 | text of one row, other height | 5,000 | 272 | 276 | 9,312 | 41,319 | 9 |
-| 10,000 | width of the window | 500 | 3,967 | 6,008 | 12,044 | 13,049 | 8,570 |
+| 1,000 | from nothing | 500 | 409 | 415 | 3,429 | 7,450 | 2,274 |
+| 1,000 | text of one row, same height | 5,000 | 0.89 | 0.94 | 1.02 | 3,010 | 5 |
+| 1,000 | text of one row, other height | 5,000 | 31.3 | 32.4 | 3,041 | 8,045 | 9 |
+| 1,000 | width of the window | 500 | 306 | 309 | 6,327 | 10,506 | 854 |
+| 10,000 | from nothing | 500 | 4,133 | 5,336 | 17,455 | 23,435 | 22,850 |
+| 10,000 | text of one row, same height | 5,000 | 0.90 | 0.96 | 1.06 | 6.03 | 5 |
+| 10,000 | text of one row, other height | 5,000 | 299 | 303 | 12,329 | 19,380 | 9 |
+| 10,000 | width of the window | 500 | 3,106 | 3,223 | 32,183 | 45,375 | 8,570 |
 
-A tree of 100,000 levels took 139 to 255 ms from nothing and 165 to 315 ms after its lowest text changed (one sample in each of the three runs).
+A tree of 100,000 levels took 69 to 207 ms from nothing and 76 to 234 ms after its lowest text changed (one sample in each of the three runs).
 
 The next three comparisons are older than this table and were built without `--lto=full`, so their times are longer.
 
@@ -269,17 +287,20 @@ Then we looked for what costs most, again with both versions in turn, two runs e
 
 | Step | Samples | Min | Median | p99 | Max | Answers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| from nothing | 500 | 836 | 851 | 9,862 | 16,857 | 8,003 |
-| one box moves | 5,000 | 0.33 | 0.34 | 0.47 | 6,007 | 2 |
-| text of one box, other width | 5,000 | 0.47 | 0.51 | 0.65 | 6,010 | 4 |
-| the canvas moves | 500 | 0.34 | 0.34 | 0.38 | 1.29 | 2 |
-| the canvas gets another size | 500 | 140 | 143 | 6,164 | 6,173 | 2 |
+| from nothing | 500 | 1,001 | 1,010 | 4,316 | 5,015 | 8,003 |
+| one box moves | 5,000 | 0.37 | 0.40 | 1.45 | 2,015 | 2 |
+| text of one box, other width | 5,000 | 0.57 | 0.62 | 0.74 | 3,008 | 4 |
+| the canvas moves | 500 | 0.43 | 0.44 | 0.48 | 1.47 | 2 |
+| `top` of the canvas | 500 | 175 | 179 | 3,193 | 3,219 | 2 |
+| the canvas gets another size | 500 | 175 | 179 | 3,193 | 3,842 | 2 |
 
-A box that moves is asked again, with its title. The other 1,999 and the flow do nothing. When the canvas moves, its boxes stay in it, so they do nothing either. When it gets another size, each of them is placed again, but no text is measured.
+A box that moves is asked again, with its title. The other 1,999 and the flow do nothing. When the canvas moves, its boxes stay in it, so they do nothing either. When the canvas itself gets another style or another size, each of them is placed again, but no text is measured.
 
 **Pages without such boxes:** Three runs of each version in turn, by their best minimum. From nothing layout became 2% faster, with a text of the same height 3% slower, and 14% slower where the height of a row changes, because each child is asked for its `position` when it gets another place. With another width of the window nothing changed.
 
 Without `--lto=full` it was 11% slower in all steps, because the compiler no longer inlined functions that both passes call. `@inline(always)` on 16 of them repaired that. With `--lto=full` they gained at most 4% in one step and cost up to 4% in another, so we left them out.
+
+**What overflows** costs all pages something, because each child is compared with the box around it. Three runs of each version in turn, by their best minimum, for the list with 1,000 nodes: 8% from nothing, 11% where the height of a row changes, and 7% for a text of the same height and for another width of the window. For the canvas it was 20% from nothing, 13% where one box moves, 21% for a text, 24% for another size and 28% (0.1 µs) where the canvas moves. We left out each part of this work in turn. No part takes more than about 3% from nothing.
 
 The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
 
@@ -287,7 +308,7 @@ The third line of each size shows the limit of this design: a list whose rows mo
 
 - **Recursion**, as in Yoga and Taffy: 100,000 levels end the process.
 - **Tasks that remember where they stopped** instead of starting again: saves at most three passes over the children, but each algorithm becomes a state machine, and grid has more steps than flex.
-- **More kept answers:** with three, a cell takes 180 bytes instead of 144. In 20,000 random pages with 279,015 nodes, two were too few for 27 nodes.
+- **More kept answers:** with three, a cell takes 36 bytes more. In 20,000 random pages with 279,015 nodes, two were too few for 27 nodes.
 - **A fixed place for each kind of answer, without users:** answers for the last window size would stay, and each change would measure text for them again.
 - **Asking for the width of text with a guess while it is pending:** boxes would jump, and all guesses have to be done again.
 - **Starting again at the root after each change and skipping clean parts:** all nodes above a change are done again, also if nothing about their child differs.
@@ -312,20 +333,36 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 - **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While the flow waits for text, the boxes that are known already ask for their widths.
 - **Hidden boxes** are due when the hidden part appears. Until then nothing in them is measured.
 
-Only nodes that take part in this have the data for it, 60 bytes: such a box, its containing block and what is between them. All others have an index that says that there is none.
+Only nodes that take part in this have the data for it: such a box, its containing block and what is between them. All others have an index that says that there is none.
 
-The next two parts are a plan. None of it is built.
+## What overflows
 
-**What overflows.** `scrollWidth` and `scrollHeight` need the extent of everything inside, up to the next box that clips. It can change although a box between gives the same answers, so it can't be part of those. A last small pass goes up from each box whose rect or extent changed, and takes the extents of the children together, until nothing differs or a box clips. It asks no questions.
+`scrollWidth` and `scrollHeight` need the extent of everything in a box, up to the next box that clips. It can change although a box between gives the same answers, so it can't be part of those. A last pass finds it, in [`overflow.blood`](../../pkg/layout/src/overflow.blood). It asks no question.
 
-**`sticky` and scroll offsets** never run layout. Layout stores the place in the flow, the insets as numbers, and the box that limits the movement. When something scrolls, a small pass computes the shift of the sticky boxes in that scroller from these. Painting and hit tests add it, like the scroll offset.
+- **Most boxes hold all of their content.** `Place` compares the children with the box and stores nothing if they fit. It puts the others on a list.
+- **From the inside out:** The pass goes over that list. When a box reaches as far as before, or if this can't matter for the box around it, it ends there. A box outside of the flow tells its containing block, not its parent.
+
+What counts, from Overflow 3.3:
+
+- **In every box:** the border boxes of all that is in it and that it contains, after `relative`, with what sticks out of those unless they clip it, and lines of text. A box without a width or a height does not count.
+- **Where one can scroll:** also the margins of the children, and the padding after the content. In a grid these are the tracks and not the margins. The place in the flow counts too, not only where `relative` moves a box.
+- **Rows of inline boxes beside other children** are in a box of their own. As in browsers, it counts whole as soon as anything in it does, also if it has no width itself.
+- **What lies before the start** can't be reached and does not count. In a `row-reverse`, `column-reverse` or `wrap-reverse` the start is at the other side, so one scrolls back from there.
+- **Where one can't scroll,** the draft says the same without the padding, and leaves open whether margins count outside of flex containers and grids. There we do what Chromium does and leave them out.
+- **What is `fixed` to the window** does not scroll with the page.
+
+## Sticky boxes
+
+This part is a plan. It is not built.
+
+`sticky` and scroll offsets never run layout. Layout stores the place in the flow, the insets as numbers, and the box that limits the movement. When something scrolls, a small pass computes the shift of the sticky boxes in that scroller from these. Painting and hit tests add it, like the scroll offset.
 
 ## What is missing
 
 In this order. Until then the test driver refuses each by its name.
 
 1. **The connection** to the retained tree and to resolved styles.
-2. **What overflows, and `sticky`**, as [above](#boxes-outside-of-the-flow).
+2. **`sticky`**, as [above](#sticky-boxes).
 3. **Full grid tracks.** Automatic placement is kept between runs, because it depends on the list of children and their styles but on no size.
 
 **Gaps in grids.** An image can turn the height of its row into a width, and then browsers size columns and rows again. Layout does that only in part. It notices the cases in which its boxes can be wrong, and `Layout.gaps` returns them. The test driver refuses such a page by the name of the gap:

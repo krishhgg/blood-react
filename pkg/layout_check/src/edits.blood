@@ -5,7 +5,7 @@ namespace breact.layout_check
 const STEPS: u32 = 24
 
 /// How many kinds of edits there are. New ones come last, so that a seed keeps its edits with a smaller number.
-const KINDS: u64 = 26
+const KINDS: u64 = 28
 
 @derive(Copy)
 priv struct Random {
@@ -45,9 +45,24 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
         page.delays = delays
         let (found, expected) = (boxes_of(page, layout), boxes_of(page, fresh))
         if found != expected { return "step $step ($edits): expected $expected, found $found" }
+        let other_reach = compare_reach(page, layout, fresh)
+        if !other_reach.is_empty() { return "step $step ($edits): $other_reach" }
         let climbs = check_no_climb(mut page, mut layout, random.pick(page))
         if !climbs.is_empty() { return "step $step ($edits): $climbs" }
         edits.push(" |")
+    }
+    ""
+}
+
+/// After an edit, a node can still have no answer although a box below that moved around is gone.
+priv fn compare_reach(page: Page, layout: breact.layout.Layout, fresh: breact.layout.Layout) -> str {
+    let (window, expected_window) = (layout.scroll_area(page, breact.layout.ROOT), fresh.scroll_area(page, breact.layout.ROOT))
+    if window != expected_window { return "the window scrolls to $window, expected $expected_window" }
+    for at in 1..page.nodes.len().to_u32() {
+        if !is_displayed(page, at) { continue }
+        let (found, expected) = (layout.reach(page, at), fresh.reach(page, at))
+        if expected is .None && found is .Some(_) { return "$at has a box in a containing block above" }
+        if found is .Some(_) && found != expected { return "the reach of $at is $found, expected $expected" }
     }
     ""
 }
@@ -117,6 +132,16 @@ priv fn change_style(mut style: breact.layout.Style, kind: u64, mut random: Rand
         23 => { style.position = [breact.layout.Position.Static, .Relative, .Absolute, .Fixed][random.below(4)] }
         24 => { style.inset[random.below(4)] = if size == .MinContent { .Px(0 - amount) } else { size } }
         25 => { style.holds_placed = !style.holds_placed }
+        26 => {
+            style.scrolls_x = !style.scrolls_x
+            style.scrolls_y = style.scrolls_x
+            style.clips_x = false
+            style.clips_y = false
+        }
+        27 => {
+            style.clips_x = !style.scrolls_x && random.below(2) == 0
+            style.clips_y = !style.scrolls_x && random.below(2) == 0
+        }
         19 => { style.align_content = [breact.layout.Distribute.Stretch, .Center, .End][random.below(3)] }
         _ => { style.display = [breact.layout.Display.None, .Flex, .Block, .InlineBlock, .InlineFlex][random.below(5)] }
     }

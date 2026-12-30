@@ -118,6 +118,9 @@ pub struct Style {
     /// Whether the computed `overflow-x` is `hidden`, `scroll` or `auto`.
     pub scrolls_x: bool = false
     pub scrolls_y: bool = false
+    /// Whether it is `clip`.
+    pub clips_x: bool = false
+    pub clips_y: bool = false
     /// How rows of inline boxes are aligned, and whether `white-space` lets them wrap. Both are inherited.
     pub text_align: TextAlign = .Left
     pub rows_wrap: bool = true

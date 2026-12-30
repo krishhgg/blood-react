@@ -44,6 +44,12 @@ export function boxesOf(page, depth = 1) {
   return page.flatMap((box) => [{ box, depth }, ...(hasBoxes(box) ? boxesOf(box.slice(1), depth + 1) : [])]);
 }
 
+/** Whether it is a flex container that does not scroll and has items with margins. Chromium leaves those out of `scrollWidth`. */
+export function hasLostMargins(box) {
+  const isScroller = /(^|;)overflow(-.)?:(hidden|auto|scroll)/.test(box[0]);
+  return hasBoxes(box) && !isScroller && isFlex(box) && box.slice(1).some(([style]) => /(^|;)margin/.test(style));
+}
+
 /** A page as pkg/layout_check reads it. */
 export function encodePage(page) {
   return `${boxesOf(page).map(({ box, depth }) =>
@@ -59,6 +65,7 @@ const SEPARATOR = '<span style="display:flow-root"></span>';
 const hasDisplay = (kinds) => ([style]) => new RegExp(`(^|;)display:(${kinds})(;|$)`).test(style);
 /** Whether the children are items. */
 const hasItems = hasDisplay('flex|inline-flex|grid|inline-grid');
+const isFlex = hasDisplay('flex|inline-flex');
 const isInline = hasDisplay('inline-block|inline-flex|inline-grid');
 const isHidden = hasDisplay('none');
 /** Whether the box is outside of the flow. */
@@ -98,6 +105,8 @@ const DISTRIBUTE = ['flex-start', 'flex-end', 'center', 'start', 'end', 'safe ce
   'space-between', 'space-around', 'space-evenly', 'stretch', 'normal'];
 const ALIGN = ['stretch', 'flex-start', 'flex-end', 'center', 'start', 'end', 'safe center', 'safe flex-end', 'baseline', 'last baseline'];
 
+const OVERFLOW = ['overflow:hidden', 'overflow:auto', 'overflow:scroll', 'overflow:clip', 'overflow-x:clip', 'overflow-y:clip', 'overflow-x:hidden', 'overflow-y:auto'];
+
 const has = ({ style }, pattern) => style.some((declaration) => pattern.test(declaration));
 const isGridBox = (box) => has(box, /^display:(inline-)?grid$/);
 const alignOf = (box, parent) => [...parent.style.filter((declaration) => declaration.startsWith('align-items')),
@@ -126,6 +135,8 @@ export const LEFT_OUT = {
     declaration.startsWith(has(parent, /^flex-direction:row/) ? 'min-width' : 'min-height') && has(parent, /^display:(inline-)?flex/) && isGridBox(box),
   'a largest width in percent beside a smallest one from the content, on an image in a flex container that wraps': (declaration, box, parent) =>
     /^max-width:\d+%/.test(declaration) && box.isImage && has(parent, /^flex-wrap:wrap/) && has(box, /^min-width:.*content/),
+  'a value of `overflow` that scrolls on only one axis, on an item': (declaration, box, parent) =>
+    /^overflow-.:(hidden|auto)/.test(declaration) && has(parent, /^display:(inline-)?(flex|grid)/),
   'an `align-self` on an `absolute` or `fixed` box with `top` and `bottom`, in something that scrolls': (declaration, box) =>
     /^align-self/.test(declaration) && box.isInScroller && has(box, /^position:(absolute|fixed)/) && has(box, /^top:/) && has(box, /^bottom:/),
   '`absolute` or `fixed` with a `safe` alignment, unless all four insets are set': (declaration, box, parent) =>
@@ -137,11 +148,15 @@ export const LEFT_OUT = {
 
 const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
 
-/** A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. Only odd seeds have a `position`. */
+/**
+ * A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. Only odd seeds have a `position`, and
+ * every fourth one has all values of `overflow`.
+ */
 export function randomPage(seed) {
   const random = randomFrom(seed);
   // Separate, so that the rest of a page does not depend on it.
   const placing = randomFrom(seed + 1_000_000_007);
+  const clipping = randomFrom(seed + 2_000_000_011);
   const px = () => `${random.pick(PX)}px`;
   const percent = () => `${random.pick([10, 25, 30, 50, 75, 100, 120])}%`;
   let left = 4 + random.below(22);
@@ -210,7 +225,8 @@ export function randomPage(seed) {
     }
     if (isInline && !isFlex && !isGrid) add('display:inline-block');
     if (seed % 2 === 1) position(add);
-    if (isInline && random.chance(0.15)) add('overflow:hidden');
+    if (seed % 4 === 3 && clipping.chance(0.3) && !has({ style: declarations }, /^overflow/)) add(clipping.pick(OVERFLOW));
+    if (isInline && random.chance(0.15) && !has({ style: declarations }, /^overflow-|:clip/)) add('overflow:hidden');
     if (depth > 1 && !isGrid && (left <= 0 || random.chance(0.3))) {
       if (random.chance(0.15)) add(`align-content:${random.pick(DISTRIBUTE)}`);
       const words = Array.from({ length: 1 + random.below(6) }, () => random.pick(WORDS)).join(' ');

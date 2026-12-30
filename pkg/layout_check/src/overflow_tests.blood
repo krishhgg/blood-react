@@ -1,0 +1,160 @@
+/// What sticks out of boxes. How far one can scroll is in the recorded pages.
+namespace breact.layout_check
+
+priv fn layout_of(mut page: Page) -> breact.layout.Layout {
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    layout
+}
+
+/// The size that Firefox gives, without the padding at the end that it adds. Chromium leaves the margins out.
+test "in a flex container that does not scroll, one can see how far the margins of its items reach" {
+    let item = "2 width:80px;height:20px;margin-right:30px;margin-bottom:40px;flex-shrink:0"
+    assert boxes_in("1 width:100px;height:50px;display:flex\n$item\n")? == "0,0,100000,50000,0,0,10000,10000 0,0,80000,20000"
+    assert boxes_in("1 width:100px;height:50px;display:flex\n$item;position:relative;left:15px\n")?
+        == "0,0,100000,50000,0,0,25000,10000 15000,0,80000,20000"
+    // Neither browser counts them in what scrolls around it, or in a grid.
+    let around = "1 overflow:hidden;width:100px;height:55px\n2 width:100px;height:50px;display:flex\n"
+    assert boxes_in("${around}3 width:80px;height:20px;margin-right:30px;margin-bottom:40px;flex-shrink:0\n")?
+        == "0,0,100000,55000 0,0,100000,50000,0,0,10000,10000 0,0,80000,20000"
+    assert boxes_in("1 width:100px;height:50px;display:grid\n$item\n")? == "0,0,100000,50000 0,0,80000,20000"
+}
+
+/// The sizes of Firefox. In Chromium the cut rows leave 1/64 px to the last one, and then its box counts.
+test "a box in an empty row after rows of a third does not count" {
+    let grid = "1 width:15px;height:50px;display:grid;grid-template-columns:repeat(1,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))\n"
+    assert boxes_in("${grid}2 height:5px\n2 height:5px\n2 height:5px\n2 width:60px\n")?
+        == "0,0,15000,50000 0,0,15000,5000 0,16666,15000,5000 0,33333,15000,5000 0,50000,60000,0"
+}
+
+test "the area starts before the box if that scrolls back from its end" {
+    let page = read_page("1 display:flex;flex-direction:row-reverse;overflow:hidden;width:100px;height:50px;border-left-width:5px;padding-top:10px;padding-right:10px;padding-bottom:10px;padding-left:10px\n2 width:200px;height:20px;flex-shrink:0\n")?
+    let layout = layout_of(mut page)
+    // The padding box is 95px wide.
+    assert layout.scroll_area(page, 1) == breact.layout.Rect { x: -125_000, y: 0, width: 220_000, height: 50_000 }
+    assert layout.scroll_area(page, 2) == breact.layout.Rect { x: 0, y: 0, width: 200_000, height: 20_000 }
+}
+
+test "what is fixed to the window does not scroll with the page" {
+    let page = read_page("1 position:fixed;top:290px;left:0px;width:10px;height:100px\n1 position:absolute;top:0px;left:0px;width:10px;height:310px\n")?
+    let layout = layout_of(mut page)
+    assert layout.scroll_area(page, breact.layout.ROOT) == breact.layout.Rect { x: 0, y: 0, width: 400_000, height: 310_000 }
+    for (at, is_fixed, height) in [(1u32, false, 390_000i32), (2, true, 390_000), (1, true, 300_000)] {
+        page.nodes[at.to_u64()].style.position = if is_fixed { .Fixed } else { .Absolute }
+        layout.mark_style(at)
+        let _ = lay_out(mut page, mut layout)
+        assert layout.scroll_area(page, breact.layout.ROOT).height == height
+    }
+}
+
+test "the reach of a node says when all below it can be skipped" {
+    let page = read_page("1 position:relative;height:10px\n2 height:10px\n3 position:relative;top:-30px;height:50px\n4 position:absolute;left:0px;top:200px;width:10px;height:10px\n2 overflow:hidden;height:20px\n3 height:500px\n2 overflow-x:clip;height:20px\n3 width:600px;height:30px\n1 height:10px\n2 position:absolute;top:0px;height:10px\n")?
+    let layout = layout_of(mut page)
+    assert layout.reach(page, 1) == .Some(breact.layout.Rect { x: 0, y: -30_000, width: 400_000, height: 210_000 })
+    assert layout.reach(page, 5) == .Some(breact.layout.Rect { x: 0, y: 0, width: 400_000, height: 20_000 })
+    assert layout.reach(page, 7) == .Some(breact.layout.Rect { x: 0, y: 0, width: 400_000, height: 30_000 })
+    // Its box stands in the window.
+    assert layout.reach(page, 9) is .None
+}
+
+test "a text with other lines tells the boxes around it, and no answer above is needed" {
+    let page = read_page("1 width:100px;height:100px;overflow:hidden\n2 height:20px\n3 width:50px\tword\n3 width:50px\ta\n")?
+    let layout = layout_of(mut page)
+    text_changed(mut page, mut layout, 3, "averylongword")
+    // The text, and its parent, which looks at it.
+    assert answers_of(mut page, mut layout) <= 2
+    assert layout.scroll_area(page, 1).width == 130_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+/// The rows start 90px down and have no height. Their first box stands higher, and what is in it gets one.
+test "rows without a height count as soon as something in one of their boxes does" {
+    let page = read_page("1 width:100px;height:20px\n2 height:60px;margin-bottom:30px\n2 display:inline-block;position:relative;top:-80px;width:10px;height:0px\n3 width:10px;height:0px\n2 height:0px\n")?
+    let layout = layout_of(mut page)
+    assert layout.scroll_area(page, 1).height == 60_000
+    page.nodes[4].style.height = .Px(10_000)
+    layout.mark_style(4)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.scroll_area(page, 1).height == 90_000
+}
+
+test "a box that leaves the tree no longer counts where it stood" {
+    let page = read_page("1 position:relative;overflow:hidden;height:50px\n2 \n3 position:absolute;top:0px;left:0px;width:10px;height:200px\n2 \n")?
+    let layout = layout_of(mut page)
+    assert layout.scroll_area(page, 1).height == 200_000
+    take_out(mut page, 2)
+    layout.mark_content(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.scroll_area(page, 1).height == 50_000
+}
+
+/// Lays out `text`, gives `at` another style and says how far one can scroll in node 1.
+priv fn area_after(text: str, at: u32, css: str) -> str fails { Refused } {
+    let page = read_page(text)?
+    let layout = layout_of(mut page)
+    page.nodes[at.to_u64()].style = read_style(css, breact.layout.Style {})?
+    layout.mark_style(at)
+    let _ = lay_out(mut page, mut layout)
+    assert is_as_from_nothing(mut page, layout)
+    let area = layout.scroll_area(page, 1)
+    "${area.width}x${area.height}"
+}
+
+test "a changed style of a box or around it counts, also if no box moves" {
+    let scroller = "position:relative;overflow:hidden;width:50px;height:50px"
+    let place = "position:absolute;top:0px;left:0px;width:10px;height:10px"
+    let is_low = "1 $scroller\n2 height:10px\n3 $place\n4 height:80px\n"
+    assert area_after(is_low, 2, "height:10px")? == "50000x80000"
+    assert area_after(is_low, 2, "display:none")? == "50000x50000"
+    assert area_after(is_low, 3, "$place;display:none")? == "50000x50000"
+    assert area_after(is_low, 3, "$place;overflow:clip")? == "50000x50000"
+    // What lies above counts only where one can't scroll.
+    let is_above = "1 $scroller\n2 position:absolute;top:-30px;left:40px;width:30px;height:20px\n"
+    assert area_after(is_above, 1, scroller)? == "50000x50000"
+    assert area_after(is_above, 1, "position:relative;width:50px;height:50px")? == "70000x50000"
+    let is_wide = "1 $scroller\n2 position:absolute;top:0px;left:10px;width:30px;height:20px\n"
+    assert area_after(is_wide, 1, "position:relative;overflow:hidden;width:20px;height:50px")? == "40000x50000"
+    let is_filled = "1 position:relative;overflow:hidden;width:50px\n2 position:absolute;top:0px;left:0px;width:10px;height:20px\n2 height:30px\n"
+    assert area_after(is_filled, 3, "height:10px")? == "50000x20000"
+}
+
+test "a box that gets another child outside of the flow keeps to its padding box" {
+    let page = read_page("1 position:relative;display:flex;flex-direction:row-reverse;overflow:hidden;width:50px;height:50px;border-left-width:5px\n2 position:absolute;display:none;top:10px;left:10px;width:10px;height:10px\n")?
+    let layout = layout_of(mut page)
+    page.nodes[2].style.display = .Block
+    layout.mark_style(2)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.scroll_area(page, 1) == breact.layout.Rect { x: 0, y: 0, width: 45_000, height: 50_000 }
+}
+
+test "two new nodes never share the data of an old one, also if a run had to stop" {
+    let page = read_page("1 position:relative;overflow:hidden;height:20px\n2 position:absolute;top:0px;left:0px;width:50px\ta word\n1 \tb\n1 \n1 \n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    // The first box is still on the lists.
+    assert layout.run(mut page, 400_000, 300_000) == .Pending
+    take_out(mut page, 1)
+    layout.forget(1)
+    layout.forget(2)
+    layout.mark_content(0)
+    let _ = lay_out(mut page, mut layout)
+    for at in [4u32, 5] {
+        page.nodes[at.to_u64()].style = read_style("position:absolute;top:${at}0px;left:0px;width:10px;height:400px", breact.layout.Style {})?
+        layout.mark_style(at)
+    }
+    let _ = lay_out(mut page, mut layout)
+    assert is_as_from_nothing(mut page, layout)
+}
+
+/// Boxes in boxes that scroll or clip, with texts that are too long, rows, items and grids.
+const STICKS_OUT: str = "1 position:relative;overflow:hidden;height:60px;padding-top:5px;padding-right:5px;padding-bottom:5px;padding-left:5px\n2 height:20px\n3 width:30px\tsome words\n3 position:absolute;left:50%;top:10px;width:300px\ta\n2 overflow:clip;height:10px\n3 display:inline-block;margin-top:5px;margin-right:5px;margin-bottom:5px;margin-left:5px\tb c\n3 display:inline-block\td\n1 display:flex;flex-direction:row-reverse;overflow:auto;width:100px;height:40px\n2 width:80px;flex-shrink:0;margin-left:10px\te\n2 position:relative;left:-20px;flex-shrink:0;width:70px\n3 position:absolute;top:30px;right:-10px\tf g\n1 display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:hidden;height:30px;row-gap:5px;column-gap:5px\n2 \th\n2 \ti\n2 position:fixed;top:90%\tj\n"
+
+test "random changes of what sticks out, part 1" { assert changes(STICKS_OUT, [0, 1, 2, 3], KINDS)? == "" }
+test "random changes of what sticks out, part 2" { assert changes(STICKS_OUT, [4, 5, 6, 7], KINDS)? == "" }
+test "random changes of what sticks out, part 3" { assert changes(STICKS_OUT, [8, 9, 10, 11], KINDS)? == "" }
+
+/// Rows beside other children, some without an area, with something that sticks out of them or lies before the start.
+const ROWS_BESIDE: str = "1 width:0px;height:50px\n2 display:inline-block;width:10px;height:0px\n3 width:50px;height:10px\n2 display:inline-block;width:0px;height:60px\n2 height:10px;margin-bottom:20px\n2 display:inline-block\n3 \ta b\n1 overflow:hidden;width:50px;height:40px\n2 height:20px;margin-top:-60px\n2 display:inline-block;width:40px;height:20px\n3 width:80px;height:10px\n2 display:inline-block;width:10px\n3 width:5px;height:90px\n2 position:absolute;top:0px;width:5px;height:5px\n2 height:10px\n1 height:100px;align-content:end\n2 height:10px\n2 display:inline-flex;width:10px;height:0px\n3 width:20px;height:10px\n"
+
+test "random changes of rows that stick out, part 1" { assert changes(ROWS_BESIDE, [0, 1, 2, 3], 28)? == "" }
+test "random changes of rows that stick out, part 2" { assert changes(ROWS_BESIDE, [4, 5, 6, 7], 28)? == "" }
