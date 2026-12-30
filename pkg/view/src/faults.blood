@@ -116,7 +116,8 @@ priv fn around(nodes: Nodes, at: u32) -> str {
 priv fn is_in_text(nodes: Nodes, at: u32) -> bool {
     let above = at
     while above != breact.core.NONE && above != breact.core.ROOT {
-        if nodes.texts.is_passed(above) { return true }
+        let part = nodes.texts.parts[above.to_u64()]
+        if is_textual(nodes.tree, above) && part.head != above && !(part.role is .Box | .OutOfFlow) { return true }
         above = nodes.tree.parent_at(above)
     }
     false

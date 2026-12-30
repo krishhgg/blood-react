@@ -65,6 +65,8 @@ pub struct Race {
     loses_commits: bool
     rounds: u32
     last_answer: str = ""
+    /// Whether nothing was on its way to JavaScript when it was asked.
+    asked_idle: bool = false
     done: bool = false
     failure: str = ""
     seen: Seen = Seen {}
@@ -223,13 +225,16 @@ priv fn Race.calm_down(mut race: Race, runtime: breact.js.Runtime) needs { std.s
     race.page.input(runtime, .WindowFocus(false))
     race.stage = .Asked
     race.last_answer = ""
+    race.asked_idle = false
     run_script(runtime, "rest()")
 }
 
-/// JavaScript rests if it says so twice and nothing happened in between.
+/// JavaScript rests if it says so twice, and nothing happened in between and nothing was on its way to it.
 priv fn Race.answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) needs { std.sys.Clock, breact.page_check.Loop, breact.text.Shaper } {
     let is_empty = runtime.call { mut lane => lane.entries().is_empty() && lane.unread_events().is_empty() }
-    if answer == "busy" || answer != race.last_answer || !is_empty || race.page.is_waiting() {
+    let is_idle = is_empty && !race.page.is_waiting()
+    let was_idle = std.mem.replace(mut race.asked_idle, is_idle)
+    if answer == "busy" || answer != race.last_answer || !is_idle || !was_idle {
         race.last_answer = answer.clone()
         run_script(runtime, "rest()")
         return

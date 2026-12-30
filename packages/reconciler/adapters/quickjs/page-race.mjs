@@ -164,7 +164,8 @@ function Item({ item }) {
 function Field({ item: { id, way, isArea, text, placeholder, readOnly, disabled }, common }) {
   const isPlain = way === 'own' || way === 'accepts';
   const props = { ...common, focusable: true, plain: isPlain || undefined, placeholder, readOnly, disabled };
-  const set = next => { const item = itemOf(id); if (item) { item.text = next; render(); } };
+  // The item can already be gone while React still shows it.
+  const set = next => { Object.assign(itemOf(id) ?? {}, { text: next }); render(); };
   props.onChange = typed => {
     switch (way) {
       case 'accepts': set(typed); break;
