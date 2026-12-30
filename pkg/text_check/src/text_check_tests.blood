@@ -1,0 +1,28 @@
+namespace breact.text_check
+
+/// The VM gives each test 64 MB, so the texts are spread over several tests.
+const PARTS: u64 = 4
+
+priv fn differences(part: u64) -> str {
+    let wrong = ""
+    let texts = recorded_texts()
+    let at = part
+    while at < texts.len() {
+        let (name, text, expected) = texts[at]
+        let found = check(text)
+        if found != expected { wrong.push("$name: expected $expected, found $found\n") }
+        at += PARTS
+    }
+    wrong
+}
+
+test "recorded texts, part 1" { assert differences(0) == "" }
+test "recorded texts, part 2" { assert differences(1) == "" }
+test "recorded texts, part 3" { assert differences(2) == "" }
+test "recorded texts, part 4" { assert differences(3) == "" }
+
+test "a text that is not one is refused" {
+    for text in ["normal", "normal\tup", "wide\tleft", "normal\tleft\nspan\t0\t1", "normal\tleft\nheight\t3"] {
+        assert check(text).starts_with("wrong ")
+    }
+}

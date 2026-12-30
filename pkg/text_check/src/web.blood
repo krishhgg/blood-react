@@ -1,0 +1,63 @@
+/// The test program for WebAssembly, which imports nothing from its host. `scripts/wasm-program.mjs`
+/// calls it. JavaScript owns the buffers and takes them from `blood_alloc`.
+namespace breact.text_check
+
+priv struct WebProgram {
+    texts: Vec<str>
+    done: u64 = 0
+    /// Did not fit in the last buffer.
+    line: Option<str> = .None
+}
+
+/// Takes what `main` reads from its standard input.
+@export("check_open")
+pub fn check_open(input: [u8]) -> u64 {
+    let texts: Vec<str> = []
+    for text in (input.to_str() ?? "not UTF-8").split("\n\n") {
+        if !text.is_empty() { texts.push(text.clone()) }
+    }
+    std.hot.box_new(WebProgram { texts })
+}
+
+/// Lays out the next text, writes its line to `out` and returns its length. Returns 0 after the last one.
+/// If the line is longer than `out`, nothing is written. Call again with more room.
+@export("check_next")
+pub fn check_next(handle: u64, mut out: [u8]) -> u32 {
+    std.hot.try_with_box_mut<WebProgram, u32>(handle) { mut web =>
+        if web.line.is_none() && web.done < web.texts.len() {
+            web.line = .Some(check(web.texts[web.done]))
+            web.done += 1
+        }
+        let .Some(line) = web.line.clone() else { return 0 }
+        if line.len() <= out.len() {
+            for i in 0..line.len() { out[i] = line.byte(i) }
+            web.line = .None
+        }
+        line.len().to_u32()
+    } ?? 0
+}
+
+@export("check_close")
+pub fn check_close(handle: u64) -> bool {
+    std.hot.try_box_drop<WebProgram>(handle)
+}
+
+/// There is no clock here, so JavaScript measures the steps of measure.blood.
+@export("step_open")
+pub fn step_open(text: u32, step: u32) -> u64 {
+    std.hot.box_new(new_sample(text.to_u64(), step.to_u64()))
+}
+
+@export("step_prepare")
+pub fn step_prepare(handle: u64) {
+    let _ = std.hot.try_with_box_mut<Sample, bool>(handle) { mut sample =>
+        prepare(mut sample)
+        true
+    }
+}
+
+/// Returns whether the text got a height. With a handle that is none it shows what a call costs.
+@export("step_run")
+pub fn step_run(handle: u64) -> bool {
+    std.hot.try_with_box_mut<Sample, bool>(handle) { mut sample => run(mut sample) > 0 } ?? false
+}

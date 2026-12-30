@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, carets and selections are, in both directions. Only tests call it. The comparison of its lines with Chromium, and an experiment that shapes with HarfBuzz, come in pull requests of their own. Numbers on this page that name Chromium or HarfBuzz are from them. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, carets and selections are, in both directions. Only tests call it. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
@@ -161,6 +161,74 @@ At the start only the first family is opened, and only when a text asks for it. 
 - **Glyph pictures:** one atlas with 1 byte per pixel that starts at 512×512 and grows to 2048×2048 (4 MB). Color emoji get a second one when the first is drawn.
 
 Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 ms and 168 KB. Fontconfig takes about 4 ms to start and find a family (5 runs, 3.8 to 4.3 ms, 22 fonts). A machine with many fonts was not tried. Both are inside of the 30 ms, but Fontconfig should start on another thread, beside the JavaScript.
+
+## On Wasm
+
+`compare-text.mjs --wasm` gives the record to the engine as a Wasm module. All answers are the same bytes as on native.
+
+**Speed:** `compare-text.mjs --measure`, on an Arm server with 16 cores that did other work, at a load of about 10. Letters have fixed advances here, so this is our own work without a shaper. Medians in microseconds, each the middle one of three runs:
+
+| Text | Step | Native | Chromium 159 | the same, small build |
+| --- | --- | --- | --- | --- |
+| a word | from nothing | 0.69 | 1.9 | 2.3 |
+| | other width | 0.07 | 0.30 | 0.55 |
+| 100 characters | one keystroke | 6.5 | 12 | 11 |
+| 10,000 characters | from nothing | 631 | 960 | 908 |
+| | other width | 21 | 32 | 41 |
+| | one keystroke | 616 | 903 | 839 |
+| 10,000 in 1,000 spans | one keystroke | 649 | 954 | 910 |
+
+The small build is made with `--opt z --lto full`, the other with `--release` alone. Native has 1,000 samples in each run. Chromium has 31 batches, because its clock is coarse, and the small build had only one run, at twice the load. Node 22 has an older V8 and takes up to 30% longer than Chromium.
+
+**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes.
+
+| Module | `--release` | gzip | Brotli | `--opt z --lto full` | gzip | Brotli |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pkg/core` | 375,186 | 123,126 | 95,605 | 218,843 | 85,033 | 69,836 |
+| and `pkg/text` | 475,567 | 161,893 | 125,503 | 298,575 | 117,529 | 95,958 |
+| and `pkg/layout` | 531,037 | 183,278 | 141,625 | 323,716 | 129,329 | 106,215 |
+| and both | 631,224 | 221,799 | 171,538 | 402,949 | 161,896 | 131,887 |
+
+Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20,356 of tables, and most of the rest is code of `std` for its types. All three leave 368,776 of the 1,000,000 bytes, and 597,051 in the small build. On long texts it is as fast but for another width, so it is the better one for the web. Smaller tables would save at most 13,000 bytes, or 1,100 after Brotli, and need work at the start and 19 KB of memory. That is not worth it.
+
+## The oracle
+
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 134 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
+
+**What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
+
+| Left out | Why |
+| --- | --- |
+| texts where up to 6/64 px more or less space gives Chromium's answer (23 of the 18,000) | a line or a tab exactly fits, and Chromium rounds each part |
+| the smallest width, if a hyphen starts a span or a part in another direction | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
+| offsets within 0.7 px of the next one | Chromium seems to round the ends of parts to whole px |
+| offsets in texts with spans, or with letters higher than the line | letters reach into other lines, and Chromium takes the one drawn last |
+| `break-spaces`, right to left, more than one line: offsets, selections, ellipses | the side of the last space seems to depend on what comes next. We keep its direction, as Firefox does |
+| `pre-wrap`, right to left: offsets but on the last line, selections that start or end between two spaces | Chromium has the order of spaces that stick out the other way around |
+| selections beside a soft hyphen; right to left, in all of the text | Chromium gives the box of the hyphen to characters near it |
+| soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
+| ellipses that are not inside of a part with one span, direction and script | a cut between two parts cannot be seen in the page |
+| the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
+| the ideographic space where it has no room | in Chromium it does not hang |
+| the font of a hyphen, if it is another one than the first | no recorded text has one. A page of its own showed that it changes no height |
+
+Offsets and selections are asked for only in texts without an ellipsis. Tests in Blood hold our rule in the rows that are choices.
+
+### Firefox
+
+Measured once, with Firefox 162.0.1 and 1,000 random texts (seeds 9500001 to 9501000) in a changed copy of the page. It is not part of any check. Ellipses are not compared, because Firefox does not show where it cuts. 179 texts agree with ours in all numbers, 821 differ. A text can have several causes. For each one we gave our engine Firefox's rule, or allowed the difference, and counted the texts that agree only with it:
+
+| Cause | Texts |
+| --- | --- |
+| Firefox does not round half of what `line-height` adds to whole px | 603 |
+| a line can end after `/` before a letter: `and/or`, URLs | 173 |
+| `pre-wrap`: white space that hangs is cut at the edge, or counts for `text-align` | 146 |
+| advances are whole 1/60 px, so long lines differ by up to 1 px | 135 |
+| no line end after a Hebrew hyphen: `בית־ספר` | 44 |
+
+Five smaller causes have 2 to 34 texts each. 76 texts are not explained.
+
+**Where both browsers agree against us:** We asked Chromium 159 the same 1,000 texts, and both browsers the 134 cases and 127 texts with wide spaces and stray marks. In the random texts and the cases there was nothing. The other texts showed the two rules for [wide spaces](#white-space-and-lines), which we took over, and one thing that we left: browsers end a line between a space and a combining mark after it. For UAX 29 the two are one character.
 
 ## Rejected
 

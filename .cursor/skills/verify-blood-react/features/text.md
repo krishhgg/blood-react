@@ -1,22 +1,34 @@
 # Text
 
-Contributors can check where `pkg/text` breaks a text into lines, how large it is, and where carets and selections are. No app uses the package yet.
+Contributors can check where `pkg/text` breaks a text into lines, how large it is, and where carets and selections are, and compare that with a real browser. No app uses the package yet.
 
 ## Sub-features
 
+- `text-recorded` compares the texts in `text/v1/chromium.json` with `pkg/text`: 134 cases and 300 random ones, in Latin, CJK, Arabic, Hebrew, Devanagari and emoji. The advances come from the same browser, so only the rules are compared. It covers lines, sizes, heights with fallback fonts, offsets at points, selections in both directions, `max-lines` and `text-overflow`.
+- `text-wasm` expects the same bytes from Wasm as from native for the recorded texts.
+- `text-live` compares more random texts with a live Chromium.
+- `text-refused` expects Thai, Lao, Khmer and Burmese to be refused by name.
 - `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, refusals and kept words on native and VM targets.
 
 ## How to get to it (user POV)
 
 Run the checks from the checkout root. [Text engine](../../../../docs/architecture/text-engine.md) explains the design.
 
-## Driving it with Blood
+## Driving it with Node, Blood and Chromium
 
-Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
+Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. A live browser also needs the fonts of the Ubuntu packages `fonts-dejavu-core` and `blender-data`; the scripts check their hashes.
 
-- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/text/` and the same with `--engine vm`. Expect all tests to pass on each, with zero skips and refusals.
+- **Recorded texts:** Run `node scripts/compare-text.mjs`. Expect `ok` and 434 texts, 2 of them refused by name.
+- **Wasm:** Run `node scripts/compare-text.mjs --wasm`. Expect `ok`, 434 texts and the same number of bytes. `--measure` times the engine without a shaper, on native and in Node.
+- **Live Chromium:** Set `CHROMIUM` to a `chrome-headless-shell` executable. Run `node scripts/text-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-text.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. Use `--first` for other seeds. Texts where a line or a tab exactly fits its space are listed and not compared. Ask for at most 1,000 texts at once, or the browser runs out of time.
+- **New cases:** Add them to `text/v1/cases.json`. Run `node scripts/text-chromium.mjs "$CHROMIUM"` and `node scripts/compare-text.mjs --write`, and review the changed lines.
+- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/text/ pkg/text_check/` and the same with `--engine vm`. Expect all tests to pass on each, with zero skips and refusals.
 
 ## Gotchas
 
+- If you change the random texts, record them again.
 - A text that `pkg/text` cannot lay out is refused with the reason. Remove the refusal only together with the feature.
+- Kerning and `text-spacing-trim` are off in the record, because they depend on what is on both sides of a line break.
+- The oracle leaves out what Chromium does not show or decides in several ways. [Text engine](../../../../docs/architecture/text-engine.md#the-oracle) lists them.
 - After new Unicode data, run `node scripts/gen-text-tables.mjs DIR`, then all of the above.
+- CI compares with the record and starts no browser.
