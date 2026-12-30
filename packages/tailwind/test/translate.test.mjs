@@ -233,6 +233,18 @@ test('a utility with several rules', async () => {
   assert.deepEqual(css('solid').slice(3), ['border-left-width 1000', 'sm border-top-width 2000', 'sm border-right-width 2000', 'sm border-bottom-width 2000', 'sm border-left-width 2000']);
 });
 
+test('variables that another element or stylesheet sets', async () => {
+  for (const prefix of ['', 'tw']) {
+    const start = prefix && `${prefix}:`, name = prefix ? '--tw-far' : '--far';
+    const own = await loadTranslator(`@theme ${prefix && 'prefix(tw)'} { --near: 1px; } @theme reference { --far: 7px; }`);
+    assert.deepEqual(reasons(`${start}[width:var(${name},3px)]`, own), [`V1 has no CSS variables, and the theme only refers to ${name}`]);
+    assert.deepEqual(values(`${start}[width:var(${name.replace('far', 'near')},3px)]`, own), { width: ['milli_px', 1000] });
+  }
+  // `border-none` on a parent sets it, and only `border` keeps it from the children.
+  assert.deepEqual(reasons('[display:var(--tw-border-style,flex)]'), ['V1 has no CSS variables, and a parent can set --tw-border-style']);
+  assert.deepEqual(reasons('border'), []);
+});
+
 test('utilities of the app', async () => {
   const own = await loadTranslator(`
     @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --shown: var(--tw-shown, 4px); }
@@ -243,7 +255,7 @@ test('utilities of the app', async () => {
     @utility strong-grid { display: grid !important; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
     @utility local { --number: 5px; width: var(--number); }
     @utility root { --base: 5px; width: var(--same); }
-    @utility spaced { z-index: var( --number /**/); }
+    @utility spaced { z-index: var( --number ); }
     @utility hidden-first { border-style: none; border-width: 2px; border-top-style: solid; }
     @utility strong { --number: 6px !important; --number: 7px; width: var(--number); }
     @utility unset { --number: initial; width: var(--number, 8px); height: var(--number); }
@@ -286,6 +298,10 @@ test('utilities of the app', async () => {
   assert.deepEqual(values('hidden-first', own), {
     'border-top-width': ['milli_px', 2000], 'border-right-width': ['milli_px', 0], 'border-bottom-width': ['milli_px', 0], 'border-left-width': ['milli_px', 0],
   });
+  // Tailwind doesn't find the variable, so the stylesheet can be without it.
+  for (const text of ['VAR(--number)', 'var(--number/**/)', 'var(--gone,VAR(--number))']) {
+    assert.deepEqual(reasons(`[z-index:${text}]`, own), ['Tailwind only finds --number when it is written as var(--number)'], text);
+  }
   assert.deepEqual(reasons('[z-index:var(--number,1_!_2)]', own), ['the fallback of --number is not valid']);
   assert.deepEqual(values('[z-index:var(--number,)]', own), { 'z-index': ['int32', 12] });
   assert.deepEqual(values('w-[calc((var(--base)_+_2px)*2)]', own), { width: ['milli_px', 10000] });

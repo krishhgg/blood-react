@@ -5,7 +5,7 @@ import { readConditions, type StyleCondition } from './conditions.js';
 import { borderSides, checkProperty, hidesBorder, translateDeclaration } from './declarations.js';
 import type { CssNode } from './tailwind.js';
 import { Unsupported, type StyleProperty, type StyleValue } from './values.js';
-import { resolveVariables, type Variables } from './variables.js';
+import { BORDER_STYLE, resolveVariables, type Variables } from './variables.js';
 
 export type StyleEntry = StyleValue & {
   /** The `STYLE_PROP_*` number. */
@@ -101,8 +101,6 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
 type UnplacedRule = Omit<StyleRule, 'order'>;
 type Context = Pick<Variables, 'theme' | 'registered'>;
 const NO_IMPORTANT = 'V1 has no !important';
-/** `border-dashed` sets it, and `border` reads and registers it. */
-const BORDER_STYLE = '--tw-border-style';
 
 type Report = (declaration: Declaration, reason: string) => void;
 

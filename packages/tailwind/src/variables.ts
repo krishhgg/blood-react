@@ -1,6 +1,6 @@
 /** Replaces `var()` in a value. */
 
-import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue } from '@csstools/css-parser-algorithms';
+import { isCommentNode, isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
 import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
 import { Unsupported, isSpace, isWideKeyword, parseList } from './values.js';
 
@@ -30,6 +30,9 @@ interface Scope {
 
 const NONE: ReadonlyMap<string, string> = new Map();
 
+/** The only variable that Tailwind sets in classes that work, and does not register there. */
+export const BORDER_STYLE = '--tw-border-style';
+
 export function resolveVariables(text: string, variables: Variables): Resolved {
   const reads: string[] = [];
 
@@ -43,7 +46,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     return nodes.map(node => {
       if (isSimpleBlockNode(node)) return `${node.startToken[1]}${resolveNodes(node.value, scope)}${node.endToken[1]}`;
       if (!isFunctionNode(node)) return node.toString();
-      if (node.getName().toLowerCase() === 'var') return resolveVar(node.value, scope);
+      if (isVar(node)) return resolveVar(node.value, scope);
       return `${node.name[1]}${resolveNodes(node.value, scope)})`;
     }).reduce(joinTokens, '');
   }
@@ -56,6 +59,10 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     // With `prefix(tw)` the variables of the theme start with --tw- too.
     const theme = own.has(name) || variables.registered.has(name) ? undefined : variables.theme(name);
     if (theme !== undefined) return resolveText(theme, { own: NONE, open: [...open, name] });
+    // `border-dashed` sets it without registering it, as only `border` does.
+    if (name === BORDER_STYLE && !own.has(name) && !variables.registered.has(name)) {
+      throw new Unsupported(`V1 has no CSS variables, and a parent can set ${name}`);
+    }
     if (isTailwinds && own !== NONE) reads.push(name);
     const value = ownValue(name, own.get(name)?.trim());
     if (value !== undefined) return resolveText(value, { own, open: [...open, name] });
@@ -74,14 +81,18 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   return { text: resolveText(text, { own: variables.own, open: [] }), reads };
 }
 
+const isVar = (node: FunctionNode) => node.getName().toLowerCase() === 'var';
+
 /** Splits what stands in `var()`. */
 function readVar(argument: readonly ComponentValue[]): { name: string; fallback?: readonly ComponentValue[] } {
   const comma = argument.findIndex(node => isTokenNode(node) && isTokenComma(node.value));
-  const [first, ...others] = argument.slice(0, comma < 0 ? undefined : comma).filter(node => !isSpace(node));
+  const beforeComma = argument.slice(0, comma < 0 ? undefined : comma);
+  const [first, ...others] = beforeComma.filter(node => !isSpace(node));
   const token = first && isTokenNode(first) ? first.value : undefined;
   // Without escapes, as the theme has it: --spacing-1.5 and not --spacing-1\\.5.
   const name = token && isTokenIdent(token) ? token[4].value : '';
   if (others.length > 0 || !/^--./.test(name)) throw new Unsupported(`var(${argument.join('')}) needs one name`);
+  if (beforeComma.some(isCommentNode)) throw notFound(name);
   if (comma < 0) return { name };
   const fallback = argument.slice(comma + 1);
   if (fallback.some(node => isTokenNode(node) && (isTokenSemicolon(node.value) || (isTokenDelim(node.value) && node.value[4].value === '!')))) {
@@ -90,11 +101,17 @@ function readVar(argument: readonly ComponentValue[]): { name: string; fallback?
   return { name, fallback };
 }
 
+/** Tailwind only writes the variables of the theme that it finds in the CSS, and it doesn't find `VAR(--x)` or `var(--x/**\/)`. */
+const notFound = (name: string) => new Unsupported(`Tailwind only finds ${name} when it is written as var(${name})`);
+
 /** A mistake in a fallback makes the whole value wrong, also when the fallback is not used. */
 function checkSyntax(nodes: readonly ComponentValue[]): void {
   for (const node of nodes) {
     if (!isFunctionNode(node) && !isSimpleBlockNode(node)) continue;
-    if (isFunctionNode(node) && node.getName().toLowerCase() === 'var') readVar(node.value);
+    if (isFunctionNode(node) && isVar(node)) {
+      const { name } = readVar(node.value);
+      if (node.name[1] !== 'var(') throw notFound(name);
+    }
     checkSyntax(node.value);
   }
 }
