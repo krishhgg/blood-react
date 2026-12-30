@@ -31,7 +31,6 @@ To change the app, edit the files in `src` and run the last command again. The [
 
 - Only macOS has a window. On other systems the last command ends with a message.
 - While you drag an edge of the window, the old picture stays. The app gets its new size when you let go.
-- Tab does not scroll to an entry that is out of sight. And after Enter on "Remove", the next Tab begins at the top of the window.
 - After "Add" with the mouse the focus stays on the button, because an app cannot move the focus to the field yet.
 - The app looks the same when the system is dark. The host does not say whether it is.
 - An entry that is too long ends in `…`, because the host has no `overflow-wrap` for long words.

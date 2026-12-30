@@ -156,8 +156,6 @@ const CARET_STAYS = 'the caret stays where the user types, and in browsers it go
 const HOME_AND_END = 'on the Mac, Home and End scroll and leave the caret where it is';
 const UNDO_IN_FIELD = 'each field has its own undo, and Chromium has one list for the page, so that undo moves the focus to another field';
 
-const TAB_AT_TOP = 'Tab begins at the top of the page, and not where the button was that is gone';
-
 /**
  * `record` is the file for what Chromium shows, and `pictures` are the files for its pixels after some steps.
  * `findings` are known mistakes of the host: what is wrong after a step, and how each difference looks. A step
@@ -168,19 +166,12 @@ export const APPS = [
   {
     entry: 'demos/first-app/src/main.tsx', record: 'first-app.json', size: [800, 600], steps,
     pictures: { 'the app has started': 'started.png' },
-    findings: {
-      'the key Tab gives the focus to a button': { what: TAB_AT_TOP, looks: /: (fill|rect) / },
-      'Enter clicks it': { what: TAB_AT_TOP, looks: /^77 nodes, in Chromium 72$/ },
-      'a narrow window': { what: TAB_AT_TOP, looks: /^77 nodes, in Chromium 72$/ },
-    },
+    findings: {},
   },
   {
     entry: 'demos/first-app/test/full-list.tsx', record: 'full-list.json', size: [800, 600], steps: listSteps,
     pictures: { 'scrolled the list': 'scrolled.png', 'a narrow window': 'narrow.png' },
-    findings: {
-      'Tab after the focused button is gone': { what: TAB_AT_TOP, looks: /\(button\): fill / },
-      'Tab to an entry out of sight': { what: 'the list does not scroll to the focus', looks: /: rect / },
-    },
+    findings: {},
   },
   { entry: 'demos/first-app/test/fields.tsx', record: 'fields.json', size: [800, 600], steps: fieldSteps, pictures: {}, findings: {},
     others: {
