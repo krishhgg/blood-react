@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. It also has the state of a text field. `pkg/view` uses it for the texts of a tree. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. It also has the state of a text field. `pkg/view` uses it for the texts of a tree, and [`pkg/coretext`](coretext.md) is its `Shaper` on the Mac. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
