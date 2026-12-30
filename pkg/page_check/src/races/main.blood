@@ -104,7 +104,7 @@ needs { std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.page_check.Loop
     }
     if race.failure == "" && !race.done { race.close(runtime) }
     runtime.close()
-    if race.failure != "" { return "seed $seed: FAIL in turn $turns: ${race.failure}" }
+    if race.failure != "" { return "seed $seed: FAIL in turn $turns: ${race.failure}\nThe page: ${race.page.describe()}" }
     let seen = race.seen
     let end = if seen.closed > 0 { "stopped" } else { "ok" }
     "seed $seed: $end checks=${seen.checks} frames=${seen.frames} ticks=${seen.ticks} rests=${seen.rests} inputs=${seen.inputs} typed=${seen.typed} composed=${seen.composed} ended=${seen.ended} copied=${seen.copied} focused=${seen.focused} waited=${seen.waited} sizes=${seen.sizes} closed=${seen.closed}"
@@ -242,7 +242,7 @@ priv fn Race.answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str
     race.seen.rests += 1
     race.stage = .Checking
     let (bytes, places) = (runtime.call { mut lane => canonical_bytes(lane) }, places_of(race.page.scene()))
-    run_script(runtime, "check('${std.enc.hex_str(bytes)}', [$places])")
+    run_script(runtime, "check('${std.enc.hex_str(bytes)}', [$places], $answer)")
 }
 
 /// Scroll bars may still fade, and then nothing may happen.

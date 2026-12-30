@@ -119,7 +119,10 @@ priv fn User.letter(mut user: User) -> str {
 /// what the page shows.
 pub fn User.next(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime, mut dice: Dice) -> Vec<breact.view.Input> {
     let (kind, a, b, c) = (dice.below(100), dice.below(1 << 30), dice.below(1 << 30), dice.below(1 << 30))
+    let types_on = dice.below(4) > 0
     user.follow(page, runtime)
+    // Who is in a field mostly types.
+    if types_on && user.model.is_known { kind = 50 + kind % 36 }
     let inputs: Vec<breact.view.Input> = []
     let name = ""
     let held = if user.is_pressed { breact.wire.MOD_BUTTON_LEFT } else { 0u32 }
@@ -293,6 +296,7 @@ pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.R
     user.is_composing = page.is_composing()
     if user.is_composing && !was_composing { composed += 1 }
     if was_composing && !user.is_composing && !user.composed.is_empty() { return "the page ended a composition and nobody told the input method" }
+    if user.is_composing && user.composed.is_empty() { return "the page composes a text that the input method does not have" }
     if !user.model.is_known { return "" }
     let model: view Model = user.model
     if page.focus() != model.node {

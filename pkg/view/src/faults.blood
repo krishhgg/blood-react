@@ -24,6 +24,18 @@ pub fn View.find_fault(mut view: View, mut tree: breact.core.Tree) -> str needs 
     fault
 }
 
+/// What the last frame was made for, and how far everything is scrolled, to explain a fault.
+pub fn View.describe(view: View) -> str {
+    let all: Vec<str> = []
+    for scroller in view.maker.scrollers {
+        let asked = view.user.scrolls.get(scroller.node)
+        all.push("${scroller.node.index} at ${scroller.offset} of ${scroller.least} to ${scroller.most}, asked ${(asked.x, asked.y)}")
+    }
+    for (at, offset) in view.maker.offsets { all.push("position $at moved by $offset") }
+    let frame = if view.boxes.frame is .Some(known) { "$known" } else { "no frame" }
+    "$frame, a scene of ${(view.scene.width, view.scene.height)}, ${std.text.join(all, "; ")}"
+}
+
 /// Whether the user composes a text in the field with the focus.
 pub fn View.is_composing(view: View) -> bool { view.shown.fields.is_composing(view.user.focus) }
 
@@ -84,9 +96,20 @@ priv fn Boxes.find_other(boxes: Boxes, fresh: Boxes) -> str {
         if !nodes.tree.is_live_at(at) || !is_shown(nodes, at) || is_in_text(nodes, at) { continue }
         let name = nodes.tree.id_at(at).index
         let (old, new) = (boxes.layout.rect(at), fresh.layout.rect(at))
-        if old != new { return "the box $name is at $old, and in a new layout at $new" }
+        if old != new { return "the box $name is at $old, and in a new layout at $new, in ${around(nodes, at)}" }
     }
     ""
+}
+
+/// A node and those above it with their kinds, to explain a fault.
+priv fn around(nodes: Nodes, at: u32) -> str {
+    let all: Vec<str> = []
+    let above = at
+    while above != breact.core.NONE && above != breact.core.ROOT {
+        all.push("${nodes.tree.id_at(above).index} (kind ${nodes.tree.kind_at(above)}, head ${nodes.texts.parts[above.to_u64()].head}, ${nodes.styles.layout(above).display}, ${nodes.styles.layout(above).position})")
+        above = nodes.tree.parent_at(above)
+    }
+    std.text.join(all, " in ")
 }
 
 /// Whether the node only gives letters to a text, and has no box of its own.
@@ -117,7 +140,7 @@ priv fn View.find_other_scene(mut view: View, mut fresh: Boxes) -> str {
     let maker = Maker.new()
     let scene = maker.scene(mut view.shown, view.user.scrolls, fresh.layout, frame.width, frame.height)
     std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
-    if scene.groups != view.scene.groups { return "a new scene has other groups" }
+    if scene.groups != view.scene.groups { return "the scene has the groups ${view.scene.groups}, and a new one ${scene.groups}" }
     for i in 0..std.num.min(scene.items.len(), view.scene.items.len()) {
         if scene.items[i] != view.scene.items[i] { return "the scene has ${view.scene.items[i]}, and a new one ${scene.items[i]}" }
     }

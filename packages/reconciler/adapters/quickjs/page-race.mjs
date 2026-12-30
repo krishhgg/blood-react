@@ -4,7 +4,7 @@
 //
 // What the host has to know is in the props of the nodes. A field with `plain` keeps what the user types: the app
 // never changes its text. Of the keys, the app prevents only "q", and only in a node that asks for it.
-import './globals.mjs';
+import { countTimers, pause } from './count-timers.mjs';
 import * as packages from 'react-of-this-bundle';
 import contract from '../../../../style/v1/contract.json';
 import * as wire from '../../../../wire/v1/constants.js';
@@ -24,14 +24,16 @@ const onPurpose = 'on purpose';
 
 let calm = true; // The app changes nothing by itself.
 let activity = 0; // Grows with everything that happens.
+const done = []; // The last of it, to explain a failure.
+function note(what) { activity++; done.push(what); if (done.length > 8) done.shift(); }
 let pending = 0; // Timers and frames that the app waits for.
 let isClosed = false;
 
 // ---- The root.
 
 const transport = new NativeThread(globalThis.bloodLane).openRoot({ root_id: 1, root_incarnation: 1n }, {
-  receive(message) { activity++; bridge.receive(message); },
-  onEvent(event) { activity++; onEvent(event); },
+  receive(message) { note(`message ${message.kind ?? message.type ?? ''}`); bridge.receive(message); },
+  onEvent(event) { note(`event ${event.kind}`); onEvent(event); },
 });
 const losesCommits = seed % 8 === 3;
 const bridge = new RootBridge({
@@ -46,7 +48,7 @@ const bridge = new RootBridge({
 });
 const root = attach({
   record: bridge.record,
-  begin() { activity++; bridge.beginCommit(); },
+  begin() { note('commit'); bridge.beginCommit(); },
   commit() { bridge.endCommit(); },
 });
 
@@ -221,14 +223,14 @@ function Lazy({ item: { id, version } }) {
 /** Timers and frames run to their end, but nobody starts a new one while the app is calm. */
 function later(work) {
   pending++;
-  setTimeout(() => { pending--; activity++; work(); }, random(3));
+  setTimeout(() => { pending--; note('timer'); work(); }, random(3));
 }
 
 function animate(id, left) {
   pending++;
   requestAnimationFrame(() => {
     pending--;
-    activity++;
+    note('frame');
     const item = itemOf(id);
     if (!item) return;
     item.styles = { ...item.styles, 'margin-left': 2 * left };
@@ -346,13 +348,25 @@ async function go(steps) {
 
 /** The host asks until two answers are the same and it had nothing to do in between. */
 async function rest() {
-  while (pending > 0 && !isClosed) await new Promise(resolve => { setTimeout(resolve, 1); });
+  const isBusy = () => pending > 0 || countTimers() > 0;
+  while (isBusy() && !isClosed) await pause(1);
   await settle();
-  console.log(`rest ${pending > 0 || bridge.scheduled ? 'busy' : activity}`);
+  console.log(`rest ${isBusy() || bridge.scheduled ? 'busy' : activity}`);
+}
+
+/** A node and those around it with their styles, to explain a failure. */
+function around(node) {
+  const all = [];
+  for (let at = node; at; at = at.parent) {
+    const styles = [...at.fields.style ?? []].map(([id, { value }]) => `${contract.properties.find(property => property.id === id).css}: ${value}`);
+    all.push(`${bridge.record.nodeId(at)?.index} { ${styles.join('; ')} }`);
+  }
+  return all.join(' in ');
 }
 
 /** `places` has the ID and the rectangle in the window of each box that the scene shows. */
-function check(hex, places) {
+function check(hex, places, rested) {
+  must(activity === rested, `after both sides came to rest: ${done.slice(rested - activity)}`);
   const difference = sameTree(hex, bridge);
   must(!difference, `the tree differs: ${difference}`);
   for (const node of bridge.record.nodes) {
@@ -368,7 +382,7 @@ function check(hex, places) {
     const { status, x_milli, y_milli, width_milli, height_milli } = bridge.measure(node);
     if (status === wire.MEASURE_STATUS_CLOSED) return; // The user closes the window.
     const measured = [x_milli, y_milli, width_milli, height_milli];
-    must(status === wire.MEASURE_STATUS_OK && measured.join() === place.join(), `${index}:${gen} is measured at ${measured} and shown at ${place}`);
+    must(status === wire.MEASURE_STATUS_OK && measured.join() === place.join(), `${index}:${gen} is measured at ${measured} and shown at ${place}, in ${around(node)}`);
   }
   const error = errors.find(each => each.error !== onPurpose);
   if (error) throw error.error;
