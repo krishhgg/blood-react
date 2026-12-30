@@ -288,6 +288,18 @@ static uint8_t *read_bytes(JSContext *ctx, JSValueConst value, size_t *len) {
     return JS_GetUint8Array(ctx, len, value);
 }
 
+/* For bytes that the host writes. JavaScript can make a buffer that must never change. */
+static uint8_t *writable_bytes(JSContext *ctx, JSValueConst value, size_t *len) {
+    uint8_t *bytes = read_bytes(ctx, value, len);
+    if (!bytes) return NULL;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, value, NULL, NULL, NULL);
+    bool immutable = JS_IsImmutableArrayBuffer(buffer) > 0;
+    JS_FreeValue(ctx, buffer);
+    if (!immutable) return bytes;
+    JS_ThrowTypeError(ctx, "the buffer is immutable");
+    return NULL;
+}
+
 NATIVE(lane_listen) {
     (void)self, (void)argc;
     Ids ids;
@@ -337,7 +349,7 @@ NATIVE(lane_measure) {
     (void)self, (void)argc;
     size_t len, cap;
     uint8_t *frame = read_bytes(ctx, argv[0], &len);
-    uint8_t *reply = frame ? read_bytes(ctx, argv[1], &cap) : NULL;
+    uint8_t *reply = frame ? writable_bytes(ctx, argv[1], &cap) : NULL;
     if (!reply) return JS_EXCEPTION;
     uint32_t written = breact_port_measure(engine_of(ctx)->port, frame, len, reply, cap);
     if (written == 0) return JS_ThrowTypeError(ctx, "not a request to measure, or no room for the reply");
@@ -355,7 +367,7 @@ NATIVE(lane_close) {
 NATIVE(lane_read) {
     (void)self, (void)argc;
     size_t cap;
-    uint8_t *inbox = read_bytes(ctx, argv[0], &cap);
+    uint8_t *inbox = writable_bytes(ctx, argv[0], &cap);
     if (!inbox) return JS_EXCEPTION;
     return JS_NewUint32(ctx, breact_port_read(engine_of(ctx)->port, inbox, cap));
 }

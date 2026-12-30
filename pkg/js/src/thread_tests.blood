@@ -12,8 +12,8 @@ const PATIENCE_NS: u64 = 20_000_000_000
 /// says what it is.
 const PRELUDE: str = r#"
     const send = (seq, root = 1) => bloodLane.sendChunk(root, 1n, 1n, seq, new Uint8Array(3));
-    const measure = root => {
-        const request = new Uint8Array(68), view = new DataView(request.buffer), reply = new Uint8Array(88);
+    const measure = (root, reply = new Uint8Array(88)) => {
+        const request = new Uint8Array(68), view = new DataView(request.buffer);
         view.setUint32(0, 0x31575242, true);
         view.setUint16(4, 1, true);
         view.setUint16(6, 2, true);
@@ -353,6 +353,8 @@ test "a measure waits for its answer" {
         assert log_until(runtime, "88 bytes, closed") == "88 bytes, closed"
         run(runtime, "try { bloodLane.measure(new Uint8Array(68), new Uint8Array(88)); } catch (error) { console.log(error.message); }")
         assert log_until(runtime, "not a request to measure, or no room for the reply") == "not a request to measure, or no room for the reply"
+        run(runtime, "try { measure(1, new Uint8Array(new ArrayBuffer(88).transferToImmutable())); } catch (error) { console.log(error.message); }")
+        assert log_until(runtime, "the buffer is immutable") == "the buffer is immutable"
         runtime.close()
     }
 }
@@ -365,8 +367,16 @@ test "messages come in the order of the lane, and a long one stays until it fits
         assert step_all(runtime) == 1
         assert runtime.call { mut lane => lane.resize(OTHER, SIZE, 0) is .Resized(_) }
         assert runtime.call { mut lane => lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER) }
-        run(runtime, "const short = new Uint8Array(8); listen(() => { console.log(next(short), next(short)); readAll(); });")
-        assert log_until(runtime, "close 1") == "52 52|rejected 1|resize 2|close 1"
+        run(runtime, r#"
+            const short = new Uint8Array(8);
+            const fixed = new Uint8Array(new ArrayBuffer(200).transferToImmutable());
+            listen(() => {
+                console.log(next(short), next(short));
+                try { next(fixed); } catch (error) { console.log(error.message, fixed[0]); }
+                readAll();
+            });
+        "#)
+        assert log_until(runtime, "close 1") == "52 52|the buffer is immutable 0|rejected 1|resize 2|close 1"
         runtime.close()
     }
 }
