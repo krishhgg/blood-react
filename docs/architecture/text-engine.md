@@ -24,7 +24,7 @@ A **span** brings what the shaper knows of its font: ascent, descent and line ga
 
 `letter-spacing` is part of the advances. Only the shaper can add it: it turns ligatures off, and Chromium gives none to cursive scripts such as Arabic.
 
-**On the web** a browser is the shaper, and it answers later. `Words.clusters` therefore gives either the clusters or the words that are missing. The caller shapes them, adds them and asks again. In a browser that is one round for a whole commit, and layout sees `Pending` until then. On desktop it happens at once. A browser may answer with one cluster for a whole word. Only a caret inside of a word needs more, and asks for it then.
+**On the web** a browser is the shaper, and it answers later. `Words.clusters` therefore gives either the clusters or the words that are missing. The caller shapes them, adds them and asks again. In a browser that is one round for a whole commit, and layout sees `Pending` until then. On desktop it happens at once: [`Shaper`](../../pkg/text/src/shaper.blood) is the service that a system implements, and everything is shaped before layout starts. A browser may answer with one cluster for a whole word. Only a caret inside of a word needs more, and asks for it then.
 
 ## White space and lines
 

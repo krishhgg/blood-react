@@ -1,0 +1,56 @@
+/// A shaper that needs no system, for tests: a font of 16 px gives each letter 8 px and has a height of 20 px.
+/// Everything above U+2E7F comes from a fallback font, which is as wide as the size and 4 px higher.
+///
+/// It keeps nothing, so that tests can also run on the VM: a number holds the request. Sizes are whole px below
+/// 1024, the `letter-spacing` is a multiple of 0.1 px from -12.8 to 12.7 px, and all families are one.
+namespace breact.text
+
+pub layer Shaper.Fixed: Shaper {
+    fn font(request: FontRequest) -> u32 {
+        let spacing = (request.letter_spacing / 100 + 128).to_u32()
+        ((request.size / 1_000).to_u32() << 22) | ((request.weight & 1_023) << 12) | (spacing << 1)
+    }
+
+    fn span(font: u32) -> Span {
+        let (size, letter_spacing) = parts_of(font)
+        let letter = size / 2
+        Span { font, ascent: size, descent: size / 4, space: letter + letter_spacing, least_tab: letter / 2, hyphen: letter, ellipsis: letter }
+    }
+
+    fn metrics(number: u32) -> Metrics {
+        let (size, _) = parts_of(number)
+        Metrics { ascent: size + 2_000, descent: size / 4 + 2_000 }
+    }
+
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<Cluster>, mut glyphs: Vec<ShapedGlyph>) {
+        let (size, letter_spacing) = parts_of(font)
+        let first = glyphs.len()
+        let width: i32 = 0
+        let at: u64 = 0
+        while at < text.len() {
+            let char = std.text.decode_char(text, at)
+            let is_wide = char.c > 0x2E7F
+            let advance = if is_wide { size } else { size / 2 } + letter_spacing
+            clusters.push(Cluster { from: at.to_u32(), advance, metrics: if is_wide { font | 1 } else { 0 } })
+            glyphs.push(ShapedGlyph { from: at.to_u32(), face: if is_wide { font | 1 } else { font }, id: char.c, x: width })
+            width += advance
+            at += char.len
+        }
+        if !is_right_to_left { return }
+        // The first letter is at the right end.
+        let count = glyphs.len() - first
+        let mirrored: Vec<ShapedGlyph> = Vec.with_capacity(count)
+        for i in 0..count {
+            let glyph = glyphs[first + count - 1 - i]
+            let right = if i == 0 { width } else { glyphs[first + count - i].x }
+            mirrored.push(ShapedGlyph { x: width - right, ..glyph })
+        }
+        glyphs.truncate(first)
+        for glyph in mirrored { glyphs.push(glyph) }
+    }
+}
+
+/// The size and the `letter-spacing`.
+priv fn parts_of(font: u32) -> (i32, i32) {
+    ((font >> 22).to_i32() * 1_000, (((font >> 1) & 255).to_i32() - 128) * 100)
+}
