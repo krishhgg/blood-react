@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     src: "src"
     caps: [.Env, .Stdio, .Scheduler]
-    test_caps: [.Env, .Fs, .Stdio, .Scheduler]
+    test_caps: [.Env, .Fs, .Stdio, .Scheduler, .Clock]
     deps: [
         Dep { name: "breact.paint" },
         Dep { name: "breact.scene" },

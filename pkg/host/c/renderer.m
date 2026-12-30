@@ -172,7 +172,17 @@ static uint32_t shaderSets;
     _Atomic bool gpuFailed;
 }
 @end
+
+// How many there are, for tests. The GPU may still end a frame of one that is closed, on a thread of its own.
+static _Atomic uint32_t liveRenderers;
+
 @implementation BreactRenderer
+- (instancetype)init {
+    self = [super init];
+    liveRenderers++;
+    return self;
+}
+- (void)dealloc { liveRenderers--; }
 @end
 
 static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> library, NSString *vertex, NSString *fragment) {
@@ -404,3 +414,4 @@ void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t lengt
 
 // For tests: how often the shaders were made.
 uint32_t breact_host_drive_shader_sets(void) { return shaderSets; }
+uint32_t breact_host_drive_live_renderers(void) { return liveRenderers; }

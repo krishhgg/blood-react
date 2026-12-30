@@ -9,6 +9,7 @@ A window opens with a size and a title, reports each click, key and typed text o
 - `window-size` checks the size, the px of displays with 1x and 2x, a dragged edge, closing, and calls after closing.
 - `window-visible` checks a window with the focus: each click, turn of the wheel, key and shortcut comes once, and the display sets the pace of the frames.
 - `window-frames` checks that frames come only while they are wanted, and that another thread can wake the window.
+- `window-closed` checks that a closed window leaves no view, renderer or window of the system behind, and that the count notices each view or renderer that something keeps.
 
 ## How to get to it (user POV)
 
