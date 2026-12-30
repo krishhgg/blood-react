@@ -1,0 +1,236 @@
+/// What to do again after a commit.
+///
+/// Changes climb from the nodes that changed toward the root. When all changes below a node have
+/// settled, it answers its old questions again. If the answers are the same, nothing above can differ,
+/// and the climb ends there. Nodes that are not displayed take no part.
+namespace breact.layout
+
+/// The text or the list of children is another one.
+pub fn Layout.mark_content(mut layout: Layout, at: u32) {
+    mark(mut layout, at)
+    layout.cells[at.to_u64()].has_other_children = true
+}
+
+priv fn mark(mut layout: Layout, at: u32) {
+    reserve_cells(mut layout, at.to_u64() + 1)
+    let i = at.to_u64()
+    outdate(mut layout.cells[i])
+    layout.cells[i].climbed = 0
+    if !layout.cells[i].dirty {
+        layout.cells[i].dirty = true
+        layout.dirty.push(at)
+    }
+}
+
+/// The resolved style is another one.
+pub fn Layout.mark_style(mut layout: Layout, at: u32) {
+    mark(mut layout, at)
+    layout.cells[at.to_u64()].tells_parent = true
+}
+
+/// The position belongs to a new node, or the node has another parent. The new parent is told, the old one
+/// has to be marked.
+pub fn Layout.forget(mut layout: Layout, at: u32) {
+    reserve_cells(mut layout, at.to_u64() + 1)
+    drop_extra(mut layout, at)
+    let dirty = layout.cells[at.to_u64()].dirty
+    layout.cells[at.to_u64()] = Cell { dirty }
+    layout.mark_style(at)
+}
+
+/// Brings answers up to date from the bottom up. Returns `false` if text is pending in the flow.
+///
+/// With `tries` false the questions will differ anyway, so the old ones are not answered again.
+priv fn climb<S: Source>(mut layout: Layout, mut source: S, tries: bool) -> bool {
+    let changed: Vec<u32> = []
+    if !layout.extras.is_empty() {
+        for i in 0..layout.dirty.len() {
+            let at = layout.dirty[i]
+            if layout.cells[at.to_u64()].tells_parent { restyle(mut layout, source, at) }
+            if layout.cells[at.to_u64()].has_other_children { drop_gone(mut layout, source, at) }
+            layout.cells[at.to_u64()].has_other_children = false
+        }
+        collect_due(mut layout, source)
+    }
+    // A node that is hidden now adds its parent.
+    while (try layout.dirty.pop()).ok() is .Some(at) {
+        changed.push(at)
+        find_path(mut layout, source, at)
+    }
+    layout.ready.clear()
+    for at in changed {
+        let cell = layout.cells[at.to_u64()]
+        if cell.path != .Hidden && cell.waiting == 0 { layout.ready.push(at) }
+    }
+    while (try layout.ready.pop()).ok() is .Some(at) { settle(mut layout, mut source, at, tries) }
+    let is_flow_ready = layout.cells[0].waiting == 0
+    keep_dirty(mut layout, source, changed)
+    is_flow_ready
+}
+
+/// Counts for each node above `at` how many of its children have to settle first.
+priv fn find_path<S: Source>(mut layout: Layout, source: S, at: u32) {
+    if !is_displayed(layout, source, at) {
+        leave_out(mut layout, source, at)
+        return
+    }
+    let below = at
+    let highest_teller = NONE
+    while layout.cells[below.to_u64()].path == .No {
+        layout.cells[below.to_u64()].path = .Climbs
+        if layout.cells[below.to_u64()].tells_parent { highest_teller = below }
+        // Nobody above rests on a box outside of the flow.
+        if below == ROOT || is_box(layout, below) { break }
+        below = source.parent(below)
+        layout.cells[below.to_u64()].waiting += 1
+    }
+    if layout.cells[below.to_u64()].path == .Tells { highest_teller = below }
+    if highest_teller == NONE { return }
+    let teller = at
+    while teller != highest_teller {
+        layout.cells[teller.to_u64()].path = .Tells
+        teller = source.parent(teller)
+    }
+    layout.cells[highest_teller.to_u64()].path = .Tells
+}
+
+/// Stops at the first node that another change has passed.
+priv fn is_displayed<S: Source>(layout: Layout, source: S, at: u32) -> bool {
+    let above = at
+    while above != ROOT {
+        let path = layout.cells[above.to_u64()].path
+        if path != .No { return path != .Hidden }
+        if source.parent(above) == NONE || source.style(above).display == .None { return false }
+        above = source.parent(above)
+    }
+    true
+}
+
+/// Nothing visible rests on a node that is not displayed. What rests on it below the hidden one has to be
+/// asked again when it appears.
+priv fn leave_out<S: Source>(mut layout: Layout, source: S, at: u32) {
+    let parent = source.parent(at)
+    if parent != NONE && source.style(at).display == .None && layout.cells[at.to_u64()].tells_parent && !is_box(layout, at) {
+        mark(mut layout, parent)
+    }
+    layout.cells[at.to_u64()].dirty = false
+    layout.cells[at.to_u64()].tells_parent = false
+    let above = at
+    while above != NONE && layout.cells[above.to_u64()].path == .No {
+        layout.cells[above.to_u64()].path = .Hidden
+        if above != at { outdate(mut layout.cells[above.to_u64()]) }
+        if is_box(layout, above) { make_due(mut layout, source, extra_of(mut layout, above)) }
+        if source.style(above).display == .None { return }
+        above = source.parent(above)
+    }
+}
+
+/// All changes below `at` have settled. Settles `at` too and tells the parent, unless text is pending.
+priv fn settle<S: Source>(mut layout: Layout, mut source: S, at: u32, tries: bool) {
+    let i = at.to_u64()
+    // The root is asked at the end.
+    if at == ROOT {
+        layout.cells[i].dirty = false
+        layout.cells[i].tells_parent = false
+        return
+    }
+    if is_box(layout, at) {
+        layout.cells[i].dirty = false
+        layout.cells[i].tells_parent = false
+        make_due(mut layout, source, extra_of(mut layout, at))
+        return
+    }
+    let parent = source.parent(at)
+    if layout.cells[i].dirty {
+        let climbed = layout.cells[i].climbed
+        let again = if tries && layout.cells[i].path != .Tells && is_try(climbed) {
+            answer_again(mut layout, mut source, at)
+        } else {
+            Again.Differs
+        }
+        if again == .Pending { return }
+        layout.cells[i].dirty = false
+        if again == .Differs {
+            layout.cells[i].tells_parent = false
+            let highest = std.num.max(layout.cells[parent.to_u64()].climbed, climbed + 1)
+            mark(mut layout, parent)
+            layout.cells[parent.to_u64()].climbed = highest
+        }
+    }
+    layout.cells[parent.to_u64()].waiting -= 1
+    if layout.cells[parent.to_u64()].waiting == 0 { layout.ready.push(parent) }
+}
+
+/// Trying at each level would make a change that reaches the root of a deep tree quadratic. After
+/// some levels the distance between two tries doubles, so all of them together stay linear.
+priv fn is_try(climbed: u32) -> bool { climbed < 8 || (climbed & (climbed - 1)) == 0 }
+
+@derive(Copy, Eq)
+priv enum Again { Same, Differs, Pending }
+
+/// Answers the stale questions again. At the first difference the parent will ask what it needs. While
+/// text is pending the other questions are still asked, so that all text is asked for at once.
+priv fn answer_again<S: Source>(mut layout: Layout, mut source: S, at: u32) -> Again {
+    let i = at.to_u64()
+    let result = Again.Same
+    let followed = layout.cells[i].follows_height
+    for slot in 0..KEPT {
+        let old = layout.cells[i].widths[slot]
+        if old.state != .Stale { continue }
+        if !solve(mut layout, mut source, Task { at, question: .Widths(old.height) }) {
+            result = .Pending
+            continue
+        }
+        let new = layout.cells[i].widths[widths_slot(layout.cells[i], old.height) ?? 0]
+        // The parent may ask in another way then.
+        let other_way = layout.cells[i].follows_height != followed
+        if new.min != old.min || new.max != old.max || other_way { return .Differs }
+    }
+    // The wanted one comes last, because it leaves everything below in its place.
+    let wanted = layout.cells[i].wanted.to_u64()
+    for step in 0..KEPT + 1 {
+        let slot = if step < KEPT { step } else { wanted }
+        if slot >= KEPT || (step == wanted) { continue }
+        let old = layout.cells[i].kept[slot]
+        let is_moved = slot == wanted && layout.cells[i].placed != layout.cells[i].wanted
+        if old.state == .Missing || (old.state == .Fresh && !is_moved) { continue }
+        let lines = lines_in(layout, at, slot)
+        layout.compares = slot != wanted
+        if !solve(mut layout, mut source, Task { at, question: .Size(old.given), places: slot == wanted }) {
+            result = .Pending
+        } else {
+            let new = layout.cells[i].kept[slot]
+            // Only its parent notes how far a text sticks out.
+            let has_other_lines = lines_in(layout, at, slot) != lines
+            if new.height != old.height || new.baselines != old.baselines || has_other_lines { return .Differs }
+        }
+    }
+    result
+}
+
+/// Prepares the next run: nodes that could not settle stay dirty.
+priv fn keep_dirty<S: Source>(mut layout: Layout, source: S, move changed: Vec<u32>) {
+    // The list has the nodes that became dirty while climbing.
+    for at in layout.dirty { changed.push(at) }
+    layout.dirty.clear()
+    for at in changed { clear_path(mut layout, source, at) }
+    for at in changed {
+        if !layout.cells[at.to_u64()].dirty { continue }
+        layout.cells[at.to_u64()].dirty = false
+        layout.dirty.push(at)
+    }
+    // Cleared until here, so that no node is listed twice.
+    for at in layout.dirty { layout.cells[at.to_u64()].dirty = true }
+}
+
+priv fn clear_path<S: Source>(mut layout: Layout, source: S, at: u32) {
+    let above = at
+    while above != NONE && layout.cells[above.to_u64()].path != .No {
+        layout.cells[above.to_u64()].path = .No
+        if layout.cells[above.to_u64()].waiting != 0 && is_box(layout, above) {
+            layout.extras[layout.cells[above.to_u64()].extra.to_u64()].blocked_run = layout.run
+        }
+        layout.cells[above.to_u64()].waiting = 0
+        above = source.parent(above)
+    }
+}

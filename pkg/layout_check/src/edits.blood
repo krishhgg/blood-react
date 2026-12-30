@@ -1,0 +1,256 @@
+/// Changes pages at random, often while text is pending, and compares each finished layout with layout
+/// from nothing. Also checks that layout does not work for nothing.
+namespace breact.layout_check
+
+const STEPS: u32 = 24
+
+/// How many kinds of edits there are. New ones come last, so that a seed keeps its edits with a smaller number.
+const KINDS: u64 = 30
+
+@derive(Copy)
+priv struct Random {
+    state: u64
+}
+
+priv fn Random.below(mut random: Random, limit: u64) -> u64 {
+    random.state = random.state * 48_271 % 2_147_483_647
+    random.state % limit
+}
+
+priv fn Random.pick(mut random: Random, page: Page) -> u32 { (1 + random.below(page.nodes.len() - 1)).to_u32() }
+
+/// Returns what is wrong, or nothing. `page` has been laid out.
+priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bool, seed: u64, kinds: u64) -> str {
+    if page.nodes.len() < 2 { return "" }
+    let random = Random { state: 1 + seed }
+    let edits = ""
+    for step in 0..STEPS {
+        for _ in 0..1 + random.below(4) { edits.push(edit(mut page, mut layout, mut random, kinds)) }
+        if random.below(4) == 0 {
+            let width = (random.below(3) * 100_000 + 200_000).to_i32()
+            // As with a kind, a seed keeps its edits with a smaller number.
+            let height = if kinds > 29 { (random.below(3) * 100_000 + 200_000).to_i32() } else { page.window.height() }
+            resize(mut page, mut layout, width, height)
+            edits.push(" window $width $height")
+        }
+        if delays && random.below(3) == 0 {
+            // The next changes arrive before the text does.
+            page.run += 1
+            let _ = run(mut page, mut layout)
+            edits.push(" run")
+            continue
+        }
+        let _ = lay_out(mut page, mut layout)
+        if page.asked_hidden { return "step $step ($edits): hidden text was measured" }
+        page.delays = false
+        if !has_fitting_lengths(page) { return "step $step ($edits): a length is for another window" }
+        let fresh = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut fresh)
+        page.delays = delays
+        let (found, expected) = (boxes_of(page, layout), boxes_of(page, fresh))
+        if found != expected { return "step $step ($edits): expected $expected, found $found" }
+        let other_reach = compare_reach(page, layout, fresh)
+        if !other_reach.is_empty() { return "step $step ($edits): $other_reach" }
+        let climbs = check_no_climb(mut page, mut layout, random.pick(page))
+        if !climbs.is_empty() { return "step $step ($edits): $climbs" }
+        edits.push(" |")
+    }
+    ""
+}
+
+/// After an edit, a node can still have no answer although a box below that moved around is gone.
+priv fn compare_reach(page: Page, layout: breact.layout.Layout, fresh: breact.layout.Layout) -> str {
+    let (window, expected_window) = (layout.scroll_area(page, breact.layout.ROOT), fresh.scroll_area(page, breact.layout.ROOT))
+    if window != expected_window { return "the window scrolls to $window, expected $expected_window" }
+    for at in 1..page.nodes.len().to_u32() {
+        if !is_displayed(page, at) { continue }
+        let (found, expected) = (layout.reach(page, at), fresh.reach(page, at))
+        if expected is .None && found is .Some(_) { return "$at has a box in a containing block above" }
+        if found is .Some(_) && found != expected { return "the reach of $at is $found, expected $expected" }
+        let (stuck, expected_stuck) = (layout.sticky(page, at), fresh.sticky(page, at))
+        if stuck != expected_stuck { return "$at sticks at $stuck, expected $expected_stuck" }
+    }
+    ""
+}
+
+/// Marks a node that did not change. Only the node itself may answer again.
+priv fn check_no_climb(mut page: Page, mut layout: breact.layout.Layout, at: u32) -> str {
+    // Without the old answer, the parent has to look again.
+    if layout.counts().evicted > 0 { return "" }
+    let before = computed(layout)
+    layout.mark_content(at)
+    let _ = lay_out(mut page, mut layout)
+    let answers = computed(layout) - before
+    let allowed: u64 = if is_displayed(page, at) { 4 } else { 0 }
+    if answers <= allowed { "" } else { "marking $at took $answers answers" }
+}
+
+/// Whether the styles have the px of this window for all of their lengths in `vw` and `vh`.
+priv fn has_fitting_lengths(page: Page) -> bool {
+    for i in 0..page.window.len() {
+        let style = page.nodes[page.window.node(i).to_u64()].style.clone()
+        if page.window.fit(i, mut style) { return false }
+    }
+    true
+}
+
+/// Makes one change, tells layout what it is told in an app, and says what it was.
+priv fn edit(mut page: Page, mut layout: breact.layout.Layout, mut random: Random, kinds: u64) -> str {
+    let at = random.pick(page)
+    let i = at.to_u64()
+    let kind = random.below(kinds)
+    if kind == 20 && page.nodes[i].image is .Some(_) {
+        page.nodes[i].image = .Some([(80_000i64, 40_000i64), (30_000, 90_000), (0, 0)][random.below(3)])
+        page.asked.clear()
+        layout.mark_content(at)
+        return " image $at"
+    }
+    if kind == 0 && page.nodes[i].text is .Some(_) {
+        page.nodes[i].text = .Some(if random.below(2) == 0 { "a few words more" } else { "x" })
+        page.asked.clear()
+        layout.mark_content(at)
+        return " text $at"
+    }
+    if kind <= 2 { return move_node(mut page, mut layout, mut random, at) }
+    if kind == 3 {
+        let parent = page.nodes[i].parent
+        take_out(mut page, at)
+        if parent != breact.layout.NONE { layout.mark_content(parent) }
+        return " remove $at"
+    }
+    if kind == 4 { return use_again(mut page, mut layout, mut random, at) }
+    if kind == 29 {
+        let lengths: Vec<breact.layout.WindowLength> = []
+        for _ in 0..random.below(4) {
+            let length = random_length(mut random)
+            drop_length(mut lengths, length.property)
+            lengths.push(length)
+        }
+        page.window.set(at, mut page.nodes[i].style, move lengths)
+        layout.mark_style(at)
+        return " window lengths of $at"
+    }
+    // These set a length to something else. Then all of the node stay as they are.
+    if kind is 5 | 6 | 8 | 10 | 24 { page.window.set(at, mut page.nodes[i].style, []) }
+    change_style(mut page.nodes[i].style, kind, mut random)
+    layout.mark_style(at)
+    " style $kind of $at"
+}
+
+priv fn random_length(mut random: Random) -> breact.layout.WindowLength {
+    let side = random.below(4).to_u8()
+    let property = [
+        breact.layout.Property.Width, .Height, .MinWidth, .MinHeight, .MaxWidth, .MaxHeight, .Basis, .RowGap, .ColumnGap,
+        .Inset(side), .Margin(side), .Padding(side),
+    ][random.below(12)]
+    let unit = [breact.layout.WindowUnit.Vw, .Vh][random.below(2)]
+    breact.layout.WindowLength { property, unit, amount: (random.below(12) * 10_000).to_i32() }
+}
+
+priv fn change_style(mut style: breact.layout.Style, kind: u64, mut random: Random) {
+    let amount = (random.below(12) * 10_000).to_i32()
+    let size = [breact.layout.Size.Auto, .Px(amount), .Percent(amount), .MinContent][random.below(4)]
+    match kind {
+        5 => { style.width = size }
+        6 => { style.height = if size == .MinContent { .Auto } else { size } }
+        7 => { style.grow = random.below(3).to_i64() * breact.layout.FACTOR_ONE }
+        8 => { style.margin[random.below(4)] = .Px(amount) }
+        9 => { style.align_items = [breact.layout.Align.Center, .Stretch, .Baseline, .LastBaseline][random.below(4)] }
+        10 => { style.min_height = .Px(amount) }
+        11 | 12 => { style.direction = [breact.layout.Direction.Row, .Column][random.below(2)] }
+        13 => { style.wrap = [breact.layout.Wrap.No, .Yes, .Reverse][random.below(3)] }
+        14 => { style.text_align = [breact.layout.TextAlign.Left, .Center, .Right][random.below(3)] }
+        15 => { style.rows_wrap = !style.rows_wrap }
+        18 => { style.order = random.below(3).to_i32() - 1 }
+        21 => { style.display = [breact.layout.Display.Grid, .InlineGrid][random.below(2)] }
+        22 => {
+            style.grid_columns = random.below(4).to_u32()
+            style.grid_rows = random.below(3).to_u32()
+        }
+        23 => { style.position = [breact.layout.Position.Static, .Relative, .Absolute, .Fixed][random.below(4)] }
+        24 => { style.inset[random.below(4)] = if size == .MinContent { .Px(0 - amount) } else { size } }
+        25 => { style.holds_placed = !style.holds_placed }
+        26 => {
+            style.scrolls_x = !style.scrolls_x
+            style.scrolls_y = style.scrolls_x
+            style.clips_x = false
+            style.clips_y = false
+        }
+        27 => {
+            style.clips_x = !style.scrolls_x && random.below(2) == 0
+            style.clips_y = !style.scrolls_x && random.below(2) == 0
+        }
+        28 => { style.position = if style.position is .Sticky { .Static } else { .Sticky } }
+        19 => { style.align_content = [breact.layout.Distribute.Stretch, .Center, .End][random.below(3)] }
+        _ => { style.display = [breact.layout.Display.None, .Flex, .Block, .InlineBlock, .InlineFlex][random.below(5)] }
+    }
+}
+
+/// To the front of its parent or of another node.
+priv fn move_node(mut page: Page, mut layout: breact.layout.Layout, mut random: Random, at: u32) -> str {
+    let from = page.nodes[at.to_u64()].parent
+    let to = if random.below(2) == 0 { from } else { random.pick(page) }
+    if !can_hold(page, to, at) { return "" }
+    take_out(mut page, at)
+    put_first(mut page, to, at)
+    if from == to {
+        layout.mark_content(to)
+        return " move $at"
+    }
+    layout.forget(at)
+    if from != breact.layout.NONE { layout.mark_content(from) }
+    " move $at to $to"
+}
+
+/// The node goes away, and its position gets a new one without children.
+priv fn use_again(mut page: Page, mut layout: breact.layout.Layout, mut random: Random, at: u32) -> str {
+    let to = random.pick(page)
+    if !can_hold(page, to, at) { return "" }
+    let from = page.nodes[at.to_u64()].parent
+    take_out(mut page, at)
+    while page.nodes[at.to_u64()].first_child != breact.layout.NONE {
+        take_out(mut page, page.nodes[at.to_u64()].first_child)
+    }
+    page.nodes[at.to_u64()].style = breact.layout.Style {}
+    page.window.set(at, mut page.nodes[at.to_u64()].style, [])
+    page.nodes[at.to_u64()].text = if random.below(2) == 0 { .Some("new words") } else { .None }
+    page.nodes[at.to_u64()].image = .None
+    page.asked.clear()
+    put_first(mut page, to, at)
+    layout.forget(at)
+    if from != breact.layout.NONE { layout.mark_content(from) }
+    " new $at in $to"
+}
+
+/// Whether `at` can become a child of `to`.
+priv fn can_hold(page: Page, to: u32, at: u32) -> bool {
+    if to == breact.layout.NONE || page.nodes[to.to_u64()].text is .Some(_) || page.nodes[to.to_u64()].image is .Some(_) { return false }
+    let above = to
+    while above != breact.layout.NONE {
+        if above == at { return false }
+        above = page.nodes[above.to_u64()].parent
+    }
+    true
+}
+
+priv fn take_out(mut page: Page, at: u32) {
+    let i = at.to_u64()
+    if page.nodes[i].parent == breact.layout.NONE { return }
+    let parent = page.nodes[i].parent.to_u64()
+    let next = page.nodes[i].next
+    if page.nodes[parent].first_child == at {
+        page.nodes[parent].first_child = next
+    } else {
+        let before = page.nodes[parent].first_child
+        while page.nodes[before.to_u64()].next != at { before = page.nodes[before.to_u64()].next }
+        page.nodes[before.to_u64()].next = next
+    }
+    page.nodes[i].parent = breact.layout.NONE
+    page.nodes[i].next = breact.layout.NONE
+}
+
+priv fn put_first(mut page: Page, parent: u32, at: u32) {
+    page.nodes[at.to_u64()].parent = parent
+    page.nodes[at.to_u64()].next = page.nodes[parent.to_u64()].first_child
+    page.nodes[parent.to_u64()].first_child = at
+}

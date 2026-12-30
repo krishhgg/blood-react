@@ -4,6 +4,8 @@ Workspace {
         "pkg/tree_check",
         "pkg/wire",
         "pkg/style",
+        "pkg/layout",
+        "pkg/layout_check",
         "pkg/host",
         "pkg/web_text_probe",
         "pkg/js",

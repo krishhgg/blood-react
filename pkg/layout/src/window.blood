@@ -1,0 +1,134 @@
+/// `vw` and `vh`. The size of the window is known before layout starts, so for layout itself these are px. A `Window`
+/// keeps the lengths that were declared, puts px in the styles for them, and knows which nodes a new size concerns. So a
+/// page without them has nothing to do or to keep for them.
+namespace breact.layout
+
+@derive(Copy, Eq, Show)
+pub enum WindowUnit { Vw, Vh }
+
+/// Where a length in `Style` can depend on the window. The numbers are sides.
+@derive(Copy, Eq, Show)
+pub enum Property {
+    Width
+    Height
+    MinWidth
+    MinHeight
+    MaxWidth
+    MaxHeight
+    Basis
+    RowGap
+    ColumnGap
+    Inset(u8)
+    Margin(u8)
+    Padding(u8)
+}
+
+/// One such length, in thousandths of the unit.
+@derive(Copy, Eq, Show)
+pub struct WindowLength {
+    pub property: Property
+    pub unit: WindowUnit
+    pub amount: i32
+}
+
+/// The size of the window should only be kept here, so that `Layout.run` gets the one that the styles have px for.
+pub struct Window {
+    priv width: i32
+    priv height: i32
+    priv followers: Vec<Follower> = []
+    /// By node the position in `followers`, or `NONE`, up to the last node that was one.
+    priv places: Vec<u32> = []
+}
+
+priv struct Follower {
+    at: u32
+    lengths: Vec<WindowLength>
+}
+
+pub fn Window.new(width: i32, height: i32) -> Window { Window { width, height } }
+
+pub fn Window.width(window: Window) -> i32 { window.width }
+pub fn Window.height(window: Window) -> i32 { window.height }
+
+/// For each style that is new to a node, and with no lengths for a node that is gone. No property comes twice. Puts px
+/// into the style.
+pub fn Window.set(mut window: Window, at: u32, mut style: Style, move lengths: Vec<WindowLength>) {
+    let i = at.to_u64()
+    let place = if i < window.places.len() { window.places[i] } else { NONE }
+    if lengths.is_empty() {
+        if place != NONE { window.remove(place) }
+        return
+    }
+    let _ = put_all(mut style, lengths, window.width, window.height)
+    if place != NONE {
+        window.followers[place.to_u64()].lengths = move lengths
+        return
+    }
+    for _ in window.places.len()..i + 1 { window.places.push(NONE) }
+    window.places[i] = window.followers.len().to_u32()
+    window.followers.push(Follower { at, lengths: move lengths })
+}
+
+priv fn Window.remove(mut window: Window, place: u32) {
+    window.places[window.followers[place.to_u64()].at.to_u64()] = NONE
+    let last = window.followers.pop() ?? return
+    if place.to_u64() == window.followers.len() { return }
+    window.places[last.at.to_u64()] = place
+    window.followers[place.to_u64()] = move last
+}
+
+/// Before the run with the new size. `fit` is due for all followers then.
+pub fn Window.resize(mut window: Window, width: i32, height: i32) {
+    window.width = width
+    window.height = height
+}
+
+/// How many nodes have such lengths.
+pub fn Window.len(window: Window) -> u64 { window.followers.len() }
+
+pub fn Window.node(window: Window, follower: u64) -> u32 { window.followers[follower].at }
+
+/// Returns whether a length is another one in this window. Then the node needs `Layout.mark_style`.
+pub fn Window.fit(window: Window, follower: u64, mut style: Style) -> bool {
+    put_all(mut style, window.followers[follower].lengths, window.width, window.height)
+}
+
+/// As percentages, they are cut toward zero.
+priv fn put_all(mut style: Style, lengths: [WindowLength], width: i32, height: i32) -> bool {
+    let changes = false
+    for length in lengths {
+        let whole = if length.unit is .Vw { width } else { height }
+        if put(mut style, length.property, stored(percent_of(length.amount, whole.to_i64()))) { changes = true }
+    }
+    changes
+}
+
+/// Returns whether that is another length.
+priv fn put(mut style: Style, property: Property, px: i32) -> bool {
+    match property {
+        .Width => put_size(mut style.width, px),
+        .Height => put_size(mut style.height, px),
+        .MinWidth => put_size(mut style.min_width, px),
+        .MinHeight => put_size(mut style.min_height, px),
+        .MaxWidth => put_size(mut style.max_width, px),
+        .MaxHeight => put_size(mut style.max_height, px),
+        .Basis => put_size(mut style.basis, px),
+        .RowGap => put_length(mut style.row_gap, px),
+        .ColumnGap => put_length(mut style.column_gap, px),
+        .Inset(side) => put_size(mut style.inset[side.to_u64()], px),
+        .Margin(side) => put_size(mut style.margin[side.to_u64()], px),
+        .Padding(side) => put_length(mut style.padding[side.to_u64()], px),
+    }
+}
+
+priv fn put_size(mut size: Size, px: i32) -> bool {
+    if size == .Px(px) { return false }
+    size = .Px(px)
+    true
+}
+
+priv fn put_length(mut length: Length, px: i32) -> bool {
+    if length == .Px(px) { return false }
+    length = .Px(px)
+    true
+}

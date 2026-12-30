@@ -54,5 +54,6 @@ Keep internal implementation details out of the map. Name only user entry points
 - [Style contract](./style-contract.md) covers the accepted values, keyword numbers, initial values, inheritance and percentages of the 60 style properties, compared with Chromium.
 - [Tailwind classes](./tailwind-classes.md) covers class names, themes, variants, gaps and conflicts, compared with Chromium in 14,128 cases.
 - [React app with Tailwind](./react-app.md) covers building an app in TSX, its class lists, the errors and warnings of the build, and the states of its elements.
+- [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.

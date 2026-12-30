@@ -1,0 +1,123 @@
+/// Boxes with `position: sticky`.
+///
+/// Layout puts such a box where the flow does. How far it moves from there depends on nothing but the scroll offset, so
+/// scrolling never runs layout. Percentages and sides refer to the content box of the box that scrolls, as in browsers.
+namespace breact.layout
+
+/// How a sticky box moves in the box that scrolls it.
+@derive(Copy, Eq, Show)
+pub struct Sticky {
+    /// The box that scrolls it, or `ROOT` for the window.
+    pub scroller: u32
+    /// The next sticky box around it that the same box scrolls, or `NONE`. It moves this one along.
+    pub above: u32
+    pub x: Track
+    pub y: Track
+}
+
+/// The way of a sticky box on one axis, as numbers for `shift`.
+@derive(Copy, Eq, Show)
+pub struct Track {
+    /// After this offset it stays behind the start of what one sees, and before `end` ahead of its end.
+    pub start: i32
+    pub end: i32
+    /// How far its containing block lets it go: at most 0, and at least 0.
+    pub low: i32
+    pub high: i32
+}
+
+/// The distance from the place in the flow at a scroll offset. If a sticky box around this one moves, too, take the
+/// shifts of all of those off the offset.
+pub fn Track.shift(track: Track, offset: i64) -> i64 {
+    let (low, high) = (track.low.to_i64(), track.high.to_i64())
+    let from_end = std.num.clamp(offset - track.end.to_i64(), low, 0)
+    // If there is no room for both, the start counts.
+    from_end + std.num.clamp(offset - track.start.to_i64() - from_end, 0, high - from_end)
+}
+
+/// `.None` if the box is not `sticky`. The numbers are good until layout runs again.
+pub fn Layout.sticky<S: Source>(layout: Layout, source: S, at: u32) -> Option<Sticky> {
+    let style = source.style(at)
+    if !(style.position is .Sticky) { return .None }
+    let parent = source.parent(at)
+    let above = NONE
+    // Where the parent is in the box that scrolls, from the border edge.
+    let (x, y) = (0i64, 0i64)
+    let scroller = parent
+    while scroller != ROOT && !is_scroller(source.style(scroller)) {
+        let outer = source.style(scroller)
+        if above == NONE && outer.position is .Sticky { above = scroller }
+        x += layout.cells[scroller.to_u64()].rect.x.to_i64()
+        y += layout.cells[scroller.to_u64()].rect.y.to_i64()
+        scroller = if is_out(outer) { layout.container(scroller) } else { source.parent(scroller) }
+    }
+    let view = content_box(layout, source, scroller)
+    let around_it = content_box(layout, source, parent)
+    let limits = if parent == scroller {
+        // Its content is all that one can scroll to.
+        let inner = padding_box(source.style(parent), layout.cells[parent.to_u64()].rect)
+        let all = moved_area(area_of(layout.scroll_area(source, parent)), inner.left, inner.top)
+        Area {
+            left: all.left + view.left - inner.left,
+            top: all.top + view.top - inner.top,
+            right: all.right + view.right - inner.right,
+            bottom: all.bottom + view.bottom - inner.bottom,
+        }
+    } else {
+        // In a grid, too, browsers let it move in the whole content box.
+        moved_area(around_it, x, y)
+    }
+    let own = moved_area(area_of(layout.cells[at.to_u64()].rect), x, y)
+    let whole = around_it.right - around_it.left
+    .Some(Sticky {
+        scroller,
+        above,
+        x: track_of(style, LEFT, RIGHT, whole, (own.left, own.right), (view.left, view.right), (limits.left, limits.right)),
+        y: track_of(style, TOP, BOTTOM, whole, (own.top, own.bottom), (view.top, view.bottom), (limits.top, limits.bottom)),
+    })
+}
+
+/// Percentages of the margins refer to `width`. The pairs are the start and the end of the box, of what one sees at
+/// offset 0, and of the containing block.
+priv fn track_of(style: Style, start: u64, end: u64, width: i64, own: (i64, i64), view: (i64, i64), limits: (i64, i64)) -> Track {
+    let whole = std.num.max(view.1 - view.0, 0)
+    Track {
+        start: match given_height(style.inset[start], .Some(whole)) {
+            .Some(inset) => stored(own.0 - view.0 - inset),
+            .None => std.i32.MAX,
+        },
+        end: match given_height(style.inset[end], .Some(whole)) {
+            .Some(inset) => stored(own.1 - view.1 + inset),
+            .None => std.i32.MIN,
+        },
+        low: stored(std.num.min(limits.0 + margin_of(style.margin[start], width) - own.0, 0)),
+        high: stored(std.num.max(limits.1 - margin_of(style.margin[end], width) - own.1, 0)),
+    }
+}
+
+/// From the border edge.
+priv fn content_box<S: Source>(layout: Layout, source: S, at: u32) -> Area {
+    let cell = layout.cells[at.to_u64()]
+    let style = source.style(at)
+    let containing = if cell.placed == NO_SLOT { 0i64 } else { cell.kept[cell.placed.to_u64()].given.across.containing.to_i64() }
+    Area {
+        left: edge(style, LEFT, containing),
+        top: edge(style, TOP, containing),
+        right: cell.rect.width.to_i64() - edge(style, RIGHT, containing),
+        bottom: cell.rect.height.to_i64() - edge(style, BOTTOM, containing),
+    }
+}
+
+/// Whether something in `at` can move further than `reach` says, because the box itself or one in it is `sticky`. A
+/// sticky box stays in the parent, but what sticks out of it or out of that does not.
+priv fn roams_from<S: Source>(layout: Layout, source: S, at: u32) -> bool {
+    let extra = layout.cells[at.to_u64()].extra
+    if extra != NONE && layout.extras[extra.to_u64()].roams { return true }
+    let style = source.style(at)
+    if !(style.position is .Sticky) { return false }
+    for margin in style.margin {
+        if margin is .Px(px) && px < 0 { return true }
+        if margin is .Percent(percent) && percent < 0 { return true }
+    }
+    extra != NONE && reach_of(layout, source, at) != area_of(Rect { x: 0, y: 0, ..layout.cells[at.to_u64()].rect })
+}

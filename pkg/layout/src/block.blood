@@ -1,0 +1,153 @@
+/// Blocks: children below each other, and inline boxes in rows. Margins do not collapse.
+namespace breact.layout
+
+/// Rows need the width of their largest box, or of all boxes next to each other. Negative margins at the end of
+/// a row make it narrower.
+priv fn block_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
+    let wraps = source.style(at).rows_wrap
+    let (min, max) = (0i64, 0i64)
+    let (row_min, row_max) = (0i64, 0i64)
+    let is_in_row = false
+    let child = in_flow(source, source.first_child(at))
+    while child != NONE {
+        let (narrow, wide) = contributed_widths(mut layout, source, child, Known { containing: height })
+        let continues = is_in_row && is_inline(source.style(child))
+        if !continues || wraps {
+            min = std.num.max(min, row_min)
+            row_min = 0
+        }
+        if !continues {
+            max = std.num.max(max, row_max)
+            row_max = 0
+        }
+        row_min += narrow
+        row_max += wide
+        is_in_row = is_inline(source.style(child))
+        child = in_flow(source, source.next(child))
+    }
+    (std.num.max(min, row_min), std.num.max(max, row_max))
+}
+
+/// The items of a column stand below each other, whatever their `display`.
+priv fn column_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: Option<i64>) -> (i64, i64) {
+    let (min, max) = (0i64, 0i64)
+    let child = in_flow(source, source.first_child(at))
+    while child != NONE {
+        let (narrow, wide) = contributed_widths(mut layout, source, child, Known { containing: height })
+        min = std.num.max(min, narrow)
+        max = std.num.max(max, wide)
+        child = in_flow(source, source.next(child))
+    }
+    (min, max)
+}
+
+/// Finds the height, and places the children unless the given one is `Unknown`. The answer means
+/// nothing while children still have to answer.
+priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Given) -> Placed {
+    let style = source.style(at)
+    let containing = given.across.containing.to_i64()
+    let left = edge(style, LEFT, containing)
+    let width = std.num.max(given.across.width.to_i64() - edges(style, LEFT, RIGHT, containing), 0)
+    let y = edge(style, TOP, containing)
+    let ends = edges(style, TOP, BOTTOM, containing)
+    let known = definite_content(given.height, ends)
+    let baselines = Baselines {}
+    let child = source.first_child(at)
+    let first = in_flow(source, child)
+    // Boxes outside of the flow before the first row stand in it.
+    let starts_row = first != NONE && is_inline(source.style(first))
+    while child != NONE {
+        let child_style = source.style(child)
+        if !starts_row && is_left_out(child_style) {
+            if is_out(child_style) && !(given.height is .Unknown) { note_box(mut layout, source, child, spot_in_block(style, left, width, y)) }
+            child = source.next(child)
+            continue
+        }
+        if starts_row || is_inline(child_style) {
+            starts_row = false
+            let (next, rows) = place_rows(mut layout, source, style, child, RowSpace { left, width, height: known, is_first: in_flow(source, child) == first }, y)
+            baselines = joined(baselines, rows.baselines)
+            y += rows.height
+            child = next
+            continue
+        }
+        y += margin_of(child_style.margin[TOP], width)
+        // Without the width there is nothing to ask yet.
+        if width_in(mut layout, source, child, width, source.kind(child) != .Image, Known { containing: known }) is .Some(child_width) {
+            let child_across = across_of(child_style, child_width, width)
+            let child_ends = edges(child_style, TOP, BOTTOM, width)
+            let own = own_height(mut layout, source, child, child_style, child_across, child_ends, known)
+            if own is .Some(height) && !(given.height is .Unknown) {
+                let placed = ask_place(mut layout, source, child, child_across, height)
+                placed.baselines.inline = inline_baseline(source.kind(child), child_style, placed, margin_of(child_style.margin[BOTTOM], width))
+                let x = left + block_offset(child_style, width, child_width)
+                let rect = Rect { x: stored(x), y: stored(y), width: stored(child_width), height: stored(placed.height) }
+                set_box(mut layout, source, child, rect, width, known)
+                baselines = joined(baselines, moved(placed.baselines, y))
+                y += placed.height
+            } else if own is .Some(height) {
+                y += number_of(mut layout, source, child, child_across, height)
+            }
+        }
+        y += margin_of(child_style.margin[BOTTOM], width)
+        child = source.next(child)
+    }
+    let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
+    if given.height is .Unknown | .Content { return Placed { height, baselines } }
+    let given_height = height_of(given.height, height)
+    let shift = content_shift(style, given_height - height)
+    if shift != 0 { shift_children(mut layout, source, at, shift) }
+    Placed { height: given_height, baselines: moved(baselines, shift) }
+}
+
+/// The spot at `y`, where nothing stands beside it. An inline box starts where `text-align` puts an empty row.
+priv fn spot_in_block(style: Style, left: i64, width: i64, y: i64) -> Spot {
+    Spot { x: stored(left), y: stored(y), other_x: stored(left + row_start(style.text_align, width)), other_y: stored(y) }
+}
+
+/// How far `align-content` moves the content of a block or of a text down. Too much content stays at the top,
+/// whatever the alignment.
+priv fn content_shift(style: Style, free: i64) -> i64 {
+    let space = std.num.max(free, 0)
+    space_before(settled(style.align_content, false, space), space, 0, 1)
+}
+
+/// `below` is of a box under the ones before.
+priv fn joined(above: Baselines, below: Baselines) -> Baselines {
+    Baselines { first: line_of(above.first, below.first), last: line_of(below.last, above.last), inline: line_of(below.inline, above.inline) }
+}
+
+priv fn line_of(line: i32, other: i32) -> i32 { if line == NO_BASELINE { other } else { line } }
+
+/// `align-content` moves all children of a block together. They are lower than the block then.
+priv fn shift_children<S: Source>(mut layout: Layout, source: S, at: u32, shift: i64) {
+    let child = source.first_child(at)
+    while child != NONE {
+        if is_box(layout, child) && is_out(source.style(child)) {
+            let spot = layout.extras[extra_of(mut layout, child)].spot
+            note_box(mut layout, source, child, Spot { y: stored(spot.y.to_i64() + shift), other_y: stored(spot.other_y.to_i64() + shift), ..spot })
+        } else {
+            let rect = layout.cells[child.to_u64()].rect
+            set_rect(mut layout, child, Rect { y: stored(rect.y.to_i64() + shift), ..rect })
+        }
+        shift_row_box(mut layout, child, shift)
+        child = source.next(child)
+    }
+    layout.extent.reach = moved_area(layout.extent.reach, 0, shift)
+    layout.extent.flow = moved_area(layout.extent.flow, 0, shift)
+    layout.extent.lines = moved_area(layout.extent.lines, 0, shift)
+    layout.extent.row_boxes = moved_area(layout.extent.row_boxes, 0, shift)
+}
+
+/// The height of the content box, if percentages may refer to it.
+priv fn definite_content(given: Height, ends: i64) -> Option<i64> {
+    if given is .Definite(height) { .Some(std.num.max(height.to_i64() - ends, 0)) } else { .None }
+}
+
+/// The left margin after `auto` margins took the free space.
+priv fn block_offset(style: Style, containing: i64, width: i64) -> i64 {
+    let left = margin_of(style.margin[LEFT], containing)
+    let free = std.num.max(containing - width - left - margin_of(style.margin[RIGHT], containing), 0)
+    if !(style.margin[LEFT] is .Auto) { return left }
+    if style.margin[RIGHT] is .Auto { free / 2 } else { free }
+}

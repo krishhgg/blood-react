@@ -1,0 +1,365 @@
+namespace breact.layout_check
+
+/// The VM gives each test 64 MB, so the pages are spread over several tests.
+priv fn differences(part: u64) -> str fails { Refused } {
+    let wrong = ""
+    let pages = recorded_pages()
+    let at = part
+    while at < pages.len() {
+        let (name, text, boxes) = pages[at]
+        let page = read_page(text)?
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        let found = "${boxes_of(page, layout)}${shifts_of(page, layout)}"
+        if found != boxes { wrong.push("$name: expected $boxes, found $found\n") }
+        at += PARTS
+    }
+    wrong
+}
+
+const PARTS: u64 = 6
+
+test "recorded pages, part 1" { assert differences(0)? == "" }
+test "recorded pages, part 2" { assert differences(1)? == "" }
+test "recorded pages, part 3" { assert differences(2)? == "" }
+test "recorded pages, part 4" { assert differences(3)? == "" }
+test "recorded pages, part 5" { assert differences(4)? == "" }
+test "recorded pages, part 6" { assert differences(5)? == "" }
+
+test "what layout cannot do yet is refused" {
+    for css in [
+        "grid-template-columns:1fr 2fr", "grid-column:2", "position:running", "top:1em", "order:a", "flex-wrap:nowrap wrap",
+        "justify-content:left", "width:10em", "aspect-ratio:1", "border-top-width:10%",
+        "display:flex;flex-direction:column;flex-wrap:wrap;height:10px",
+        "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;max-height:5px",
+        "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;min-height:min-content",
+        "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;min-width:max-content",
+        "display:flex\n2 display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px",
+    ] {
+        assert is_refused("1 $css\n")
+    }
+    assert is_refused("3 \n")
+}
+
+priv fn is_refused(text: str) -> bool {
+    try {
+        let _ = read_page(text)?
+        false
+    } catch {
+        Refused { .. } => true
+    }
+}
+
+test "grids whose boxes can be wrong are refused" {
+    let image = "\t\t30 90\n"
+    assert refusal_of("1 display:flex\n2 display:grid\n3 display:flex\n4 $image") == "a grid as wide as its content with an image that follows the height of its row"
+    // The row is higher than the grid.
+    assert refusal_of("1 display:flex\n2 display:grid;height:50px\n3 display:flex\n4 $image") == "a grid as wide as its content with an image that follows the height of its row"
+    let grid = "1 display:grid;width:10px\n2 display:flex\n3 ${image}3 height:180px\n"
+    assert refusal_of(grid) == ""
+    assert refusal_of("${grid}2 \ta few\n") == "rows that need another height after their column changed"
+    assert refusal_of("1 display:grid\n2 display:flex;padding-top:10%\n3 $image") == "a padding in percent around an image that follows the height of its row in a `none` column"
+    let limits = "3 \ta\n"
+    assert refusal_of("1 display:grid;align-items:baseline\n2 height:100%;min-height:50px;align-content:end\n$limits") == "a baseline in a grid item whose limits and percentages change its height"
+}
+
+/// Empty if the page is not refused.
+priv fn refusal_of(text: str) -> str {
+    try {
+        let _ = check_page(text)?
+        ""
+    } catch {
+        Refused { what } => what
+    }
+}
+
+/// The driver refuses this page, although the boxes are the ones of both browsers.
+test "a percentage of the padding asks at no third height" {
+    assert boxes_in("1 display:grid\n2 display:flex;width:fit-content;padding-top:10%\n3 \t\t30 100\n3 height:250px\n")?
+        == "0,0,400000,290000 0,0,75000,290000 0,40000,75000,250000 75000,40000,0,250000"
+}
+
+// The boxes of Firefox. Chromium has others here, and the drafts agree with Firefox.
+test "a grid starts to grow from its content, whatever its smallest size" {
+    assert boxes_in("1 display:flex\n2 flex-grow:1\n2 min-width:250px;flex-grow:1;display:grid\n3 \ton on\n")?
+        == "0,0,400000,20000 0,0,150000,20000 150000,0,250000,20000 0,0,250000,20000"
+    assert boxes_in("1 height:120px;display:flex;flex-direction:column\n2 min-height:80px;flex-grow:0.5;display:grid\n3 \ta\n")?
+        == "0,0,400000,120000 0,0,400000,80000 0,0,400000,80000"
+}
+
+test "a row leaves room for the shift to a baseline above a smallest height" {
+    let grid = "1 width:200px;height:60px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:last baseline\n"
+    assert boxes_in("${grid}2 min-height:5px;margin-top:20px;padding-top:7px\n2 margin-bottom:80px\n2 height:5px\n")?
+        == "0,0,200000,60000,0,0,0,52000 0,20000,100000,7000 100000,27000,100000,0 0,107000,100000,5000"
+}
+
+test "a smallest width of `fit-content` in a grid is no wider than the column" {
+    assert boxes_in("1 width:min-content;display:grid\n2 width:max-content;min-width:fit-content;max-width:10px\n3 \ton a\n")?
+        == "0,0,20000,40000 0,0,20000,40000 0,0,20000,40000"
+}
+
+test "an image with a largest width in percent lets its column shrink, also with `max-content`" {
+    assert boxes_in("1 width:min-content;display:grid\n2 width:max-content;max-width:100%;min-width:30px\t\t300 100\n2 width:50px;height:5px\n")?
+        == "0,0,50000,21666 0,0,50000,16666 0,16666,50000,5000"
+}
+
+priv fn boxes_in(text: str) -> str fails { Refused } {
+    let page = read_page(text)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    boxes_of(page, layout)
+}
+
+test "percentages need a known height, and margins stay apart" {
+    assert boxes_in("1 height:200px;padding-top:10px;border-left-width:5px\n2 height:50%;margin-bottom:-20px\n3 height:50%\n2 margin-left:auto;width:25%;min-height:20px\n")?
+        == "0,0,400000,200000 5000,10000,395000,95000 0,0,395000,47500 301250,85000,98750,20000"
+    assert boxes_in("1 width:max-content;margin-top:10px\n2 width:50px;margin-right:30px\n3 height:50%\n2 display:none;width:200px\n2 height:10px\n")?
+        == "0,10000,80000,10000 0,0,50000,0 0,0,50000,0 - 0,0,80000,10000"
+}
+
+test "pending text ends a run, and the next one asks for its lines" {
+    let page = read_page("1 width:60px\n2 \tsome words\n1 width:fit-content\n2 \ta few\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    assert lay_out(mut page, mut layout) == 3
+    assert boxes_of(page, layout) == "0,0,60000,40000 0,0,60000,40000 0,40000,50000,20000 0,0,50000,20000"
+    // The smallest width, the largest one and the lines, but each only if it matters.
+    assert page.nodes[2].measured == 1 && page.nodes[4].measured == 3
+}
+
+/// The number of runs with delayed text.
+priv fn runs_of(text: str) -> u32 fails { Refused } {
+    let page = read_page(text)?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    lay_out(mut page, mut layout)
+}
+
+test "a run also asks for text beside other pending text" {
+    let runs: Vec<u32> = []
+    for (name, text, _) in recorded_pages() {
+        if name.starts_with("pending:") { runs.push(runs_of(text)?) }
+    }
+    assert runs == [3, 3, 3, 3, 2, 4]
+}
+
+/// The most runs that a page in this part of the recorded ones needs with delayed text.
+priv fn most_runs(part: u64) -> u32 fails { Refused } {
+    let most: u32 = 0
+    let pages = recorded_pages()
+    let at = part
+    while at < pages.len() {
+        most = std.num.max(most, runs_of(pages[at].1)?)
+        at += PARTS
+    }
+    most
+}
+
+test "recorded pages need few runs, part 1" { assert most_runs(0)? <= 5 }
+test "recorded pages need few runs, part 2" { assert most_runs(1)? <= 5 }
+test "recorded pages need few runs, part 3" { assert most_runs(2)? <= 5 }
+test "recorded pages need few runs, part 4" { assert most_runs(3)? <= 5 }
+test "recorded pages need few runs, part 5" { assert most_runs(4)? <= 5 }
+test "recorded pages need few runs, part 6" { assert most_runs(5)? <= 5 }
+
+test "no percentage is too large" {
+    let largest = breact.layout.LARGEST
+    assert boxes_in("1 display:flex;width:1000000%\n2 width:1000000%\n")? == "0,0,$largest,0 0,0,$largest,0"
+    assert boxes_in("1 width:1000000vw;height:1000000vh\n2 margin-left:-1000000vw;height:100%\n")? == "0,0,$largest,$largest -$largest,0,$largest,$largest"
+    let all = "width:2000000%;height:2000000%;min-width:2000000%;margin-left:2000000%;margin-top:-2000000%;padding-left:2000000%;row-gap:2000000%;column-gap:2000000%"
+    for display in ["block", "flex", "flex;flex-wrap:wrap", "flex;flex-direction:column", "grid", "grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))"] {
+        let page = ""
+        for depth in 1..6 { page.push("$depth display:$display;$all\n$depth flex-basis:2000000%;$all\n") }
+        assert !boxes_in(page)?.is_empty()
+    }
+}
+
+test "no number of tracks is too large" {
+    let tracks = "repeat(4000000000,minmax(0,1fr))"
+    assert boxes_in("1 display:grid;grid-template-columns:$tracks;grid-template-rows:$tracks;column-gap:2000000px;row-gap:2000000px;justify-content:space-around\n2 height:2000000px\n")?
+        == "0,0,400000,2147483647 0,0,0,2000000000"
+}
+
+// Chromium and Firefox handle these keywords in other ways, each in its own. See layout-engine.md.
+test "content keywords as limits of a height mean the height of the content" {
+    assert boxes_in("1 height:100px;min-height:min-content\n2 height:50%\n3 height:150px\n2 height:30px\n")?
+        == "0,0,400000,180000 0,0,400000,90000,0,0,0,60000 0,0,400000,150000 0,90000,400000,30000"
+    assert boxes_in("1 display:flex;height:200px;max-height:max-content\n2 \ttext\n")? == "0,0,400000,20000 0,0,40000,20000"
+    assert boxes_in("1 min-height:10px;max-height:fit-content\n2 height:40px\n")? == "0,0,400000,40000 0,0,400000,40000"
+}
+
+test "text in nested containers is measured at most three times" {
+    let depth: u32 = 200
+    let page = chain_page(depth)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let nodes = page.nodes.len()
+    let counts = layout.counts()
+    assert counts.widths <= nodes && counts.heights <= nodes && counts.places <= nodes
+    assert page.nodes[nodes - 1].measured <= 3
+}
+
+test "nested containers that align baselines add at most one pass for each level" {
+    let depth: u32 = 60
+    let page = chain_page(depth)
+    for i in 1..page.nodes.len() {
+        page.nodes[i].style.direction = .Row
+        page.nodes[i].style.align_items = .Baseline
+    }
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert check_counts(page, layout) == ""
+}
+
+test "a wrapping column above baselines doubles the work, but only below it" {
+    let page = "1 display:flex;flex-direction:column;flex-wrap:wrap;width:350px;height:200px\n"
+    for i in 0..8 {
+        let (row, inner) = (2 * i + 2, 2 * i + 3)
+        page.push("$row display:flex;flex-wrap:wrap;height:100%\n$inner height:${150 - 10 * i}px;width:5px\n")
+        page.push("$inner display:flex;align-items:baseline\n")
+    }
+    for _ in 0..50 { page.push("18 width:1px;height:100%\n") }
+    let read = read_page(page)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut read, mut layout)
+    assert check_counts(read, layout) == ""
+    assert layout.counts().places > 2 * read.nodes.len()
+}
+
+test "the check of the work notices one needless pass" {
+    let page = read_page("1 display:flex\n2 width:50px\n3 \ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert check_counts(page, layout) == ""
+    layout.mark_style(3)
+    let _ = lay_out(mut page, mut layout)
+    assert check_counts(page, layout) != ""
+}
+
+test "pending text ends a run, and a later run goes on from there" {
+    let page = list_page(100)
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    // One for the widths, one for the lines, and one that has all.
+    assert lay_out(mut page, mut layout) == 3
+    let texts: u64 = 0
+    for node in page.nodes {
+        if node.text is .Some(_) { texts += 1 }
+        assert node.measured <= 3
+    }
+    // All texts were asked for at once: two questions for their widths and one for their lines.
+    assert page.asked.len() <= texts * 3
+    assert layout.counts().places <= page.nodes.len()
+}
+
+test "a change costs about as much as what changed" {
+    let small = list_page(50)
+    let large = list_page(300)
+    assert answers_after_change(mut small, false) == answers_after_change(mut large, false)
+    assert answers_after_change(mut large, false) <= 6
+    // The list has to move its rows, but no other row is laid out again.
+    assert answers_after_change(mut large, true) <= 16
+}
+
+priv fn answers_after_change(mut page: Page, other_height: bool) -> u64 {
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let before = computed(layout)
+    change_text(mut page, mut layout, 5, other_height)
+    let _ = lay_out(mut page, mut layout)
+    computed(layout) - before
+}
+
+test "layout after random changes is layout from nothing" {
+    let page = list_page(24)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert check_edits(mut page, mut layout, false, page.nodes.len(), 18) == ""
+}
+
+test "the same with pending text" {
+    let page = list_page(24)
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert check_edits(mut page, mut layout, true, page.nodes.len(), 18) == ""
+}
+
+/// Its containers are laid out in two ways. Baselines place an item at its own height, and the row above then
+/// stretches the container. In the column that wraps, each height leads to other widths of the text.
+const TWO_WAYS: str = "1 display:flex\n2 width:10px;height:100px\n2 display:flex;align-items:baseline\n3 width:50px;height:100%\n4 display:flex;align-items:baseline;height:50%\n5 width:20px;height:50%\n6 height:50%\n5 \n6 \ta\n3 display:flex;flex-direction:column;height:100%\n4 display:flex;flex-direction:column;flex-wrap:wrap;width:90px;height:100px;min-height:0px\n5 \ta few words\n5 \ta few more\n5 \tsome words\n"
+
+/// Rows of inline boxes whose places differ between the height of the content and the stretched one.
+const ROWS: str = "1 display:flex\n2 width:10px;height:120px\n2 width:120px\n3 display:inline-block;height:50%\n4 height:50%\ta\n4 display:inline-block\tb\n3 display:inline-block;overflow:hidden\ta few words\n3 height:40%\n3 display:inline-flex;align-items:last baseline;height:30%\n4 \tsome words\n4 display:inline-block\n5 \ta\n3 display:inline-block\tb\n"
+
+/// Images whose widths come from heights that change.
+const IMAGES: str = "1 display:flex;height:100px\n2 display:flex;height:50%\n3 \t\t80 40\n3 \ta\n2 \n3 height:50%\t\t80 40\n3 display:inline-block\ta few words\n2 display:flex;flex-direction:column;align-items:flex-start\n3 flex-grow:1\n4 height:50%\n5 height:100%\t\t30 90\n3 max-width:100%\t\t80 40\n2 \tsome words\n"
+
+/// Grids whose rows shrink, share baselines and give their columns other widths.
+const GRIDS: str = "1 display:grid;height:120px\n2 display:flex\n3 \t\t80 40\n3 \ta\n2 display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:baseline\n3 height:50%\ta\n3 display:flex;height:40px\n4 \tb\n3 min-height:60%;display:flex;align-items:center\n4 \tc\n2 display:grid;grid-template-rows:repeat(1,minmax(0,1fr));overflow:hidden\n3 \ta few words\n3 height:100%\n4 height:50%\n1 display:grid;align-items:baseline\n2 height:50%\tsome words\n2 display:flex\n3 height:50%\t\t30 90\n"
+
+/// Changes a page once for each seed. `kinds` stays the same when there are new ones.
+priv fn changes(text: str, seeds: [u64], kinds: u64) -> str fails { Refused } {
+    for seed in seeds {
+        let page = read_page(text)?
+        page.delays = seed % 2 == 1
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        let delays = page.delays
+        let wrong = check_edits(mut page, mut layout, delays, seed, kinds)
+        if !wrong.is_empty() { return "seed $seed, $wrong" }
+    }
+    ""
+}
+
+test "the same where containers are laid out in two ways, part 1" { assert changes(TWO_WAYS, [0, 1, 2, 3], 18)? == "" }
+test "the same where containers are laid out in two ways, part 2" { assert changes(TWO_WAYS, [4, 5, 6, 7], 18)? == "" }
+test "the same where containers are laid out in two ways, part 3" { assert changes(TWO_WAYS, [8, 9, 10, 11], 18)? == "" }
+test "the same where containers are laid out in two ways, part 4" { assert changes(TWO_WAYS, [12, 13, 14, 15], 18)? == "" }
+
+test "the same with rows of inline boxes, part 1" { assert changes(ROWS, [0, 1, 2, 3], 18)? == "" }
+test "the same with rows of inline boxes, part 2" { assert changes(ROWS, [4, 5, 6, 7], 18)? == "" }
+
+test "the same with images, part 1" { assert changes(IMAGES, [0, 1, 2, 3], 21)? == "" }
+test "the same with images, part 2" { assert changes(IMAGES, [4, 5, 6, 7], 21)? == "" }
+
+test "the same with grids, part 1" { assert changes(GRIDS, [0, 1], 23)? == "" }
+test "the same with grids, part 2" { assert changes(GRIDS, [2, 3], 23)? == "" }
+test "the same with grids, part 3" { assert changes(GRIDS, [4, 9], 23)? == "" }
+
+// Each of these alone notices a rule for relayout that was broken on purpose.
+test "rare changes where containers are laid out in two ways" { assert changes(TWO_WAYS, [47, 65, 73], 18)? == "" }
+test "rare changes of images" { assert changes(IMAGES, [13, 19], 21)? == "" }
+test "rare changes of grids" { assert changes(GRIDS, [73, 102], 23)? == "" }
+test "rare changes of rows of inline boxes" { assert changes(ROWS, [82, 400], 18)? == "" }
+
+test "a change that only moves the baseline for the row around it" {
+    let page = read_page("1 \n2 display:inline-block\n3 display:flex;flex-direction:column\n4 \ta\n4 \tb\n2 display:inline-block;width:10px;height:10px\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(6).y == 6_000
+    page.nodes[3].style.display = .Block
+    layout.mark_style(3)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(6).y == 26_000
+}
+
+test "widths that start to depend on the height are asked for again" {
+    // Its line is not known when the widths are asked for, but later the row is 100px high.
+    let page = read_page("1 display:flex;flex-wrap:wrap;height:100px\n2 display:flex\n3 \n4 \t\t80 40\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).width == 80_000 && layout.rect(3).height == 100_000
+    page.nodes[4].style.height = .Percent(50_000)
+    layout.mark_style(4)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).width == 100_000 && layout.rect(3).width == 100_000
+}
+
+test "deep trees need no stack" {
+    let depth: u32 = 1_000
+    let page = chain_page(depth)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(depth + 1).height > 0
+}
