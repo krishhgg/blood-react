@@ -447,6 +447,23 @@ test "what reaches the view doesn't come from Blood a second time" {
     }
 }
 
+test "a visible window gets the frames of the display, and none after that" {
+    // It is on the screen for a moment, so it only runs if asked to.
+    let is_asked = provide { std.sys.SystemEnv } { std.sys.Env.var("BREACT_RUN_VISIBLE_TESTS") is .Some("1") }
+    if !is_mac() || !is_asked { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.show()
+        window.set_frames(true)
+        assert window.has_link
+        let frames = window.wakes()
+        window.set_frames(false)
+        let idle = window.wakes()
+        std.test.assert_msg(frames >= 12 && frames <= 45 && idle <= 8, "$frames frames in 300 ms, and then $idle. Is the screen on and unlocked?")
+    }
+}
+
 test "no text of an input method is lost, cut or late" {
     if !is_mac() { return }
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
