@@ -59,7 +59,7 @@ Applying 10,000 new nodes takes 24% longer in the check program than before this
 
 - **The new code is a small part.** The new `pkg/core` in the old check program costs about 3%. Leaving out the notes saves about 2%.
 - **The rest comes from the compiler.** The check program has grown, and Clang no longer inlines the parts of `apply_op`: it shrinks from 20.9 KB to 2.9 KB. An app of that size would lose the same.
-- **`--lto=full` inlines them again.** In another run, 5 rounds each at a load of 20 to 23, the medians were 8.04 ms before (7.26 to 8.54), 9.05 ms now (8.16 to 9.72), and 7.12 ms now with `--lto=full` (5.26 to 7.64). Release builds should use it, as the build of `run-first-frame.mjs` already does.
+- **`--lto=full` inlines them again,** and leaves 3.5%: 4.17 ms (4.09 to 4.24) now and 4.03 ms (3.99 to 4.07) before, both built with it. Without it, the same run had 5.21 ms (5.16 to 5.26) and 4.21 ms (4.15 to 4.23). All four programs ran in turn, 11 rounds each with 20 commits, at a load of 6 to 7. Release builds should use it, as the build of `run-first-frame.mjs` already does.
 
 ### What changed
 
