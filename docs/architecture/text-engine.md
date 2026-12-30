@@ -18,7 +18,7 @@ Shaping is the slow step, and its answer does not depend on the width. So a word
 
 ### The border
 
-A **cluster** is `{from, advance, metrics}`: the text from `from` to the next cluster moves the pen by `advance`. `metrics` is a place in a list of `{ascent, descent, line_gap}`, counted from 1, and 0 is the first font of the span. That is all that lines need. Glyph numbers and offsets stay with the shaper. The painter gives it a fragment and gets glyphs, so a layout in Wasm never sees one.
+A **cluster** is `{from, advance, metrics}`: the text from `from` to the next cluster moves the pen by `advance`. `metrics` is a place in a list of `{ascent, descent, line_gap}`, counted from 1, and 0 is the first font of the span. That is all that lines need. Glyphs come beside them. `Paragraph` keeps each at the left end of its cluster, and `glyphs` says where they are drawn, with the hyphens and ellipses that the text does not have. A browser draws the text itself and gives none.
 
 A **span** brings what the shaper knows of its font: ascent, descent and line gap in whole px, and the advances of a space, a hyphen and the least tab. Its `font` is one number for all that changes shapes: families, size, weight, style and `letter-spacing`.
 
@@ -49,7 +49,7 @@ Other choices:
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
 
-**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
+**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads three arrays.
 
 **Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a wide space, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
 
@@ -131,7 +131,7 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 What builds on these, and is not there yet:
 
-- **Up and down:** `caret_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: the word rules of UAX 29, which need another property.
+- **Up and down:** `caret_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: `next_word_end` and `previous_word_start`, by the word rules of UAX 29.
 - **Input** is a text with `pre`, one line that scrolls. **TextArea** is one with `pre-wrap` and `overflow-wrap: break-word`. It has a last empty line after a line end.
 - **IME:** the composed text is put into the value at the selection as a span with an underline. It has the same font, so the shapes don't change. Layout sees an ordinary text.
 
@@ -279,7 +279,7 @@ Five smaller causes have 2 to 34 texts each. 76 texts are not explained.
 
 ## What is missing
 
-Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find words.
+Thai, Lao, Khmer and Burmese need a dictionary to find words. Without one, their lines end only at spaces and other sure places, and `needs_dictionary` says so.
 
 Steps 1 to 7 are what this page describes, and they exist.
 
