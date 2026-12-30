@@ -59,8 +59,8 @@ priv fn share(mut items: Vec<Item>, line: Line, grows: bool, space: i64) {
     for i in line.from..line.to {
         if !items[i].is_frozen { total += weight(items[i], grows, cut) }
     }
-    // So that the product of a weight and the space fits.
-    let shift = bits_over(total, 62 - bits_over(std.num.max(space, 0 - space), 0))
+    // `part` takes 31 bits.
+    let shift = bits_over(total, 31)
     let whole = std.num.max(total >> shift, 1)
     let before: i64 = 0
     for i in line.from..line.to {
@@ -106,9 +106,10 @@ priv fn freeze(mut items: Vec<Item>, line: Line) {
     }
 }
 
-/// `whole * n / count`, so that parts next to each other leave nothing over. The limit is a billion px.
+/// `whole * n / count`, so that parts next to each other leave nothing over. `n` is at most `count`, which has
+/// up to 31 bits. In two steps, because the product itself may not fit.
 priv fn part(whole: i64, n: i64, count: i64) -> i64 {
-    std.num.clamp(whole, -1_000_000_000_000, 1_000_000_000_000) * n / count
+    whole / count * n + whole % count * n / count
 }
 
 /// Turns the physical and the safe values into places on the axis, and handles too little space.

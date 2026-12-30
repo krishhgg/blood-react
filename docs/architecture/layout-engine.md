@@ -40,7 +40,7 @@ A box without a baseline stands on its bottom border edge.
 
 ### Text with room
 
-`align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift.
+`align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift. There is no public call for that yet.
 
 ## Numbers
 
@@ -50,8 +50,9 @@ CSS needs fractions in few places:
 
 - **Flex factors** are rounded to 1/2^20 and are at most 2^22. This happens once, where a style is resolved. A factor of 0.001 is therefore off by up to 0.05%, and one below 0.0000005 counts as 0.
 - **Shares of free space** come from running totals: item *n* gets `space * sum(1..n) / total` minus what came before. The shares differ by at most one thousandth and add up to the space exactly, so a row of `flex-1` items never leaves a gap.
-- **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a px of the space for each item.
-- **Percentages** are cut toward zero, as the contract says.
+- **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a millionth of the space for each item.
+- **Precision of shares:** Sums of factors or weights are cut to 31 bits before the division. So a share is off by at most two thousandths of a px, plus a billionth of the space that is shared. Only the second part can be seen, and only if items are far too large: 1,000 items of 99,999px in 100,000px are 100,000,000px too wide, so each gets its 100px to within 0.1px.
+- **Percentages** are cut toward zero, as the contract says. A result that is larger than the largest length becomes that one.
 
 Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal.
 
@@ -79,17 +80,17 @@ The engine copies nothing from the tree and does not change it. Its own data is 
 
 **What `rect` means:** the border box, relative to the border box of the parent. It contains padding, border and later the offset of `position: relative`. It does not contain margins, scroll offsets, the shift of `sticky` or transforms. Whoever needs a place in the window, such as `measure()` in JavaScript, adds up the way to the root with those.
 
-**`vw` and `vh`** stay in `Style`, as the contract asks. They are not built yet, and the test driver refuses them.
+**`vw` and `vh`** are not built yet. The contract asks to keep them in the resolved style. The test driver refuses them.
 
 ## Pending text
 
 `measure` returns `Ready` with a size and the baselines of the first and the last line, or `Pending`. In a browser JavaScript measures text, and the answer comes later.
 
-A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again.
+A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. From the first pending text on, nodes also ask what they would ask only later or not at all, such as the widths in an item with a fixed width. So one run asks for most of the text, and the host can send the questions together. This adds about 11% more questions, and none if all text is ready. The run returns `Pending`. When the answers are there, the owner calls `run` again.
 
-From nothing this takes at most three runs in common pages: for the widths, for the lines, and one that finishes. Items whose heights decide widths, as in columns with several lines, can add runs.
+From nothing, most pages take at most three runs: one for the widths, one for the lines, and one that finishes. Of 20,000 random pages of blocks and flex containers, 1,506 take four runs, 110 take five and 6 take six. A run is added where text was not asked for early: a box of fixed width inside another box does not ask for the widths of its content if no text was pending before. There is no proof of a largest number, so the limit below is needed.
 
-Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`) and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes.
+Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`), which is seven runs, and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes.
 
 Until a run returns `Done`, the boxes are a mix of old and new. The owner keeps painting the last frame.
 
@@ -105,7 +106,7 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 | Tasks | Open questions | In `run` |
 | Items and lines | Children of the largest flex container | In `run` |
 
-All of them stay allocated between runs. If the host must not fail in the middle of a run, it can only reserve cells before it. The list of tasks has no useful bound that is smaller than the number of nodes.
+All of them stay allocated between runs. The host cannot reserve them before a run: there is no public call for it yet. The list of tasks has no useful bound that is smaller than the number of nodes.
 
 ## Where browsers differ from the drafts
 
@@ -117,6 +118,7 @@ Where Chromium and Firefox agree with each other but not with the drafts, we do 
 
 The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice. They also differ here:
 
+- **Content keywords in `min-height` and `max-height`:** Here `min-content`, `max-content` and `fit-content` mean the height that the content gives at this width, before any limit. Firefox 162 ignores them. Chromium finds the height in another way in some cases. With `height:100px; min-height:min-content`, a child of 30px and one of `height:50%` with 150px inside, we get 180px, because the percentage has no height to refer to, and Chromium gets 100px. A flex container with `height:200px; max-height:max-content` around one line of text becomes 20px high here and 200px in Chromium.
 - **A line with both `baseline` and `last baseline` items in a container with `wrap-reverse`:** As the first baseline of the container, Chromium takes the one of the `last baseline` items, and Firefox the one of the others. The draft does not say which.
 
 ## How it is checked
@@ -142,4 +144,4 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 
 In this order: laying out again only what changed, rows of inline boxes, images, grids, the connection to the retained tree and to resolved styles, boxes outside of the flow and full grid tracks. Until then the test driver refuses what a style cannot do yet by its name.
 
-**Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.
+**Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. The engine lays them out as if they had one line for that. It does not say so: only the test driver refuses them. It takes a wrapping column only if its width and height are in px, and neither a limit nor an automatic minimum can replace them with a size from the content.

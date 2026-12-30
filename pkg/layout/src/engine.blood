@@ -16,6 +16,9 @@ pub struct Layout {
     /// The slot that is being answered, and whether its children have to be in their places for that.
     priv asker: u64 = 0
     priv places: bool = false
+    /// Whether text was pending in this run. From then on, nodes also ask what they will need only later or not at
+    /// all, so that one run finds most of the text to measure.
+    priv asks_all: bool = false
 }
 
 @derive(Copy)
@@ -42,6 +45,7 @@ pub fn Layout.rect(layout: Layout, at: u32) -> Rect { layout.cells[at.to_u64()].
 /// `Layout`.
 pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, height: i32) -> Progress {
     layout.run += 1
+    layout.asks_all = false
     reserve_cells(mut layout, source.count())
     let given = Given { across: Across { width }, height: .Definite(height) }
     let _ = claim(mut layout.cells[0], given, 1)
@@ -157,7 +161,7 @@ priv fn measured_widths<S: Source>(mut layout: Layout, mut source: S, at: u32) -
     match (min, max) {
         (.Ready { width: narrow, .. }, .Ready { width: wide, .. }) => (narrow, wide),
         _ => {
-            layout.blocks = true
+            await_text(mut layout)
             (0i64, 0i64)
         }
     }
@@ -174,10 +178,15 @@ priv fn measured_size<S: Source>(mut layout: Layout, mut source: S, at: u32, giv
             baselines: moved(Baselines { first: stored(baseline), last: stored(last_baseline) }, top),
         },
         .Pending => {
-            layout.blocks = true
+            await_text(mut layout)
             Placed {}
         }
     }
+}
+
+priv fn await_text(mut layout: Layout) {
+    layout.blocks = true
+    layout.asks_all = true
 }
 
 priv fn is_missing(layout: Layout) -> bool { layout.waits || layout.blocks }

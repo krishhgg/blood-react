@@ -13,6 +13,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
     0
 }
 
+/// Wire V1 allows six rounds of questions, and the run after the last one finishes.
+const MOST_RUNS: u32 = 7
+
 /// The boxes, after making sure that delays lead to the same ones.
 priv fn check_page(text: str) -> str fails { Refused } {
     let page = read_page(text)?
@@ -23,7 +26,7 @@ priv fn check_page(text: str) -> str fails { Refused } {
     let slow = read_page(text)?
     slow.delays = true
     let slow_layout = breact.layout.Layout.new()
-    let _ = lay_out(mut slow, mut slow_layout)
+    assert lay_out(mut slow, mut slow_layout) <= MOST_RUNS
     assert boxes_of(slow, slow_layout) == boxes
 
     boxes

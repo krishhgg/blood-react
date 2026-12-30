@@ -22,7 +22,7 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let parent = open[depth - 1]
         let style = read_style(rest[0..tab])?
         let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
-        refuse_missing(style)?
+        refuse_missing(style, page.nodes[parent.to_u64()].style)?
         let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
         let at = add_node(mut page, parent, last, move style, content)
         open.truncate(depth)
@@ -32,14 +32,23 @@ priv fn read_page(text: str) -> Page fails { Refused } {
 }
 
 /// Combinations that need a part of layout that is not there.
-priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
+priv fn refuse_missing(style: breact.layout.Style, parent: breact.layout.Style) fails { Refused } {
     let is_flex = style.display == .Flex
     if is_flex && style.wrap != .No && style.direction is .Column | .ColumnReverse {
         let has_sizes = style.width is .Px(_) && style.height is .Px(_) && style.max_height == .Auto
-            && style.basis == .Auto && style.grow == 0
+            && style.basis == .Auto && style.grow == 0 && !shrinks_to_content(style, parent)
+            && !is_content(style.min_height) && !is_content(style.min_width) && !is_content(style.max_width)
         if !has_sizes { fail Refused { what: "a wrapping column without its own width and height" } }
     }
 }
+
+/// Whether the size of an item can come from its automatic minimum.
+priv fn shrinks_to_content(style: breact.layout.Style, parent: breact.layout.Style) -> bool {
+    if parent.display != .Flex || style.shrink == 0 { return false }
+    if parent.direction is .Row | .RowReverse { style.min_width == .Auto && !style.scrolls_x } else { style.min_height == .Auto && !style.scrolls_y }
+}
+
+priv fn is_content(size: breact.layout.Size) -> bool { size is .MinContent | .MaxContent | .FitContent }
 
 priv fn read_style(css: str) -> breact.layout.Style fails { Refused } {
     let style = breact.layout.Style {}
