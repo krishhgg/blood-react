@@ -72,3 +72,22 @@ export const APPS = [
     },
   },
 ];
+
+/** What the pictures of a real window show, which the test of pkg/app and `scripts/compare-window.mjs` both do. */
+export const WINDOWS = [
+  {
+    entry: 'demos/first-app/src/main.tsx', size: [800, 600],
+    steps: [
+      { name: '1-start', actions: [] },
+      { name: '2-pressed', actions: [['point', 'More'], ['press']] },
+      { name: '3-typed', actions: [['release'], ...click('New entry'), ['type', 'Buy milk']] },
+    ],
+  },
+  {
+    entry: 'demos/first-app/test/full-list.tsx', size: [800, 600],
+    steps: [
+      { name: '4-scrolled', actions: [['point', 'Entries'], ['wheel', 130]] },
+      { name: '5-narrow', actions: [['resize', [420, 500]]] },
+    ],
+  },
+];

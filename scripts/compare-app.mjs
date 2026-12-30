@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { comparePictures, cutText } from '../pkg/app_check/web/pictures.mjs';
+import { addSurroundings, comparePictures } from '../pkg/app_check/web/pictures.mjs';
 import { readPng } from '../pkg/app_check/web/png.mjs';
 import { APPS } from '../pkg/app_check/web/steps.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
@@ -40,6 +40,15 @@ function readNode(line) {
 function isNeeded({ rect: [x, y, width, height], window }) {
   if (width === 0 || height === 0) return false;
   return !window || (y < window[1] + window[3] + REACH && y + height > window[1] - REACH && x < window[0] + window[2] && x + width > window[0]);
+}
+
+/** What a line of `truncate` shows of a text, where Chromium only tells the whole of it. */
+function cutText(expected) {
+  const { text, size, rect: [x, y, width, height], line } = expected;
+  const letter = size * 500;
+  if (!line || width <= line[2]) return expected;
+  const count = Math.floor(line[2] / letter) - 1;
+  return { ...expected, text: `${text.slice(0, count)}…`, rect: [x, y, (count + 1) * letter, height] };
 }
 
 /** What differs in a node, as text. */
@@ -73,19 +82,6 @@ function compareNodes(lines, nodes) {
   if (found.length !== nodes.length) wrong.push(`${found.length} nodes, in Chromium ${nodes.length}`);
   else found.forEach((line, i) => wrong.push(...differencesOf(readNode(line), nodes[i]).map((each) => `node ${i} (${nodes[i].text ?? nodes[i].kind}): ${each}`)));
   return wrong;
-}
-
-/** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
-function addSurroundings(nodes) {
-  let window = null;
-  let line = null;
-  return nodes.map((node) => {
-    if (node.text !== undefined) return { ...node, window, line };
-    line = node.rect;
-    const own = { ...node, window };
-    if (node.scrolls) window = node.rect;
-    return own;
-  });
 }
 
 /** Whether every step is as in Chromium, but for the known mistakes, which must be there. */

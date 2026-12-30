@@ -12,15 +12,6 @@ const TOLERANCE_OF_CURVES = 0.18;
 /** How many px around a curve have its contrast. */
 const NEAR = 7;
 
-/** What a line of `truncate` shows of a text, where Chromium only tells the whole of it. */
-export function cutText(expected) {
-  const { text, size, rect: [x, y, width, height], line } = expected;
-  const letter = size * 500;
-  if (!line || width <= line[2]) return expected;
-  const count = Math.floor(line[2] / letter) - 1;
-  return { ...expected, text: `${text.slice(0, count)}…`, rect: [x, y, (count + 1) * letter, height] };
-}
-
 /** Marks the px of a rectangle of 1/1000 CSS px, and some around it. */
 function mark(marks, { width, height }, [x, y, w, h], scale, around) {
   const [left, top] = [x, y].map((each) => Math.max(Math.floor(each / 1000 * scale) - around, 0));
@@ -43,8 +34,10 @@ export function comparePictures(found, expected, nodes, { scale = 1, leftOut = [
   for (const rect of leftOut) mark(isOut, expected, rect, scale, 0);
   for (const node of nodes) {
     if (!isInside(node.rect, node.window)) continue;
-    const text = node.text === undefined ? node.text_rect : cutText(node).rect;
-    if (text) mark(isOut, expected, text, scale, scale);
+    // Chromium only tells how wide the whole of a text is that `truncate` cuts off.
+    const [left, top, length, high] = node.text === undefined ? node.text_rect ?? [0, 0, 0, 0] : node.rect;
+    const line = node.line?.[2] ?? length;
+    if (length > 0) mark(isOut, expected, [left, top, Math.min(length, line), high], scale, scale);
     const [x, y, w, h] = node.rect;
     const radius = node.radius * 1000;
     if (!radius) continue;
@@ -90,4 +83,17 @@ export function comparePictures(found, expected, nodes, { scale = 1, leftOut = [
   if (wrong.length === 0) return { summary, wrong: null };
   const [xs, ys] = [wrong.map(([x]) => x), wrong.map(([, y]) => y)];
   return { summary, wrong: `${wrong.length} px differ, by ${Math.max(...wrong.map(([, , by]) => by))} of 255 at most, between ${Math.min(...xs)},${Math.min(...ys)} and ${Math.max(...xs)},${Math.max(...ys)}` };
+}
+
+/** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
+export function addSurroundings(nodes) {
+  let window = null;
+  let line = null;
+  return nodes.map((node) => {
+    if (node.text !== undefined) return { ...node, window, line };
+    line = node.rect;
+    const own = { ...node, window };
+    if (node.scrolls) window = node.rect;
+    return own;
+  });
 }
