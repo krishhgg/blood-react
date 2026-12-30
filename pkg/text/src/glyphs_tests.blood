@@ -12,10 +12,9 @@ priv fn shaped(mut words: Words, white_space: WhiteSpace, texts: Vec<(u32, str)>
 }
 
 /// Each glyph with its place in px.
-priv fn glyph_places(paragraph: Paragraph, width: i64, align: Align, overflow: Overflow, most: Option<u32>) -> str needs { Shaper } {
-    let words = Words.new()
+priv fn glyph_places(paragraph: Paragraph, width: i64, align: Align, overflow: Overflow, most: Option<u32>) -> str {
     let shown: Vec<str> = []
-    for glyph in paragraph.glyphs(paragraph.lines(width, most), align, overflow, mut words) {
+    for glyph in paragraph.glyphs(paragraph.lines(width, most), align, overflow) {
         let char = std.text.from_scalar(glyph.id)
         shown.push("$char${glyph.x / 1_000},${glyph.y / 1_000}")
     }
@@ -41,7 +40,7 @@ test "glyphs name their span and their font" {
     provide { Shaper.Fixed } {
         let words = Words.new()
         let paragraph = shaped(mut words, .Normal, [(0, "a"), (1, "b日"), (2, "c")])
-        let glyphs = paragraph.glyphs(paragraph.lines(1_000_000, .None), .Left, .Clip, mut words)
+        let glyphs = paragraph.glyphs(paragraph.lines(1_000_000, .None), .Left, .Clip)
         assert glyphs.len() == 4
         assert glyphs[0].span == 0 && glyphs[1].span == 1 && glyphs[2].span == 1 && glyphs[3].span == 2
         assert glyphs[0].face == glyphs[1].face && glyphs[2].face != glyphs[1].face && glyphs[3].face != glyphs[1].face
@@ -80,7 +79,7 @@ test "each glyph is where a selection of its character starts" {
                 }
             }
             let found: Vec<(u32, i64, i64)> = []
-            for glyph in paragraph.glyphs(lines, .Center, .Clip, mut words) {
+            for glyph in paragraph.glyphs(lines, .Center, .Clip) {
                 if glyph.id != 0x2010 { found.push((glyph.id, glyph.x, glyph.y)) }
             }
             expected.sort()
@@ -130,7 +129,7 @@ test "ligatures and marks" {
         assert glyph_places(mirrored, 100_000, .Left, .Clip, .None) == "ג27,10 א13,10 ד2,10 \u{301}-5,7"
         // A color that starts inside of a ligature does not cut it. The glyph has the color of its start.
         let cut = Paragraph.shape(mut words, Content.new(.Normal, [(0, "f"), (1, "ib")]), [span, span])
-        let glyphs = cut.glyphs(cut.lines(100_000, .None), .Left, .Clip, mut words)
+        let glyphs = cut.glyphs(cut.lines(100_000, .None), .Left, .Clip)
         assert glyphs.len() == 2 && glyphs[0].span == 0 && glyphs[0].x == 1_000 && glyphs[1].span == 1 && glyphs[1].x == 15_000
     }
 }
@@ -139,10 +138,11 @@ test "a word is shaped once, and an old one keeps its glyphs" {
     provide { Shaper.Fixed } {
         let words = Words.new()
         let _ = shaped(mut words, .Normal, [(0, "ab ab")])
-        assert words.size == 2
+        // The third cluster is the ellipsis.
+        assert words.size == 3
         // This makes the words the older ones.
         words.size = MOST_CLUSTERS + 1
         let paragraph = shaped(mut words, .Normal, [(0, "ab")])
-        assert words.size == 2 && glyph_places(paragraph, 100_000, .Left, .Clip, .None) == "a0,16 b8,16"
+        assert words.size == 3 && glyph_places(paragraph, 100_000, .Left, .Clip, .None) == "a0,16 b8,16"
     }
 }
