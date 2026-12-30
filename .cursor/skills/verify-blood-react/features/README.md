@@ -6,24 +6,24 @@ This directory is the maintained source for verifying user-facing behavior in Bl
 
 - Run from the repository root with Blood `0.0.23` (`blood`) on `PATH`.
 - Set a unique `RUN_ID`, disposable `VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"`, and surviving `EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"`.
-- Build `breact.host.main` once into `$VERIFY_DIR/breact-host` after running `blood pkg fetch`.
-- Run the Doctor checks in [SKILL.md](../SKILL.md) and confirm `blood 0.0.23`, `scripts/hygiene-check.sh`, and `"$VERIFY_DIR/breact-host" --size 64 64` succeed before driving GPU features.
-- Never run two `--visible` sessions concurrently against the same desktop display.
+- Build `pkg/paint_check` once into `$VERIFY_DIR/paint-check` after running `blood pkg fetch`.
+- Run the Doctor checks in [SKILL.md](../SKILL.md) and confirm `blood 0.0.23`, `scripts/hygiene-check.sh`, and `echo 1 5 | "$VERIFY_DIR/paint-check"` succeed before driving GPU features.
+- Never run two visible sessions concurrently against the same desktop display.
 
 ## Driving conventions
 
 - Treat every command and flag in each feature file as literal.
-- Drive the compiled `"$VERIFY_DIR/breact-host"` binary directly from the shell and capture stdout, stderr, exit codes, and output files under `$EVIDENCE_DIR/<feature-id>/`.
+- Drive the compiled `"$VERIFY_DIR/paint-check"` binary directly from the shell and capture stdout, stderr, exit codes, and output files under `$EVIDENCE_DIR/<feature-id>/`.
 - Use `BLOOD_NO_VERDICT_CACHE=1 blood test` to confirm automated pixel-level and resource-lifetime invariants alongside CLI output.
 - Keep proof artifacts in `$EVIDENCE_DIR` intact during cleanup; delete only `$VERIFY_DIR`.
 
 ## Proof and skip reporting
 
 - Capture both the invoked command and the resulting state or artifact, not only an exit status.
-- Rendering proof includes stdout from `breact-host`, the written PNG file verified for format and pixel dimensions, and the `blood test` pixel-diff result.
+- Rendering proof includes the output of `paint-check` and the result of the tests that compare pixels.
 - Benchmark proof includes `requested`, `samples`, `failed=0`, and measured microsecond percentiles (`min_us`, `median_us`, `p95_us`, `max_us`).
 - Record the feature ID and entry point used with every proof run.
-- Report an unreachable path (for example `--visible` in headless CI or GPU rendering on stub Linux without `wgpu_native`) with the attempted command and exact error or exit code. Never report a skipped entry point as verified through another path.
+- Report an unreachable path (for example a visible window with a locked screen, or GPU rendering on Linux) with the attempted command and exact error or exit code. Never report a skipped entry point as verified through another path.
 
 ## Feature entry contract
 
@@ -40,7 +40,7 @@ Keep internal implementation details out of the map. Name only user entry points
 
 - [React dependency isolation](./react-isolation.md) checks that each reconciler resolves its matching React and scheduler in development and production.
 - [React host callback order](./react-isolation.md) renders on an in-memory host with both versions and checks when React creates, places, updates and removes host nodes.
-- [Host Metal multi-plane render](./host-metal-render.md) covers headless multi-plane GPU rendering with PNG screenshot capture, quad-only baseline mode, cross-thread wakeup benchmarking, and interactive visible window lifecycles.
+- [Window](./window.md) covers clicks, keys, typed text, input methods, copy and paste, sizes, closing, and frames only while they are wanted.
 - [QuickJS React runtime](./quickjs-react-runtime.md) shows the first frame of React 18.3.1 and 19.3.1 in a headless `ui.Window`, from source and from `BRBC` bytecode, with the time that each part took.
 - [JavaScript thread](./javascript-thread.md) runs small scripts on a QuickJS thread with a real lane, and checks the event loop, every wait and wake-up, the order of messages, and closing at any moment. In random runs with React, both threads do what they like and must end with the same tree.
 - [Wasm text probe](./wasm-text-probe.md) covers zero-import `wasm32-unknown-unknown` text layout builds, Chromium batched measurement and rendering parity via `./spikes/wasm-text-probe/run.sh`, `--allow-missing-fonts` partial smoke mode, standalone JP OTF handling, and `font_validator_test.mjs` OpenType/TTC regressions.
