@@ -11,7 +11,7 @@ const KEYS: u32 = breact.wire.EVENT_MASK_KEY_DOWN | breact.wire.EVENT_MASK_KEY_U
 const FOCUS: u32 = breact.wire.EVENT_MASK_FOCUS | breact.wire.EVENT_MASK_BLUR
 const PRESSED: u32 = breact.wire.MOD_BUTTON_LEFT
 
-priv struct Stand {
+pub struct Stand {
     lane: breact.core.Lane
     view: View
     commits: u64 = 0
@@ -27,28 +27,37 @@ priv fn stand(events: u32) -> Stand {
     Stand { lane, view: View.new(mount_one()) }
 }
 
-priv fn Stand.commit(mut on: Stand, ops: Ops) {
+pub fn Stand.commit(mut on: Stand, ops: Ops) {
     let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
     on.commits += 1
     commit_ops(ops, mut tree, on.commits)
     let _ = on.lane.return_tree(mount_one(), move tree)
 }
 
-priv fn Stand.draw(mut on: Stand) needs { breact.text.Shaper } {
+pub fn Stand.draw(mut on: Stand) needs { breact.text.Shaper } {
     let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
     on.view.draw(mut tree, FRAME, on.time)
     let _ = on.lane.return_tree(mount_one(), move tree)
     on.view.go_on(mut on.lane)
 }
 
-priv fn Stand.input(mut on: Stand, move input: Input) {
+pub fn Stand.input(mut on: Stand, move input: Input) needs { breact.text.Shaper } {
     on.time += 1
     on.view.take(on.lane, move input, on.time)
-    on.view.go_on(mut on.lane)
+    on.go_on()
+}
+
+/// As `Page` does it.
+pub fn Stand.go_on(mut on: Stand) needs { breact.text.Shaper } {
+    loop {
+        on.view.go_on(mut on.lane)
+        if !on.view.has_stale_fields() { return }
+        on.view.lay_out_fields(on.time)
+    }
 }
 
 /// JavaScript reads all that the lane has. An event is its name and its target.
-priv fn Stand.read(mut on: Stand) -> str {
+pub fn Stand.read(mut on: Stand) -> str {
     let read: Vec<str> = []
     while on.lane.read(mount_one()) is .Some(message) {
         if message is .Event(.Tree(event)) { read.push("${name_of(event.input)}@${event.target.index}") }
@@ -59,10 +68,13 @@ priv fn Stand.read(mut on: Stand) -> str {
 priv fn name_of(input: breact.wire.TreeInput) -> str {
     match input {
         .Pointer { phase, .. } => ["", "down", "up", "move", "cancel", "enter", "leave"][phase.to_u64()].clone(),
-        .Key { phase, key, .. } => if phase == breact.wire.KEY_PHASE_DOWN { "key:$key" } else { "key-up:$key" },
+        .Key { phase, key, flags, .. } => {
+            let name = if phase == breact.wire.KEY_PHASE_DOWN { "key:$key" } else { "key-up:$key" }
+            if (flags & breact.wire.KEY_FLAG_IS_COMPOSING) != 0 { "$name(composing)" } else { name }
+        }
         .Focus { kind, related } => "${["", "focus", "blur", "window-focus", "window-blur"][kind.to_u64()]}(${related.index})",
         .Scroll(scroll) => "scroll:${scroll.y_milli / 1_000}",
-        .Text { text, .. } => "text:$text",
+        .Text { text, selection, .. } => "text:$text(${selection.start_utf16}-${selection.end_utf16})",
         .Ime { text, .. } => "ime:$text",
     }
 }
@@ -263,7 +275,7 @@ test "tab goes around in the order of the tree, past what nobody sees" {
     }
 }
 
-priv fn answer(mut on: Stand, index: u32, seq: u64, prevented: bool) {
+priv fn answer(mut on: Stand, index: u32, seq: u64, prevented: bool) needs { breact.text.Shaper } {
     let ops = Ops {}
     op_start(mut ops, breact.wire.OP_EVENT_ACK, index)
     ops.bytes.push_u64_le(seq)
@@ -271,7 +283,7 @@ priv fn answer(mut on: Stand, index: u32, seq: u64, prevented: bool) {
     ops.bytes.push_u32_le(if prevented { 1 } else { 0 })
     on.commit(ops)
     on.view.take_answers([breact.core.EventDisposition { event_seq: seq, node_id: breact.wire.NodeId { index, gen: 1 }, event_bit: breact.wire.EVENT_MASK_KEY_DOWN, prevented }])
-    on.view.go_on(mut on.lane)
+    on.go_on()
 }
 
 test "a key whose default JavaScript can prevent holds all after it until the answer" {

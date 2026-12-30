@@ -75,6 +75,32 @@ Known differences:
 - **`❤` without a variation selector** is a black heart, also if the list has an emoji font. In Chrome it is red with the lists of Tailwind.
 - **Kerning with a space:** the comparison takes each word on its own, because the engine shapes words. Chrome kerns some pairs with a space: `AVATAR Type. We Yo To` is 0.5% narrower there in the font of the system.
 
+## Text fields compared with Chrome
+
+`pkg/view/src/field_look.blood` draws what is in a text field: the text or the placeholder, the caret, the selection, the line below what is composed, and the scrolling that keeps the caret visible. `scripts/compare-fields.mjs` compares the pixels of 146 fields with Chrome, in a hidden window that the painter drew. A field counts only if no channel of any of its px is off by more than 2 of 255.
+
+| Fields | At 1x | At 2x |
+| --- | --- | --- |
+| caret | 31 of 36 | 4 of 36 |
+| selection | 9 of 12 | 4 of 12 |
+| selection without the focus of the window | 9 of 12 | 4 of 12 |
+| without the focus | 10 of 12 | 9 of 12 |
+| scrolled to the end | 10 of 12 | 1 of 12 |
+| composition | 2 of 24 | 0 of 24 |
+| placeholder | 10 of 12 | 2 of 12 |
+| other scripts and emoji | 4 of 10 | 0 of 10 |
+| text areas | 21 of 24 | 9 of 24 |
+
+Known differences:
+
+- **At 2x** Chrome rounds the height of a font to half CSS px, and sometimes puts a caret there. We use whole ones. So a caret or a selection can be 1 or 2 device px higher, lower or further to the side.
+- **The line below a composition** ends within a px in Chrome. Ours ends at a whole one, so 1 or 2 px differ. This is all that differs at 1x in 20 of the 22 fields.
+- **The thicker line** of the chosen part of a composition can't be compared, because the debugging protocol has no such part.
+- **The caret of an empty field** with a `line-height` of 20 px at 14 px is 1 px higher in Chrome.
+- **The end of a selected line** can be 1 px further to the right.
+- **A selection made with Shift and an arrow key** scrolls only as far as it has to. In Chrome it goes to the middle.
+- **Letters** have the differences of the list above.
+
 ## Speed and memory
 
 Shaping a word takes 2 to 11 µs in the median (1,000 samples each for five words in Latin, Japanese, Arabic and emoji; the largest one was 653 µs). A mask takes 8 µs on average (3,000 letters at 16 px and 2x; the largest one was 506 µs). 150 rounds of opening fonts, shaping and closing kept the process at 5,200 KiB.

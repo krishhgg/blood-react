@@ -29,6 +29,10 @@ pub struct Interaction {
     priv is_prevented: bool = false
     /// Whether what the system makes of the last key is given up.
     priv gives_up: bool = false
+    /// Whether the left button went down in the field that is held.
+    priv is_selecting: bool = false
+    /// The focus or a field changed, so the scene has to be made again.
+    pub has_changed: bool = false
 }
 
 @derive(Copy)
@@ -45,7 +49,9 @@ priv enum Step {
     KeyDown { event: Outgoing }
     KeyUp { event: Outgoing }
     /// What the view does for a key if nobody prevents it.
-    KeyDefault { key: str, mods: u32, time: u64 }
+    KeyDefault { key: str, mods: u32, is_composing: bool, time: u64 }
+    /// For the field `to`, or if there is none, for the one that has the focus then.
+    Type { typed: Typed, to: Option<breact.wire.NodeId>, time: u64 }
     WindowFocus { is_gained: bool, time: u64 }
 }
 
@@ -66,6 +72,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
         .PointerMove { x, y, mods } => {
             user.pointer = .Some(Pointer { x, y, mods })
             user.hover(tree, epoch, target, time)
+            if ends_with_drag(user.steps) { user.steps.truncate(user.steps.len() - 1) }
             user.send_move(epoch, user.held ?? target, Pointer { x, y, mods }, time)
         }
         .PointerDown { x, y, button, mods, .. } => {
@@ -81,6 +88,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
             // The node that saw the press hears of the end too, if it only listens for that.
             send(mut user, epoch, target, user.held ?? target, pointer_event(breact.wire.POINTER_PHASE_UP, button, pointer), time)
             if (mods & BUTTONS) == 0 { user.held = .None }
+            if button == breact.wire.POINTER_BUTTON_LEFT { user.is_selecting = false }
             user.hover(tree, epoch, target, time)
         }
         .PointerLeave => user.leave(epoch, time),
@@ -88,6 +96,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
             let pointer = user.pointer ?? Pointer { x: 0, y: 0, mods: 0 }
             let from = user.held ?? target
             user.held = .None
+            user.is_selecting = false
             send(mut user, epoch, from, from, pointer_event(breact.wire.POINTER_PHASE_CANCEL, 0, pointer), time)
             user.leave(epoch, time)
         }
@@ -101,9 +110,25 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
             user.steps.push(.KeyUp(Outgoing { epoch, time, target, input: sent }))
         }
         .WindowFocus(is_gained) => user.steps.push(.WindowFocus { is_gained, time }),
-        _ => {}
+        .Insert { text, replaces } => user.type_in(.Insert { text, replaces }, time),
+        .Paste { text } => user.type_in(.Insert { text, replaces: .None }, time),
+        .Preedit { text, selection, replaces } => user.type_in(.Preedit { text, selection, replaces }, time),
+        .EndPreedit => user.type_in(.EndPreedit, time),
+        .Edit(edit) => user.type_in(.Edit(edit), time),
+        .Wheel { .. } => {}
     }
 }
+
+priv fn Interaction.type_in(mut user: Interaction, move typed: Typed, time: u64) { user.steps.push(.Type { typed, to: .None, time }) }
+
+/// The left button went down in a field, or is still down there. Call it after `take`.
+pub fn Interaction.select_in(mut user: Interaction, field: breact.wire.NodeId, move typed: Typed, time: u64) {
+    user.is_selecting = true
+    user.steps.push(.Type { typed, to: .Some(field), time })
+}
+
+/// The field in which the user selects with the pointer.
+pub fn Interaction.selecting(user: Interaction) -> Option<breact.wire.NodeId> { if user.is_selecting { user.held } else { .None } }
 
 const BUTTONS: u32 = 0x70
 
@@ -213,7 +238,8 @@ pub fn Interaction.take_answers(mut user: Interaction, answers: [breact.core.Eve
 pub fn Interaction.is_waiting(user: Interaction) -> bool { !user.steps.is_empty() }
 
 /// Takes as many steps as it can. `is_shown` says of a position whether the node has a box that one sees.
-pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, is_shown: (u32) -> bool) {
+/// Stops at an edit whose field is stale.
+pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut fields: Fields, is_shown: (u32) -> bool) {
     while !user.steps.is_empty() {
         let .Some(at) = find_open(lane, user.mount) else {
             user.steps.clear()
@@ -224,7 +250,7 @@ pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, is_s
             if lane.thread().roots()[at].root.tree().pending_acks().any({ ack => ack.event_seq == seq }) { return }
             user.awaited = .None
         }
-        if !take_step(mut user, mut lane, at, is_shown) { return }
+        if !take_step(mut user, mut lane, at, mut fields, is_shown) { return }
     }
 }
 
@@ -238,8 +264,10 @@ priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u6
 }
 
 /// Returns `false` if the first step has to wait.
-priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, is_shown: (u32) -> bool) -> bool {
-    if user.steps.len() == 1 && is_move(user.steps[0]) && has_unread_move(lane, user.mount) { return false }
+priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mut fields: Fields, is_shown: (u32) -> bool) -> bool {
+    // Only the newest move or drag counts, so the next one waits until JavaScript has read the last.
+    if is_move(user.steps[0]) && (user.steps.len() == 1 || (user.steps.len() == 2 && ends_with_drag(user.steps))) && has_unread_move(lane, user.mount) { return false }
+    if user.steps.len() == 1 && ends_with_drag(user.steps) && has_unread_text(lane, user.mount) { return false }
     let step = user.steps[0].clone()
     match move step {
         .Send { event, or } => {
@@ -248,29 +276,45 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, is
         }
         .Focus { to, time } => {
             let _ = user.steps.try_remove(0)
-            user.move_focus(lane, at, to, time)
+            user.move_focus(lane, at, mut fields, to, false, time)
+        }
+        .Type { typed, to, time } => {
+            if to.is_none() && user.gives_up {
+                let _ = user.steps.try_remove(0)
+                return true
+            }
+            match fields.take(mut lane, at, to ?? user.focus, typed, time) {
+                .Done { changed } => if changed { user.has_changed = true },
+                _ => return false,
+            }
+            let _ = user.steps.try_remove(0)
         }
         .KeyDown(event) => {
             let (key, mods, time) = if event.input is .Key { key, mods, .. } { (key.clone(), mods, event.time) } else { ("", 0u32, event.time) }
             user.gives_up = false
             user.is_prevented = false
-            let aimed = Outgoing { target: user.focus, epoch: epoch_at(lane, at, user.mount), ..event }
+            let is_composing = fields.is_composing(user.focus)
+            let aimed = user.aim_key(lane, at, event, is_composing)
             let .Some(sent) = dispatch(mut lane, at, aimed, aimed.target) else { return false }
             if sent is .Delivered { needs_ack: true } { user.awaited = .Some(lane.thread().roots()[at].root.state().last_event_seq) }
-            user.steps[0] = .KeyDefault { key, mods, time }
+            user.steps[0] = .KeyDefault { key, mods, is_composing, time }
         }
         .KeyUp(event) => {
-            let aimed = Outgoing { target: user.focus, epoch: epoch_at(lane, at, user.mount), ..event }
+            let aimed = user.aim_key(lane, at, event, fields.is_composing(user.focus))
             if !(dispatch(mut lane, at, aimed, aimed.target) is .Some(_)) { return false }
             let _ = user.steps.try_remove(0)
             user.gives_up = false
         }
-        .KeyDefault { key, mods, time } => {
+        .KeyDefault { key, mods, is_composing, time } => {
             let _ = user.steps.try_remove(0)
+            // As in browsers, nobody can prevent what the input method does.
+            if is_composing { return true }
             user.gives_up = user.is_prevented
             if user.is_prevented || key != "Tab" || (mods & (breact.wire.MOD_CTRL | breact.wire.MOD_ALT | breact.wire.MOD_META)) != 0 { return true }
             let to = next_focus(lane.thread().roots()[at].root.tree(), user.focus, (mods & breact.wire.MOD_SHIFT) != 0, is_shown)
-            user.move_focus(lane, at, to, time)
+            user.move_focus(lane, at, mut fields, to, true, time)
+            // The key has done its work, and must not type into the next field.
+            user.gives_up = true
         }
         .WindowFocus { is_gained, time } => {
             let kind = if is_gained { breact.wire.FOCUS_WINDOW_GAINED } else { breact.wire.FOCUS_WINDOW_LOST }
@@ -302,15 +346,28 @@ priv fn dispatch(mut lane: breact.core.Lane, at: u64, event: Outgoing, or: breac
     if result is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED } { .None } else { .Some(result) }
 }
 
-/// The old node hears of it first. Each knows of the other.
-priv fn Interaction.move_focus(mut user: Interaction, lane: breact.core.Lane, at: u64, to: breact.wire.NodeId, time: u64) {
+/// A key goes to the node that has the focus when it is its turn.
+priv fn Interaction.aim_key(user: Interaction, lane: breact.core.Lane, at: u64, event: Outgoing, is_composing: bool) -> Outgoing {
+    let input = event.input.clone()
+    if event.input is .Key { phase, flags, mods, key_code, key, code } && is_composing {
+        input = .Key { phase, flags: flags | breact.wire.KEY_FLAG_IS_COMPOSING, mods, key_code, key: key.clone(), code: code.clone() }
+    }
+    Outgoing { target: user.focus, epoch: epoch_at(lane, at, user.mount), time: event.time, input }
+}
+
+/// The old node hears of it first. Each knows of the other. With `selects`, all in an `Input` is selected then, as
+/// browsers do for Tab.
+priv fn Interaction.move_focus(mut user: Interaction, lane: breact.core.Lane, at: u64, mut fields: Fields, to: breact.wire.NodeId, selects: bool, time: u64) {
     let from = user.focus
     if from == to { return }
+    fields.leave(from)
     user.focus = to
+    user.has_changed = true
     let epoch = epoch_at(lane, at, user.mount)
     let steps: Vec<Step> = []
     if from != breact.wire.NULL_NODE_ID { steps.push(focus_step(epoch, time, from, to, breact.wire.FOCUS_LOST)) }
     if to != breact.wire.NULL_NODE_ID { steps.push(focus_step(epoch, time, to, from, breact.wire.FOCUS_GAINED)) }
+    if selects && fields.is_line(to) { steps.push(.Type { typed: .Edit(.SelectAll), to: .Some(to), time }) }
     for step in user.steps { steps.push(step.clone()) }
     user.steps = steps
 }
@@ -345,3 +402,9 @@ priv fn next_focus(tree: breact.core.Tree, from: breact.wire.NodeId, is_back: bo
     let found = if is_back { if is_past { before } else { last } } else { after }
     if found != breact.wire.NULL_NODE_ID { found } else if is_back { last } else { first }
 }
+
+priv fn has_unread_text(lane: breact.core.Lane, mount: breact.wire.Mount) -> bool {
+    lane.unread_events().any { event => event.epoch.mount == mount && event.input is .Text { .. } }
+}
+
+priv fn ends_with_drag(steps: [Step]) -> bool { steps.len() > 0 && steps[steps.len() - 1] is .Type { typed: .Drag { .. }, .. } }
