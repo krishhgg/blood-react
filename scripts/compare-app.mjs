@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { comparePictures, cutText } from '../pkg/app_check/web/pictures.mjs';
 import { readPng } from '../pkg/app_check/web/png.mjs';
 import { APPS } from '../pkg/app_check/web/steps.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
@@ -39,15 +40,6 @@ function readNode(line) {
 function isNeeded({ rect: [x, y, width, height], window }) {
   if (width === 0 || height === 0) return false;
   return !window || (y < window[1] + window[3] + REACH && y + height > window[1] - REACH && x < window[0] + window[2] && x + width > window[0]);
-}
-
-/** What a line of `truncate` shows of a text, where Chromium only tells the whole of it. */
-function cutText(expected) {
-  const { text, size, rect: [x, y, width, height], line } = expected;
-  const letter = size * 500;
-  if (!line || width <= line[2]) return expected;
-  const count = Math.floor(line[2] / letter) - 1;
-  return { ...expected, text: `${text.slice(0, count)}…`, rect: [x, y, (count + 1) * letter, height] };
 }
 
 /** What differs in a node, as text. */
@@ -83,73 +75,6 @@ function compareNodes(lines, nodes) {
   return wrong;
 }
 
-/** Pixels may differ this much in a channel, of 255. */
-const TOLERANCE_OF_PIXELS = 1;
-/**
- * Renderers give each px on a curve another part of a thin border. So there the mean of 2 x 2 px counts, as a part of
- * the contrast near it. In `started.png` Chromium is up to 0.16 away from us, and at least 0.21 with a radius that is
- * 1 px larger or smaller.
- */
-const TOLERANCE_OF_CURVES = 0.18;
-/** How many px around a curve have its contrast. */
-const NEAR = 7;
-
-/** The pixels that differ, all in one line. Those of texts are left out. */
-function comparePictures(line, file, nodes) {
-  const [, width, height, hex] = line.split(' ');
-  const found = Buffer.from(hex, 'hex');
-  const expected = readPng(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file)));
-  if (expected.width !== Number(width) || expected.height !== Number(height)) return [`the picture has ${width} x ${height} px, in Chromium ${expected.width} x ${expected.height}`];
-  const isText = new Uint8Array(expected.width * expected.height);
-  for (const node of nodes) {
-    const rect = node.text === undefined ? node.text_rect : cutText(node).rect;
-    if (!rect) continue;
-    const [left, top, right, bottom] = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]].map((each, i) => (i < 2 ? Math.floor(each / 1000) - 1 : Math.ceil(each / 1000) + 1));
-    for (let y = Math.max(top, 0); y < Math.min(bottom, expected.height); y++) isText.fill(1, y * expected.width + Math.max(left, 0), y * expected.width + Math.min(right, expected.width));
-  }
-  const differenceAt = (i, channel) => found[i * 4 + channel] - expected.rgb[i * 3 + channel];
-  const contrastAt = (x, y, channel) => {
-    let [least, most] = [255, 0];
-    for (let row = Math.max(y - NEAR, 0); row <= Math.min(y + NEAR, expected.height - 1); row++) {
-      for (let column = Math.max(x - NEAR, 0); column <= Math.min(x + NEAR, expected.width - 1); column++) {
-        const i = row * expected.width + column;
-        if (isText[i]) continue;
-        least = Math.min(least, expected.rgb[i * 3 + channel]);
-        most = Math.max(most, expected.rgb[i * 3 + channel]);
-      }
-    }
-    return most - least;
-  };
-  /** The mean difference of the 2 x 2 px from here, or 0 if texts are among them. */
-  const meanAt = (i, channel) => {
-    const square = [i, i + 1, i + expected.width, i + expected.width + 1];
-    return square.some((each) => each >= isText.length || isText[each]) ? 0 : Math.abs(square.reduce((sum, each) => sum + differenceAt(each, channel), 0)) / 4;
-  };
-  const isCurved = (i) => found[i * 4 + 3] === 1;
-  const wrong = [];
-  let curved = 0;
-  let worst = 0;
-  isText.forEach((isLeftOut, i) => {
-    if (isLeftOut) return;
-    const [x, y] = [i % expected.width, Math.floor(i / expected.width)];
-    if (isCurved(i)) curved++;
-    for (let channel = 0; channel < 3; channel++) {
-      const mean = isCurved(i) ? meanAt(i, channel) : 0;
-      const share = mean > TOLERANCE_OF_PIXELS ? mean / contrastAt(x, y, channel) : 0;
-      worst = Math.max(worst, share);
-      if (share > TOLERANCE_OF_CURVES || (!isCurved(i) && Math.abs(differenceAt(i, channel)) > TOLERANCE_OF_PIXELS)) {
-        wrong.push([x, y, Math.abs(differenceAt(i, channel))]);
-        break;
-      }
-    }
-  });
-  const leftOut = isText.reduce((sum, each) => sum + each, 0);
-  console.log(`${file}: ${isText.length - leftOut} px compared, ${curved} of them on curves, and ${leftOut} left out under texts; on curves the mean of 2 x 2 px differs by ${worst.toFixed(2)} of the contrast at most`);
-  if (wrong.length === 0) return [];
-  const [xs, ys] = [wrong.map(([x]) => x), wrong.map(([, y]) => y)];
-  return [`${wrong.length} px are not as in ${file}, by ${Math.max(...wrong.map(([, , by]) => by))} of 255 at most, between ${Math.min(...xs)},${Math.min(...ys)} and ${Math.max(...xs)},${Math.max(...ys)}`];
-}
-
 /** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
 function addSurroundings(nodes) {
   let window = null;
@@ -179,7 +104,13 @@ function compareApp(program, { entry, record: file, pictures, findings }, dir) {
   steps.forEach(({ name, nodes }, i) => {
     const picture = pictures[name] && looks[i].shift();
     const differences = compareNodes(looks[i], addSurroundings(nodes));
-    if (picture) differences.push(...comparePictures(picture, pictures[name], addSurroundings(nodes)));
+    if (picture) {
+      const [, width, height, hex] = picture.split(' ');
+      const drawn = { width: Number(width), height: Number(height), rgb: Buffer.from(hex, 'hex') };
+      const { summary, wrong } = comparePictures(drawn, readPng(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', pictures[name]))), addSurroundings(nodes));
+      console.log(`${pictures[name]}: ${summary}`);
+      if (wrong) differences.push(`${pictures[name]}: ${wrong}`);
+    }
     const known = findings[name];
     const unknown = known ? differences.filter((each) => !known.looks.test(each)) : differences;
     if (known && differences.length === 0) unknown.push(`as in Chromium now, so this is no finding any more: ${known.what}`);
