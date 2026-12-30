@@ -158,3 +158,32 @@ const ROWS_BESIDE: str = "1 width:0px;height:50px\n2 display:inline-block;width:
 
 test "random changes of rows that stick out, part 1" { assert changes(ROWS_BESIDE, [0, 1, 2, 3], 29)? == "" }
 test "random changes of rows that stick out, part 2" { assert changes(ROWS_BESIDE, [4, 5, 6, 7], 29)? == "" }
+
+test "what a node reaches is known again when no box below stands in a block above anymore" {
+    let page = read_page("1 position:relative;width:100px;height:50px\n2 height:20px\n3 height:20px\n4 position:absolute;width:10px;height:10px\n2 height:20px\n")?
+    let layout = layout_of(mut page)
+    assert layout.reach(page, 2).is_none() && layout.reach(page, 3).is_none()
+    let known = breact.layout.Rect { x: 0, y: 0, width: 100_000, height: 20_000 }
+    // In the flow, held by its parent, and then again as it was.
+    for step in 0..4 {
+        page.nodes[4].style.position = if step == 0 { .Static } else { .Absolute }
+        page.nodes[3].style.position = if step == 2 { .Relative } else { .Static }
+        layout.mark_style(4)
+        layout.mark_style(3)
+        let _ = lay_out(mut page, mut layout)
+        let found = [layout.reach(page, 2), layout.reach(page, 3)]
+        assert if step % 2 == 0 { found == [.Some(known), .Some(known)] } else { found == [.None, .None] }
+    }
+}
+
+test "a node that moves away with a box in it no longer counts where it stood" {
+    let page = read_page("1 position:relative;width:100px;height:50px\n2 height:20px\n3 height:20px\n4 position:absolute;width:10px;height:10px\n2 height:20px\n")?
+    let layout = layout_of(mut page)
+    take_out(mut page, 3)
+    put_first(mut page, 5, 3)
+    layout.forget(3)
+    layout.mark_content(2)
+    let _ = lay_out(mut page, mut layout)
+    // The same block still holds the box.
+    assert layout.container(4) == 1 && layout.reach(page, 5).is_none() && layout.reach(page, 2).is_some()
+}
