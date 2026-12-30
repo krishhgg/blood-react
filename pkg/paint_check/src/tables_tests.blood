@@ -1,0 +1,31 @@
+namespace breact.paint_check
+
+/// The largest difference of a channel, from 0 to 255.
+priv fn off_by(expected: Picture, found: Picture) -> f64 {
+    let most = 0.0f64
+    for i in 0..(expected.width * expected.height).to_u64() {
+        let (a, b) = (expected.at(i), found.at(i))
+        for channel in 0u64..4 { most = std.num.max(most, (a[channel] - b[channel]).abs()) }
+    }
+    most
+}
+
+/// The tables have `f32`, so at the edge of a circle one of the 1024 points in a px can be on the other side.
+priv fn check_tables(first: u64, last: u64, scale: u32) needs { std.test.Asserts } {
+    provide { RandomGlyphs } {
+        let painter = breact.paint.Painter.new()
+        let side = 96 * scale / 1000
+        for seed in first..last + 1 {
+            let scene = random_scene(seed)
+            // Backwards, the items of a group do not follow each other.
+            if seed % 4 == 0 { scene.items.reverse() }
+            painter.paint(scene, scale, side, side)
+            let off = off_by(draw_slowly(scene, scale, side.to_i64(), side.to_i64()), draw_tables(painter))
+            std.test.assert_msg(off < 0.6, "seed $seed at scale $scale is off by $off")
+        }
+    }
+}
+
+test "the tables of random scenes draw their px at scale 1" { check_tables(1, 60, 1000) }
+test "the tables of random scenes draw their px at scale 1.5" { check_tables(61, 90, 1500) }
+test "the tables of random scenes draw their px at scale 2" { check_tables(91, 110, 2000) }

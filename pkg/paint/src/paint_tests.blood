@@ -97,11 +97,16 @@ test "beyond the last layer, each item fades" {
         let scene = breact.scene.Scene.new(100_000, 100_000)
         for i in 0..MAX_LAYERS + 2 { scene.groups.push(breact.scene.Group { parent: i, opacity: 0.5 }) }
         scene.items.push(box(MAX_LAYERS + 2, 0, 0, 10_000, 10_000))
+        // Texts fade too, and one that does not show at all is left out.
+        scene.groups.push(breact.scene.Group { parent: MAX_LAYERS + 2, opacity: 0.0 })
+        scene.glyphs.push(breact.scene.Glyph { id: 1, x: 0, y: 5_000 })
+        for group in [MAX_LAYERS + 2, MAX_LAYERS + 3] { scene.items.push(.Text(breact.scene.Text { node: NODE, group, font: 5, color: 0x010203FF, from: 0, to: 1 })) }
         let painter = Painter.new()
         painter.paint(scene, 1000, 100, 100)
         assert painter.frame.layers == MAX_LAYERS
-        assert painter.frame.steps.len() == 2 * MAX_LAYERS.to_u64() + 1
+        assert painter.frame.steps.len() == 2 * MAX_LAYERS.to_u64() + 2
         assert painter.frame.quads[0].opacity == 0.25
+        assert painter.frame.sprites.len() == 1 && painter.frame.sprites[0].color == 0x01020340
     }
 }
 
@@ -162,6 +167,28 @@ test "a glyph has a mask for each shade of its text" {
     }
 }
 
+/// Strips that are `id` px wide, and one px high.
+priv layer Strips: GlyphSource {
+    fn shade(_red: u8, _green: u8, _blue: u8) -> u32 { 0 }
+    fn mask(_face: u32, id: u32, _scale: u32, _place: u32, _shade: u32, mut pixels: Vec<u8>) -> Mask {
+        for _ in 0..id { pixels.push(255) }
+        Mask { width: id, height: 1 }
+    }
+}
+
+test "a glyph that is too large for any atlas is left out, and the others stay" {
+    provide { Strips } {
+        let scene = breact.scene.Scene.new(900_000, 900_000)
+        for id in [10u32, MAX_ATLAS + 1, 2000, 20] { scene.glyphs.push(breact.scene.Glyph { id, x: 0, y: 0 }) }
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: 0, to: 4 }))
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 900, 900)
+        assert painter.frame.lost_glyphs == 1
+        assert painter.frame.sprites.len() == 3
+        assert painter.glyphs.coverage.size == 2048
+    }
+}
+
 test "a full atlas starts anew and grows only if one frame needs it" {
     provide { Squares } {
         // 16 squares of 250 px fill an atlas of 1024.
@@ -179,5 +206,48 @@ test "a full atlas starts anew and grows only if one frame needs it" {
         assert painter.frame.sprites.len() == 40
         assert painter.frame.lost_glyphs == 0
         for sprite in painter.frame.sprites { assert sprite.u + 250.0 <= 2048.0 && sprite.v + 250.0 <= 2048.0 }
+    }
+}
+
+test "an atlas can be filled to its edges" {
+    provide { Squares } {
+        let painter = Painter.new()
+        let scene = squares(0, 16)
+        scene.items[0] = .Text(breact.scene.Text { node: NODE, font: 256, color: 0xFF, from: 0, to: 16 })
+        painter.paint(scene, 1000, 900, 900)
+        assert painter.glyphs.coverage.version == 1 && painter.frame.sprites.len() == 16
+        assert painter.frame.sprites[15].u == 768.0 && painter.frame.sprites[15].v == 768.0
+    }
+}
+
+test "each of the two atlases starts anew and grows by itself" {
+    provide { Squares } {
+        let painter = Painter.new()
+        // Squares with and without colors.
+        for (from, colored) in [(0u32, 1u32), (10, 1), (20, 16), (30, 10)] {
+            let scene = squares(from, 16)
+            scene.items[0] = .Text(breact.scene.Text { node: NODE, font: 250, color: 0xFF, from: 0, to: 10 })
+            scene.items.push(.Text(breact.scene.Text { node: NODE, font: 1250, color: 0xFF, from: 0, to: colored }))
+            painter.paint(scene, 1000, 900, 900)
+            if from == 10 {
+                // The glyph with colors of the first frame is still there.
+                assert painter.glyphs.coverage.version == 2
+                assert painter.glyphs.colors.version == 1 && painter.glyphs.colors.added.len() == 2
+            }
+        }
+        assert painter.glyphs.coverage.size == 1024 && painter.glyphs.colors.size == 1024
+        assert painter.glyphs.colors.version > 1 && painter.frame.lost_glyphs == 0
+    }
+}
+
+test "the largest atlas does not grow" {
+    provide { Squares } {
+        // Only as if it was large and full, because it would have 64 MB.
+        let cache = GlyphCache.new()
+        cache.coverage.size = MAX_ATLAS
+        cache.coverage.y = MAX_ATLAS
+        let restarts = [1u32, 0]
+        assert cache.find(GlyphKey { face: 5, id: 1, scale: 1000, place: 0, shade: 0 }, mut restarts) is .TooLarge
+        assert cache.coverage.version == 1
     }
 }
