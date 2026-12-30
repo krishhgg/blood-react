@@ -16,10 +16,7 @@ impl breact.layout.Source for Nodes {
     fn count(source: Nodes) -> u64 { source.tree.position_count() }
     fn parent(source: Nodes, at: u32) -> u32 { source.tree.parent_at(at) }
 
-    fn first_child(source: Nodes, at: u32) -> u32 {
-        if source.texts.is_text(at) { breact.layout.NONE } else { first_box(source, source.tree.first_child_at(at)) }
-    }
-
+    fn first_child(source: Nodes, at: u32) -> u32 { first_box(source, source.tree.first_child_at(at)) }
     fn next(source: Nodes, at: u32) -> u32 { first_box(source, source.tree.next_at(at)) }
 
     fn style(source: Nodes, at: u32) -> view breact.layout.Style {
@@ -85,8 +82,8 @@ pub fn Boxes.update(mut boxes: Boxes, frame: Frame) -> bool needs { breact.text.
     assert frame.scale > 0 && frame.width >= 0 && frame.height >= 0
     if boxes.nodes.tree.position_count() == 0 { return false }
     if !is_kept(boxes, frame) {
+        // The root is new to the styles then, and with it all that is in the tree.
         drop_all(mut boxes, frame.scale)
-        boxes.nodes.tree.note_all_as_new()
     } else if boxes.nodes.tree.changed_positions().is_empty() && boxes.frame == .Some(frame) {
         return false
     }
@@ -143,7 +140,8 @@ priv fn sees(nodes: Nodes, at: u32) -> Sees {
     if nodes.texts.is_text(at) { .Text } else if nodes.texts.is_passed(at) { .Nothing } else { .Box }
 }
 
-/// Some children of a container are other boxes than before, although they can be the same nodes.
+/// Some children of a container are other boxes than before, although they can be the same nodes. `forget` also tells
+/// the container.
 priv fn relist(mut boxes: Boxes, container: u32) {
     let child = boxes.nodes.tree.first_child_at(container)
     while child != breact.core.NONE {
@@ -154,7 +152,6 @@ priv fn relist(mut boxes: Boxes, container: u32) {
         }
         child = boxes.nodes.tree.next_at(child)
     }
-    boxes.layout.mark_content(container)
 }
 
 /// The border box of a node from the top left of the window, for a measure. For a string or an inline span it is the

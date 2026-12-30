@@ -29,13 +29,6 @@ pub fn Tree.clear_changes(mut tree: Tree) {
     tree.changed.clear()
 }
 
-/// Notes every live node as new, for a host that starts from nothing without a resync, as after a new font.
-pub fn Tree.note_all_as_new(mut tree: Tree) {
-    for i in 0..tree.slots.len() {
-        if tree.slots[i].state == breact.wire.SLOT_STATE_LIVE { note_change(mut tree, i.to_u32(), CHANGED_NODE | CHANGED_PLACE | CHANGED_CHILDREN) }
-    }
-}
-
 /// Makes room for every slot, so that noting a change can't fail.
 priv fn reserve_changes(mut tree: Tree) {
     tree.changed.reserve(tree.slots.len() - tree.changed.len())

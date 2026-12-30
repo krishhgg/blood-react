@@ -52,6 +52,10 @@ test "texts, spans and boxes are measured from the window, less what is scrolled
         assert rect(mut boxes, 5) == "10,30,50,40"
         assert rect(mut boxes, 6) == "10,30,32,40"
         assert !boxes.update(FRAME)
+        assert boxes.nodes.styles.relaid().is_empty() && boxes.nodes.texts.changed().is_empty()
+        // As if layout had asked for another width last.
+        let _ = boxes.nodes.texts.measure(position(boxes.nodes.tree, 6), .Width(200_000))
+        assert rect(mut boxes, 6) == "10,30,32,40"
         // Another width.
         assert boxes.update(Frame { width: 60_000, ..FRAME })
         assert rect(mut boxes, 1) == "0,0,60,100" && rect(mut boxes, 3) == "10,30,24,20" && rect(mut boxes, 5) == "10,50,50,40"
@@ -114,17 +118,23 @@ test "a text field is as high as a line of its font, whatever is in it" {
 test "after a resync, a new font or a new scale nothing is kept" {
     provide { breact.text.Shaper.Fixed } {
         let boxes = small_page()
-        assert boxes.update(FRAME)
-        for frame in [Frame { font_epoch: 2, ..FRAME }, Frame { scale: 2_000, ..FRAME }] {
-            let before = boxes.layout.counts().places
-            assert before > 0 && boxes.update(frame)
-            assert boxes.layout.counts().places == before && rect(mut boxes, 5) == "10,30,50,40"
-        }
-        boxes.nodes.tree.clear_for_resync()
         let ops = Ops {}
-        add(mut ops, 0, 1, breact.wire.NODE_KIND_TEXT, "a")
-        commit_page(mut boxes, ops, 1)
-        assert boxes.update(Frame { structural_epoch: 2, ..FRAME })
+        op_style(mut ops, 5, breact.wire.STYLE_PROP_BORDER_TOP_WIDTH, .Some(.MilliPx(1_500)))
+        commit_page(mut boxes, ops, 2)
+        assert boxes.update(FRAME)
+        let once = boxes.layout.counts().places
+        let at = position(boxes.nodes.tree, 5)
+        assert boxes.nodes.styles.layout(at).border[0] == 1_000
+        for frame in [Frame { font_epoch: 2, ..FRAME }, Frame { font_epoch: 2, scale: 2_000, ..FRAME }] {
+            assert boxes.update(Frame { width: 60_000, ..boxes.frame ?? FRAME }) && boxes.layout.counts().places > once
+            assert boxes.update(frame) && boxes.layout.counts().places == once
+        }
+        assert boxes.nodes.styles.layout(at).border[0] == 1_500
+        boxes.nodes.tree.clear_for_resync()
+        let more = Ops {}
+        add(mut more, 0, 1, breact.wire.NODE_KIND_TEXT, "a")
+        commit_page(mut boxes, more, 1)
+        assert boxes.update(Frame { structural_epoch: 2, font_epoch: 2, scale: 2_000, ..FRAME })
         assert boxes.told.len() == 2 && rect(mut boxes, 1) == "0,0,8,20"
     }
 }
