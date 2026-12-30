@@ -33,7 +33,7 @@ function readNode(line) {
   const rect = numbers.slice(0, 4);
   if (kind === 'none') return null;
   if (kind === 'text') return { rect, color: colorOf(numbers[4]), size: numbers[5] / 1000, weight: numbers[6], text: words.slice(7).join(' ') };
-  return { rect, fill: colorOf(numbers[4]), radius: numbers[5] / 1000, border: numbers.slice(6, 10).map((width) => width / 1000), border_color: colorOf(numbers[10]), letters: words.slice(11).join(' ') };
+  return { rect, fill: colorOf(numbers[4]), radius: numbers[5] / 1000, border: numbers.slice(6, 10).map((width) => width / 1000), border_color: colorOf(numbers[10]), letters: words.slice(11).join(' ').replaceAll('\u200b', '') };
 }
 
 /** Whether the host has to have a node: one that has a size, and is not far outside of the box that scrolls it. */
@@ -54,7 +54,8 @@ function cutText(expected) {
 /** What differs in a node, as text. */
 function differencesOf(found, node) {
   if (!found) return isNeeded(node) ? ['is not there'] : [];
-  const expected = node.text === undefined ? node : cutText(node);
+  const letters = node.value === undefined ? {} : { letters: (node.value || node.placeholder).replace(/\s/g, '') };
+  const expected = node.text === undefined ? { ...node, ...letters } : cutText(node);
   const wrong = [];
   const check = (name, isSame) => { if (!isSame) wrong.push(`${name} ${JSON.stringify(found[name])}, in Chromium ${JSON.stringify(expected[name])}`); };
   if ((found.text === undefined) !== (expected.text === undefined)) return ['is another kind of node'];
@@ -70,36 +71,64 @@ function differencesOf(found, node) {
   check('fill', isColor(found.fill, expected.fill));
   check('radius', found.radius === expected.radius);
   check('border', expected.border.every((width, i) => width === found.border[i]));
-  if (expected.kind === 'input') check('letters', found.letters === (expected.value || expected.placeholder).replaceAll(' ', ''));
+  if (expected.letters !== undefined) check('letters', found.letters === expected.letters);
   if (expected.border.some((width) => width > 0)) check('border_color', isColor(found.border_color, expected.border_color));
   return wrong;
 }
 
+/** What differs in the text fields: the text, what is selected, and which one takes what the user types. */
+function compareFields(lines, nodes) {
+  const wrong = [];
+  const found = lines.filter((line) => line.startsWith('field\t')).map((line) => line.split('\t').slice(1));
+  const expected = nodes.filter(({ selection }) => selection);
+  if (found.length !== expected.length) return [`${found.length} fields, in Chromium ${expected.length}`];
+  expected.forEach(({ value, selection }, i) => {
+    const [from, to, text] = found[i];
+    const show = (start, end, all) => `${JSON.stringify(all)} from ${start} to ${end}`;
+    const [ours, theirs] = [show(from, to, text.replaceAll('\\n', '\n')), show(...selection, value)];
+    if (ours !== theirs) wrong.push(`field ${i}: ${ours}, in Chromium ${theirs}`);
+  });
+  const target = lines.find((line) => line.startsWith('target\t'))?.split('\t').slice(1).join(' to ') ?? 'none';
+  const focused = expected.find((node) => node.has_focus)?.selection.join(' to ') ?? 'none';
+  if (target !== focused) wrong.push(`the focused field has the selection ${target}, in Chromium ${focused}`);
+  return wrong;
+}
+
+/** What the handlers of the app wrote down, in their order. Errors are notes too. */
+function compareWritten(lines, written) {
+  const found = lines.filter((line) => line.startsWith('note '));
+  const expected = written.map((line) => `note LogLevel.Info: ${line}`);
+  const at = Array.from({ length: Math.max(found.length, expected.length) }, (_, i) => i).filter((i) => found[i] !== expected[i]);
+  const show = (line) => line?.replace(/^note (LogLevel.Info: )?/, '') ?? 'none';
+  return at.map((i) => `event ${i + 1}: ${show(found[i])}, in Chromium ${show(expected[i])}`);
+}
+
 /** What differs after a step. */
-function compareNodes(lines, nodes) {
-  const wrong = lines.filter((line) => line.startsWith('note '));
-  const found = lines.filter((line) => !line.startsWith('note '));
+function compareNodes(lines, nodes, { written, composes = false }) {
+  const found = lines.filter((line) => !/^(note |field\t|target\t|composing$)/.test(line));
+  const wrong = [...compareFields(lines, nodes), ...compareWritten(lines, written)];
+  if (lines.includes('composing') !== composes) wrong.push(`the input method ${composes ? 'has ended the composition, and in Chromium it goes on' : 'still composes, and in Chromium it has ended'}`);
   if (found.length !== nodes.length) wrong.push(`${found.length} nodes, in Chromium ${nodes.length}`);
   else found.forEach((line, i) => wrong.push(...differencesOf(readNode(line), nodes[i]).map((each) => `node ${i} (${nodes[i].text ?? nodes[i].kind}): ${each}`)));
   return wrong;
 }
 
 /** Whether every step is as in Chromium, but for the known mistakes, which must be there. */
-function compareApp(program, { entry, record: file, pictures, findings }, dir) {
+function compareApp(program, { entry, record: file, pictures, findings, others = {} }, dir) {
   const { browser, size, steps } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
   const app = path.join(dir, `${file}.js`);
   execFileSync(process.execPath, [path.join(REPO_ROOT, 'packages/cli/dist/packages/cli/src/main.js'), 'build', path.join(REPO_ROOT, entry), '--out', app], { stdio: 'inherit' });
-  const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ name, actions }) => [...actions.map((action) => action.flat().join(' ')), ...(pictures[name] ? ['draw'] : []), 'look'])].join('\n'));
+  const words = Buffer.from([['size', ...size].join('\t'), ...steps.flatMap(({ name, actions }) => [...actions.map((action) => action.join('\t')), ...(pictures[name] ? ['draw'] : []), 'look'])].join('\n'));
   const length = Buffer.alloc(4);
   length.writeUInt32LE(words.length);
   const run = spawnSync(program, { input: Buffer.concat([length, words, fs.readFileSync(app)]), encoding: 'utf8', maxBuffer: 2 ** 26, timeout: 55_000 });
   if (run.status !== 0) throw new Error(`the program ended with ${run.signal ?? run.status}\n${run.stderr}`);
-  const looks = run.stdout.split('done\n').slice(0, -1).map((text) => text.trimEnd().split('\n'));
+  const looks = run.stdout.split('done\n').slice(0, -1).map((text) => text.replace(/\n$/, '').split('\n'));
   let failed = 0;
   let count = 0;
-  steps.forEach(({ name, nodes }, i) => {
+  steps.forEach(({ name, nodes, ...state }, i) => {
     const picture = pictures[name] && looks[i].shift();
-    const differences = compareNodes(looks[i], addSurroundings(nodes));
+    const differences = compareNodes(looks[i], addSurroundings(nodes), state);
     if (picture) {
       const [, width, height, hex] = picture.split(' ');
       const drawn = { width: Number(width), height: Number(height), rgb: Buffer.from(hex, 'hex') };
@@ -107,16 +136,16 @@ function compareApp(program, { entry, record: file, pictures, findings }, dir) {
       console.log(`${pictures[name]}: ${summary}`);
       if (wrong) differences.push(`${pictures[name]}: ${wrong}`);
     }
-    const known = findings[name];
+    const known = findings[name] ?? others[name];
     const unknown = known ? differences.filter((each) => !known.looks.test(each)) : differences;
-    if (known && differences.length === 0) unknown.push(`as in Chromium now, so this is no finding any more: ${known.what}`);
-    else if (known) console.log(`known mistake after "${name}": ${known.what} (${differences.length} differences)`);
+    if (known && differences.length === 0) unknown.push(`as in Chromium now, so it should not be listed any more: ${known.what}`);
+    else if (known) console.log(`${findings[name] ? 'known mistake' : 'different on purpose'} after "${name}": ${known.what} (${differences.length} differences)`);
     else count += nodes.length;
     for (const each of unknown) console.error(`${name}: ${each}`);
     if (unknown.length > 0) failed++;
   });
   if (failed > 0) console.error(`${entry}: ${failed} of ${steps.length} steps differ`);
-  else console.log(`ok: ${entry}: ${steps.length - Object.keys(findings).length} steps with ${count} nodes are as in ${browser}`);
+  else console.log(`ok: ${entry}: ${steps.length - Object.keys({ ...findings, ...others }).length} steps with ${count} nodes are as in ${browser}`);
   return failed === 0;
 }
 

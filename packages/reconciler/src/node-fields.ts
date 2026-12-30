@@ -158,14 +158,21 @@ function utf8Offset(text: string, offset: number): number {
 }
 
 /**
- * Fits a selection to another text. An offset at the end stays at the end, so typing
- * goes on in the right place after React reformats the text.
+ * Fits a selection to another text, so that typing goes on in the right place after React
+ * reformats the text or refuses a letter. An offset at the end stays at the end. Others stay
+ * beside what is the same in both: what is before the change, or else what is after it.
  */
 export function moveSelection(selection: InputState['selection'], from: string, to: string): InputState['selection'] {
   if (from === to) return selection;
+  const shorter = Math.min(from.length, to.length);
+  let before = 0;
+  while (before < shorter && from[before] === to[before]) before++;
+  let after = 0;
+  while (after < shorter - before && from[from.length - 1 - after] === to[to.length - 1 - after]) after++;
   const move = (offset: number): number => {
-    if (offset === from.length || offset >= to.length) return to.length;
-    return splitsPair(to, offset) ? offset - 1 : offset;
+    const isKept = offset < from.length && (offset <= before || from.length === to.length);
+    const moved = isKept ? offset : to.length - Math.min(after, from.length - offset);
+    return splitsPair(to, moved) ? moved - 1 : moved;
   };
   return [move(selection[0]), move(selection[1])];
 }

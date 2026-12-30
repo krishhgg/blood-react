@@ -23,7 +23,7 @@ demos/first-app/build.sh
 node packages/cli/dist/packages/cli/src/main.js start demos/first-app/src/main.tsx
 ```
 
-The last command builds the app and the native program, and opens the window. The first time it compiles everything, which takes much longer than later starts. Close the window or press Ctrl-C to end it. What the app writes to the console is in the terminal, and so are errors, with their place in the source.
+The last command builds the app and the native program, and opens the window. Each start builds the program again, which takes about a quarter of a minute. Close the window or press Ctrl-C to end it. What the app writes to the console is in the terminal, and so are errors, with their place in the source.
 
 To change the app, edit the files in `src` and run the last command again. The [README of the command](../../packages/cli/README.md) says which classes, elements and events there are.
 
@@ -31,11 +31,11 @@ To change the app, edit the files in `src` and run the last command again. The [
 
 - Only macOS has a window. On other systems the last command ends with a message.
 - While you drag an edge of the window, the old picture stays. The app gets its new size when you let go.
-- Tab does not scroll to an entry that is out of sight. And after Enter on "Remove", the next Tab begins at the top of the window.
 - After "Add" with the mouse the focus stays on the button, because an app cannot move the focus to the field yet.
 - The app looks the same when the system is dark. The host does not say whether it is.
 - An entry that is too long ends in `…`, because the host has no `overflow-wrap` for long words.
-- Screen readers cannot read the window.
+- Input methods, such as the one for Japanese, and the menu for accents have only been tried with events of our tests, not by hand.
+- Screen readers cannot read the content of the window.
 - There is no reload while the app runs, and no app bundle for the Finder.
 
 ## Checks

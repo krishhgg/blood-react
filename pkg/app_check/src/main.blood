@@ -1,15 +1,19 @@
 /// Runs an app without a window. `scripts/compare-app.mjs` sends it a line for each thing that a user does, an empty
-/// line, and the file of the app. Lengths are in px.
+/// line, and the file of the app. A tab stands between the words. Lengths are in px.
 ///
-///     size WIDTH HEIGHT        the first line
-///     point X Y                the pointer moves there
-///     press, release           of the left button
+///     size WIDTH HEIGHT                the first line
+///     point X Y                        the pointer moves there
+///     press CLICKS, release CLICKS     of the left button. 2 is for the second one of a double click
 ///     wheel DOWN
-///     type TEXT
-///     enter, tab, backspace
+///     key KEY CODE MODS MEANING ...    a key as in the DOM, the bits of `MOD_*`, and what it means in a field:
+///                                      `move MOTION`, `extend MOTION`, `delete MOTION`, `insert TEXT`, `line`,
+///                                      `all`, `copy`, `cut`, `paste`, `undo`, `redo` or `nothing`
+///     type TEXT                        from an input method, without a key
+///     compose TEXT FROM TO             what an input method shows, and what is selected in it
 ///     resize WIDTH HEIGHT
-///     look                     prints what is where, and then `done`
-///     draw                     prints the picture
+///     +...                             any of these, but the next line comes before JavaScript is done
+///     look                             prints what is where, the fields and the notes, and then `done`
+///     draw                             prints the picture
 namespace breact.app_check
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock }
@@ -26,14 +30,15 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, brea
     let script = breact.js.compile("app.js", input.view_of()[4 + length..])?
     let runtime = breact.js.Runtime.start(breact.js.Config {})?
     defer runtime.close()
-    let session = Session { page: breact.page.Page.open(runtime, MOUNT.root_id, size_of(steps[0].split(" "))?) }
+    let session = Session { page: breact.page.Page.open(runtime, MOUNT.root_id, size_of(steps[0].split("\t"))?) }
     runtime.run_bytecode(move script)
     session.settle(runtime)
     for step in steps.view_of()[1..] {
         match step {
             "look" => {
                 let lines = runtime.with_tree(MOUNT) { mut tree => describe(session.page.scene(), tree) } ?? "note the root is closed"
-                std.sys.Stdio.write_out("$lines\n")?
+                let fields = runtime.with_tree(MOUNT) { mut tree => fields_of(tree) } ?? ""
+                std.sys.Stdio.write_out("$lines\n$fields${session.target()}")?
                 for note in session.notes { std.sys.Stdio.write_out("note $note\n")? }
                 session.notes.clear()
                 std.sys.Stdio.write_out("done\n")?
@@ -43,8 +48,9 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, brea
                 std.sys.Stdio.write_out("${picture_of(session.page.scene())}\n")?
             }
             _ => {
-                session.act(runtime, step)?
-                session.settle(runtime)
+                let is_hurried = step.starts_with("+")
+                session.act(runtime, if is_hurried { step[1..step.len()].clone() } else { step.clone() })?
+                if !is_hurried { session.settle(runtime) }
             }
         }
     }

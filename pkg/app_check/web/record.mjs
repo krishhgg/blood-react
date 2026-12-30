@@ -22,11 +22,11 @@ const browser = versionOf(executable);
 for (const app of APPS) {
   const { entry, record: file, size, pictures } = app;
   const record = [];
-  await runInChromium(executable, app, async ({ name, actions, nodes, takePicture }) => {
+  await runInChromium(executable, app, async ({ name, actions, nodes, written, isComposing, takePicture }) => {
     if (pictures[name]) fs.writeFileSync(join(HERE, pictures[name]), writePng(await takePicture()));
-    record.push({ name, actions, nodes });
+    record.push({ name, actions, nodes, written, isComposing });
   });
-  const lines = record.map(({ name, actions, nodes }) => `    {"name": ${JSON.stringify(name)}, "actions": ${JSON.stringify(actions)}, "nodes": [\n${nodes.map(node => `      ${JSON.stringify(node)}`).join(',\n')}\n    ]}`);
+  const lines = record.map(({ name, actions, nodes, written, isComposing }) => `    {"name": ${JSON.stringify(name)}, "actions": ${JSON.stringify(actions)}, "written": ${JSON.stringify(written)}, ${isComposing ? '"composes": true, ' : ''} "nodes": [\n${nodes.map(node => `      ${JSON.stringify(node)}`).join(',\n')}\n    ]}`);
   fs.writeFileSync(join(HERE, file), `{\n  "browser": ${JSON.stringify(browser)},\n  "size": ${JSON.stringify(size)},\n  "steps": [\n${lines.join(',\n')}\n  ]\n}\n`);
   console.log(`ok: recorded ${record.length} steps of ${entry} from ${browser}`);
 }

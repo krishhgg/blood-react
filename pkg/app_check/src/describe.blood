@@ -18,6 +18,24 @@ priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
     std.text.join(lines, "\n")
 }
 
+/// `field FROM TO TEXT` for each text field, with its selection in the units of JavaScript.
+priv fn fields_of(tree: breact.core.Tree) -> str {
+    if tree.position_count() == 0 { return "" }
+    let lines = ""
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        let kind = tree.kind_at(at)
+        if kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA {
+            let (_, selection) = tree.edit_at(at)
+            let (start, end) = (selection.start_utf16, selection.end_utf16)
+            let text = tree.text_at(at).to_owned()
+            lines.push("field\t${std.num.min(start, end)}\t${std.num.max(start, end)}\t${text.replace("\n", "\\n")}\n")
+        }
+        at = after(tree, at)
+    }
+    lines
+}
+
 /// The next node from the top down.
 priv fn after(tree: breact.core.Tree, from: u32) -> u32 {
     let child = tree.first_child_at(from)
