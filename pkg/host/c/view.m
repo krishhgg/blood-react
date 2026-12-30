@@ -905,10 +905,11 @@ void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
 
 // The bytes that the process has on its heap and on the GPU. What the system counts against the process goes up and
 // down by tens of MiB, as it takes memory back late.
-uint64_t breact_host_drive_memory(void) {
+uint64_t breact_host_drive_memory(uint32_t isGpu) {
     @autoreleasepool {
+        if (isGpu) return MTLCreateSystemDefaultDevice().currentAllocatedSize;
         malloc_statistics_t heap;
         malloc_zone_statistics(NULL, &heap);
-        return heap.size_in_use + MTLCreateSystemDefaultDevice().currentAllocatedSize;
+        return heap.size_in_use;
     }
 }
