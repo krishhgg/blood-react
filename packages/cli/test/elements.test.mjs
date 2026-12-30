@@ -188,6 +188,28 @@ test('a controlled input shows what React says', async () => {
   assert.equal(textIn(window, 'fixed'), 'fixed');
 });
 
+test('a text area is a field too, with many lines', async () => {
+  const window = await open(`
+    function App() {
+      const [text, setText] = useState('one\\ntwo');
+      return <View onKeyDown={event => log.push(event.key)}><TextArea aria-label="notes" placeholder="Notes" value={text}
+        onKeyDown={event => { if (event.key === '#') event.preventDefault(); }}
+        onChange={event => { log.push(event.target.value); if (!event.target.value.includes('!')) setText(event.target.value); }} /></View>;
+    }
+    render(<App />);`);
+  const area = window.labelled('notes');
+  assert.equal(area.kind, C.NODE_KIND_TEXT_AREA);
+  assert.equal(area.text, 'one\ntwo');
+  assert.equal(area.props.get('placeholder').value, 'Notes');
+  assert.ok(area.a11y.state_flags & C.A11Y_STATE_MULTILINE);
+  await window.tab();
+  assert.equal(window.focused, area);
+  window.edit(({ edit_rev }) => ({ edit_rev: edit_rev + 1n, text: 'one\ntwo\n', ...selectionIn('one\ntwo\n', 8) }));
+  await window.type('!#');
+  assert.deepEqual(window.log, ['one\ntwo\n', '!', 'one\ntwo\n!', '#']);
+  assert.equal(textIn(window, 'notes'), 'one\ntwo\n');
+});
+
 test('keys reach the app before the input, which can prevent them', async () => {
   const window = await open(`
     render(<View onKeyDown={event => log.push(event.key + (event.shiftKey ? '+shift' : '') + (event.isComposing ? '+composing' : '') + (event.defaultPrevented ? ' prevented' : ''))}>

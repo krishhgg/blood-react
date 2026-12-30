@@ -21,7 +21,7 @@ export type ClassRule = readonly [bits: number, entries: readonly (readonly [pro
 
 export interface ClassTable {
   /** What browsers and Preflight give to an element. `buttonContent` is for a button without a `display` of its own. */
-  readonly elements: Readonly<Record<'root' | 'button' | 'buttonContent' | 'input' | 'scroll', readonly ClassRule[]>>;
+  readonly elements: Readonly<Record<'root' | 'button' | 'buttonContent' | 'input' | 'area' | 'scroll', readonly ClassRule[]>>;
   /** By the names of the list, each once, sorted, with a space between them. */
   readonly lists: Readonly<Record<string, readonly ClassRule[]>>;
 }
