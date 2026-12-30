@@ -195,6 +195,8 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
     bool takesText;
     NSRange selected, marked;
+    // The frames of the display that the link gave, for tests.
+    uint32_t ticks;
     NSRect caret;
 }
 @end
@@ -450,6 +452,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 
 - (void)tick:(id)sender {
     (void)sender;
+    ticks++;
     // Lets Blood's poll return.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
                                     windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
@@ -656,7 +659,8 @@ uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t le
 // What a user would do, for tests. The events only go to our own window.
 //
 // They go through the queue of the app and Blood's loop, as real ones do. The last step differs for a hidden window:
-// the app drops what is for a window without the focus, so a monitor hands it to the view before that.
+// the app drops what is for a window without the focus, so a monitor hands it to the view before that. The wheel goes
+// that way for every window.
 
 static void hand(NSWindow *window, NSEvent *event) {
     BreactView *view = (BreactView *)window.firstResponder;
@@ -687,12 +691,20 @@ static void drive(NSEvent *event) {
     static id monitor;
     if (!monitor) monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *each) {
         NSWindow *window = each.window;
+        if (each.type == NSEventTypeScrollWheel && !window) {
+            NSWindow *meant = [NSApp windowWithWindowNumber:CGEventGetIntegerValueField(each.CGEvent, kCGEventSourceUserData)];
+            if (![meant.firstResponder isKindOfClass:BreactView.class]) return each;
+            [(BreactView *)meant.firstResponder scrollWheel:each];
+            return nil;
+        }
         if (window.isVisible || ![window.firstResponder isKindOfClass:BreactView.class]) return each;
         hand(window, each);
         return nil;
     }];
     [NSApp postEvent:event atStart:NO];
 }
+
+uint32_t breact_host_drive_ticks(uint64_t handle) { return viewOf(handle)->ticks; }
 
 // The clipboard of the user stays as it is.
 void breact_host_drive_clipboard(uint64_t handle) {
@@ -718,12 +730,12 @@ void breact_host_drive_wheel(uint64_t handle, int32_t x, int32_t y, int32_t delt
         if (!made) return;
         CGEventSetIntegerValueField(made, kCGScrollWheelEventScrollPhase, phase);
         CGEventSetIntegerValueField(made, kCGScrollWheelEventMomentumPhase, momentum);
-        // An event with the number of a window can't be given a place in it, so this one doesn't go through the queue.
-        // It names no window, so its place on the screen counts as the place in the window.
+        // An event with the number of a window can't be given a place in it. So this one names no window, its place on
+        // the screen counts as the place in the window, and the monitor finds the view by this number.
         NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
         CGEventSetLocation(made, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
-        [view scrollWheel:[NSEvent eventWithCGEvent:made]];
-        [view tick:nil];
+        CGEventSetIntegerValueField(made, kCGEventSourceUserData, view.window.windowNumber);
+        drive([NSEvent eventWithCGEvent:made]);
         CFRelease(made);
     }
 }

@@ -37,5 +37,5 @@ pub fn main() -> u8 {
 
 /// Nobody may read it any more, and then it is lost.
 priv fn print_line(text: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => {} }
+    if (try std.sys.Stdio.write_out("$text\n")) is .Err(_) { return }
 }

@@ -2,6 +2,7 @@
 namespace breact.host
 
 pub extern service NativeDriver {
+    fn ticks(view: u64) -> u32 = "breact_host_drive_ticks"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
     fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"

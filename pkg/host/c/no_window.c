@@ -33,6 +33,7 @@ uint32_t breact_host_view_set_frames(uint64_t view, uint32_t is_on) { (void)view
 uint32_t breact_host_view_copy(uint64_t view, const uint8_t *text, uint64_t length) { (void)view; (void)text; (void)length; return 0; }
 uint32_t breact_host_selection_color(uint32_t is_active) { return is_active ? 0xB3D7FFFF : 0xDCDCDCFF; }
 
+uint32_t breact_host_drive_ticks(uint64_t view) { (void)view; return 0; }
 void breact_host_drive_clipboard(uint64_t view) { (void)view; }
 void breact_host_drive_mouse(uint64_t view, uint32_t kind, int32_t x, int32_t y, uint32_t clicks, uint64_t flags) {
     (void)view; (void)kind; (void)x; (void)y; (void)clicks; (void)flags;

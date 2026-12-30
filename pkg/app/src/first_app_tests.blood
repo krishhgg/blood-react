@@ -2,6 +2,48 @@
 /// `BREACT_FIRST_APP` names its bundle and `BREACT_PICTURES` a folder for pictures of the window.
 namespace breact.app
 
+/// Which letter a glyph of a face is.
+priv struct Letters { known: Map<(u32, u32), str> }
+
+priv const LETTERS: str = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 . , ? + − - …"
+
+/// Knows all fonts that the app has asked for so far.
+priv fn Letters.new() -> Letters needs { breact.text.Shaper } {
+    let known: Map<(u32, u32), str> = Map.new()
+    // Fonts are numbered as they are asked for, so this one is the last.
+    let last = breact.text.Shaper.font(breact.text.FontRequest { families: "Helvetica", size: 1_234 })
+    for font in 0..last {
+        for letter in std.text.split(LETTERS, " ") {
+            let clusters: Vec<breact.text.Cluster> = []
+            let glyphs: Vec<breact.text.ShapedGlyph> = []
+            breact.text.Shaper.shape(font, letter, false, mut clusters, mut glyphs)
+            for glyph in glyphs { known.insert((glyph.face, glyph.id), letter.clone()) }
+        }
+    }
+    Letters { known }
+}
+
+/// A text without its spaces, and where it starts on its baseline, in CSS px of the window.
+@derive(Show)
+priv struct Seen { text: str, x: f64, y: f64 }
+
+/// The texts that the window shows, read back from the glyphs of the scene.
+priv fn App.texts(app: App, letters: Letters) -> Vec<Seen> {
+    let found: Vec<Seen> = []
+    let scene = app.scene()
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        let glyphs = scene.glyphs[text.from.to_u64()..text.to.to_u64()]
+        let (x, y) = scene.origin(text.group)
+        found.push(Seen {
+            text: std.text.join([letters.known.get((text.font, glyph.id)) ?? "�" for glyph in glyphs], "")
+            x: (x + glyphs[0].x.to_i64()).to_f64() / 1000.0
+            y: (y + glyphs[0].y.to_i64()).to_f64() / 1000.0
+        })
+    }
+    found
+}
+
 test "the first app" {
     let (path, pictures) = provide { std.sys.SystemEnv } { (std.sys.Env.var("BREACT_FIRST_APP").unwrap_or(""), std.sys.Env.var("BREACT_PICTURES").unwrap_or("")) }
     if !is_mac() || path == "" { return }
@@ -10,11 +52,7 @@ test "the first app" {
         let app = App.open("app.js", move bundle, Options { is_hidden: true })?
         defer app.close()
         app.window.drive_clipboard()
-        let start = std.perf.now_ns()
         assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
-        let took = (std.perf.now_ns() - start) / 1_000_000
-        assert app.window.screenshot("$pictures/start.png")
-        let lines = app.take_lines()
-        std.test.assert_msg(false, "$took ms, ${app.scene().items.len()} items, $lines")
+        std.test.assert_msg(false, "${app.texts(Letters.new())}")
     }
 }

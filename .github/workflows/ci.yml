@@ -205,6 +205,7 @@ jobs:
         timeout-minutes: 4
         env:
           BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_VIRTUAL_DISPLAY: "1"
           BREACT_PICTURE: ${{ runner.temp }}/window.png
         run: blood test --timeout 60 -k "a visible window" pkg/host
 
