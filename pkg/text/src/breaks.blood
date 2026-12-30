@@ -48,10 +48,10 @@ priv fn can_carry(class: u16) -> bool {
 
 priv fn is_line_end(class: u16) -> bool { class == LINE_BK || class == LINE_CR || class == LINE_LF || class == LINE_NL }
 
-/// LB10: a mark without a character counts as a letter.
+/// LB10 and LB1: a mark without a character counts as a letter, and so does what needs a dictionary.
 priv fn unit_of(char: u32, properties: Properties) -> Unit {
     let class = line_class(properties)
-    if class == LINE_CM || class == LINE_ZWJ { return Unit { class: LINE_AL, char } }
+    if class == LINE_CM || class == LINE_ZWJ || class == LINE_SA { return Unit { class: LINE_AL, char } }
     Unit { class: if is_white_space(char) { LINE_SP } else { class }, properties, char }
 }
 

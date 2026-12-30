@@ -17,10 +17,16 @@ pub struct Missing {
     pub words: Vec<Word>
 }
 
+/// The clusters of a word, and its glyphs in the order of the text. `x` of a glyph is from the left end of its cluster.
+priv struct Shaped {
+    clusters: Vec<Cluster>
+    glyphs: Vec<ShapedGlyph> = []
+}
+
 /// Words that no text used for a while are dropped: when `recent` is full it becomes `older`, and `older` is gone.
 pub struct Words {
-    priv recent: Map<Word, Vec<Cluster>>
-    priv older: Map<Word, Vec<Cluster>>
+    priv recent: Map<Word, Shaped>
+    priv older: Map<Word, Shaped>
     /// The clusters in `recent`.
     priv size: u64 = 0
 }
@@ -29,15 +35,26 @@ const MOST_CLUSTERS: u64 = 32_768
 
 pub fn Words.new() -> Words { Words { recent: Map.new(), older: Map.new() } }
 
-/// Keeps what the shaper found. `from` counts from the start of the word.
+/// Keeps what a shaper outside of this program found, such as a browser that draws the text itself. `from` counts
+/// from the start of the word.
 pub fn Words.add(mut words: Words, move word: Word, move clusters: Vec<Cluster>) {
-    words.size += clusters.len()
-    words.recent.insert(move word, move clusters)
+    keep_shaped(mut words, move word, Shaped { clusters })
+}
+
+priv fn keep_shaped(mut words: Words, move word: Word, move shaped: Shaped) {
+    words.size += shaped.clusters.len()
+    words.recent.insert(move word, move shaped)
 }
 
 /// The clusters of a text, or the words that have to be shaped and added first. Words that were added are
 /// there for the next call, however many they are.
 pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<Cluster> fails { Missing } {
+    let glyphs: Vec<ShapedGlyph> = []
+    find(mut words, content, spans, mut glyphs)?
+}
+
+/// The same, and the glyphs. Their `from` counts from the start of the text.
+priv fn find(mut words: Words, content: Content, spans: [Span], mut glyphs: Vec<ShapedGlyph>) -> Vec<Cluster> fails { Missing } {
     if words.size > MOST_CLUSTERS {
         words.older = std.mem.replace(mut words.recent, Map.new())
         words.size = 0
@@ -60,21 +77,22 @@ pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<
         if at >= limit { limit = shape_end(content, spans, run) }
         let end = word_end(content.text, at, limit)
         let word = Word { font: span.font, is_right_to_left: is_odd(content.runs[run].level), text: content.text[at..end].clone() }
-        if !push_known(mut words, mut found, word, at.to_u32()) { let _ = missing.insert(word) }
+        if !push_known(mut words, mut found, mut glyphs, word, at.to_u32()) { let _ = missing.insert(word) }
         at = end
     }
     if missing.len() > 0 { fail Missing { words: missing.items_view().to_vec() } }
     found
 }
 
-/// Adds the clusters of a word that starts at `at`, if it was shaped.
-priv fn push_known(mut words: Words, mut found: Vec<Cluster>, word: Word, at: u32) -> bool {
+/// Adds what is known of a word that starts at `at`, if it was shaped.
+priv fn push_known(mut words: Words, mut found: Vec<Cluster>, mut glyphs: Vec<ShapedGlyph>, word: Word, at: u32) -> bool {
     if !words.recent.contains(word) {
-        let .Some(clusters) = words.older.remove(word) else { return false }
-        words.add(word.clone(), move clusters)
+        let .Some(shaped) = words.older.remove(word) else { return false }
+        keep_shaped(mut words, word.clone(), move shaped)
     }
-    let .Some(clusters) = words.recent.get_view(word) else { return false }
-    for i in 0..clusters.len() { found.push(Cluster { from: at + clusters[i].from, ..clusters[i] }) }
+    let .Some(shaped) = words.recent.get_view(word) else { return false }
+    for i in 0..shaped.clusters.len() { found.push(Cluster { from: at + shaped.clusters[i].from, ..shaped.clusters[i] }) }
+    for i in 0..shaped.glyphs.len() { glyphs.push(ShapedGlyph { from: at + shaped.glyphs[i].from, ..shaped.glyphs[i] }) }
     true
 }
 

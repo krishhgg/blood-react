@@ -25,6 +25,7 @@ pub service Shaper {
 pub struct FontRequest {
     /// The value of `font-family`: names with commas between them.
     pub families: str
+    /// 0 is a size too. Then everything is 0, the `letter_spacing` too, and there are no glyphs.
     pub size: i32
     /// From 1 to 1000.
     pub weight: u32 = 400
