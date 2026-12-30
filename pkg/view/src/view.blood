@@ -83,6 +83,8 @@ priv fn View.offsets_around(view: View, at: u32) -> Vec<(u32, (i32, i32))> {
     while above != breact.core.ROOT && above != breact.core.NONE {
         above = nodes.tree.parent_at(above)
         if above == breact.core.NONE { return found }
+        // A box that scrolled once keeps its offset, but only counts it while it scrolls.
+        if above != breact.core.ROOT && !is_scrolling(nodes.styles.layout(above)) { continue }
         let asked = view.user.scrolls.get(nodes.tree.id_at(above))
         if asked.x == 0 && asked.y == 0 { continue }
         let (least, most) = scroll_limits(nodes, view.boxes.layout, above)
@@ -119,6 +121,7 @@ pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time
             view.set_cursor(tree, target)
         }
         .Wheel { x, y, delta_x, delta_y, phase, .. } => {
+            if view.shown_epoch != view.known_epoch { return }
             let item = view.scene.hit(x, y)
             if view.scroll_field(item, (delta_x, delta_y), phase) { return }
             let epoch = view.epoch()
@@ -234,6 +237,8 @@ pub fn View.focus(view: View) -> breact.wire.NodeId { view.user.focus }
 
 /// The node that the window shows at a point, or the null node. A string or an inline span is found by its letters.
 pub fn View.target_at(view: View, tree: breact.core.Tree, x: i32, y: i32) -> breact.wire.NodeId {
+    // After a rebuild, the IDs in the last scene name other nodes.
+    if view.shown_epoch != view.known_epoch { return breact.wire.NULL_NODE_ID }
     let .Some(item) = view.scene.hit(x, y) else { return breact.wire.NULL_NODE_ID }
     let .Box(box) = view.scene.items[item] else { return breact.wire.NULL_NODE_ID }
     let .Some(at) = tree.position(box.node) else { return box.node }
