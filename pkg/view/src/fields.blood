@@ -137,6 +137,9 @@ pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.No
     fields.blinks = .None
     if fields.find(focus) is .Some(i) {
         let entry: view FieldEntry = fields.all[i]
+        let at = boxes.nodes.tree.position(focus) ?? breact.core.NONE
+        // A field that is not displayed has its last look, and no caret to see.
+        if at == breact.core.NONE || !is_displayed(boxes.nodes, at) { return }
         if entry.field.next_change(entry.editor, entry.look, millis(time)) is .Some(next) { fields.blinks = .Some(next.to_u64() * 1_000) }
     }
 }

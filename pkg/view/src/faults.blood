@@ -33,7 +33,8 @@ pub fn View.describe(view: View) -> str {
     }
     for (at, offset) in view.maker.offsets { all.push("position $at moved by $offset") }
     let frame = if view.boxes.frame is .Some(known) { "$known" } else { "no frame" }
-    "$frame, a scene of ${(view.scene.width, view.scene.height)}, ${std.text.join(all, "; ")}"
+    let blinks = "blinks ${view.shown.fields.blinks}, bars ${view.user.bars}, focus ${view.user.focus.index}, window focus ${view.shown.fields.is_window_focused}, noted ${view.shown.fields.noted.len()}"
+    "$blinks, $frame, a scene of ${(view.scene.width, view.scene.height)}, ${std.text.join(all, "; ")}"
 }
 
 /// Whether the user composes a text in the field with the focus.

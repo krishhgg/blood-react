@@ -527,3 +527,17 @@ test "a field that loses the focus keeps the selection that JavaScript knows" {
         assert stored.start_utf16 != stored.end_utf16 && selection_of(on.view.shown.fields.all[i].editor) == stored
     }
 }
+
+test "no caret blinks in a field that is hidden" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.draw()
+        assert on.view.next_change() is .Some(_)
+        let ops = Ops {}
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_NONE)))
+        on.commit(ops)
+        on.draw()
+        assert on.view.next_change() == .None
+    }
+}
