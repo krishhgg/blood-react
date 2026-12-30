@@ -162,14 +162,14 @@ On a native host, JavaScript has a thread of its own. `Lane` has no lock, so a `
 
 | In microseconds | n | min | p50 | p99 | max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Commit with one changed node, from the render to the acceptance | 10,000 | 115 | 121 | 150 | 3,393 |
+| Commit with one changed node, without React, until the acceptance | 10,000 | 115 | 121 | 150 | 3,393 |
 | Synchronous measurement | 10,000 | 16 | 17 | 22 | 1,574 |
 | Lock held: one chunk of several, 1 MB text | 300 | 2.5 | 4.5 | 41 | 45 |
 | Lock held: one chunk of several, 10,000 new nodes | 380 | 1.6 | 4.8 | 252 | 3,080 |
 | Lock held: commit that applies 1,000 new nodes | 20 | 568 | 587 | 655 | 655 |
 | Lock held: commit that applies 10,000 new nodes | 20 | 5,490 | 5,590 | 9,758 | 9,758 |
-| The whole commit with 1,000 new nodes | 20 | 61,361 | 63,937 | 66,266 | 66,266 |
-| The whole commit with 10,000 new nodes | 20 | 604,959 | 640,679 | 660,266 | 660,266 |
+| The whole commit with 1,000 new nodes, without `createNode` | 20 | 61,361 | 63,937 | 66,266 | 66,266 |
+| The whole commit with 10,000 new nodes, without `createNode` | 20 | 604,959 | 640,679 | 660,266 | 660,266 |
 | `checkNode` for 1,000 views with 2 properties and 2 styles | 30 | 47,863 | 48,064 | 48,183 | 48,183 |
 | `checkNode` for 10,000 such views | 30 | 480,341 | 481,066 | 483,285 | 483,285 |
 
@@ -180,11 +180,11 @@ The next table has 120 commits per second for 30 seconds, on a tree of 1,000 nod
 | each item | 1 | 0 of 3,600 | 3.4 ms | 3.7 ms | 7.2 ms |
 | each item | 10 | 0 of 3,600 | 4.3 ms | 4.4 ms | 7.6 ms |
 | each item | 100 | 3,600 of 3,600 | 12.7 ms | 13.2 ms | 16.1 ms |
-| the list, which renders every item again | 1 | 3,600 of 3,600 | 9.2 ms | 9.4 ms | 10.7 ms |
-| the list, which renders every item again | 10 | 3,600 of 3,600 | 10.0 ms | 10.2 ms | 13.2 ms |
-| the list, which renders every item again | 100 | 3,600 of 3,600 | 18.2 ms | 21.8 ms | 40.9 ms |
+| the list, which makes the elements of all items again | 1 | 3,600 of 3,600 | 9.2 ms | 9.4 ms | 10.7 ms |
+| the list, which makes the elements of all items again | 10 | 3,600 of 3,600 | 10.0 ms | 10.2 ms | 13.2 ms |
+| the list, which makes the elements of all items again | 100 | 3,600 of 3,600 | 18.2 ms | 21.8 ms | 40.9 ms |
 
-The time goes to JavaScript. In the first two rows the lane and the tree take about 1 to 2 microseconds of a frame.
+The time goes to JavaScript.
 
 `run-measure.mjs --split` shows where in JavaScript. This is the p50 of 1,000 commits each, with the state in each item, in milliseconds. Only one property of each node changes, so there is little to encode, but `checkNode` encodes all fields of the node.
 
