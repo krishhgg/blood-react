@@ -9,6 +9,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-live` compares more random texts with a live Chromium.
 - `text-refused` expects the comparison to leave out Thai, Lao, Khmer and Burmese by name, because their lines need a dictionary. An app shows them, but with fewer places to break.
 - `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, words, kept words and the places of glyphs on native and VM targets.
+- `text-nodes` builds trees with real commits and checks which strings and spans are one text, what layout and a scene get of it, and that random commits lead to the same texts as making all of them from nothing.
 - `text-shaping` compares widths of HarfBuzz with Chromium for the same fonts, and times a layout with real shaping. It is an experiment for Linux.
 
 ## How to get to it (user POV)
@@ -24,6 +25,7 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 - **Live Chromium:** Set `CHROMIUM` to a `chrome-headless-shell` executable. Run `node scripts/text-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-text.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. Use `--first` for other seeds. Texts where a line or a tab exactly fits its space are listed and not compared. Ask for at most 1,000 texts at once, or the browser runs out of time.
 - **New cases:** Add them to `text/v1/cases.json`. Run `node scripts/text-chromium.mjs "$CHROMIUM"` and `node scripts/compare-text.mjs --write`, and review the changed lines.
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/text/ pkg/text_check/` and the same with `--engine vm`. Expect all tests to pass on each, with zero skips and refusals.
+- **Texts of a tree:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/view/`. Expect all tests to pass, with zero skips and refusals.
 - **Shaping on Linux:** Run `node spikes/text-shaping/compare.mjs "$CHROMIUM"` for widths and `node spikes/text-shaping/compare.mjs --measure` for times and memory.
 
 ## Gotchas
