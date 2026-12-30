@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, carets and selections are, in both directions. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. Nothing calls either but tests. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. It also has the state of a text field. `pkg/view` uses it for the texts of a tree. An [experiment](../../spikes/text-shaping/src/shaper.blood) shapes with HarfBuzz on Linux. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
@@ -20,7 +20,7 @@ Shaping is the slow step, and its answer does not depend on the width. So a word
 
 A **cluster** is `{from, advance, metrics}`: the text from `from` to the next cluster moves the pen by `advance`. `metrics` is a place in a list of `{ascent, descent, line_gap}`, counted from 1, and 0 is the first font of the span. That is all that lines need. Glyphs come beside them. `Paragraph` keeps each at the left end of its cluster, and `glyphs` says where they are drawn, with the hyphens and ellipses that the text does not have. Those are shaped together with the text, so drawing never calls the shaper. A browser draws the text itself and gives none.
 
-A **span** brings what the shaper knows of its font: ascent, descent and line gap in whole px, and the advances of a space, a hyphen and the least tab. Its `font` is one number for all that changes shapes: families, size, weight, style and `letter-spacing`.
+A **span** brings what the shaper knows of its font: ascent, descent and line gap in whole device px, and the advances of a space, a hyphen and the least tab. Its `font` is one number for all that changes shapes: families, size, weight, style and `letter-spacing`.
 
 `letter-spacing` is part of the advances. Only the shaper can add it: it turns ligatures off, and Chromium gives none to cursive scripts such as Arabic.
 
@@ -65,7 +65,7 @@ Other choices:
 - **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space. A tab at the end of a line hangs. At the end of a text that is centered or at the right, Chromium 159 leaves the white space out of the width of the line if the tab starts outside of the box, and counts it otherwise. We always count it, so such a line can start further left than in Chromium.
 - **The ideographic space** hangs at the end of a line, as in the draft and Firefox. In Chromium it takes room. It is never dropped, and it counts for the smallest and the largest width, as in both browsers.
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
-- **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
+- **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for. A `TextArea` [cuts them](#text-fields).
 
 **Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads three arrays.
 
@@ -151,21 +151,29 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 [`Editor`](../../pkg/text/src/editor.blood) is the state of an `Input` or a `TextArea`: the text, the selection, what an input method composes, and what can be undone. [`FieldLayout`](../../pkg/text/src/field.blood) is its text on the screen. Neither knows a window or a clipboard. An `Input` is a text with `pre`, and a `TextArea` one with `pre-wrap`. An empty text and one that ends with a line end get a zero width space, so that the caret has a line to stand on.
 
-The rules are those of the Mac:
+**Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
 
-- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge.
-- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. A click with shift moves the nearer end.
+The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 792 cases with 3,546 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 520 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 13 cases differ from both, and the script names them with a reason.
+
+- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge, but down goes on below the start of the selection.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
 - **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
-- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction.
-- **Deleting** to the edge of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. By words they follow the text.
+- **Deleting** to the end of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines. Deleting to the start then does nothing. Symbols such as `=` are words when they are deleted, but not when the caret moves.
 - **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
-- **Undo:** Letters that are typed one after the other are one step, and so are single characters that are deleted. A composition is one step with all that it showed. There are at most 1,000 steps and 16 MB of text.
+- **Undo:** What is typed at one place is one step: letters, line ends, what is composed, and what backspace takes back. A step ends when something is typed at another place, or when a word or a selection is deleted or replaced, or a text is pasted. Each character that is deleted forward is a step. There are at most 1,000 steps and 16 MB of text.
 
 **React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
 
+Different from the Mac on purpose:
+
+- Words of Chinese and Japanese are single ideographs, because their words need a dictionary.
+- Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps.
+- A motion ends a composition. The keys that move in it go to the input method.
+- Undo gives back the caret as it was before a character was deleted forward. The Mac puts it after the character.
+
 Not there yet:
 
-- **Long words** stick out of a `TextArea`, because there is no `overflow-wrap: break-word`. It can be scrolled to the side until then.
 - Ctrl+Y, which puts back what Ctrl+K deleted, and Ctrl+T.
 - A selection that shows line ends.
 
@@ -254,7 +262,7 @@ The last row has two reasons:
 
 The small build is made with `--opt z --lto full`, the other with `--release` alone. Native has 1,000 samples in each run. Chromium has 31 batches, because its clock is coarse, and the small build had only one run, at twice the load. Node 22 has an older V8 and takes up to 30% longer than Chromium.
 
-**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes.
+**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes. They are from before the last changes to `pkg/core`, which add about 26,000 bytes to each module of the normal build. The word classes came later too, with 2,960 bytes of tables.
 
 | Module | `--release` | gzip | Brotli | `--opt z --lto full` | gzip | Brotli |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -267,14 +275,14 @@ Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 134 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 141 cases and 300 random texts with 4,008 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. Offsets with `line-height: normal` and the lines of selections were added later, and agree in 2,700 more texts with 159 and 1,800 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`. The record keeps a hash of what the page asks, so a page that asks something else needs a new record.
 
 **What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
 
 | Left out | Why |
 | --- | --- |
 | texts where up to 6/64 px more or less space gives Chromium's answer (23 of the 18,000) | a line or a tab exactly fits, and Chromium rounds each part |
-| the smallest width, if a hyphen starts a span or a part in another direction | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
+| the smallest width, if a hyphen starts a span, or if a text from right to left has one anywhere | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
 | offsets within 0.7 px of the next one | Chromium seems to round the ends of parts to whole px |
 | offsets in texts with spans, or with letters higher than the line | letters reach into other lines, and Chromium takes the one drawn last |
 | `break-spaces`, right to left, more than one line: offsets, selections, ellipses | the side of the last space seems to depend on what comes next. We keep its direction, as Firefox does |
@@ -283,6 +291,9 @@ Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20
 | soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
 | ellipses that are not inside of a part with one span, direction and script | a cut between two parts cannot be seen in the page |
 | the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
+| `pre-wrap`: tabs in centered lines and in lines to the right, which the random texts do not have | Chromium moves a line whose white space with a tab sticks out. Firefox and the draft do not |
+| offsets inside of a Devanagari syllable | Chromium can put a caret there, and for UAX 29 it is one character |
+| an ellipsis that fits after the whole line | nothing is cut then, so the page cannot see it |
 | the ideographic space where it has no room | in Chromium it does not hang |
 | the font of a hyphen, if it is another one than the first | no recorded text has one. A page of its own showed that it changes no height |
 
@@ -323,7 +334,7 @@ Steps 1 to 7 are what this page describes, and they exist.
 | 9. The Linux shaper: Fontconfig, fallback, `letter-spacing`, glyphs for the painter | widths against Chromium, memory and start time |
 | 10. CoreText, then DirectWrite | the same widths with the same font files |
 | 11. The browser as shaper | the oracle's texts, in the page |
-| 12. `overflow-wrap`, and the fields in a window | with the slice for editing |
+| 12. `overflow-wrap` as a style, and the fields in a window | with the slice for editing |
 
 **Open questions:**
 

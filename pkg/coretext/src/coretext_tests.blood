@@ -48,6 +48,30 @@ test "Helvetica has the widths and the heights of Chrome" {
 }
 
 @target(os: "macos")
+test "heights are rounded to device px, and widths are not" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let cases: [(str, i32, (i32, i32), (i32, i32)); 2] = [("system-ui", 20_000, (19_000, 4_000), (19_500, 4_000)), ("Helvetica", 15_000, (14_000, 3_000), (14_000, 3_500))]
+        for (family, size, whole, half) in cases {
+            let one = breact.text.Shaper.span(breact.text.Shaper.font(request(family, size)))
+            let two = breact.text.Shaper.span(breact.text.Shaper.font(breact.text.FontRequest { scale: 2_000, ..request(family, size) }))
+            assert (one.ascent, one.descent) == whole && (two.ascent, two.descent) == half
+            assert one.device_px == 1_000 && two.device_px == 500 && one.font != two.font
+            assert one.space == two.space && one.hyphen == two.hyphen && one.least_tab == two.least_tab
+        }
+        // The fallback fonts too. The painter knows nothing of the scale.
+        let (one, two) = (shape(breact.text.Shaper.font(request("system-ui", 13_000)), "a日", false), shape(breact.text.Shaper.font(breact.text.FontRequest { scale: 2_000, ..request("system-ui", 13_000) }), "a日", false))
+        assert one.glyphs == two.glyphs && width(one) == width(two)
+        let (low, high) = (breact.text.Shaper.metrics(one.clusters[1].metrics), breact.text.Shaper.metrics(two.clusters[1].metrics))
+        assert low.ascent % 1_000 == 0 && low.descent % 1_000 == 0
+        assert (low.ascent, low.descent) != (high.ascent, high.descent) && is_near(low.ascent, high.ascent, 500) && is_near(low.descent, high.descent, 500)
+        // Any scale has an answer.
+        for (scale, device_px) in [(0u32, 1_000i32), (1_500, 1_000), (3_000, 333), (std.u32.MAX, 250)] {
+            assert breact.text.Shaper.span(breact.text.Shaper.font(breact.text.FontRequest { scale, ..request("Menlo", 15_000) })).device_px == device_px
+        }
+    }
+}
+
+@target(os: "macos")
 test "a word is as wide as its letters, to half a thousandth" {
     provide { CoreText, Fonts.Opened, Shaper } {
         let one = width(shape(breact.text.Shaper.font(request("Menlo", 13_333)), "m", false))
@@ -98,6 +122,28 @@ test "fallback fonts and emoji are named" {
         let listed = breact.text.Shaper.font(request("Helvetica, Menlo", 16_000))
         let menlo = shape(breact.text.Shaper.font(request("Menlo", 16_000)), "✓", false)
         assert width(shape(listed, "✓", false)) == width(menlo) && shape(listed, "✓", false).clusters[0].metrics > 0
+    }
+}
+
+@target(os: "macos")
+test "emoji have the room of their size in device px" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let faces: Vec<u32> = []
+        // At 16 px the emoji are 21 px wide, and at 32 px as wide as that.
+        for (scale, advance, height) in [(1_000u32, 21_000i32, (20_000i32, 6_000i32)), (2_000, 16_000, (16_000, 5_000))] {
+            let font = breact.text.Shaper.font(breact.text.FontRequest { scale, ..request("system-ui", 16_000) })
+            for is_right_to_left in [false, true] {
+                let shaped = shape(font, "😀👨‍👩‍👧b", is_right_to_left)
+                assert shaped.clusters[0].advance == advance && shaped.clusters[1].advance == advance
+                let letter = shaped.clusters[2].advance
+                assert [glyph.x for glyph in shaped.glyphs] == if is_right_to_left { [0, letter, letter + advance] } else { [0, advance, 2 * advance] }
+                let metrics = breact.text.Shaper.metrics(shaped.clusters[0].metrics)
+                assert (metrics.ascent, metrics.descent) == height
+                faces.push(shaped.glyphs[1].face)
+            }
+        }
+        // It is the same picture.
+        assert faces == Vec.filled(4, faces[0])
     }
 }
 

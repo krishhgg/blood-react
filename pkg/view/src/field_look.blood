@@ -27,7 +27,7 @@ pub struct FieldLook {
 pub struct Field {
     /// Where the text is, for the `Editor`. It is of the text at the last `update`.
     pub layout: breact.text.FieldLayout
-    /// How far the text is moved to the left and up, in whole px.
+    /// How far the text is moved to the left and up.
     pub scroll: (i64, i64)
     /// Only there while the field is empty.
     priv placeholder: Option<breact.text.FieldLayout> = .None
@@ -114,6 +114,8 @@ priv fn seen_of(editor: breact.text.Editor, look: FieldLook) -> Seen {
     Seen { anchor: editor.anchor, caret: editor.caret, is_active: look.is_focused && look.is_window_focused }
 }
 
+priv fn Field.device_px(field: Field) -> i64 { field.made.span.device_px.to_i64() }
+
 priv fn Field.text_width(field: Field) -> i64 {
     let widest: i64 = 0
     for line in field.layout.lines.lines { widest = std.num.max(widest, line.width) }
@@ -123,7 +125,8 @@ priv fn Field.text_width(field: Field) -> i64 {
 /// How far the text can be scrolled. Browsers round its width.
 priv fn Field.most(field: Field) -> (i64, i64) {
     let down = if field.made.is_multiline { field.layout.lines.height - field.height } else { 0 }
-    (std.num.max((field.text_width() + PX / 2) / PX * PX - field.width, 0), std.num.max(down, 0))
+    let px = field.device_px()
+    (std.num.max((field.text_width() + px / 2) / px * px - field.width, 0), std.num.max(down, 0))
 }
 
 /// Scrolls the text as far as it goes. Returns whether it moved.
@@ -154,13 +157,16 @@ priv fn seen_from(start: i64, from: i64, length: i64, size: i64, to_middle: bool
     if from < start || length > size { from } else if from + length > start + size { from + length - size } else { start }
 }
 
-/// The caret, as high as the font. It stays in the box at the end of a line that fills it.
+/// The caret, as high as the font. Its middle is before a letter, as near as device px allow, but all of it stays in
+/// the box. Without a text it starts where the text would.
 priv fn Field.caret_in_text(field: Field, editor: breact.text.Editor) -> breact.scene.Rect {
     let place = field.layout.paragraph.place(field.layout.lines, field.layout.align, editor.caret)
+    let px = field.device_px()
+    let x = if field.made.text.is_empty() { place.x } else { (place.x - PX / 2 + px / 2) / px * px }
     let last = std.num.max(std.num.max(field.width, field.text_width()) - PX, 0)
     let span = field.made.span
     breact.scene.Rect {
-        x: short(std.num.min(place.x, last) / PX * PX),
+        x: short(std.num.clamp(x, 0, last) / px * px),
         y: short(place.baseline - span.ascent.to_i64()),
         width: PX.to_i32(),
         height: span.ascent + span.descent,
@@ -245,8 +251,9 @@ priv fn Field.selected(field: Field, from: u64, to: u64) -> Vec<breact.text.Sele
         if from >= end || to < end || end > field.made.text.len() || number + 1 == lines.len() || start == end { continue }
         // Its last letter is the one before the line end, and an empty line has none.
         let x = field.layout.paragraph.place(field.layout.lines, field.layout.align, breact.text.Caret { at: end, side: .Before }).x
-        // Chrome takes all of the last device px, which can be half a px.
-        let right = (x + field.made.span.space.to_i64() + PX / 2 - 1) / (PX / 2) * (PX / 2)
+        // Chrome takes a little more than a space. All of the last device px is nearest to that.
+        let px = field.device_px()
+        let right = (x + field.made.span.space.to_i64() + px - 1) / px * px
         found.push(breact.text.Selected { line: number.to_u32(), x, width: right - x })
     }
     found
@@ -257,10 +264,10 @@ priv fn Field.selected(field: Field, from: u64, to: u64) -> Vec<breact.text.Sele
 priv fn Field.underline(field: Field, mut scene: breact.scene.Scene, pen: Pen, from: u64, to: u64, is_thick: bool, color: u32) {
     if from == to { return }
     let descent = field.made.span.descent.to_i64()
-    let height = if is_thick && descent >= 2 * PX { 2 * PX } else { PX }
+    let (px, height) = (field.device_px(), if is_thick && descent >= 2 * PX { 2 * PX } else { PX })
     for part in field.layout.parts(from, to) {
         let baseline = field.layout.lines.lines[part.line.to_u64()].baseline
-        pen.fill(mut scene, part.x + PX, baseline + descent - height, part.width - 2 * PX, height, color)
+        pen.fill(mut scene, part.x + px, baseline + descent - height, part.width - 2 * px, height, color)
     }
 }
 

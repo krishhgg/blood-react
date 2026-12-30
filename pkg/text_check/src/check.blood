@@ -178,14 +178,14 @@ priv fn text_offset(paragraph: breact.text.Paragraph, original: str, units: i64)
     paragraph.content.text_offset(breact.text.utf8_offset(original, units.to_u64()))
 }
 
-/// The left and the width of each part. Parts that touch are one.
+/// The line, the left and the width of each part. Parts that touch are one.
 priv fn selected(parts: Vec<breact.text.Selected>) -> str {
     let shown: Vec<str> = []
     let i: u64 = 0
     while i < parts.len() {
         let end = i + 1
         while end < parts.len() && parts[end].line == parts[i].line && parts[end].x == parts[end - 1].x + parts[end - 1].width { end += 1 }
-        shown.push("${parts[i].x},${parts[end - 1].x + parts[end - 1].width - parts[i].x}")
+        shown.push("${parts[i].line},${parts[i].x},${parts[end - 1].x + parts[end - 1].width - parts[i].x}")
         i = end
     }
     std.text.join(shown, "/")
