@@ -4,7 +4,7 @@ import { STYLE_PROPERTIES } from '../../../style/v1/constants.js';
 import { readConditions, type StyleCondition } from './conditions.js';
 import { borderSides, checkProperty, hidesBorder, translateDeclaration } from './declarations.js';
 import type { CssNode } from './tailwind.js';
-import { Unsupported, type StyleProperty, type StyleValue } from './values.js';
+import { Unsupported, identOf, type StyleProperty, type StyleValue } from './values.js';
 import { resolveVariables, type Variables } from './variables.js';
 
 export type StyleEntry = StyleValue & {
@@ -48,7 +48,14 @@ export interface TranslatedClass {
 }
 
 interface Block { readonly selector: string; readonly at: readonly string[]; readonly declarations: Declaration[] }
-interface Declaration { readonly property: string; readonly value: string; readonly important: boolean }
+interface Declaration {
+  /** The name without escapes, and in lower case unless it is a variable. */
+  readonly property: string;
+  readonly value: string;
+  readonly important: boolean;
+  /** The declaration as Tailwind writes it. */
+  readonly css: string;
+}
 
 export function translateNodes(
   className: string, nodes: readonly CssNode[], theme: Variables['theme'], firstOrder: number,
@@ -73,7 +80,7 @@ function registeredVariables(nodes: readonly CssNode[]): Map<string, string | un
   for (const node of nodes) {
     if (node.kind !== 'at-rule' || node.name !== '@property') continue;
     const descriptors = new Map(node.nodes.flatMap(child => child.kind === 'declaration' ? [[child.property, child.value] as const] : []));
-    if (descriptors.get('inherits') === 'false') registered.set(node.params, descriptors.get('initial-value'));
+    if (descriptors.get('inherits') === 'false') registered.set(identOf(node.params), descriptors.get('initial-value'));
   }
   return registered;
 }
@@ -84,7 +91,11 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
     if (node.kind === 'declaration') {
       if (node.value === undefined) continue;
       if (!block) blocks.push(block = { selector, at, declarations: [] });
-      block.declarations.push({ property: node.property, value: node.value, important: node.important });
+      const name = identOf(node.property);
+      block.declarations.push({
+        property: name.startsWith('--') ? name : name.toLowerCase(), value: node.value, important: node.important,
+        css: `${node.property}: ${node.value}${node.important ? ' !important' : ''}`,
+      });
       continue;
     }
     block = undefined;
@@ -111,8 +122,7 @@ function translateBlock(
 ): { rule?: UnplacedRule; gaps: StyleGap[] } {
   const { declarations } = block;
   const gaps: StyleGap[] = [];
-  const report: Report = ({ property, value, important }, reason) =>
-    void gaps.push({ className, css: `${property}: ${value}${important ? ' !important' : ''}`, reason });
+  const report: Report = ({ css }, reason) => void gaps.push({ className, css, reason });
 
   const conditions = blockConditions(block, className);
   if (conditions === undefined) {

@@ -272,13 +272,14 @@ function readResult(result: string, text: string): { value: number; unit: string
 
 function translateColor(text: string): Rgba {
   const tokens = tokenize({ css: text });
+  const css = forCalc(text.trim());
   checkMath(tokens, UNITS_IN_COLORS);
   // In CSS `1e999 * 0` is 0, and for `color` it is NaN.
   if (tokens.some(token => isNumericToken(token) && !Number.isFinite(token[4].value))) throw noForm(text);
-  const own = parseColor(text);
+  const own = parseColor(css);
   // The relative color brings every other color space to sRGB and leaves the channels unclamped.
   // Going through it, a channel that is far too large would change the others.
-  const parsed = own && IN_SRGB.has(own.colorNotation) ? own : parseColor(`color(from ${text.trim()} srgb r g b / alpha)`);
+  const parsed = own && IN_SRGB.has(own.colorNotation) ? own : parseColor(`color(from ${css} srgb r g b / alpha)`);
   if (!parsed || typeof parsed.alpha !== 'number') {
     if (/currentcolor/i.test(text)) throw new Unsupported('V1 has no currentcolor with an alpha or in a mix');
     throw noForm(text);

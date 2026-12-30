@@ -180,6 +180,8 @@ test('themes', async () => {
       --color-brand: oklch(63.7% 0.237 25.331);
       --color-accent: var(--color-brand);
       --color-loop: var(--color-loop);
+      --color-one: var(--color-two);
+      --color-two: var(--color-one);
       --spacing: 5px;
       --spacing-1\.5: 7px;
       --breakpoint-md: 50rem;
@@ -197,6 +199,7 @@ test('themes', async () => {
   assert.deepEqual(conditions('wide:p-1', themed), [['xl']]);
   assert.equal(translate('bg-red-500', themed).isKnown, false);
   assert.deepEqual(reasons('bg-loop', themed), ['--color-loop refers to itself']);
+  assert.deepEqual(reasons('bg-one', themed), ['--color-one refers to itself']);
   assert.deepEqual(reasons('font-body', themed), ['V1 has no CSS variables, and --font-from-page is not in the theme']);
   assert.match(reasons('md:p-1', themed)[0], /^V1 has no condition for @media \(width >= 50rem\)/);
   assert.match(reasons('dark:p-1', themed)[0], /^V1 has no condition for /);
@@ -273,7 +276,7 @@ test('variables of the theme that Tailwind writes', async () => {
     @utility loose { z-index: calc(1* var(--number)); }
     @utility lines { z-index: calc(1 *\r\n var(\r\n--number\r\n)); }`.replaceAll('\\r\\n', '\r\n').replaceAll('\\\\', '\\'));
   const written = ['[z-index:var(--number)]', '[z-index:var(--number/**/)]', '[z-index:var(/**/--number)]', '[z-index:var(/**/_--number_/**/,2)]',
-    '[z-index:CALC(var(--number))]', '[z-index:calc(1*var(--number))]', '[z-index:var(--number,VAR(--number))]', 'z-(--shown)', 'loose', 'lines'];
+    '[z-index:CALC(var(--number))]', '[z-index:calc(1*var(--number))]', '[z-index:var(--number,VAR(--number))]', '[z-index:var(--tw-leading,calc(VAR(--number)))]', 'z-(--shown)', 'loose', 'lines'];
   for (const name of written) assert.deepEqual(values(name, own), { 'z-index': ['int32', 12] }, name);
   assert.deepEqual(values(String.raw`z-(--half\.5)`, own), { 'z-index': ['int32', 13] });
   // The browser does not have these, as Tailwind reads `1*var` as the name of a function.
@@ -290,6 +293,7 @@ test('utilities of the app', async () => {
     @utility strong-box { display: grid; display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
     @utility strong-grid { display: grid !important; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
     @utility local { --number: 5px; width: var(--number); }
+    @utility escaped { --b\\61se: 5px; w\\69 DTH: var(--bas\\65); Height: 1Fr; width x: 6px; }
     @utility root { --base: 5px; width: var(--same); }
     @utility root-too { --base: var(--same); width: var(--base); }
     @utility spaced { z-index: var( --number ); }
@@ -319,11 +323,14 @@ test('utilities of the app', async () => {
   assert.deepEqual([width('beside'), reasons('beside', own)], [[['height', 5000]], ['V1 has no CSS variables']]);
   assert.deepEqual(reasons('leading-6'), []);
   assert.deepEqual(width('local'), [['width', 5000]]);
+  assert.deepEqual(width('escaped'), [['width', 5000]]);
+  assert.deepEqual(translate('escaped', own).gaps.map(({ css }) => css), [String.raw`--b\61se: 5px`, 'Height: 1Fr', 'width x: 6px']);
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);
   assert.deepEqual(width('root-too'), [['width', 3000]]);
   // A class of that element can set the other one.
   assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and other classes of the page can change --tw-leading']);
+  assert.deepEqual(reasons('leading-(--from-page)', own), reasons('w-(--from-page)', own));
   assert.deepEqual(width('strong'), [['width', 6000]]);
   assert.deepEqual(width('unset'), [['width', 8000]]);
   assert.deepEqual(width('nested'), [['width', 9000]]);

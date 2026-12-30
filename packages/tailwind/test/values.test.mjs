@@ -67,6 +67,7 @@ test('every value is accepted by the contract', () => {
     ['color', 'currentColor', 'enum', 1],
     ['color', 'oklch(0.5 none none)', 'color_rgba8', [99, 99, 99, 255]],
     ['width', 'mod(round(1001cm, 1px), 3px)', 'milli_px', 0], ['width', 'round(1.5PC, 1in)', 'milli_px', 0],
+    ['color', 'rgb(calc(255 * sign(mod(round(1001cm, 1px), 3px))) 0 0)', 'color_rgba8', [0, 0, 0, 255]],
     ['color', 'rgb(1e5 10 calc(20 / sign(1rem)))', 'color_rgba8', [255, 10, 20, 255]], ['color', 'color(srgb 0.5 calc(1 / 0) none)', 'color_rgba8', [128, 255, 0, 255]],
     ['font-family', '-apple-system,\n  "Segoe UI"', 'string', '-apple-system, "Segoe UI"'],
     ['font-family', String.raw`"a\"b"`, 'string', `'a"b'`],
