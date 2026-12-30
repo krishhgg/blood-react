@@ -1,6 +1,6 @@
 # View
 
-Contributors can check what the host makes of a tree before it draws: the resolved style and the box of each node, the answers to measures, and what pointing, typing and scrolling do. No window shows it yet.
+Contributors can check what the host makes of a tree before it draws: the resolved style and the box of each node, the answers to measures, and what pointing, typing and scrolling do. [React app](./react-app.md) shows it in a window.
 
 ## Sub-features
 

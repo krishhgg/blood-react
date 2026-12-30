@@ -1,6 +1,6 @@
 # Native bridge
 
-**Status: built up to the page that a window will show.** This page says how a commit of React becomes a frame in a window, and how the host's events come back. It builds on the [scheduler boundary](scheduler-boundary.md), which decides *what* may be shown. [`pkg/view`](../../pkg/view/src/view.blood) has the styles, layout, scene and input of a root, and [`pkg/page`](../../pkg/page/src/page.blood) joins it with JavaScript. [Steps](#steps) says what is not built, and [Limits](#limits) what works differently from a browser.
+**Status: built for one window on a Mac.** This page says how a commit of React becomes a frame in a window, and how the host's events come back. It builds on the [scheduler boundary](scheduler-boundary.md), which decides *what* may be shown. [`pkg/view`](../../pkg/view/src/view.blood) has the styles, layout, scene and input of a root, and [`pkg/page`](../../pkg/page/src/page.blood) joins it with JavaScript. [Steps](#steps) says what is not built, and [Limits](#limits) what works differently from a browser.
 
 ## The idea
 
@@ -217,18 +217,16 @@ The list also has the structural epoch of its frame. The target is a node ID wit
 
 The browser has one thread and no lock, so it needs no port and no loan: it calls the same functions with the tree of its lane. It shares styles, layout, the display list, hit testing, lowering and the clock's function, compiled to Wasm. It has its own source of ticks (`requestAnimationFrame`), its own text (questions to JavaScript, which may be pending), its own input, and a WebGPU renderer. If text is pending, the last frame stays.
 
-## 8. The window and the renderer
+## 8. The program
 
-`pkg/page` is all that the loop of a window calls. No window does yet: [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs a page in the loop that a window would have.
+**The program** is [`pkg/app`](../../pkg/app/src/app.blood): one window, one runtime and one page, in the loop of section 4. It does not do **live resize** as section 4 wants it. While the user drags an edge, the old frame stays unscaled at the top left, and the app gets its size when the drag ends.
 
-**The renderer** gets this interface. Metal, D3D12 and WebGPU can implement it:
+- **The reason:** during the drag macOS runs a loop of its own and only calls a C function of ours. Such a function gets its state from a box of `std.hot`, and these boxes refuse linear types. `breact.js.Runtime` is linear.
+- **The fix:** `pkg/js` gives a second, copyable handle for the calls of the page. Then the page and the painter go into such a box, and the callback, given to Blood's `poll_live`, does one `App.turn`.
 
-```text
-draw(frame) -> drawn, skipped, or an error
-read() -> pixels
-```
+[The window on the Mac](mac-window.md) describes the window, its input and the renderer. The program draws the first frame before it shows its window.
 
-[`pkg/paint`](../../pkg/paint/src/frame.blood) turns a scene into a `frame`: tables of quads, sprites and clips, the pixels of the glyphs, and steps that say what to draw in paint order. A renderer knows no node, style or tree. It copies what it gets, so the caller keeps nothing. If no image is free, it answers `skipped`, and the clock tries again at the next tick.
+**A click doesn't wait** until React has answered the one before. Two clicks in the same instant on a button that removes its row remove one row, and two in Chrome (measured), which lays out in between. The fix would hold the second click back until the commit of the first has come, with a time limit.
 
 ## The proof
 

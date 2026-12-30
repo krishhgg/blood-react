@@ -7,7 +7,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-recorded` compares the texts in `text/v1/chromium.json` with `pkg/text`: 141 cases and 300 random ones, in Latin, CJK, Arabic, Hebrew, Devanagari and emoji. The advances come from the same browser, so only the rules are compared. It covers lines, sizes, heights with fallback fonts, offsets at points, selections in both directions, `max-lines` and `text-overflow`.
 - `text-wasm` expects the same bytes from Wasm as from native for the recorded texts.
 - `text-live` compares more random texts with a live Chromium.
-- `text-refused` expects the comparison to leave out Thai, Lao, Khmer and Burmese by name, because their lines need a dictionary. An app would show them, but with fewer places to break.
+- `text-refused` expects the comparison to leave out Thai, Lao, Khmer and Burmese by name, because their lines need a dictionary. An app shows them, but with fewer places to break.
 - `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, words, kept words and the places of glyphs on native and VM targets.
 - `text-editing` drives the state of a text field without a window: motions, long words that are cut, selections, clicks, deleting, clipboard, undo, input methods and scrolling, and compares 3,600 random edits with a list of letters.
 - `text-field-mac` compares text and selection after 3,546 commands in 792 cases with what a text view of macOS 26.2.0 did.

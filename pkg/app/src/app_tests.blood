@@ -1,0 +1,167 @@
+namespace breact.app
+
+fn is_mac() -> bool { std.os.target_os() == 1 }
+
+priv fn opened(source: str) -> App
+needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake } fails { OpenError } {
+    App.open("made.js", std.bytes.of_str(source), Options { width: 300.0, height: 200.0, is_hidden: true })?
+}
+
+/// Goes on until the program should end, or `is_done`, or for ten seconds.
+fn App.run_until(mut app: App, is_done: App -> bool) -> Option<u8>
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock } {
+    let end = std.perf.now_ns() + 10_000_000_000
+    while std.perf.now_ns() < end {
+        if app.turn(1_000) is .Some(code) { return .Some(code) }
+        if is_done(app) { return .None }
+    }
+    .None
+}
+
+priv fn texts(lines: Vec<Line>, is_error: bool) -> str { std.text.join([line.text.clone() for line in lines if line.is_error == is_error], "|") }
+
+test "an app that loads writes its lines and goes on after a later error" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = opened("console.log('one'); console.warn('two'); setTimeout(function later() { throw new Error('three') }, 30)")?
+        defer app.close()
+        assert app.run_until({ app => app.is_loaded() }) is .None
+        assert app.is_loaded()
+        assert app.run_until({ app => app.lines.len() >= 4 }) is .None
+        let lines = app.take_lines()
+        assert texts(lines, false) == "one"
+        let errors = texts(lines, true)
+        std.test.assert_msg(errors.starts_with("two|Error: three|") && errors.contains("later (made.js:1"), errors)
+        assert app.turn(0) is .None
+    }
+}
+
+test "an app that throws while it loads ends with 1 and a stack" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        for (source, expected) in [("\nfunction broken() { null.x }\nbroken()", "broken (made.js:2"), ("let = = 1", "made.js:1"), ("throw 'plain'", "plain")] {
+            let app = opened(source)?
+            defer app.close()
+            assert app.run_until({ app => app.is_loaded() }) == .Some(1u8)
+            let errors = texts(app.take_lines(), true)
+            std.test.assert_msg(errors.contains(expected) && !errors.contains(LOADED), errors)
+        }
+    }
+}
+
+test "an app whose window can't be drawn says so, and ends if nobody has seen a frame" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        for has_drawn in [false, true] {
+            let app = opened("")?
+            defer app.close()
+            if has_drawn { assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None }
+            // The renderer refuses a closed window.
+            app.window.close()
+            app.is_due = true
+            for _ in 0..3 {
+                let end = app.turn(0)
+                assert if has_drawn { end is .None } else { end == .Some(1u8) }
+            }
+            assert texts(app.take_lines(), true) == "the window can't be drawn: RenderError.Unavailable"
+        }
+    }
+}
+
+test "the root has the size of the window, also after it changed" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = opened("")?
+        defer app.close()
+        assert app.run_until({ app => app.is_loaded() }) is .None
+        for (width, height) in [(300i32, 200i32), (410, 260)] {
+            app.window.set_size(width.to_u32(), height.to_u32())
+            let _ = app.run_until({ app => app.size.width.to_i32() == width * 1000 && !app.is_due })
+            let size = app.runtime.call { mut lane => lane.thread().roots()[0].root.state().size }
+            assert size.width_milli == width * 1000 && size.height_milli == height * 1000
+            assert app.window.read_pixels().len() == app.size.device_width.to_u64() * app.size.device_height.to_u64() * 4
+        }
+    }
+}
+
+test "closing the window ends the app with 0, also while JavaScript is busy" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        for source in ["", "for (;;) {}"] {
+            let app = opened(source)?
+            defer app.close()
+            let _ = app.turn(20)
+            app.window.drive_close()
+            assert app.run_until({ _app => false }) == .Some(0u8)
+        }
+    }
+}
+
+test "timers and animation frames wake the window, and nothing does at rest" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = opened("let n = 0; function next() { if (++n < 10) requestAnimationFrame(next); else setTimeout(() => console.log(n), 50) } requestAnimationFrame(next)")?
+        defer app.close()
+        let start = std.perf.now_ns()
+        // Far longer than all of it takes, so only a wake ends these waits in time.
+        while app.lines.is_empty() && std.perf.now_ns() - start < 20_000_000_000 { assert app.turn(20_000) is .None }
+        let took = (std.perf.now_ns() - start) / 1_000_000
+        std.test.assert_msg(took >= 150 && took < 5_000 && texts(app.take_lines(), false) == "10", "$took ms")
+        let (start, turns) = (std.perf.now_ns(), 0u32)
+        while std.perf.now_ns() - start < 300_000_000 {
+            assert app.turn(310) is .None
+            turns += 1
+        }
+        std.test.assert_msg(turns <= 5, "$turns turns at rest")
+    }
+}
+
+test "a covered window rests and draws nothing, but the app goes on" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = opened("let n = 0; function next() { n++; requestAnimationFrame(next) } next(); function say() { console.log(n); setTimeout(say, 50) } say()")?
+        defer app.close()
+        assert app.run_until({ app => app.is_loaded() && !app.is_due && app.lines.len() >= 5 }) is .None
+        let before = app.take_lines()
+        assert before[0].text != before[before.len() - 1].text
+        app.window.drive_cover(true)
+        assert app.turn(1_000) is .None
+        app.window.set_size(410, 260)
+        let _ = app.take_lines()
+        let (start, turns) = (std.perf.now_ns(), 0u32)
+        while std.perf.now_ns() - start < 400_000_000 {
+            assert app.turn(400) is .None
+            turns += 1
+        }
+        let covered = app.take_lines()
+        std.test.assert_msg(covered.len() >= 3 && covered[1].text == covered[covered.len() - 1].text, texts(covered, false))
+        // At 60 frames a second these would be more than 24.
+        std.test.assert_msg(turns <= 16, "$turns turns")
+        assert app.size.width == 410_000 && app.is_due
+        // The page knows it too, and makes no scenes.
+        assert !app.page.wants_frames(app.runtime)
+        app.window.drive_cover(false)
+        assert app.turn(1_000) is .None
+        assert !app.is_due
+        assert app.run_until({ app => app.lines.len() >= 3 }) is .None
+        let after = app.take_lines()
+        assert after[after.len() - 1].text != covered[0].text
+    }
+}
+
+/// Not for AddressSanitizer, which keeps what is freed.
+test "opening and closing an app many times takes no more memory" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        // The first ones fill the caches of the system. The other 30 leave about 20 KiB, and 110 if only the view stays.
+        let first = (0u64, 0u64)
+        for i in 0..40 {
+            let app = opened("console.log('up')")?
+            assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None
+            app.close()
+            if i == 9 { first = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024) }
+        }
+        let (heap, gpu) = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024)
+        std.test.assert_msg(first.0 > 1_000 && heap + gpu < first.0 + first.1 + 70, "heap ${first.0} KiB, and then $heap, and GPU ${first.1} KiB, and then $gpu")
+    }
+}

@@ -95,7 +95,7 @@ The caret, the selection and the line below a composition have the places and si
 - **`order`** for flex items is not in the wire format.
 - **A box that is entirely left of the page** still counts for how far one can scroll down.
 - **The shift of a `sticky` box** is not in the answer to a measure.
-- **Fonts** need a `Shaper` of the system. No system has one yet. The tests have one with letters of one width.
+- **Fonts** need a `Shaper` of the system. Only the Mac has one. The tests here have one with letters of one width.
 - **Selecting:** only text in fields can be selected and copied.
 - **Compositions:** JavaScript gets their text as edits, and no events for their start and end.
 - **A key that JavaScript never answers,** although it could prevent it, holds all later input of the root. Meanwhile `text_target` says where the caret was before.
