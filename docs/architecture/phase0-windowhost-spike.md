@@ -2,6 +2,8 @@
 
 This document records the empirical findings from Phase 0 (`T0.2`) for `pkg/host` (`breact.host`) running against Blood `0.0.23` (`pkg/ui` and `pkg/ui/desktop`).
 
+**The code that this page describes is gone.** [Section 8 of the native bridge](native-bridge.md#8-what-stays-of-pkghost-and-the-renderer) says what replaced it. The measurements stay as a record of that time.
+
 ## Verdict
 
 An external Blood `0.0.23` package (`pkg/host`) can own `ui.Window` lifecycle and submit custom multi-plane GPU frames and accessibility updates directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update` without importing or calling `ui.Scene`, `ui.View`, `ui.Window.flush`, `Window.core.fb`, or `Window.a11y_*`.

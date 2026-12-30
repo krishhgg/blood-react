@@ -88,6 +88,7 @@ test('shorthands', () => {
 
 test('font families', () => {
   assert.deepEqual(values('font-["Open_Sans",Arial_Black,serif]'), { 'font-family': ['string', '"Open Sans", Arial Black, serif'] });
+  assert.deepEqual(values(`font-['serif',Arial]`), { 'font-family': ['string', '"serif", Arial'] });
   assert.deepEqual(values(String.raw`[font-family:\33_a]`), { 'font-family': ['string', '"3a"'] });
   // In browsers every character outside of ASCII can be part of a name.
   for (const name of ['My©Font', 'x®', 'a\u00a0b', '©\\2a', '\u{1f600}']) {
@@ -103,6 +104,7 @@ test('conditions', () => {
     'min-[768px]:p-1': [['md']],
     'min-[768.0px]:p-1': [['md']],
     'dark:md:hover:p-1': [['dark', 'md', 'hover']],
+    '2xl:group-hover:focus:p-1': [['2xl', 'group-hover', 'focus']],
     'data-open:p-1': [['data-[open]']],
     'data-[size=very_big]:p-1': [['data-[size=very big]']],
     'aria-checked:p-1': [['aria-[checked=true]']],
@@ -352,6 +354,7 @@ test('utilities of the app', async () => {
     @utility parent { --number: inherit; width: var(--number, 8px); }
     @utility aside { --tw-aside: 2px !important; height: 5px; }
     @utility beside { --tw-beside: 2px; height: 5px; }
+    @utility root-later { width: var(--same); @media (width >= 40rem) { --base: 9px; } }
     @utility nested { --other: var(--number); --number: 9px; width: var(--other); }`);
   assert.deepEqual(values('cut', own), { display: ['enum', 4], 'max-lines': ['int32', 2], width: ['milli_px', 5000] });
   assert.deepEqual(values('uncut', own), { display: ['enum', 3], 'max-lines': ['enum', 1001] });
@@ -394,6 +397,7 @@ test('utilities of the app', async () => {
   // A class of that element can set the other one.
   assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and other classes of the page can change --tw-leading']);
   assert.deepEqual(reasons('leading-(--from-page)', own), reasons('w-(--from-page)', own));
+  assert.deepEqual(width('root-later'), [['width', 3000]]);
   assert.deepEqual(width('strong'), [['width', 6000]]);
   assert.deepEqual(width('unset'), [['width', 8000]]);
   assert.deepEqual(width('nested'), [['width', 9000]]);

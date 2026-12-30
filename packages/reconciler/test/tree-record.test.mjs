@@ -927,3 +927,36 @@ test('typing is safe in every short order of edits, answers, commits and failure
     t.diagnostic(`${controlled ? 'controlled' : 'uncontrolled'}: ${seen.size} states from ${orders} orders of up to ${depth} steps`);
   }
 });
+
+test('the node of an event is found until React removes it, and only in its epoch', () => {
+  const { record, view, commit, send } = setup();
+  const parent = view({}, record.root);
+  const child = view({}, parent);
+  assert.equal(record.findNode(1n, { index: 2, gen: 1 }), null, 'before the first commit');
+  commit();
+  assert.equal(record.findNode(1n, { index: 2, gen: 1 }), child);
+  for (const [epoch, index, gen] of [[2n, 2, 1], [1n, 2, 2], [1n, 0, 0], [1n, 3, 1]]) assert.equal(record.findNode(epoch, { index, gen }), null);
+  record.removeChild(record.root, parent);
+  assert.equal(record.findNode(1n, { index: 2, gen: 1 }), null, 'before its delete is sealed');
+  commit();
+  const next = view({}, record.root);
+  commit();
+  assert.deepEqual([1, 2].map(gen => record.findNode(1n, { ...record.nodeId(next), gen })), [null, next]);
+  record.rebuild(2n);
+  assert.equal(record.findNode(2n, record.nodeId(next)), next);
+  assert.equal(record.findNode(1n, record.nodeId(next)), null);
+});
+
+test('the app can put a text into an input, and a value of React stays its own', () => {
+  const { record, field, commit } = setup();
+  const [free, controlled] = [field({ default_value: 'a' }), field({ value: 'b' })];
+  commit();
+  record.setText(free, 'c');
+  record.setText(controlled, 'd');
+  assert.deepEqual(kinds(commit()), ['SetText', 'SetEditState', 'SetText', 'SetEditState']);
+  assert.deepEqual([free.input.text, controlled.input.text], ['c', 'd']);
+  assert.equal(record.restoreValue(controlled), true);
+  assert.equal(controlled.input.text, 'b');
+  assert.throws(() => record.setText(free, '\ud800'));
+  assert.equal(free.input.text, 'c');
+});

@@ -1,0 +1,87 @@
+/// Fonts and shaping with CoreText, with the fonts that Chrome takes on the Mac.
+namespace breact.coretext
+
+pub extern service CoreText {
+    fn open() -> u64 = "breact_coretext_open"
+    fn close(store: u64) = "breact_coretext_close"
+    fn font(store: u64, families: [u8], size: i32, weight: u32, letter_spacing: i32) -> u32 = "breact_coretext_font"
+    fn first_face(store: u64, font: u32) -> u32 = "breact_coretext_first_face"
+    fn metrics(store: u64, face: u32, mut out: [i32]) = "breact_coretext_metrics"
+    fn shape(store: u64, font: u32, text: [u8], is_right_to_left: i32, has_letter_spacing: i32) -> u64 = "breact_coretext_shape"
+    fn take(store: u64, mut out: [i32]) = "breact_coretext_take"
+    fn mask(store: u64, face: u32, id: u32, scale: u32, place: u32, shade: u32, mut out: [i32]) -> u64 = "breact_coretext_mask"
+    fn take_pixels(store: u64, mut out: [u8]) = "breact_coretext_take_pixels"
+}
+
+/// The opened fonts, which shaping and drawing share. Only one thread at a time may use them.
+pub service Fonts {
+    fn store() -> u64
+}
+
+/// Keeps each font that was asked for until the layer ends.
+pub layer Fonts.Opened: Fonts needs { CoreText } {
+    let opened: u64 = open()
+    defer close(opened)
+
+    fn store() -> u64 { opened }
+}
+
+priv fn open() -> u64 needs { CoreText } { CoreText.open() }
+
+priv fn close(store: u64) needs { CoreText } { CoreText.close(store) }
+
+pub layer Shaper: breact.text.Shaper needs { CoreText, Fonts } {
+    fn font(request: breact.text.FontRequest) -> u32 {
+        CoreText.font(Fonts.store(), std.bytes.of_str(installed_names(request.families)), request.size, request.weight, request.letter_spacing)
+    }
+
+    fn span(font: u32) -> breact.text.Span {
+        let metrics = metrics_of(CoreText.first_face(Fonts.store(), font))
+        breact.text.Span {
+            font,
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            line_gap: metrics.line_gap,
+            space: width_of(font, " ", true),
+            least_tab: width_of(font, "0", false) / 2,
+            hyphen: width_of(font, "\u{2010}", false),
+            ellipsis: width_of(font, "\u{2026}", false),
+        }
+    }
+
+    fn metrics(number: u32) -> breact.text.Metrics { metrics_of(number) }
+
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<breact.text.Cluster>, mut glyphs: Vec<breact.text.ShapedGlyph>) {
+        let out = shaped(font, text, is_right_to_left, true)
+        let at: u64 = 1
+        for _ in 0..out[0] {
+            clusters.push(breact.text.Cluster { from: out[at].to_u32(), advance: out[at + 1], metrics: out[at + 2].to_u32() })
+            at += 3
+        }
+        while at < out.len() {
+            glyphs.push(breact.text.ShapedGlyph { from: out[at].to_u32(), face: out[at + 1].to_u32(), id: out[at + 2].to_u32(), x: out[at + 3], y: out[at + 4] })
+            at += 5
+        }
+    }
+}
+
+priv fn metrics_of(face: u32) -> breact.text.Metrics needs { CoreText, Fonts } {
+    let out: Vec<i32> = [0, 0, 0]
+    CoreText.metrics(Fonts.store(), face, mut out)
+    breact.text.Metrics { ascent: out[0], descent: out[1], line_gap: out[2] }
+}
+
+/// The numbers that breact_coretext.h describes.
+priv fn shaped(font: u32, text: str, is_right_to_left: bool, has_letter_spacing: bool) -> Vec<i32> needs { CoreText, Fonts } {
+    let count = CoreText.shape(Fonts.store(), font, std.bytes.of_str(text), if is_right_to_left { 1 } else { 0 }, if has_letter_spacing { 1 } else { 0 })
+    let out: Vec<i32> = Vec.filled(count, 0)
+    CoreText.take(Fonts.store(), mut out)
+    out
+}
+
+priv fn width_of(font: u32, text: str, has_letter_spacing: bool) -> i32 needs { CoreText, Fonts } {
+    let out = shaped(font, text, false, has_letter_spacing)
+    let width: i32 = 0
+    for i in 0..out[0].to_u64() { width += out[2 + 3 * i] }
+    width
+}

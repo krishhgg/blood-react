@@ -1,0 +1,65 @@
+/// The value of `font-family` as names of fonts on the Mac.
+namespace breact.coretext
+
+/// A name and a zero byte for each family. The font of the system has an empty name.
+priv fn installed_names(families: str) -> str {
+    let names = ""
+    let at: u64 = 0
+    while at < families.len() {
+        let (name, is_quoted, end) = next_family(families, at)
+        at = end
+        if name.is_empty() { continue }
+        let known = if is_quoted { Option<str>.None } else { generic(std.text.ascii_lower_str(name)) }
+        match known {
+            .Some(each) => {
+                if each == UNKNOWN { continue }
+                names.push(each)
+            }
+            .None => names.push(name),
+        }
+        names.push("\0")
+    }
+    names
+}
+
+const UNKNOWN: str = "?"
+
+/// What Chrome takes for a name that is not the one of a font. It does not know the `ui-` names but `system-ui`, and
+/// goes on with the next family of the list.
+priv fn generic(name: str) -> Option<str> {
+    match name {
+        "system-ui" | "blinkmacsystemfont" => .Some(""),
+        "sans-serif" => .Some("Helvetica"),
+        "serif" => .Some("Times"),
+        "monospace" => .Some("Menlo"),
+        "cursive" => .Some("Apple Chancery"),
+        "fantasy" => .Some("Papyrus"),
+        "ui-sans-serif" | "ui-serif" | "ui-monospace" | "ui-rounded" => .Some(UNKNOWN),
+        _ => .None,
+    }
+}
+
+/// The name that starts at `from`, whether it is quoted, and where the next one starts.
+priv fn next_family(families: str, from: u64) -> (str, bool, u64) {
+    let name = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let is_quoted = false
+    let at = from
+    while at < families.len() {
+        let byte = families.byte(at)
+        at += 1
+        if quote != 0 {
+            if byte == quote { quote = 0 } else if byte != 0 { name.push_byte(byte) }
+        } else if byte == 44 {
+            break
+        } else if byte == 34 || byte == 39 {
+            quote = byte
+            is_quoted = true
+        } else if byte > 32 || (name.len() > 0 && !is_quoted) {
+            // A space inside of a name belongs to it, and several are one.
+            if byte > 32 || name.byte(name.len() - 1) != 32 { name.push_byte(if byte > 32 { byte } else { 32 }) }
+        }
+    }
+    let text = name.to_str() ?? ""
+    (if is_quoted { text } else { text.trim() }, is_quoted, at)
+}

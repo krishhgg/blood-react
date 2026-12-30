@@ -1,0 +1,21 @@
+Package {
+    name: "breact.host_ime_check"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Env, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "breact.host", allow_ffi: true, caps: [.Env, .Stdio, .Scheduler] },
+        Dep { name: "breact.view" },
+        Dep { name: "breact.wire" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["breact_host_ime_check_*"]
+        macos: Link {
+            c_sources: ["c/keys.m"]
+            include_dirs: ["c"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Carbon"]
+        }
+    } }
+}

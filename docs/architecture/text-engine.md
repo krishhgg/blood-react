@@ -48,7 +48,7 @@ Not there yet: boxes and pictures between the letters of an inline span, the bac
 **White space** follows CSS Text 4.1. Spaces collapse across spans, and a space belongs to the span in which it starts. Two choices where the draft leaves one or browsers agree against it:
 
 - A line end between two CJK characters stays a space, as in Chromium. Firefox removes it.
-- `\r` is white space. In `pre` it has no width.
+- `\r` is white space. In `pre` it has no width, and ends a line only together with the `\n` after it.
 
 At the end of a line, white space that collapses is dropped. In `pre-wrap` it hangs: it does not count for the smallest width, and moves the line only before a line end. With `break-spaces` it takes room and wraps.
 
@@ -60,19 +60,20 @@ At the end of a line, white space that collapses is dropped. In `pre-wrap` it ha
 
 Other choices:
 
-- **Soft hyphen:** A line can end there only if the hyphen has room too. If not, it ends earlier.
-- **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space.
+- **Soft hyphen:** A line can end there only if the hyphen has room too. If not, it ends earlier. White space may stand between the two: `ab\u00AD cd` shows the hyphen too, but not with `break-spaces`. A soft hyphen at the end of a text shows none. Chromium still counts one for the smallest and the largest width there, and we don't.
+- **The separators** U+2028, U+2029 and U+0085 end no line, but a line may end after them. A line never ends beside a vertical tab or a form feed.
+- **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space. A tab at the end of a line hangs. At the end of a text that is centered or at the right, Chromium 159 leaves the white space out of the width of the line if the tab starts outside of the box, and counts it otherwise. We always count it, so such a line can start further left than in Chromium.
 - **The ideographic space** hangs at the end of a line, as in the draft and Firefox. In Chromium it takes room. It is never dropped, and it counts for the smallest and the largest width, as in both browsers.
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
 
 **Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads three arrays.
 
-**Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a wide space, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
+**Checked against data:** `LineBreakTest.txt` has 19,338 strings. 3,173 of them have a control character (general category Cc), which CSS treats in its own way. Of the others, 504 have a letter of a script that needs a dictionary (class SA without marks). The 15,661 that are left were broken with `pre-wrap` in a box without width, and 15,524 break as in Chromium 159, if a cluster is never cut. In 122 of the 137 others there is an ideographic space after a space or a mark, where Chromium does not end a line. The rest have a mark after a zero width space or an ideographic space, or `£(`.
 
 ### Heights
 
-A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
+A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. So does a span of which nothing is left, such as an empty one or a line end that collapsed: it is on the line of what stands before it, or after a line end in the text on the next line, as in Chromium. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
 
 **Other fonts:** With `line-height: normal`, each font that a line uses counts, as in Chromium and Firefox: `abc` in DejaVu Sans at 16px is 19 px high, and 24 px with `日本` from Noto Sans CJK beside it. The first font of a span always counts. With a `line-height` in px only the first one does. The line gap of another font counts as in Chromium, but not in Firefox. The font of an ellipsis or a hyphen does not count.
 
@@ -146,11 +147,27 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 **Selection:** `selection(from, to)` gives one rectangle for each fragment that has a part of it, as high as the line. A selection across a change of direction has a gap, as in browsers.
 
-What builds on these, and is not there yet:
+## Text fields
 
-- **Up and down:** `caret_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: `next_word_end` and `previous_word_start`, by the word rules of UAX 29.
-- **Input** is a text with `pre`, one line that scrolls. **TextArea** is one with `pre-wrap` and `overflow-wrap: break-word`. It has a last empty line after a line end.
-- **IME:** the composed text is put into the value at the selection as a span with an underline. It has the same font, so the shapes don't change. Layout sees an ordinary text.
+[`Editor`](../../pkg/text/src/editor.blood) is the state of an `Input` or a `TextArea`: the text, the selection, what an input method composes, and what can be undone. [`FieldLayout`](../../pkg/text/src/field.blood) is its text on the screen. Neither knows a window or a clipboard. An `Input` is a text with `pre`, and a `TextArea` one with `pre-wrap`. An empty text and one that ends with a line end get a zero width space, so that the caret has a line to stand on.
+
+The rules are those of the Mac:
+
+- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. A click with shift moves the nearer end.
+- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction.
+- **Deleting** to the edge of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines.
+- **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
+- **Undo:** Letters that are typed one after the other are one step, and so are single characters that are deleted. A composition is one step with all that it showed. There are at most 1,000 steps and 16 MB of text.
+
+**React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
+
+Not there yet:
+
+- **Long words** stick out of a `TextArea`, because there is no `overflow-wrap: break-word`. It can be scrolled to the side until then.
+- Ctrl+Y, which puts back what Ctrl+K deleted, and Ctrl+T.
+- A selection that shows line ends.
 
 ## Numbers
 
@@ -306,11 +323,11 @@ Steps 1 to 7 are what this page describes, and they exist.
 | 9. The Linux shaper: Fontconfig, fallback, `letter-spacing`, glyphs for the painter | widths against Chromium, memory and start time |
 | 10. CoreText, then DirectWrite | the same widths with the same font files |
 | 11. The browser as shaper | the oracle's texts, in the page |
-| 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
+| 12. `overflow-wrap`, and the fields in a window | with the slice for editing |
 
 **Open questions:**
 
-- An empty span with a padding or a larger `line-height`. We ignore it.
+- An empty span with a padding. We ignore the padding.
 - Fonts with rules for the space, such as some Arabic ones in Nastaliq.
 
 ## Proposals

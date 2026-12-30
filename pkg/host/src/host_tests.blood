@@ -12,8 +12,24 @@ priv fn hidden() -> Window needs { ui.WindowHost, NativeView, NativeRenderer, Na
     window
 }
 
-/// All that happened until now.
+/// What happened until now, without the modifiers, as keys that are pressed with one also press that.
 priv fn Window.inputs(mut window: Window) -> Vec<breact.view.Input> needs { ui.WindowHost, NativeView } {
+    let found: Vec<breact.view.Input> = []
+    for input in window.all_inputs() { if !is_modifier(input) { found.push(input.clone()) } }
+    found
+}
+
+priv fn is_modifier(input: breact.view.Input) -> bool {
+    let code = match input {
+        .KeyDown { code, .. } => code
+        .KeyUp { code, .. } => code
+        _ => ""
+    }
+    code.starts_with("Shift") || code.starts_with("Alt") || code.starts_with("Meta") || code.starts_with("Control")
+}
+
+/// All that happened until now.
+priv fn Window.all_inputs(mut window: Window) -> Vec<breact.view.Input> needs { ui.WindowHost, NativeView } {
     window.wait(0)
     let all: Vec<breact.view.Input> = []
     while window.next() is .Some(input) { all.push(input) }
@@ -97,7 +113,7 @@ test "a key is a key first, and then text or a command if a field has the focus"
         ])
         window.set_text_target(field(0))
         window.drive_key(KEY_DOWN, 0, "A", SHIFT)
-        window.drive_key(KEY_DOWN, 14, "é")
+        window.drive_key(KEY_DOWN, 14, "e")
         window.drive_key(KEY_DOWN, 51, "\u{7F}", 0, true)
         window.drive_key(KEY_DOWN, 123, "\u{F702}", OPTION | SHIFT)
         window.drive_key(KEY_DOWN, 36, "\r")
@@ -105,8 +121,8 @@ test "a key is a key first, and then text or a command if a field has the focus"
         expect(window.inputs(), [
             .KeyDown { key: "A", code: "KeyA", mods: 1, is_repeat: false },
             .Insert { text: "A", replaces: .None },
-            .KeyDown { key: "é", code: "KeyE", mods: 0, is_repeat: false },
-            .Insert { text: "é", replaces: .None },
+            .KeyDown { key: "e", code: "KeyE", mods: 0, is_repeat: false },
+            .Insert { text: "e", replaces: .None },
             .KeyDown { key: "Backspace", code: "Backspace", mods: 0, is_repeat: true },
             .Edit(.Delete(.Back)),
             .KeyDown { key: "ArrowLeft", code: "ArrowLeft", mods: 5, is_repeat: false },
@@ -186,13 +202,21 @@ test "modifiers are keys of their own" {
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
         let window = hidden()
         defer window.close()
-        window.drive_key(FLAGS_CHANGED, 56, "", 0x20002)
-        window.drive_key(FLAGS_CHANGED, 60, "", 0x20006)
-        window.drive_key(FLAGS_CHANGED, 56, "", 0x20004)
-        expect(window.inputs(), [
+        let all: Vec<breact.view.Input> = []
+        // Left, both, right, both and Command, none.
+        for flags in [0x20002u64, 0x20006, 0x20004, 0x12000E, 0] {
+            assert window.drive_press(FLAGS_CHANGED, 56, flags)
+            for input in window.all_inputs() { all.push(input.clone()) }
+        }
+        expect(all, [
             .KeyDown { key: "Shift", code: "ShiftLeft", mods: 1, is_repeat: false },
             .KeyDown { key: "Shift", code: "ShiftRight", mods: 1, is_repeat: false },
             .KeyUp { key: "Shift", code: "ShiftLeft", mods: 1 },
+            .KeyDown { key: "Shift", code: "ShiftLeft", mods: 9, is_repeat: false },
+            .KeyDown { key: "Meta", code: "MetaLeft", mods: 9, is_repeat: false },
+            .KeyUp { key: "Shift", code: "ShiftLeft", mods: 0 },
+            .KeyUp { key: "Shift", code: "ShiftRight", mods: 0 },
+            .KeyUp { key: "Meta", code: "MetaLeft", mods: 0 },
         ])
     }
 }
@@ -213,7 +237,7 @@ test "an input method composes at the caret, and the field keeps or replaces its
         assert text_state(window) == [-1, -1, 7, 7, 20, 46]
         window.drive_preedit("に", 1, 1)
         window.drive_preedit("日本", 0, 2)
-        assert text_state(window) == [7, 9, 7, 7, 20, 46]
+        assert text_state(window) == [7, 9, 7, 9, 20, 46]
         window.drive_insert("日本")
         assert text_state(window)[0] == -1
         window.drive_insert("e\u{301}", .Some(breact.view.Range16 { from: 3, to: 4 }))
@@ -310,6 +334,259 @@ test "another thread wakes a window that waits" {
     }
 }
 
+/// Key codes of the Mac.
+priv const KEY_E: u32 = 14
+priv const KEY_J: u32 = 38
+priv const KEY_BACKSPACE: u32 = 51
+
+/// Presses and releases a key, with the layout of the user.
+priv fn Window.type_key(window: Window, code: u32, flags: u64 = 0) needs { NativeDriver, std.test.Asserts } {
+    assert window.drive_press(KEY_DOWN, code, flags)
+    assert window.drive_press(KEY_UP, code, flags)
+}
+
+/// Without the keys themselves.
+priv fn only_text(all: Vec<breact.view.Input>) -> Vec<breact.view.Input> {
+    let found: Vec<breact.view.Input> = []
+    for input in all {
+        if input is .KeyDown { .. } || input is .KeyUp { .. } { continue }
+        found.push(input.clone())
+    }
+    found
+}
+
+priv fn text_of(text: str) -> breact.view.Input { .Insert { text: text.clone(), replaces: .None } }
+
+priv fn preedit(text: str, from: u32, to: u32) -> breact.view.Input {
+    .Preedit { text: text.clone(), selection: breact.view.Range16 { from, to }, replaces: .None }
+}
+
+test "real keys go through the queue of the app, and dead keys make accents" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        std.test.assert_msg(window.drive_is_us(), "this test needs the U.S. layout of the keyboard, and doesn't change that of the user")
+        // No field has the focus.
+        window.type_key(KEY_E, OPTION)
+        window.type_key(KEY_J)
+        expect(only_text(window.inputs()), [])
+        window.set_text_target(field(0))
+        window.type_key(KEY_J)
+        expect(window.inputs(), [
+            .KeyDown { key: "j", code: "KeyJ", mods: 0, is_repeat: false },
+            text_of("j"),
+            .KeyUp { key: "j", code: "KeyJ", mods: 0 },
+        ])
+        window.type_key(KEY_E, OPTION)
+        expect(window.inputs(), [
+            .KeyDown { key: "Dead", code: "KeyE", mods: 4, is_repeat: false },
+            preedit("´", 1, 1),
+            .KeyUp { key: "Dead", code: "KeyE", mods: 4 },
+        ])
+        window.type_key(KEY_E)
+        expect(only_text(window.inputs()), [text_of("é")])
+        window.type_key(KEY_E, OPTION)
+        window.type_key(KEY_J)
+        // There is no j with an accent.
+        expect(only_text(window.inputs()), [preedit("´", 1, 1), text_of("j\u{301}")])
+        window.type_key(KEY_E, OPTION)
+        window.type_key(KEY_BACKSPACE)
+        expect(only_text(window.inputs()), [preedit("´", 1, 1), text_of("´"), .Edit(.Delete(.Back))])
+        // The field ended it, so the accent is forgotten.
+        window.type_key(KEY_E, OPTION)
+        expect(only_text(window.inputs()), [preedit("´", 1, 1)])
+        window.end_preedit()
+        window.type_key(KEY_E)
+        expect(only_text(window.inputs()), [text_of("e")])
+        let _ = window.all_inputs()
+        assert window.drive_press(FLAGS_CHANGED, 56, SHIFT)
+        assert window.drive_press(KEY_DOWN, KEY_J, SHIFT)
+        assert window.drive_press(FLAGS_CHANGED, 56, 0)
+        expect(window.all_inputs(), [
+            .KeyDown { key: "Shift", code: "ShiftLeft", mods: 1, is_repeat: false },
+            .KeyDown { key: "J", code: "KeyJ", mods: 1, is_repeat: false },
+            text_of("J"),
+            .KeyUp { key: "Shift", code: "ShiftLeft", mods: 0 },
+        ])
+    }
+}
+
+/// The events of Blood itself, that `wait` leaves out: only the kinds of those that are input.
+priv fn Window.blood_input(mut window: Window, wait_ms: u64 = 0) -> Vec<u32> needs { ui.WindowHost } {
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    let count = window.inner.poll(wait_ms, mut events)
+    let kinds: Vec<u32> = []
+    for event in events[0..count] {
+        let is_leave = event.kind == ui.engine.EV_MOVE && event.a == -16 && event.b == -16
+        let is_input = match event.kind {
+            ui.engine.EV_MOVE | ui.engine.EV_DOWN | ui.engine.EV_UP | ui.engine.EV_SCROLL | ui.engine.EV_KEY | ui.engine.EV_TEXT => true
+            ui.engine.EV_PREEDIT | ui.engine.EV_COMMIT | ui.engine.EV_KEY_UP => true
+            _ => false
+        }
+        if is_input && !is_leave { kinds.push(event.kind) }
+    }
+    kinds
+}
+
+test "what reaches the view doesn't come from Blood a second time" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        for target in [Option<TextTarget>.None, field(0)] {
+            window.set_text_target(target)
+            window.type_key(KEY_J)
+            window.type_key(KEY_E, OPTION)
+            window.type_key(KEY_BACKSPACE)
+            assert window.blood_input() == []
+            let count = 0u32
+            while window.next() is .Some(input) { if input is .KeyDown { .. } && !is_modifier(input) { count += 1 } }
+            assert count == 3
+        }
+    }
+}
+
+/// Waits up to two seconds for as much input as `count`, and a little longer for what may come twice. It leaves out
+/// what a real pointer over the window does.
+priv fn Window.real_inputs(mut window: Window, count: u64) -> Vec<breact.view.Input> needs { ui.WindowHost, NativeView, std.test.Asserts } {
+    let end = std.perf.now_ns() + 2_000_000_000
+    let found: Vec<breact.view.Input> = []
+    let quiet = 0u32
+    while quiet < 5 && std.perf.now_ns() < end {
+        assert window.blood_input(10) == []
+        if found.len() >= count { quiet += 1 }
+        while window.next() is .Some(input) {
+            if input is .PointerMove { .. } || input is .PointerLeave || is_modifier(input) { continue }
+            found.push(input.clone())
+        }
+    }
+    found
+}
+
+priv layer NoGlyphs: breact.paint.GlyphSource {
+    fn shade(_red: u8, _green: u8, _blue: u8) -> u32 { 0 }
+    fn mask(_face: u32, _id: u32, _scale: u32, _place: u32, _shade: u32, mut _pixels: Vec<u8>) -> breact.paint.Mask { breact.paint.Mask {} }
+}
+
+/// A round button on a light ground, in a window of 300 by 200 px.
+priv fn a_button() -> breact.scene.Scene {
+    let scene = breact.scene.Scene.new(300_000, 200_000)
+    scene.background = 0xF3F4_F6FF
+    scene.items.push(.Box(breact.scene.Box {
+        node: breact.wire.NodeId { index: 1, gen: 1 },
+        rect: breact.scene.Rect { x: 50_000, y: 60_000, width: 200_000, height: 80_000 },
+        radius: [16_000, 16_000, 16_000, 16_000],
+        fill: 0x2563_EBFF,
+    }))
+    scene
+}
+
+/// The variable of the environment, or "".
+priv fn asked(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name).unwrap_or("") }
+
+test "a visible window gets the focus, each input once, and the frames of the display" {
+    // It takes the focus for some seconds, so it only runs if asked to.
+    let (is_asked, picture) = provide { std.sys.SystemEnv } { (asked("BREACT_RUN_VISIBLE_TESTS") == "1", asked("BREACT_PICTURE")) }
+    if !is_mac() || !is_asked { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, NoGlyphs } {
+        let window = hidden()
+        defer window.close()
+        let painter = breact.paint.Painter.new()
+        window.show()
+        let focus = window.real_inputs(1)
+
+        // All is tried before anything fails, so that one run says what this Mac can do.
+        window.set_frames(true)
+        let has_link = window.has_link
+        let (frames, drawn) = (0u32, 0u32)
+        let start = std.perf.now_ns()
+        while std.perf.now_ns() - start < 500_000_000 {
+            window.wait(100)
+            frames += 1
+            let size = window.size()
+            painter.paint(a_button(), size.scale, size.device_width, size.device_height)
+            if window.draw(mut painter) is .Ok(.Drawn) { drawn += 1 }
+        }
+        window.set_frames(false)
+        let idle = window.wakes()
+        let _ = window.inputs()
+        let is_saved = picture == "" || window.screenshot(picture)
+
+        window.set_text_target(field(0))
+        window.drive_mouse(MOUSE_DOWN, 100.0, 90.0)
+        window.drive_mouse(MOUSE_UP, 100.0, 90.0)
+        window.drive_wheel(100.0, 90.0, 0, -7, 1)
+        let pointer = window.real_inputs(3)
+        window.type_key(KEY_J)
+        window.drive_key(KEY_DOWN, 8, "c", COMMAND)
+        window.type_key(KEY_E, OPTION)
+        window.type_key(KEY_E)
+        let keys = window.real_inputs(11)
+
+        let size = window.size()
+        std.test.assert_msg(focus == [.WindowFocus(true)] && has_link && drawn >= 15 && idle <= 8 && is_saved,
+            "focus: $focus, display link: $has_link, in 500 ms $frames frames and $drawn drawn, then $idle in 300 ms, picture: $is_saved, $size. Is the screen on and unlocked? Then: $pointer, $keys")
+        expect(pointer, [
+            .PointerDown { x: 100_000, y: 90_000, button: 1, clicks: 1, mods: 0x10 },
+            .PointerUp { x: 100_000, y: 90_000, button: 1, mods: 0 },
+            .Wheel { x: 100_000, y: 90_000, delta_x: 0, delta_y: 7000, phase: 1, mods: 0 },
+        ])
+        expect(keys, [
+            .KeyDown { key: "j", code: "KeyJ", mods: 0, is_repeat: false },
+            text_of("j"),
+            .KeyUp { key: "j", code: "KeyJ", mods: 0 },
+            .KeyDown { key: "c", code: "KeyC", mods: 8, is_repeat: false },
+            .Edit(.Copy),
+            .KeyDown { key: "Dead", code: "KeyE", mods: 4, is_repeat: false },
+            preedit("´", 1, 1),
+            .KeyUp { key: "Dead", code: "KeyE", mods: 4 },
+            .KeyDown { key: "e", code: "KeyE", mods: 0, is_repeat: false },
+            text_of("é"),
+            .KeyUp { key: "e", code: "KeyE", mods: 0 },
+        ])
+    }
+}
+
+test "no text of an input method is lost, cut or late" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.set_text_target(field(3))
+        // 𠮷 has two units.
+        window.drive_preedit("𠮷日本", 2, 3)
+        assert text_state(window) == [3, 7, 5, 6, 20, 46]
+        window.drive_insert("𠮷日本")
+        assert text_state(window) == [-1, -1, 7, 7, 20, 46]
+        window.drive_insert("🎉")
+        window.drive_preedit("k", 1, 1)
+        assert text_state(window) == [9, 10, 10, 10, 20, 46]
+        window.drive_unmark()
+        expect(window.inputs(), [preedit("𠮷日本", 2, 3), text_of("𠮷日本"), text_of("🎉"), preedit("k", 1, 1), .EndPreedit])
+        // Longer and more than Blood's own events can hold.
+        let long = ""
+        for _ in 0..400 { long = "日$long" }
+        window.drive_insert(long)
+        let expected: Vec<breact.view.Input> = [text_of(long)]
+        for i in 0..20 {
+            window.drive_insert("$i")
+            expected.push(text_of("$i"))
+        }
+        expect(window.inputs(), expected)
+        // The field ends the composition before anybody looked at it.
+        window.drive_preedit("ka", 2, 2)
+        window.end_preedit()
+        expect(window.inputs(), [])
+        window.drive_preedit("ka", 2, 2)
+        window.set_text_target(.None)
+        expect(window.inputs(), [])
+        window.set_text_target(field(0))
+        window.drive_preedit("n", 1, 1)
+        expect(window.inputs(), [preedit("n", 1, 1)])
+    }
+}
+
 /// The sizes that a drag of an edge went through.
 priv struct Sizes { host: u64, seen: Vec<(i32, i32)> }
 
@@ -341,7 +618,7 @@ test "each size is drawn while the user drags an edge" {
 }
 
 /// How often `wait` returns in 300 ms. The system sends a few events of its own, but not one for each frame.
-priv fn Window.wakes(mut window: Window) -> u64 needs { ui.WindowHost } {
+priv fn Window.wakes(mut window: Window) -> u64 needs { ui.WindowHost, NativeView } {
     let end = std.perf.now_ns() + 300_000_000
     let count = 0u64
     while std.perf.now_ns() < end {

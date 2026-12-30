@@ -66,8 +66,30 @@ jobs:
           node-version: '22'
       - name: Install Tailwind, the CSS parser and the compiler from the lockfile
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check the translation
+      - name: Check the translation and the recorded answers of Chromium
         run: corepack pnpm test
+      - name: Check that broken code is noticed
+        run: corepack pnpm test:breaks
+
+  react-app:
+    name: React apps with Tailwind classes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install from the lockfiles
+        run: for each in tailwind reconciler core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+      - name: Build what the apps are built with
+        run: for each in tailwind reconciler core; do (cd "packages/$each" && corepack pnpm build); done
+      - name: Build apps and run them on the reference model of the host
+        run: cd packages/cli && corepack pnpm test
+      - name: Build the first app with its own script, and run its tests
+        run: demos/first-app/build.sh && cd demos/first-app && corepack pnpm test
 
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
@@ -177,6 +199,22 @@ jobs:
       - name: Blood lint
         run: blood lint
 
+      # The other window tests keep their windows hidden. This one needs a screen that is on, and the focus.
+      - name: A visible window on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 4
+        env:
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_PICTURE: ${{ runner.temp }}/window.png
+        run: blood test --timeout 60 -k "a visible window" pkg/host
+
+      - name: Keep the picture of the window
+        if: runner.os == 'macOS' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window
+          path: ${{ runner.temp }}/window.png
+
       - name: Blood test
         run: blood test
 
@@ -267,6 +305,16 @@ jobs:
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
           node adapters/quickjs/run-page.mjs --asan
+
+      - name: React apps with Tailwind classes in QuickJS on the native lane
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+          (cd packages/tailwind && corepack pnpm build)
+          (cd packages/cli && corepack pnpm test:native)
+          (cd demos/first-app && corepack pnpm test:native)
 
       - name: No-webview audit self-test
         shell: bash

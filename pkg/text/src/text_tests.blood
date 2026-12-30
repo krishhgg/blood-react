@@ -11,7 +11,7 @@ priv fn paragraph_of(white_space: WhiteSpace, move spans: Vec<Span>, texts: Vec<
     let clusters: Vec<Cluster> = []
     let at: u64 = 0
     for char in content.text.chars() {
-        let is_shown = char != 10 && char != 0xAD && line_class(properties(char)) != LINE_CM
+        let is_shown = char != 10 && char != 13 && char != 0xAD && line_class(properties(char)) != LINE_CM
         clusters.push(Cluster { from: at.to_u32(), advance: if is_shown { 10_000 } else { 0 }, metrics: if char >= 0x4E00 && char < 0xA000 { 1 } else { 0 } })
         at += std.text.decode_char(content.text, at).len
     }
@@ -55,11 +55,40 @@ test "words wrap at spaces" {
 test "line ends in the text" {
     assert broken(.PreLine, "a  b\n\nc\n", 90_000) == "a b\n|\n|c\n"
     assert broken(.Pre, "a  b\nc", 10_000) == "a  b\n|c"
+    // As in Chromium, a carriage return alone ends no line.
+    for white_space in [WhiteSpace.Pre, WhiteSpace.PreWrap, WhiteSpace.BreakSpaces] {
+        assert broken(white_space, "ab\r\ncd\r\n", 90_000) == "ab\r\n|cd\r\n" && broken(white_space, "ab\rcd", 90_000) == "ab\rcd"
+    }
+    assert paragraph(.Pre, "ab\r\ncd").widths() == (20_000, 20_000)
+}
+
+test "a line may end after a separator of Unicode, but does not have to" {
+    for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        assert broken(.Normal, "ab${separator}cd", 90_000) == "ab${separator}cd"
+        assert broken(.Normal, "ab${separator}cd", 30_000) == "ab$separator|cd"
+        assert broken(.Normal, "ab${separator}\u{201D}c", 0) == "ab$separator|\u{201D}c"
+        assert broken(.Normal, "ab$separator cd", 0) == "ab$separator |cd"
+        assert broken(.Pre, "ab${separator}cd", 0) == "ab${separator}cd"
+    }
+    assert broken(.Normal, "ab\u{B}cd\u{C}ef", 0) == "ab\u{B}cd\u{C}ef"
 }
 
 test "a soft hyphen needs room for its hyphen" {
     assert broken(.Normal, "ab\u{AD}cd\u{AD}ef", 50_000) == "ab\u{AD}cd\u{AD}-|ef"
     assert broken(.Normal, "ab\u{AD}cd\u{AD}ef", 40_000) == "ab\u{AD}-|cd\u{AD}ef"
+}
+
+test "a soft hyphen before white space shows its hyphen too" {
+    let text = "x abcdef\u{AD} ghi"
+    assert broken(.Normal, text, 90_000) == "x abcdef\u{AD} -|ghi" && broken(.Normal, text, 89_000) == "x |abcdef\u{AD} -|ghi"
+    assert paragraph(.Normal, text).widths() == (70_000, 120_000)
+    // With `break-spaces` the space itself is at the end of the line, and at a line end in the text nothing was broken.
+    assert broken(.BreakSpaces, text, 90_000) == "x abcdef\u{AD} |ghi"
+    assert broken(.PreWrap, "ab\u{AD}\ncd", 90_000) == "ab\u{AD}\n|cd"
+    let kept = paragraph(.PreWrap, "ab\u{AD}  cd")
+    let shown: Vec<str> = []
+    for part in kept.fragments(kept.lines(40_000, .None), .Left, .Clip) { shown.push("${part.from}-${part.to}${part.x / 1_000}+${part.width / 1_000}+${part.hyphen / 1_000}") }
+    assert std.text.join(shown, " ") == "0-40+20+10 4-630+20+0 6-80+20+0"
 }
 
 test "a text fits in the width that it reports" {
@@ -116,6 +145,10 @@ test "tabs go to the next stop with enough room" {
     assert paragraph_of(.Pre, [narrow], [(0, "aaaaaaa\t")]).widths().1 == 160_000
 }
 
+test "a tab that hangs does not move the letters before it to the next line" {
+    assert broken(.PreWrap, "aa \tbb", 50_000) == "aa \t|bb" && broken(.PreWrap, "aa \tbb", 100_000) == "aa \tbb"
+}
+
 test "a line is as high as its spans" {
     let large = Span { parent: 0, line_height: .Px(41_000), ..test_span() }
     let found = paragraph_of(.Normal, [test_span(), large], [(0, "a "), (1, "b"), (0, " c")])
@@ -124,6 +157,31 @@ test "a line is as high as its spans" {
     assert lines.height == 81_000
     // 31 px are left over, and 15 of them go above.
     assert lines.lines[1].baseline == 20_000 + 23_000
+}
+
+/// The heights of the lines in px.
+priv fn heights(white_space: WhiteSpace, texts: Vec<(u32, str)>, width: i64) -> Vec<i64> {
+    let large = Span { line_height: .Px(41_000), ..test_span() }
+    // The last span is in the large one.
+    let found = paragraph_of(white_space, [test_span(), large, Span { parent: 1, ..test_span() }], texts)
+    let all: Vec<i64> = []
+    for line in found.lines(width, .None).lines { all.push(line.height / 1_000) }
+    all
+}
+
+test "a span of which nothing is left makes the line of what is before it higher" {
+    let cases: [Vec<(u32, str)>; 4] = [[(0, "abc "), (1, "\n"), (0, "def")], [(0, "abc "), (1, ""), (0, "def")], [(0, "abc"), (2, ""), (0, " def")], [(1, " "), (0, "abc def")]]
+    for texts in cases {
+        assert heights(.Normal, texts, 40_000) == [41, 20] && heights(.Normal, texts, 90_000) == [41]
+    }
+    assert heights(.Normal, [(0, "abc d"), (1, ""), (0, "ef")], 40_000) == [20, 41]
+    assert heights(.Normal, [(0, "abc def "), (1, " ")], 40_000) == [20, 41]
+    assert heights(.Normal, [(1, " ")], 40_000) == []
+    // After a line end in the text it is on the next line, if there is one.
+    assert heights(.Pre, [(0, "abc\n"), (1, ""), (0, "def")], 90_000) == [20, 41]
+    assert heights(.Pre, [(0, "abc"), (1, ""), (0, "\ndef")], 90_000) == [41, 20]
+    assert heights(.Pre, [(0, "abc\n"), (1, "")], 90_000) == [20]
+    assert heights(.Pre, [(0, "abc "), (1, "\n"), (0, "def")], 90_000) == [41, 20]
 }
 
 test "a line height of 0 is allowed" {
@@ -304,6 +362,7 @@ test "brackets run as what is in them" {
     assert levels("a\u{2067}b\u{2069}א") == "0:0 4:2 5:0 8:1"
     assert levels("א\tב") == "0:1 2:0 3:1"
     assert levels("\u{202B}\u{202C}") == "0:0"
+    assert levels("א ") == "0:1 2:0" && levels("א \u{202B} ") == "0:1 2:0"
 }
 
 priv fn levels(text: str) -> str {

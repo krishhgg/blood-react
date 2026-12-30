@@ -6,6 +6,8 @@ Package {
     test_caps: [.Env, .Fs, .Stdio, .Scheduler]
     deps: [
         Dep { name: "breact.paint" },
+        Dep { name: "breact.scene" },
+        Dep { name: "breact.wire" },
         Dep { name: "breact.view" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.tokens", source: .Blood },
@@ -15,7 +17,7 @@ Package {
         macos: Link {
             c_sources: ["c/renderer.m", "c/view.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Cocoa", "Metal", "QuartzCore"]
+            frameworks: ["Carbon", "Cocoa", "Metal", "QuartzCore"]
         }
         linux: Link { c_sources: ["c/no_window.c"] }
         windows: Link { c_sources: ["c/no_window.c"] }

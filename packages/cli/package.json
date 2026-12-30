@@ -1,0 +1,20 @@
+{
+  "name": "@blood-react/cli",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.2",
+  "bin": { "blood-react": "dist/packages/cli/src/main.js" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs",
+    "test:native": "tsc -p tsconfig.json && node test/quickjs/run.mjs"
+  },
+  "dependencies": {
+    "@blood-react/tailwind": "link:../tailwind",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.0"
+  }
+}

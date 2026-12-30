@@ -22,15 +22,19 @@ export interface StyleRule {
   readonly links: RuleLinks;
 }
 
-type BorderState = 'hidden' | 'shown' | 'shown unless a variable hides it';
+export interface BorderStyle {
+  readonly isHidden: boolean;
+  /** The `--tw-*` variables that the style reads. */
+  readonly reads: readonly string[];
+}
 
 export interface RuleLinks {
-  /** The `--tw-*` variables that the rule sets. */
-  readonly sets: readonly string[];
+  /** The `--tw-*` variables that the rule sets, with their values. */
+  readonly sets: ReadonlyMap<string, string>;
   /** The `--tw-*` variables that the rule reads, with the properties whose values depend on them. */
   readonly reads: ReadonlyMap<string, readonly number[]>;
   /** What the rule says about the border styles of each side, by the number of the border width. */
-  readonly borders: ReadonlyMap<number, BorderState>;
+  readonly borders: ReadonlyMap<number, BorderStyle>;
 }
 
 /** Something that V1 cannot carry. */
@@ -132,7 +136,7 @@ function translateBlock(
     return { gaps };
   }
   const rule = translateDeclarations(className, conditions, declarations, others, context, report);
-  const isEmpty = rule.entries.length + rule.links.borders.size + rule.links.sets.length === 0;
+  const isEmpty = rule.entries.length + rule.links.borders.size + rule.links.sets.size === 0;
   return isEmpty ? { gaps } : { rule, gaps };
 }
 
@@ -144,8 +148,9 @@ function translateDeclarations(
   const variables = { ...context, own: ownVariables(declarations), elsewhere: new Set(others.map(({ property }) => property)) };
   const isLineClamp = hasLineClamp(declarations, variables);
   const entries = new Map<number, StyleEntry>();
+  const sets = new Map([...variables.own].filter(([name]) => name.startsWith('--tw-')));
   const reads = new Map<string, number[]>();
-  const borders = new Map<number, BorderState>();
+  const borders = new Map<number, BorderStyle>();
 
   for (const declaration of declarations) {
     const { property, value, important } = declaration;
@@ -166,9 +171,7 @@ function translateDeclarations(
       const resolved = resolveVariables(value, variables);
       const translated = translateDeclaration(property, resolved.text);
       const sides = borderSides(property).map(idOf);
-      for (const side of sides) {
-        borders.set(side, hidesBorder(resolved.text) ? 'hidden' : resolved.reads.length > 0 ? 'shown unless a variable hides it' : 'shown');
-      }
+      for (const side of sides) borders.set(side, { isHidden: hidesBorder(resolved.text), reads: resolved.reads });
       if (sides.length > 0) continue;
       const ids = translated.map(([css]) => idOf(css));
       translated.forEach(([, style], i) => entries.set(ids[i]!, { property: ids[i]!, ...style }));
@@ -179,8 +182,8 @@ function translateDeclarations(
     }
   }
   // A hidden border has no width, wherever the rule sets one.
-  for (const [property, state] of borders) if (state === 'hidden') entries.set(property, { property, kind: 'milli_px', value: 0 });
-  return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
+  for (const [property, { isHidden }] of borders) if (isHidden) entries.set(property, { property, kind: 'milli_px', value: 0 });
+  return { conditions, entries: [...entries.values()], links: { sets, reads, borders } };
 }
 
 /** Whether this is the variable of a class such as `border-solid`. Children don't inherit it, but the class that says so is `border`. */

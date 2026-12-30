@@ -1,7 +1,7 @@
 import * as wire from '../../../wire/v1/constants.js';
 import { encodeCommitFrames } from './commit-frames.js';
 import { encodeMeasureRequest, encodePresentAuthorization } from './control-frames.js';
-import type { InputEdit } from './node-fields.js';
+import type { InputEdit, NodeFields } from './node-fields.js';
 import { TreeRecord, type EventAcknowledgment, type HostNode, type SealedCommit } from './tree-record.js';
 import { checkU32, checkU64, type CommitIdentity } from './wire-fields.js';
 
@@ -135,6 +135,24 @@ export class RootBridge {
   endCommit(): void {
     this.committing = false;
     this.sendChanges();
+    this.schedule();
+  }
+
+  /** Changes a node without React, such as its style when the pointer comes over it. */
+  updateNode(node: HostNode, fields: NodeFields): void {
+    this.record.update(node, fields);
+    this.sendSoon();
+  }
+
+  /** Puts another text into an input without React. */
+  setText(node: HostNode, text: string): void {
+    this.record.setText(node, text);
+    this.sendSoon();
+  }
+
+  private sendSoon(): void {
+    if (this.committing) return; // React's commit sends it.
+    this.changesDue = true;
     this.schedule();
   }
 

@@ -216,14 +216,27 @@ The browser has one thread and no lock, so it needs no port and no loan: it call
 
 ## 8. What stays of `pkg/host`, and the renderer
 
+The first demo is gone, with its frames in Blood's format, its bands, its fences and its accessibility batches. Accessibility comes back with the tree of `pkg/view`. What there is now:
+
 | Part | |
 | --- | --- |
-| `window.blood`: opening, closing, polling, IME, `EventWake` | stays |
-| `A11yBatch` | stays |
-| `retire.blood` | stays until each renderer reports finished frames |
-| `Frame` | becomes the output of lowering |
-| `BandPlanner` | goes. It compares each box with all before it and ends at 255 bands. Batches in paint order need neither |
-| `spike.blood` | goes with the first real window |
+| `window.blood` | opening, closing, size, title, waiting, frames, waking from another thread |
+| `view.blood`, `view.m` | the input, the cursor and the clipboard |
+| `renderer.blood`, `renderer.m` | drawing a frame of `pkg/paint` |
+| `driver.blood` | does what a user would do, for tests |
+
+**The input comes from a view of our own** (`BreactView` in [`view.m`](../../pkg/host/c/view.m)). It is transparent, lies over Blood's, and is the first responder. Blood hands the events of the mouse and the keyboard on to such a view and doesn't report them itself, and a test checks that. Blood's own events are not enough for a text field: they have no click counts, no commands of the key bindings, no replaced text, no `KeyDown` for a letter while a field has the focus, and they cut long texts. Blood keeps the menu, the size, closing and full screen. Modifiers are the exception: Blood keeps their events, so the view compares the flags of the last one.
+
+- A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
+- If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
+
+What the input lacks:
+
+- The system can't read the text around the caret, which some input methods use for better choices.
+- There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
+- The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
+- If the app is busy and a modifier goes down and up in that time, it can be missing. Keys and clicks still say which modifiers were down.
+- Not tried: a real Japanese or Chinese input method and its list, dictation, the emoji picker, and the menu with accents of a held key. The tests make the calls that these make.
 
 **The renderer** has the interface that the Vulkan spike proposes. Metal, D3D12 and WebGPU can implement it:
 
@@ -243,6 +256,8 @@ read() -> pixels
 - Text is shaped by Blood. It takes no glyphs with positions.
 
 **We rely on `blood_mac_set_post_pass`,** a C function of Blood's `ui` package that is in its header but not in its Blood interface. Blood calls our pass at the end of each frame, with the command buffer and the target, and we draw into a view of the target without the sRGB conversion. Taking a picture of a window calls the pass again, so it must be able to repeat the last frame. A test in [`pkg/paint_check`](../../pkg/paint_check/src/paint_check_tests.blood) fails if the call does not come once for each frame, or if the size or format of the target is another one. If a new version of Blood drops the function, we stay with the old version until we have a `CAMetalLayer` of our own over Blood's window: `blood_mac_nswindow` gives the window, and only taking the target and presenting would be new. The passes stay as they are.
+
+**At most 8 groups that fade as a whole can be nested,** as each needs a layer of its own. In a deeper one each item fades by itself, so items that overlap show through each other.
 
 **What the GPU reads never changes.** Each frame has a new buffer. A new glyph is copied into its atlas by the GPU, in order with the frames, to a place that no glyph had before. A full atlas is replaced by a new one, and frames in flight keep the old one. So nothing has to be counted or waited for.
 
