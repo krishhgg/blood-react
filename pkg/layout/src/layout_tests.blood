@@ -1,0 +1,93 @@
+namespace breact.layout
+
+/// An item of a row without padding and limits.
+priv fn item(base: i64, factor: f64) -> Item {
+    Item { at: 0, sides: 0, main_margins: 0, cross_margins: 0, base, hypothetical: base, grow: flex_factor(factor), shrink: flex_factor(factor), align: .Stretch }
+}
+
+priv fn total(items: [Item]) -> i64 {
+    let sum: i64 = 0
+    for each in items { sum += each.main }
+    sum
+}
+
+test "items share all of the space, to the last unit" {
+    for room in [100_000i64, 100_001, 99_999, 7] {
+        let items: Vec<Item> = [item(0, 1.0), item(0, 1.0), item(0, 1.0)]
+        flex_line(mut items, Line { from: 0, to: 3 }, room)
+        assert total(items) == room
+        assert items[2].main - items[0].main <= 1
+    }
+}
+
+test "items shrink by their factor times their size" {
+    let items: Vec<Item> = [item(300_000, 1.0), item(100_000, 3.0), item(50_000, 0.0)]
+    flex_line(mut items, Line { from: 0, to: 3 }, 390_000)
+    assert items[0].main == 270_000 && items[1].main == 70_000 && items[2].main == 50_000
+}
+
+test "a small factor of a large item counts" {
+    let items: Vec<Item> = [item(1_000_000_000, 0.0004), item(1_000, 1_000.0)]
+    flex_line(mut items, Line { from: 0, to: 2 }, 1_000_000_000)
+    // The weights are 400 and 1000, so the large item gives two of seven parts.
+    assert items[0].main == 1_000_000_000 - 285
+    assert items[1].main == 285
+}
+
+test "small factors add up" {
+    let items: Vec<Item> = []
+    for _ in 0..10_000 { items.push(item(0, 0.0001)) }
+    flex_line(mut items, Line { from: 0, to: 10_000 }, 1_000_000)
+    assert total(items) == 1_000_000
+}
+
+test "items that fit when each size is cut stay on one line" {
+    assert 3 * browser_units(33_334) <= browser_units(100_000)
+    assert 3 * browser_units(33_350) > browser_units(100_000)
+    // An eighth of 100.5px is 12.5625px, which layout stores as 12562.
+    assert browser_units(12_562) == 804
+    assert browser_units(-1_000) == -64
+}
+
+test "the largest sizes and factors do not overflow" {
+    let grown: Vec<Item> = []
+    let shrunk: Vec<Item> = []
+    for i in 0..100 {
+        grown.push(item(0, 1.0e30))
+        shrunk.push(item(LARGEST, if i % 2 == 0 { 1.0e30 } else { 1.0 }))
+    }
+    let line = Line { from: 0, to: 100 }
+    flex_line(mut grown, line, LARGEST)
+    assert total(grown) == LARGEST
+    flex_line(mut shrunk, line, 0)
+    assert total(shrunk) == 0
+    assert part(LARGEST * 1_000_000, 1_999_999, 2_000_000) > 0
+}
+
+test "percentages are cut toward zero" {
+    assert percent_of(16_666, 100_000) == 16_666
+    assert percent_of(33_333, 10) == 3
+    assert percent_of(-33_333, 10) == -3
+    assert percent_of(2_147_483_647, LARGEST) > LARGEST
+}
+
+test "a minimum wins over a maximum" {
+    let limits = Limits { low: 50, high: 30 }
+    assert clamp_height(limits, 10, 0) == 50 && clamp_height(limits, 90, 0) == 50
+    assert clamp_height(Limits { high_is_content: true }, 90, 40) == 40
+    let style = Style { min_width: .Px(200), max_width: .MinContent }
+    let content = Content { min: 120, max: 300, space: 250 }
+    assert limit_width(content, 400, style, 1_000, 0) == 200
+    style.min_width = .Auto
+    assert limit_width(content, 400, style, 1_000, 0) == 120
+    assert limit_width(content, 100, style, 1_000, 150) == 150
+    assert width_of(content, .FitContent, 0) == 250
+}
+
+test "space goes around and between without a rest" {
+    assert space_before(.SpaceBetween, 100, 3, 4) == 100
+    assert space_before(.SpaceAround, 80, 0, 4) == 10
+    assert space_before(.SpaceEvenly, 100, 0, 3) == 25
+    assert space_before(.SpaceBetween, 100, 0, 1) == 0
+    assert settled(.SafeCenter, true, -1) == .FlexEnd
+}

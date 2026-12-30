@@ -1,0 +1,325 @@
+/// Reads the pages that `scripts/layout-pages.mjs` writes. Whatever layout cannot do yet is refused
+/// here with its name, so that no test compares a box that is wrong in a known way.
+namespace breact.layout_check
+
+@derive(Eq, Show)
+priv struct Refused {
+    what: str
+}
+
+/// Each line is the depth of a node, a space and its declarations. Then follow a tab and the text, or two tabs
+/// and the width and height of an image. A line that starts with `@` has scroll offsets, see `shifts_of`.
+priv fn read_page(text: str) -> Page fails { Refused } {
+    let lines = text.lines()
+    let page = new_page(400_000, 300_000)
+    // The last node at each depth. The root is at depth 0.
+    let open: Vec<u32> = [0]
+    for line in lines {
+        let space = line.find(" ") ?? line.len()
+        let depth = std.num.parse_u64(line[0..space]) ?? 0
+        if line.starts_with("0 ") {
+            page.more_room = std.num.parse_i64(line[2..line.len()]) ?? 0
+            continue
+        }
+        if line.starts_with("@") {
+            page.scrolled.push(line[1..line.len()].clone())
+            continue
+        }
+        if depth == 0 || depth > open.len() { fail Refused { what: "the line '$line'" } }
+        let rest = line[std.num.min(space + 1, line.len())..line.len()]
+        let tab = rest.find("\t") ?? rest.len()
+        let parent = open[depth - 1]
+        let window_lengths: Vec<breact.layout.WindowLength> = []
+        let style = read_style(rest[0..tab], page.nodes[parent.to_u64()].style, mut window_lengths)?
+        page.window.set(page.nodes.len().to_u32(), mut style, move window_lengths)
+        let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
+        let image: Option<(i64, i64)> = if content is .Some(size) && size.starts_with("\t") { .Some(image_size(size[1..size.len()])?) } else { .None }
+        refuse_missing(style)?
+        let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
+        let at = add_node(mut page, parent, last, move style, if image is .None { content } else { .None })
+        page.nodes[at.to_u64()].image = image
+        open.truncate(depth)
+        open.push(at)
+    }
+    page
+}
+
+/// The style contract has only equal tracks.
+priv fn tracks(name: str, value: str) -> u32 fails { Refused } {
+    if value == "none" { return 0 }
+    let (start, end) = ("repeat(", ",minmax(0,1fr))")
+    if !value.starts_with(start) || !value.ends_with(end) { fail refused(name, value) }
+    (std.num.parse_u64(value[start.len()..value.len() - end.len()]) ?? { fail refused(name, value) }).to_u32()
+}
+
+priv fn image_size(text: str) -> (i64, i64) fails { Refused } {
+    let space = text.find(" ") ?? { fail refused("image", text) }
+    (px("image", text[0..space])?, px("image", text[space + 1..text.len()])?)
+}
+
+/// In thousandths.
+priv fn px(name: str, text: str) -> i64 fails { Refused } { (std.num.parse_i64(text) ?? { fail refused(name, text) }) * 1_000 }
+
+/// Combinations that need a part of layout that is not there.
+priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
+    let is_flex = style.display is .Flex | .InlineFlex
+    if is_flex && style.wrap != .No && style.direction is .Column | .ColumnReverse {
+        let has_sizes = style.width is .Px(_) && style.height is .Px(_) && style.max_height == .Auto
+            && style.basis == .Auto && style.grow == 0
+        if !has_sizes { fail Refused { what: "a wrapping column without its own width and height" } }
+    }
+}
+
+/// The gaps that layout itself finds.
+priv fn refuse_gaps(page: Page, layout: breact.layout.Layout) fails { Refused } {
+    for gap in layout.gaps() {
+        let what = match gap {
+            .GridWidth => "a grid as wide as its content with an image that follows the height of its row",
+            .RowsAgain => if has_loose_heights(page) { "rows that need another height after their column changed" } else { continue },
+            .PercentPadding => "a padding in percent around an image that follows the height of its row in a `none` column",
+            .BaselineInLimit => "a baseline in a grid item whose limits and percentages change its height",
+        }
+        fail Refused { what: what.clone() }
+    }
+}
+
+/// Whether a height in the page may depend on a width.
+priv fn has_loose_heights(page: Page) -> bool {
+    for i in 1..page.nodes.len() {
+        let node = page.nodes[i]
+        let style = node.style
+        let has_percent = false
+        for side in 0..4 { has_percent = has_percent || style.margin[side] is .Percent(_) || style.padding[side] is .Percent(_) }
+        let breaks = style.wrap != .No || style.display is .InlineBlock | .InlineFlex | .InlineGrid
+            || (node.text ?? "").contains(" ")
+        let is_loose_image = node.image is .Some(_) && has_loose_height(style, page.nodes[node.parent.to_u64()].style)
+        if has_percent || breaks || is_loose_image { return true }
+    }
+    false
+}
+
+/// An image follows its own width unless it has a height, or its row stretches it. Its row still needs the height that
+/// goes with a width in percent.
+priv fn has_loose_height(style: breact.layout.Style, parent: breact.layout.Style) -> bool {
+    if style.height != .Auto { return false }
+    let align = style.align_self ?? parent.align_items
+    let is_row = parent.display is .Grid | .InlineGrid || (is_flex(parent) && !is_column(parent))
+    let is_stretched = is_row && (align == .Stretch || (align == .Normal && is_flex(parent)))
+    !is_stretched || style.width is .Percent(_) || style.max_width is .Percent(_)
+}
+
+/// Lengths in `vw` and `vh` come in `window_lengths`.
+priv fn read_style(css: str, parent: breact.layout.Style, mut window_lengths: Vec<breact.layout.WindowLength>) -> breact.layout.Style fails { Refused } {
+    let style = breact.layout.Style { text_align: parent.text_align, rows_wrap: parent.rows_wrap }
+    for declaration in css.split(";") {
+        if declaration.is_empty() { continue }
+        let colon = declaration.find(":") ?? 0
+        let name = declaration[0..colon]
+        let value = declaration[colon + 1..declaration.len()]
+        if property_of(name) is .Some(property) {
+            // The last declaration of a property counts.
+            drop_length(mut window_lengths, property)
+            if window_length(property, name, value)? is .Some(length) {
+                window_lengths.push(length)
+                continue
+            }
+        }
+        set(mut style, name, value)?
+    }
+    // Beside an axis that scrolls, `visible` is `auto` and `clip` is `hidden`.
+    if style.scrolls_x || style.scrolls_y {
+        style.scrolls_x = true
+        style.scrolls_y = true
+        style.clips_x = false
+        style.clips_y = false
+    }
+    style
+}
+
+priv fn drop_length(mut lengths: Vec<breact.layout.WindowLength>, property: breact.layout.Property) {
+    let others: Vec<breact.layout.WindowLength> = []
+    for length in lengths { if length.property != property { others.push(length) } }
+    lengths = move others
+}
+
+/// Borders are missing, because the style contract has only px for them.
+priv fn property_of(name: str) -> Option<breact.layout.Property> {
+    if name == "width" { return .Some(.Width) }
+    if name == "height" { return .Some(.Height) }
+    if name == "min-width" { return .Some(.MinWidth) }
+    if name == "min-height" { return .Some(.MinHeight) }
+    if name == "max-width" { return .Some(.MaxWidth) }
+    if name == "max-height" { return .Some(.MaxHeight) }
+    if name == "flex-basis" { return .Some(.Basis) }
+    if name == "row-gap" { return .Some(.RowGap) }
+    if name == "column-gap" { return .Some(.ColumnGap) }
+    let sides = ["top", "right", "bottom", "left"]
+    for i in 0..4u8 {
+        let side = sides[i.to_u64()]
+        if name == side { return .Some(.Inset(i)) }
+        if name == "margin-$side" { return .Some(.Margin(i)) }
+        if name == "padding-$side" { return .Some(.Padding(i)) }
+    }
+    .None
+}
+
+/// Nothing comes and goes at the edges of this window, so the small, the large and the dynamic one are the same.
+priv fn window_length(property: breact.layout.Property, name: str, value: str) -> Option<breact.layout.WindowLength> fails { Refused } {
+    if !value.ends_with("vw") && !value.ends_with("vh") { return .None }
+    let end = value.len() - 2
+    if value[0..end].ends_with("s") || value[0..end].ends_with("l") || value[0..end].ends_with("d") { end -= 1 }
+    let amount = (number(name, value[0..end])? * 1000.0).to_i32()
+    .Some(breact.layout.WindowLength { property, unit: if value.ends_with("vw") { .Vw } else { .Vh }, amount })
+}
+
+priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
+    if name == "display" {
+        style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else if value == "grid" { .Grid } else if value == "inline-grid" { .InlineGrid } else if value == "inline-block" { .InlineBlock } else if value == "inline-flex" { .InlineFlex } else { fail refused(name, value) }
+    } else if name == "position" {
+        style.position = if value == "static" { .Static } else if value == "relative" { .Relative } else if value == "absolute" { .Absolute } else if value == "fixed" { .Fixed } else if value == "sticky" { .Sticky } else { fail refused(name, value) }
+    } else if name == "top" || name == "right" || name == "bottom" || name == "left" {
+        style.inset[side(name, name)?] = size(name, value)?
+    } else if name == "translate" {
+        style.holds_placed = value != "none"
+    } else if name == "flex-direction" {
+        style.direction = if value == "row" { .Row } else if value == "row-reverse" { .RowReverse } else if value == "column" { .Column } else if value == "column-reverse" { .ColumnReverse } else { fail refused(name, value) }
+    } else if name == "flex-wrap" {
+        style.wrap = if value == "nowrap" { .No } else if value == "wrap" { .Yes } else if value == "wrap-reverse" { .Reverse } else { fail refused(name, value) }
+    } else if name == "justify-content" {
+        style.justify_content = distribute(name, value)?
+    } else if name == "align-content" {
+        style.align_content = distribute(name, value)?
+    } else if name == "align-items" {
+        style.align_items = align(name, value)?
+    } else if name == "align-self" {
+        style.align_self = if value == "auto" { .None } else { .Some(align(name, value)?) }
+    } else if name == "flex-grow" {
+        style.grow = breact.layout.flex_factor(number(name, value)?)
+    } else if name == "flex-shrink" {
+        style.shrink = breact.layout.flex_factor(number(name, value)?)
+    } else if name == "flex-basis" {
+        style.basis = if value == "content" { .Content } else { size(name, value)? }
+    } else if name == "grid-template-columns" {
+        style.grid_columns = tracks(name, value)?
+    } else if name == "grid-template-rows" {
+        style.grid_rows = tracks(name, value)?
+    } else if name == "order" {
+        style.order = (std.num.parse_i64(value) ?? { fail refused(name, value) }).to_i32()
+    } else if name == "row-gap" {
+        style.row_gap = length(name, value)?
+    } else if name == "column-gap" {
+        style.column_gap = length(name, value)?
+    } else if name == "overflow" || name == "overflow-x" || name == "overflow-y" {
+        let scrolls = value == "hidden" || value == "scroll" || value == "auto"
+        if !scrolls && value != "visible" && value != "clip" { fail refused(name, value) }
+        if name != "overflow-y" {
+            style.scrolls_x = scrolls
+            style.clips_x = value == "clip"
+        }
+        if name != "overflow-x" {
+            style.scrolls_y = scrolls
+            style.clips_y = value == "clip"
+        }
+    } else if name == "text-align" {
+        style.text_align = if value == "center" { .Center } else if value == "right" || value == "end" { .Right } else { .Left }
+    } else if name == "white-space" {
+        style.rows_wrap = value != "nowrap" && value != "pre"
+    } else if name.starts_with("margin-") {
+        style.margin[side(name, name[7..name.len()])?] = size(name, value)?
+    } else if name.starts_with("padding-") {
+        style.padding[side(name, name[8..name.len()])?] = length(name, value)?
+    } else if name.starts_with("border-") && name.ends_with("-width") {
+        style.border[side(name, name[7..name.len() - 6])?] = match length(name, value)? {
+            .Px(px) => px,
+            .Percent(_) => { fail refused(name, value) }
+        }
+    } else {
+        set_size(mut style, name, value)?
+    }
+}
+
+priv fn set_size(mut style: breact.layout.Style, name: str, value: str) fails { Refused } {
+    let is_limit = name.starts_with("max-") && value == "none"
+    let parsed = if is_limit { breact.layout.Size.Auto } else { size(name, value)? }
+    if name == "width" {
+        style.width = parsed
+    } else if name == "height" {
+        style.height = parsed
+    } else if name == "min-width" {
+        style.min_width = parsed
+    } else if name == "min-height" {
+        style.min_height = parsed
+    } else if name == "max-width" {
+        style.max_width = parsed
+    } else if name == "max-height" {
+        style.max_height = parsed
+    } else {
+        fail refused(name, value)
+    }
+}
+
+priv fn refused(name: str, value: str) -> Refused { Refused { what: "$name:$value" } }
+
+priv fn side(name: str, value: str) -> u64 fails { Refused } {
+    if value == "top" { return breact.layout.TOP }
+    if value == "right" { return breact.layout.RIGHT }
+    if value == "bottom" { return breact.layout.BOTTOM }
+    if value == "left" { return breact.layout.LEFT }
+    fail refused(name, "")
+}
+
+priv fn distribute(name: str, value: str) -> breact.layout.Distribute fails { Refused } {
+    if value == "normal" || value == "stretch" { return .Stretch }
+    if value == "flex-start" { return .FlexStart }
+    if value == "flex-end" { return .FlexEnd }
+    if value == "center" { return .Center }
+    if value == "start" { return .Start }
+    if value == "end" { return .End }
+    if value == "safe center" { return .SafeCenter }
+    if value == "safe flex-end" { return .SafeFlexEnd }
+    if value == "space-between" { return .SpaceBetween }
+    if value == "space-around" { return .SpaceAround }
+    if value == "space-evenly" { return .SpaceEvenly }
+    if value == "baseline" && name == "align-content" { return .FlexStart }
+    fail refused(name, value)
+}
+
+priv fn align(name: str, value: str) -> breact.layout.Align fails { Refused } {
+    if value == "normal" { return .Normal }
+    if value == "stretch" { return .Stretch }
+    if value == "flex-start" { return .FlexStart }
+    if value == "flex-end" { return .FlexEnd }
+    if value == "center" { return .Center }
+    if value == "start" { return .Start }
+    if value == "end" { return .End }
+    if value == "safe center" { return .SafeCenter }
+    if value == "safe flex-end" { return .SafeFlexEnd }
+    if value == "baseline" { return .Baseline }
+    if value == "last baseline" { return .LastBaseline }
+    fail refused(name, value)
+}
+
+priv fn number(name: str, value: str) -> f64 fails { Refused } {
+    std.num.parse_f64(value) ?? { fail refused(name, value) }
+}
+
+priv fn size(name: str, value: str) -> breact.layout.Size fails { Refused } {
+    if value == "auto" { return .Auto }
+    if value == "min-content" { return .MinContent }
+    if value == "max-content" { return .MaxContent }
+    if value == "fit-content" { return .FitContent }
+    match length(name, value)? {
+        .Px(px) => .Px(px),
+        .Percent(percent) => .Percent(percent),
+    }
+}
+
+/// Thousandths, rounded to the nearest for px and cut for percentages, as the style contract asks.
+priv fn length(name: str, value: str) -> breact.layout.Length fails { Refused } {
+    if value.ends_with("px") {
+        let milli = number(name, value[0..value.len() - 2])? * 1000.0
+        return .Px((if milli < 0.0 { milli - 0.5 } else { milli + 0.5 }).to_i32())
+    }
+    if value.ends_with("%") { return .Percent((number(name, value[0..value.len() - 1])? * 1000.0).to_i32()) }
+    fail refused(name, value)
+}

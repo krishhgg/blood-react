@@ -1,0 +1,162 @@
+/// Rows of `inline-block`, `inline-flex` and `inline-grid` boxes in a block. A row is a line of CSS with
+/// nothing else in it, so it has no height of its own. Its baseline always lies inside of it.
+namespace breact.layout
+
+/// What a block gives to its rows. `left` and `width` are of its content box.
+@derive(Copy)
+priv struct RowSpace {
+    left: i64
+    width: i64
+    /// The height that percentages refer to, if it is known.
+    height: Option<i64>
+    /// Whether no other child is above.
+    is_first: bool
+}
+
+priv fn is_inline(style: Style) -> bool { style.display is .InlineBlock | .InlineFlex | .InlineGrid }
+
+/// Places the inline boxes from `first` on, up to the next other box. Returns that one and the height of all
+/// rows, with the baselines of the first and the last one.
+priv fn place_rows<S: Source>(mut layout: Layout, source: S, block: Style, first: u32, space: RowSpace, y: i64) -> (u32, Placed) {
+    layout.items.clear()
+    let has_boxes = false
+    let child = first
+    while child != NONE {
+        let style = source.style(child)
+        if is_out(style) {
+            has_boxes = true
+        } else if is_inline(style) {
+            layout.items.push(inline_item(mut layout, source, child, space))
+        } else if !(style.display is .None) {
+            break
+        }
+        child = source.next(child)
+    }
+    if is_missing(layout) { return (child, Placed {}) }
+    find_lines(mut layout, source, Breaks {
+        start: LEFT,
+        end: RIGHT,
+        containing: space.width,
+        gap: 0,
+        room: if block.rows_wrap { .Some(space.width) } else { .None },
+    })
+    let rows = Placed {}
+    let lines_above = layout.extent.lines
+    layout.extent.lines = NOTHING
+    for i in 0..layout.lines.len() {
+        let row = place_row(mut layout, source, block, layout.lines[i], space, y + rows.height, space.is_first && child == NONE)
+        rows.baselines = joined(rows.baselines, row.baselines)
+        layout.lines[i].cross = row.height
+        rows.height += row.height
+    }
+    if layout.places && !(space.is_first && child == NONE) {
+        note_rows(mut layout, in_flow(source, first), Area { left: space.left, top: y, right: space.left + space.width, bottom: y + rows.height })
+    }
+    layout.extent.lines = around(layout.extent.lines, lines_above)
+    if has_boxes && layout.places { note_in_rows(mut layout, source, first, child, block, space, y) }
+    (child, rows)
+}
+
+/// A box outside of the flow has its spot behind the inline box before it, or below the row of that one. As in Chromium, a
+/// row that is too long does not take it, and it starts the next one.
+priv fn note_in_rows<S: Source>(mut layout: Layout, source: S, first: u32, end: u32, block: Style, space: RowSpace, y: i64) {
+    let (line, seen) = (0u64, 0u64)
+    let (row_top, top, bottom) = (y, y, y)
+    let x = layout.items[0].main
+    let child = first
+    while child != end {
+        let style = source.style(child)
+        if is_out(style) {
+            note_box(mut layout, source, child, Spot { x: stored(space.left), y: stored(bottom), other_x: stored(x), other_y: stored(top) })
+        } else if !(style.display is .None) {
+            if seen == layout.lines[line].to {
+                row_top += layout.lines[line].cross
+                line += 1
+            }
+            let row = layout.lines[line]
+            let item = layout.items[seen]
+            seen += 1
+            x = item.main + item.hypothetical + item.main_margins
+            top = row_top
+            bottom = top + row.cross
+            let is_too_long = browser_units(x - layout.items[row.from].main) > browser_units(space.width)
+            if seen == row.to && block.rows_wrap && is_too_long {
+                top = bottom
+                x = if seen < layout.items.len() { layout.items[seen].main } else { space.left + row_start(block.text_align, space.width) }
+            }
+        }
+        child = source.next(child)
+    }
+}
+
+/// `auto` margins are 0 here.
+priv fn inline_item<S: Source>(mut layout: Layout, source: S, at: u32, space: RowSpace) -> Item {
+    let style = source.style(at)
+    let containing = space.width
+    let width = width_in(mut layout, source, at, containing, false, Known { containing: space.height }) ?? 0
+    Item {
+        at,
+        across: across_of(style, width, containing),
+        sides: 0,
+        main_margins: margins(style, LEFT, RIGHT, containing),
+        cross_margins: margins(style, TOP, BOTTOM, containing),
+        hypothetical: width,
+        grow: 0,
+        shrink: 0,
+        align: .Baseline,
+    }
+}
+
+/// `is_all` says whether the block has nothing but rows.
+priv fn place_row<S: Source>(mut layout: Layout, source: S, block: Style, line: Line, space: RowSpace, y: i64, is_all: bool) -> Placed {
+    let (above, below) = (0i64, 0i64)
+    let free = space.width
+    for i in line.from..line.to {
+        let item = layout.items[i]
+        let style = source.style(item.at)
+        let ends = edges(style, TOP, BOTTOM, space.width)
+        let height = own_height(mut layout, source, item.at, style, item.across, ends, space.height)
+        if height is .None { continue }
+        let placed = ask_place(mut layout, source, item.at, item.across, height ?? .Content)
+        item.cross = placed.height
+        let bottom = margin_of(style.margin[BOTTOM], space.width)
+        // A box without a line stands on its margin.
+        let baseline = line_of(inline_baseline(source.kind(item.at), style, placed, bottom), stored(placed.height + bottom))
+        item.shared_baseline = margin_of(style.margin[TOP], space.width) + baseline.to_i64()
+        above = std.num.max(above, item.shared_baseline)
+        below = std.num.max(below, item.cross + item.cross_margins - item.shared_baseline)
+        free -= item.hypothetical + item.main_margins
+        layout.items[i] = item
+    }
+    if is_missing(layout) { return Placed {} }
+    let row = Placed { height: above + below, baselines: or_bottom(Baselines {}, y + above) }
+    // The places of an earlier answer still count when only the height is asked for.
+    if !layout.places { return row }
+    let x = space.left + row_start(block.text_align, free)
+    for i in line.from..line.to {
+        let item = layout.items[i]
+        let margin = source.style(item.at).margin
+        let top = y + above - item.shared_baseline + margin_of(margin[TOP], space.width)
+        layout.items[i].main = x
+        x += margin_of(margin[LEFT], space.width)
+        let rect = Rect { x: stored(x), y: stored(top), width: stored(item.hypothetical), height: stored(item.cross) }
+        set_box(mut layout, source, item.at, rect, space.width, space.height)
+        x += item.hypothetical + margin_of(margin[RIGHT], space.width)
+    }
+    let start = space.left + row_start(block.text_align, free)
+    note_line(mut layout, Area { left: start, top: y, right: std.num.max(x, start), bottom: y + row.height }, is_all)
+    row
+}
+
+priv fn row_start(align: TextAlign, free: i64) -> i64 {
+    match align {
+        .Left => 0,
+        .Center => std.num.max(free, 0) / 2,
+        .Right => std.num.max(free, 0),
+    }
+}
+
+/// A block that scrolls has the bottom edge of its margin in place of its lines (CSS 2, 10.8.1). An image never scrolls.
+priv fn inline_baseline(kind: Kind, style: Style, placed: Placed, bottom: i64) -> i32 {
+    if kind != .Image && (style.scrolls_x || style.scrolls_y) && style.display is .Block | .InlineBlock { stored(placed.height + bottom) } else { placed.baselines.inline }
+}

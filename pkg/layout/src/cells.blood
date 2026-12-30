@@ -1,0 +1,257 @@
+/// The answers that layout keeps for each node.
+///
+/// Only the parent of a node asks it questions, and an answer holds as long as nothing below the node
+/// changes. Each kept answer knows which kept answers of the parent rest on it. Nobody needs an answer
+/// that nothing rests on, so it makes room.
+namespace breact.layout
+
+/// No baseline.
+const NO_BASELINE: i32 = -2_147_483_648
+
+/// Distances from the top border edge. A box has both the first and the last one, or none of them.
+@derive(Copy, Eq)
+priv struct Baselines {
+    first: i32 = NO_BASELINE
+    last: i32 = NO_BASELINE
+    /// The one on which an `inline-block` around it stands: of the last line of text, the first one of a flex
+    /// container, or the bottom of a block that scrolls.
+    inline: i32 = NO_BASELINE
+}
+
+priv fn is_none(baselines: Baselines) -> bool { baselines.first == NO_BASELINE }
+
+/// The baselines seen from `by` further up.
+priv fn moved(baselines: Baselines, by: i64) -> Baselines {
+    Baselines { first: moved_line(baselines.first, by), last: moved_line(baselines.last, by), inline: moved_line(baselines.inline, by) }
+}
+
+priv fn moved_line(line: i32, by: i64) -> i32 { if line == NO_BASELINE { line } else { stored(line.to_i64() + by) } }
+
+/// For a box without one: its bottom edge.
+priv fn or_bottom(baselines: Baselines, height: i64) -> Baselines {
+    let bottom = stored(height)
+    if is_none(baselines) { Baselines { first: bottom, last: bottom, inline: bottom } } else { baselines }
+}
+
+/// How many answers a node keeps beside its widths: one for its height and one for its place, or two of a
+/// kind if a container above is laid out in two ways. More are rarely needed.
+const KEPT: u64 = 2
+const NO_SLOT: u8 = 255
+
+/// The width of the border box, and the width that percentages in the padding refer to. The second
+/// is 0 for a node without such a padding, so that it makes no difference.
+@derive(Copy, Eq)
+priv struct Across {
+    width: i32 = 0
+    containing: i32 = 0
+}
+
+/// The height of the border box.
+@derive(Copy, Eq)
+priv enum Height {
+    /// Is asked for. The children need no places yet.
+    Unknown
+    /// Comes from the content.
+    Content
+    /// Percentages of children refer to it.
+    Definite(i32)
+    /// Given, for example by `min-height`, but percentages of children still see an unknown height.
+    Loose(i32)
+    /// The same, but from a container that shares its space. Rows of a grid shrink to fit in it.
+    Flexed(i32)
+}
+
+/// `content` is the height if none is given.
+priv fn height_of(height: Height, content: i64) -> i64 {
+    if height is .Definite(size) | .Loose(size) | .Flexed(size) { size.to_i64() } else { content }
+}
+
+@derive(Copy, Eq)
+priv struct Given {
+    across: Across = Across {}
+    height: Height = .Unknown
+}
+
+@derive(Copy, Eq)
+priv enum Question {
+    /// The smallest and the largest useful width of the content, without padding and border, at this height of the
+    /// content box or at `NO_HEIGHT`.
+    Widths(i32)
+    /// The height at this size. Unless it is `Unknown`, also the first and the last baseline and the places of the
+    /// children.
+    Size(Given)
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    Missing
+    Fresh
+    /// Something changed below. The old answer is kept to see whether the new one differs.
+    Stale
+}
+
+@derive(Copy)
+priv struct Kept {
+    state: State = .Missing
+    /// The kept answers of the parent that rest on this one, as bits. A slot with none is free.
+    users: u8 = 0
+    given: Given = Given {}
+    height: i32 = 0
+    baselines: Baselines = Baselines {}
+}
+
+/// The smallest and the largest width of the content. For an image its own width and height.
+@derive(Copy)
+priv struct KeptWidths {
+    state: State = .Missing
+    /// The height of the content box, or `NO_HEIGHT`.
+    height: i32 = NO_HEIGHT
+    min: i32 = 0
+    max: i32 = 0
+}
+
+/// The parent does not know the height yet.
+const NO_HEIGHT: i32 = -1
+
+@derive(Copy, Eq)
+priv enum Path {
+    No
+    Climbs
+    /// Climbs too, and no comparison may end it, because an answer above that rested on this node was given up.
+    Tells
+    Hidden
+}
+
+priv struct Cell {
+    widths: [KeptWidths; 2] = [KeptWidths {}, KeptWidths {}]
+    /// The slot of the widths that the parent asked for last.
+    last_widths: u8 = 0
+    /// Whether the widths can be others for another height. If not, one answer is good for all.
+    follows_height: bool = false
+    kept: [Kept; 2] = [Kept {}, Kept {}]
+    /// The slot whose answer the parent used to place the node.
+    wanted: u8 = 255
+    /// The slot for which everything below is placed now. If it is not the wanted one, the boxes are wrong.
+    placed: u8 = 255
+
+    /// The run in which text below was pending, and for which questions, as bits.
+    blocked_run: u32 = 0
+    blocked: u8 = 0
+
+    rect: Rect = Rect {}
+    /// The position in `Layout.extras`, or `NONE`.
+    extra: u32 = 0xFFFF_FFFF
+
+    /// Has stale answers that no ancestor knows of.
+    dirty: bool = false
+    /// The parent has to look again, whatever the answers are.
+    tells_parent: bool = false
+    /// Boxes outside of the flow can have left the tree with the old ones.
+    has_other_children: bool = false
+    /// The rest is only used while changes climb up the tree.
+    path: Path = .No
+    waiting: u32 = 0
+    climbed: u32 = 0
+}
+
+/// A border box, relative to the border box of the parent. The one of a box with `absolute` or `fixed` is relative to the
+/// border box of its containing block.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+}
+
+priv fn slot_of(cell: Cell, given: Given) -> Option<u64> {
+    for slot in 0..KEPT {
+        if cell.kept[slot].users != 0 && cell.kept[slot].given == given { return .Some(slot) }
+    }
+    .None
+}
+
+priv fn widths_slot(cell: Cell, height: i32) -> Option<u64> {
+    for slot in 0..KEPT {
+        if cell.widths[slot].state != .Missing && (cell.widths[slot].height == height || !cell.follows_height) { return .Some(slot) }
+    }
+    .None
+}
+
+/// The widths if they are good for each height.
+priv fn any_widths(cell: Cell) -> Option<(i64, i64)> {
+    if cell.follows_height || cell.widths[0].state != .Fresh { return .None }
+    .Some((cell.widths[0].min.to_i64(), cell.widths[0].max.to_i64()))
+}
+
+/// The slot for the widths at this height. The parent needs at most two for one answer, so the one that it
+/// asked for last stays.
+priv fn claim_widths(mut cell: Cell, height: i32) -> u64 {
+    if widths_slot(cell, height) is .Some(slot) { return slot }
+    let slot = if cell.widths[0].state == .Missing { 0u64 } else if cell.widths[1].state == .Missing { 1 } else { 1 - cell.last_widths.to_u64() }
+    // As in `evict`.
+    if cell.widths[slot].state != .Missing { cell.tells_parent = true }
+    slot
+}
+
+/// The slot for this question. `user` is the answer of the parent that asks. It rests on one answer of
+/// a kind, so it lets go of another one.
+priv fn claim(mut cell: Cell, given: Given, user: u8) -> u64 {
+    let found = slot_of(cell, given)
+    if found is .Some(slot) && (cell.kept[slot].users & user) != 0 { return slot }
+    let free: Option<u64> = .None
+    for slot in 0..KEPT {
+        if found == .Some(slot) { continue }
+        cell.kept[slot].users = cell.kept[slot].users & (255 ^ user)
+        if cell.kept[slot].users == 0 {
+            cell.kept[slot].state = .Missing
+            if free is .None { free = .Some(slot) }
+        }
+    }
+    if found is .Some(slot) {
+        cell.kept[slot].users = cell.kept[slot].users | user
+        return slot
+    }
+    let slot = free ?? evict(mut cell, user)
+    cell.kept[slot] = Kept { given, users: user }
+    cell.blocked = cell.blocked & (255 ^ slot_bit(slot))
+    if cell.wanted.to_u64() == slot { cell.wanted = NO_SLOT }
+    if cell.placed.to_u64() == slot { cell.placed = NO_SLOT }
+    slot
+}
+
+/// Gives up an answer that the parent rests on. No comparison can show whether it still holds, here or in
+/// the nodes below, which let go of what it rested on. So their changes climb to the parent. It must
+/// not be the other one that `user` needs, or the two would push each other out forever.
+priv fn evict(mut cell: Cell, user: u8) -> u64 {
+    cell.tells_parent = true
+    let other = if (user & HEIGHT_USERS) != 0 { user << 1 } else { user >> 1 }
+    if (cell.kept[0].users & other) != 0 { 1 } else { 0 }
+}
+
+/// The parent's answers as users: the first of two bits stands for a height that it asks for, the second
+/// for a place.
+const HEIGHT_USERS: u8 = 0b0101
+
+priv fn height_user(asker: u64) -> u8 { [1u8, 4][asker] }
+
+priv fn place_user(asker: u64) -> u8 { height_user(asker) << 1 }
+
+priv fn slot_bit(slot: u64) -> u8 { [2u8, 4][slot] }
+
+/// The widths have a bit of their own.
+const WIDTHS_BIT: u8 = 1
+
+/// Only what a dirty node still has to compare stays when it changes again. An old answer of another
+/// node was not asked for since, so nothing rests on it.
+priv fn outdate(mut cell: Cell) {
+    for slot in 0..KEPT {
+        outdate_state(mut cell.widths[slot].state, cell.dirty)
+        outdate_state(mut cell.kept[slot].state, cell.dirty)
+        if cell.kept[slot].state == .Missing { cell.kept[slot].users = 0 }
+    }
+}
+
+priv fn outdate_state(mut state: State, dirty: bool) {
+    if state == .Fresh { state = .Stale } else if !dirty { state = .Missing }
+}

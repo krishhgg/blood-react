@@ -1,0 +1,108 @@
+/// Test program: lays out the pages on standard input and writes the boxes of each as one line.
+/// `scripts/compare-layout.mjs` runs it and compares the boxes with the ones of Chromium.
+namespace breact.layout_check
+
+/// Pages end with an empty line. The word `measure` alone asks for the measurements instead.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    if input == "measure" {
+        measure()?
+        return 0
+    }
+    for text in input.split("\n\n") {
+        if text.is_empty() { continue }
+        let line = try { check_page(text)? } catch { Refused { what } => "refused $what" }
+        std.sys.Stdio.write_out("$line\n")?
+    }
+    0
+}
+
+/// The boxes, after making sure that delays and changes lead to the same ones.
+priv fn check_page(text: str) -> str fails { Refused } {
+    let page = read_page(text)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let boxes = boxes_of(page, layout)
+    let shifts = shifts_of(page, layout)
+    refuse_gaps(page, layout)?
+    let too_much = check_counts(page, layout)
+    if !too_much.is_empty() { return "too much work: $too_much" }
+
+    let slow = read_page(text)?
+    slow.delays = true
+    let slow_layout = breact.layout.Layout.new()
+    let _ = lay_out(mut slow, mut slow_layout)
+    assert boxes_of(slow, slow_layout) == boxes
+    let slow_too_much = check_counts(slow, slow_layout)
+    if !slow_too_much.is_empty() { return "too much work with delays: $slow_too_much" }
+
+    let wrong = check_edits(mut page, mut layout, false, page.nodes.len(), KINDS)
+    if !wrong.is_empty() { return "wrong $wrong" }
+    let slow_wrong = check_edits(mut slow, mut slow_layout, true, slow.nodes.len(), KINDS)
+    if !slow_wrong.is_empty() { return "wrong with delays $slow_wrong" }
+    "$boxes$shifts"
+}
+
+/// What was done too often, or nothing. A node finds its widths and its height once and places its
+/// children once, and text is measured three times. Only containers that ask twice lead to more.
+priv fn check_counts(page: Page, layout: breact.layout.Layout) -> str {
+    // How many widths a node can get, and how many heights for each.
+    let widths: Vec<u64> = [1]
+    let heights: Vec<u64> = [1]
+    let passes: u64 = 1
+    let more_widths: u64 = 0
+    let has_image = nodes_with_images(page)
+    for i in 1..page.nodes.len() {
+        let parent = page.nodes[i].parent.to_u64()
+        // Around an image, a height that becomes known can lead to other widths.
+        let again: u64 = if has_image[parent] { 2 } else { 1 }
+        widths.push(limited(widths[parent] * widths_from(page.nodes[parent].style) * again))
+        heights.push(limited(heights_from(page.nodes[parent].style, page.nodes[i].style, heights[parent])))
+        passes += widths[i] * heights[i]
+        if has_image[i] { more_widths += widths[i] * heights[i] }
+        let measured = page.nodes[i].measured.to_u64()
+        // Each answer that was given up can cost one more.
+        if measured > 2 + widths[i] + layout.counts().evicted { return "text $i was measured $measured times" }
+    }
+    let counts = layout.counts()
+    // An answer that was given up is computed again with all below it.
+    passes += counts.evicted * page.nodes.len()
+    let is_fine = counts.widths <= more_widths + page.nodes.len() && counts.heights <= passes && counts.places <= passes
+    if is_fine { "" } else { "$counts for $passes passes" }
+}
+
+/// For each node whether there is an image in it.
+priv fn nodes_with_images(page: Page) -> Vec<bool> {
+    let found: Vec<bool> = []
+    for node in page.nodes { found.push(node.image is .Some(_)) }
+    for step in 1..page.nodes.len() {
+        let i = page.nodes.len() - step
+        if found[i] { found[page.nodes[i].parent.to_u64()] = true }
+    }
+    found
+}
+
+/// So that the products don't overflow.
+priv fn limited(count: u64) -> u64 { std.num.min(count, 1_000_000) }
+
+/// A column that wraps needs heights before it knows its lines and with them the final widths.
+priv fn widths_from(style: breact.layout.Style) -> u64 {
+    if is_flex(style) && is_column(style) && style.wrap != .No { 2 } else { 1 }
+}
+
+/// Baselines are needed before the final heights. A height from the content is the same for each height of
+/// the container.
+priv fn heights_from(style: breact.layout.Style, child: breact.layout.Style, count: u64) -> u64 {
+    let align = child.align_self ?? style.align_items
+    let has_percent = child.height is .Percent(_) || child.min_height is .Percent(_) || child.max_height is .Percent(_)
+    let is_block = style.display is .Block | .InlineBlock
+    let is_row = !is_block && !(is_flex(style) && is_column(style))
+    let follows = has_percent || (!is_block && (!is_row || align is .Normal | .Stretch))
+    let is_inline = is_block && child.display is .InlineBlock | .InlineFlex | .InlineGrid
+    let is_baseline = is_inline || (is_row && align is .Baseline | .LastBaseline)
+    (if follows { count } else { 1 }) * (if is_baseline { 2 } else { 1 })
+}
+
+priv fn is_flex(style: breact.layout.Style) -> bool { style.display is .Flex | .InlineFlex }
+
+priv fn is_column(style: breact.layout.Style) -> bool { style.direction is .Column | .ColumnReverse }

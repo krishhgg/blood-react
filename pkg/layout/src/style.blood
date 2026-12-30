@@ -1,0 +1,212 @@
+/// What layout reads: the resolved style of a node and the tree around it.
+/// docs/architecture/layout-engine.md explains the design.
+///
+/// All lengths are thousandths of a CSS px.
+namespace breact.layout
+
+/// The largest length that is stored.
+pub const LARGEST: i64 = 2_147_483_647
+
+/// No sibling, no child or no parent.
+pub const NONE: u32 = 0xFFFF_FFFF
+
+/// The position of the root container.
+pub const ROOT: u32 = 0
+
+/// The indices of the four sides.
+pub const TOP: u64 = 0
+pub const RIGHT: u64 = 1
+pub const BOTTOM: u64 = 2
+pub const LEFT: u64 = 3
+
+/// 1.0 as a flex factor.
+pub const FACTOR_ONE: i64 = 1_048_576
+const LARGEST_FACTOR: i64 = 4_398_046_511_104
+
+@derive(Copy, Eq, Show)
+pub enum Display { None, Block, Flex, Grid, InlineBlock, InlineFlex, InlineGrid }
+
+@derive(Copy, Eq, Show)
+pub enum Position { Static, Relative, Sticky, Absolute, Fixed }
+
+@derive(Copy, Eq, Show)
+pub enum TextAlign { Left, Center, Right }
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Row, RowReverse, Column, ColumnReverse }
+
+@derive(Copy, Eq, Show)
+pub enum Wrap { No, Yes, Reverse }
+
+/// A width, a height, a limit of them, a flex basis, a margin or an inset. Compare with `is`: a call of `==` for each
+/// comparison made layout 6% slower.
+@derive(Copy, Eq, Show)
+pub enum Size {
+    /// Also `none` for a maximum.
+    Auto
+    MinContent
+    MaxContent
+    FitContent
+    /// Only for a flex basis.
+    Content
+    Px(i32)
+    /// Thousandths of a percent.
+    Percent(i32)
+}
+
+/// A padding or a gap.
+@derive(Copy, Eq, Show)
+pub enum Length { Px(i32), Percent(i32) }
+
+/// `Normal` is `Stretch`, but not for images in a grid.
+@derive(Copy, Eq, Show)
+pub enum Align { Normal, Stretch, FlexStart, FlexEnd, Center, Start, End, SafeCenter, SafeFlexEnd, Baseline, LastBaseline }
+
+/// `justify-content` and `align-content`. `Stretch` is also `normal`, and `baseline` is `FlexStart`.
+@derive(Copy, Eq, Show)
+pub enum Distribute {
+    Stretch
+    FlexStart
+    FlexEnd
+    Center
+    Start
+    End
+    SafeCenter
+    SafeFlexEnd
+    SpaceBetween
+    SpaceAround
+    SpaceEvenly
+}
+
+/// A style with nothing left to look up: layers, inheritance and keywords such as `inherit` are
+/// resolved before. Properties that only painting needs are not here.
+@derive(Eq, Show)
+pub struct Style {
+    pub display: Display = .Block
+    pub position: Position = .Static
+    /// `top`, `right`, `bottom` and `left`: `auto`, a length or a percentage.
+    pub inset: [Size; 4] = [.Auto, .Auto, .Auto, .Auto]
+    /// Whether the box is the containing block of `absolute` and `fixed` boxes in it, as with a `transform`.
+    pub holds_placed: bool = false
+    pub direction: Direction = .Row
+    pub wrap: Wrap = .No
+    pub justify_content: Distribute = .Stretch
+    pub align_items: Align = .Normal
+    pub align_self: Option<Align> = .None
+    pub align_content: Distribute = .Stretch
+    /// From `flex_factor`.
+    pub grow: i64 = 0
+    pub shrink: i64 = 1_048_576
+    pub basis: Size = .Auto
+    pub order: i32 = 0
+    /// The N of `repeat(N, minmax(0, 1fr))`, or 0 for `none`.
+    pub grid_columns: u32 = 0
+    pub grid_rows: u32 = 0
+    pub row_gap: Length = .Px(0)
+    pub column_gap: Length = .Px(0)
+    pub width: Size = .Auto
+    pub height: Size = .Auto
+    pub min_width: Size = .Auto
+    pub min_height: Size = .Auto
+    pub max_width: Size = .Auto
+    pub max_height: Size = .Auto
+    pub margin: [Size; 4] = [.Px(0), .Px(0), .Px(0), .Px(0)]
+    pub padding: [Length; 4] = [.Px(0), .Px(0), .Px(0), .Px(0)]
+    /// Already whole device pixels.
+    pub border: [i32; 4] = [0, 0, 0, 0]
+    /// Whether the computed `overflow-x` is `hidden`, `scroll` or `auto`.
+    pub scrolls_x: bool = false
+    pub scrolls_y: bool = false
+    /// Whether it is `clip`.
+    pub clips_x: bool = false
+    pub clips_y: bool = false
+    /// How rows of inline boxes are aligned, and whether `white-space` lets them wrap. Both are inherited.
+    pub text_align: TextAlign = .Left
+    pub rows_wrap: bool = true
+}
+
+/// What a node is for layout.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Box
+    Text
+    /// Has a size of its own, and keeps its ratio.
+    Image
+}
+
+/// The space in which text is measured. An image is only asked for `MaxContent`.
+@derive(Copy, Eq, Show)
+pub enum Space { MinContent, MaxContent, Width(i64) }
+
+@derive(Copy, Eq, Show)
+pub enum Measured {
+    /// The baselines are the distances from the top to the one of the first and of the last line.
+    Ready { width: i64, height: i64, baseline: i64, last_baseline: i64 }
+    /// The answer comes from outside. Run layout again when it is there.
+    Pending
+}
+
+/// The tree as layout sees it. Positions are small numbers that stay the same while a node lives.
+/// `ROOT` is the container of the top nodes.
+pub trait Source {
+    /// All positions are below this.
+    fn count(source: Self) -> u64
+    /// `NONE` for the root and for a node that is not in the tree.
+    fn parent(source: Self, at: u32) -> u32
+    fn first_child(source: Self, at: u32) -> u32
+    fn next(source: Self, at: u32) -> u32
+    fn style(source: Self, at: u32) -> view Style
+    /// Layout asks `measure` for the size of a text or an image, and ignores its children.
+    fn kind(source: Self, at: u32) -> Kind
+    fn measure(mut source: Self, at: u32, space: Space) -> Measured
+}
+
+/// A flex factor, rounded to 1/1048576. Larger factors than 4194304 count as that.
+pub fn flex_factor(value: f64) -> i64 {
+    if value >= 4_194_304.0 { LARGEST_FACTOR } else { (value * 1_048_576.0 + 0.5).to_i64() }
+}
+
+/// Limits a length to what can be stored.
+priv fn stored(length: i64) -> i32 {
+    std.num.clamp(length, 0 - LARGEST, LARGEST).to_i32()
+}
+
+/// Cut toward zero, as the style contract asks. `whole` is a stored length, so nothing overflows.
+priv fn percent_of(percent: i32, whole: i64) -> i64 {
+    percent.to_i64() * stored(whole).to_i64() / 100_000
+}
+
+priv fn length_of(length: Length, whole: i64) -> i64 {
+    match length {
+        .Px(px) => px.to_i64(),
+        .Percent(percent) => percent_of(percent, whole),
+    }
+}
+
+/// An `auto` margin is 0 until free space is given to it.
+priv fn margin_of(margin: Size, whole: i64) -> i64 {
+    match margin {
+        .Px(px) => px.to_i64(),
+        .Percent(percent) => percent_of(percent, whole),
+        _ => 0,
+    }
+}
+
+/// The border and padding of one side.
+priv fn edge(style: Style, side: u64, containing_width: i64) -> i64 {
+    style.border[side].to_i64() + length_of(style.padding[side], containing_width)
+}
+
+/// The border and padding of two sides.
+priv fn edges(style: Style, a: u64, b: u64, containing_width: i64) -> i64 {
+    edge(style, a, containing_width) + edge(style, b, containing_width)
+}
+
+priv fn margins(style: Style, a: u64, b: u64, containing_width: i64) -> i64 {
+    margin_of(style.margin[a], containing_width) + margin_of(style.margin[b], containing_width)
+}
+
+priv fn has_percent_padding(style: Style) -> bool {
+    style.padding[0] is .Percent(_) || style.padding[1] is .Percent(_) || style.padding[2] is .Percent(_)
+        || style.padding[3] is .Percent(_)
+}

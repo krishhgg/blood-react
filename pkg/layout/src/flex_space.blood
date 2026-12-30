@@ -1,0 +1,234 @@
+/// How flex items share free space, and where they go.
+namespace breact.layout
+
+/// Grows or shrinks the items of a line (Flexbox 9.7). `room` is the main size without the gaps.
+priv fn flex_line(mut items: Vec<Item>, line: Line, room: i64) {
+    let asked: i64 = 0
+    for i in line.from..line.to { asked += items[i].hypothetical + items[i].main_margins }
+    let grows = asked < room
+    for i in line.from..line.to {
+        let item = items[i]
+        let is_wrong = if grows { item.base > item.hypothetical } else { item.base < item.hypothetical }
+        items[i].is_frozen = is_wrong || factor(item, grows) == 0
+        items[i].main = if items[i].is_frozen { item.hypothetical } else { item.base }
+    }
+    let initial = free_space(items, line, room)
+    while has_unfrozen(items, line) {
+        let space = limited_space(items, line, grows, initial, free_space(items, line, room))
+        share(mut items, line, grows, space)
+        freeze(mut items, line)
+    }
+}
+
+priv fn factor(item: Item, grows: bool) -> i64 { if grows { item.grow } else { item.shrink } }
+
+/// Unfrozen items count with their base size.
+priv fn free_space(items: [Item], line: Line, room: i64) -> i64 {
+    let free = room
+    for i in line.from..line.to {
+        free -= (if items[i].is_frozen { items[i].main } else { items[i].base }) + items[i].main_margins
+    }
+    free
+}
+
+priv fn has_unfrozen(items: [Item], line: Line) -> bool {
+    for i in line.from..line.to {
+        if !items[i].is_frozen { return true }
+    }
+    false
+}
+
+/// Factors that sum up to less than 1 take only that part of the space.
+priv fn limited_space(items: [Item], line: Line, grows: bool, initial: i64, free: i64) -> i64 {
+    let factors: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen { factors += factor(items[i], grows) }
+    }
+    let limited = if factors < FACTOR_ONE { part(initial, factors, FACTOR_ONE) } else { free }
+    if grows { std.num.max(std.num.min(free, limited), 0) } else { std.num.min(std.num.max(free, limited), 0) }
+}
+
+/// Gives each unfrozen item its part. All parts together are the whole space, to the last unit.
+priv fn share(mut items: Vec<Item>, line: Line, grows: bool, space: i64) {
+    // With 42 bits for each, the weights of a million items fit.
+    let cut: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen && !grows { cut = std.num.max(cut, bits_over(items[i].shrink, 0) + bits_over(shrinkable(items[i]), 0) - 42) }
+    }
+    let total: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen { total += weight(items[i], grows, cut) }
+    }
+    // So that the product of a weight and the space fits.
+    let shift = bits_over(total, 62 - bits_over(std.num.max(space, 0 - space), 0))
+    let whole = std.num.max(total >> shift, 1)
+    let before: i64 = 0
+    for i in line.from..line.to {
+        if items[i].is_frozen { continue }
+        let after = before + weight(items[i], grows, cut)
+        items[i].main = items[i].base + part(space, after >> shift, whole) - part(space, before >> shift, whole)
+        before = after
+    }
+}
+
+/// How many low bits to cut off so that at most `kept` are left.
+priv fn bits_over(value: i64, kept: i64) -> i64 {
+    let cut: i64 = 0
+    while (value >> cut) >> kept != 0 { cut += 1 }
+    cut
+}
+
+/// When shrinking, larger items give more: their factor times their size, without the lowest `cut` bits.
+priv fn weight(item: Item, grows: bool, cut: i64) -> i64 {
+    if grows { return item.grow }
+    let size = shrinkable(item)
+    if cut < 21 { return item.shrink * size >> cut }
+    // The product itself has up to 73 bits.
+    ((item.shrink >> 21) * size + ((item.shrink & 0x1F_FFFF) * size >> 21)) >> (cut - 21)
+}
+
+priv fn shrinkable(item: Item) -> i64 { item.base - item.sides }
+
+/// Moves sizes into their limits, and freezes the items that are wrong in the direction that prevails.
+priv fn freeze(mut items: Vec<Item>, line: Line) {
+    let violation: i64 = 0
+    for i in line.from..line.to {
+        if !items[i].is_frozen { violation += limit_main(items[i], items[i].main) - items[i].main }
+    }
+    for i in line.from..line.to {
+        if items[i].is_frozen { continue }
+        let limited = limit_main(items[i], items[i].main)
+        let is_wrong = if violation > 0 { limited > items[i].main } else { limited < items[i].main }
+        if violation == 0 || is_wrong {
+            items[i].main = limited
+            items[i].is_frozen = true
+        }
+    }
+}
+
+/// `whole * n / count`, so that parts next to each other leave nothing over. The limit is a billion px.
+priv fn part(whole: i64, n: i64, count: i64) -> i64 {
+    std.num.clamp(whole, -1_000_000_000_000, 1_000_000_000_000) * n / count
+}
+
+/// Turns the physical and the safe values into places on the axis, and handles too little space.
+priv fn settled(distribute: Distribute, reversed: bool, free: i64) -> Distribute {
+    let (start, end) = if reversed { (Distribute.FlexEnd, Distribute.FlexStart) } else { (Distribute.FlexStart, Distribute.FlexEnd) }
+    match distribute {
+        .Stretch => .FlexStart,
+        .Start => start,
+        .End => end,
+        .SafeCenter => if free < 0 { start } else { .Center },
+        .SafeFlexEnd => if free < 0 { start } else { .FlexEnd },
+        .SpaceBetween => if free < 0 { .FlexStart } else { .SpaceBetween },
+        .SpaceAround | .SpaceEvenly => if free < 0 { start } else { distribute },
+        .FlexStart | .FlexEnd | .Center => distribute,
+    }
+}
+
+/// How much of the free space comes before thing `n` of `count`.
+priv fn space_before(distribute: Distribute, free: i64, n: u64, count: u64) -> i64 {
+    let (nth, all) = (n.to_i64(), count.to_i64())
+    match distribute {
+        .FlexEnd => free,
+        .Center => free / 2,
+        .SpaceBetween => if all > 1 { part(free, nth, all - 1) } else { 0 },
+        .SpaceAround => part(free, 2 * nth + 1, 2 * all),
+        .SpaceEvenly => part(free, nth + 1, all + 1),
+        _ => 0,
+    }
+}
+
+/// Aligns lines and items (Flexbox 9.5 and 9.6) and stores the boxes.
+priv fn set_rects<S: Source>(mut layout: Layout, source: S, container: Container, main_size: i64, cross_size: i64) {
+    let count = layout.lines.len()
+    let free = cross_size - container.cross_gap * (count - 1).to_i64()
+    for line in layout.lines { free -= line.cross }
+    let align = settled(container.align_content, container.axes.is_wrap_reversed, free)
+    let start: i64 = 0
+    for i in 0..count {
+        let line = layout.lines[i]
+        let before = if container.wrap is .No { 0 } else { space_before(align, free, i, count) }
+        place_line(mut layout, source, container, line, main_size, cross_size, start + before)
+        start += line.cross + container.cross_gap
+    }
+}
+
+priv fn place_line<S: Source>(
+    mut layout: Layout,
+    source: S,
+    container: Container,
+    line: Line,
+    main_size: i64,
+    cross_size: i64,
+    cross_start: i64,
+) {
+    let axes = container.axes
+    let free = main_size - gaps_in(line, container.main_gap)
+    let autos: u64 = 0
+    for i in line.from..line.to {
+        let margin = source.style(layout.items[i].at).margin
+        free -= layout.items[i].main + layout.items[i].main_margins
+        if margin[axes.main_start] is .Auto { autos += 1 }
+        if margin[axes.main_end] is .Auto { autos += 1 }
+    }
+    let justify = settled(container.justify_content, axes.is_reversed, free)
+    let has_auto_space = autos > 0 && free > 0
+    let autos_seen: u64 = 0
+    let start: i64 = 0
+    for i in line.from..line.to {
+        let item = layout.items[i]
+        let margin = source.style(item.at).margin
+        if margin[axes.main_start] is .Auto { autos_seen += 1 }
+        let before = if has_auto_space {
+            part(free, autos_seen.to_i64(), autos.to_i64())
+        } else {
+            space_before(justify, free, i - line.from, line.to - line.from)
+        }
+        if margin[axes.main_end] is .Auto { autos_seen += 1 }
+        start += margin_of(margin[axes.main_start], container.width)
+        let main = start + before
+        let cross = cross_start + cross_offset(item, margin, container, line)
+        start += item.main + margin_of(margin[axes.main_end], container.width) + container.main_gap
+        let rect = physical_rect(
+            container,
+            if axes.is_reversed { main_size - main - item.main } else { main },
+            if axes.is_wrap_reversed { cross_size - cross - item.cross } else { cross },
+            item,
+        )
+        set_box(mut layout, source, item.at, rect, container.width, container.definite_height)
+        layout.items[i].baselines = moved(or_bottom(item.baselines, rect.height.to_i64()), rect.y.to_i64())
+    }
+}
+
+priv fn physical_rect(container: Container, main: i64, cross: i64, item: Item) -> Rect {
+    let (x, y) = if container.axes.is_row { (main, cross) } else { (cross, main) }
+    let (width, height) = if container.axes.is_row { (item.main, item.cross) } else { (item.cross, item.main) }
+    Rect { x: stored(container.left + x), y: stored(container.top + y), width: stored(width), height: stored(height) }
+}
+
+/// Where the border box of an item starts in its line.
+priv fn cross_offset(item: Item, margin: [Size; 4], container: Container, line: Line) -> i64 {
+    let axes = container.axes
+    let first = margin_of(margin[axes.cross_start], container.width)
+    let free = line.cross - item.cross - item.cross_margins
+    let start = if axes.is_wrap_reversed { free } else { 0 }
+    let has_auto_start = margin[axes.cross_start] is .Auto
+    let has_auto_end = margin[axes.cross_end] is .Auto
+    first + (if has_auto_start || has_auto_end {
+        // An item that is too large keeps its margin at the physical start.
+        if free < 0 { start } else if has_auto_start && has_auto_end { free / 2 } else if has_auto_start { free } else { 0 }
+    } else {
+        match item.align {
+            .Normal | .Stretch | .FlexStart => 0,
+            .FlexEnd => free,
+            .Center => free / 2,
+            .Start => start,
+            .End => free - start,
+            .SafeCenter => if free < 0 { start } else { free / 2 },
+            .SafeFlexEnd => if free < 0 { start } else { free },
+            .Baseline => line.first_shared - item.shared_baseline,
+            .LastBaseline => free - line.last_shared + item.shared_baseline,
+        }
+    })
+}

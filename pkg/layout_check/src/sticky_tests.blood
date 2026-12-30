@@ -1,0 +1,82 @@
+/// Boxes with `position: sticky`. How far they move in the pages of Chromium is in the recorded pages.
+namespace breact.layout_check
+
+priv fn vertical(page: Page, layout: breact.layout.Layout, at: u32) -> breact.layout.Track {
+    if layout.sticky(page, at) is .Some(sticky) { sticky.y } else { breact.layout.Track { start: 0, end: 0, low: 0, high: 0 } }
+}
+
+/// The shifts of a sticky box at some scroll offsets on the vertical axis.
+priv fn shifts_at(track: breact.layout.Track, offsets: [i64]) -> str {
+    let out = ""
+    for offset in offsets { out.push("${track.shift(offset * 1_000) / 1_000} ") }
+    out
+}
+
+test "a box that the window scrolls sticks to its sides" {
+    let page = read_page("1 height:500px\n2 height:100px\n2 position:sticky;top:10px;height:20px\n1 height:800px\n1 position:sticky;bottom:0px;height:30px\n")?
+    let layout = layout_of(mut page)
+    assert layout.sticky(page, 3) is .Some(sticky) && sticky.scroller == breact.layout.ROOT && sticky.above == breact.layout.NONE
+    // It stays in its parent.
+    assert shifts_at(vertical(page, layout, 3), [0, 90, 91, 300, 470, 471, 1_000]) == "0 0 1 210 380 380 380 "
+    assert shifts_at(vertical(page, layout, 5), [0, 100, 1_029, 1_030, 2_000]) == "-1030 -930 -1 0 0 "
+    // It has no inset on this axis.
+    assert layout.sticky(page, 5) is .Some(sticky) && sticky.x.shift(50_000) == 0
+    assert layout.sticky(page, 2) is .None
+}
+
+test "a box between two limits keeps to its containing block first, then to the start" {
+    let track = breact.layout.Track { start: 0, end: 200_000, low: -100_000, high: 10_000 }
+    assert shifts_at(track, [-50, 5, 40, 300]) == "-50 5 10 10 "
+}
+
+test "a scroll offset asks layout for nothing, and another size does" {
+    let page = read_page("1 overflow:auto;height:100px\n2 height:200px\n2 position:sticky;bottom:10%;height:20px\n")?
+    let layout = layout_of(mut page)
+    assert vertical(page, layout, 3).shift(0) == -130_000
+    page.nodes[1].style.height = .Px(150_000)
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    assert vertical(page, layout, 3).shift(0) == -85_000
+}
+
+/// The reach of the parent of a sticky box, whose line ends with `rest`.
+priv fn reach_around(rest: str) -> Option<breact.layout.Rect> fails { Refused } {
+    let page = read_page("1 overflow:hidden;height:100px\n2 height:200px\n3 height:10px;overflow-x:clip\n4 position:sticky;top:0px;height:5px$rest")?
+    let layout = layout_of(mut page)
+    // What scrolls shows nothing outside of it. The boxes between don't know either.
+    assert layout.reach(page, 1) is .Some(_)
+    assert (layout.reach(page, 2) is .None) == (layout.reach(page, 3) is .None)
+    layout.reach(page, 3)
+}
+
+test "only what sticks out of a sticky box makes the reach around it unknown" {
+    assert reach_around("\n")? == .Some(breact.layout.Rect { x: 0, y: 0, width: 400_000, height: 10_000 })
+    assert reach_around("\n5 height:50px\n")? is .None
+    assert reach_around(";overflow:clip\n5 height:50px\n")? is .Some(_)
+    assert reach_around(";margin-bottom:-20px\n")? is .None
+    assert reach_around(";margin-bottom:-1%\n")? is .None
+}
+
+test "what sticks out of a sticky box in a row makes the reach unknown, too" {
+    let page = read_page("1 overflow:hidden;height:100px\n2 height:20px\n3 height:5px\n3 display:inline-block;position:sticky;top:0px;height:5px\n4 width:10px;height:50px\n")?
+    let layout = layout_of(mut page)
+    assert layout.reach(page, 2) is .None
+}
+
+test "the reach is known again when nothing can move out, and holds for boxes outside of the flow" {
+    let page = read_page("1 position:relative;height:10px\n2 position:absolute;top:0px;left:0px\n3 position:sticky;top:0px;margin-top:-5px;height:10px\n1 display:none\n2 position:sticky;top:0px\n")?
+    let layout = layout_of(mut page)
+    assert layout.reach(page, 1) is .None
+    page.nodes[3].style.position = .Static
+    layout.mark_style(3)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.reach(page, 1) is .Some(_)
+    // A hidden box has no numbers that mean something, but asking is no mistake.
+    assert layout.sticky(page, 5) is .Some(_)
+}
+
+/// Sticky boxes in each other and in boxes that clip, with something that sticks out of them.
+const STICKY: str = "1 position:relative;overflow:hidden;height:60px\n2 height:100px\n3 height:20px\n4 position:sticky;top:5px;height:10px\n5 position:absolute;top:5px;width:20px;height:30px\n3 overflow:clip;height:15px\n4 position:sticky;top:10%;bottom:0px\n5 \ta b\n2 display:flex\n3 position:sticky;left:0px;margin-right:-5px\tc\n3 position:absolute;top:30px\n4 position:sticky;top:0px\td\n2 display:grid;height:30px\n3 position:sticky;bottom:0px;height:50px\n4 position:sticky;top:0px\te\n"
+
+test "random changes of sticky boxes, part 1" { assert changes(STICKY, [0, 1, 2, 3], 29)? == "" }
+test "random changes of sticky boxes, part 2" { assert changes(STICKY, [4, 5, 6, 7], 29)? == "" }
