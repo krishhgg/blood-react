@@ -1,0 +1,512 @@
+#include "breact_coretext.h"
+
+#include <CoreText/CoreText.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* What the Objective-C runtime offers to C, for the objects that CoreText itself releases later. */
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *pool);
+
+/* Chrome allows no larger font. */
+#define MOST_SIZE 10000000
+#define WEIGHT_AXIS 0x77676874 /* wght */
+#define NO_GLYPH 0xFFFF
+
+typedef struct {
+    CTFontRef font;
+    uint32_t face;
+    int32_t size;
+    int32_t letter_spacing;
+} Font;
+
+typedef struct {
+    CTFontRef font;
+    int32_t size;
+} Face;
+
+/* A glyph as CoreText places it. */
+typedef struct {
+    CFIndex at;
+    uint32_t face, id;
+    double x, y, advance;
+} Piece;
+
+typedef struct {
+    Font *fonts;
+    size_t font_count, font_room;
+    Face *faces;
+    size_t face_count, face_room;
+    /* From a request to the number of a font, and from a CTFont and from what makes a face to the number of a face. */
+    CFMutableDictionaryRef font_numbers, font_faces, face_numbers;
+    int32_t *out;
+    size_t out_count, out_room;
+} Store;
+
+/* Room for one more. There is no way on without memory, as in Blood. */
+static void *grown(void *items, size_t count, size_t *room, size_t size) {
+    if (count < *room) return items;
+    *room = *room ? *room * 2 : 16;
+    items = realloc(items, *room * size);
+    if (!items) abort();
+    return items;
+}
+
+static void *allocated(size_t count, size_t size) {
+    void *items = calloc(count ? count : 1, size);
+    if (!items) abort();
+    return items;
+}
+
+static int32_t clamped(int64_t number) {
+    return number > INT32_MAX ? INT32_MAX : number < -INT32_MAX ? -INT32_MAX : (int32_t)number;
+}
+
+/* CoreText takes a size of 0 as 12. */
+static double points(int32_t size) { return size > 0 ? size / 1000.0 : 1; }
+
+uint64_t breact_coretext_open(void) {
+    Store *store = allocated(1, sizeof *store);
+    store->font_numbers = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, 0);
+    store->font_faces = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, 0);
+    store->face_numbers = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, 0);
+    return (uint64_t)(uintptr_t)store;
+}
+
+void breact_coretext_close(uint64_t handle) {
+    Store *store = (Store *)(uintptr_t)handle;
+    for (size_t i = 0; i < store->font_count; i++) CFRelease(store->fonts[i].font);
+    for (size_t i = 0; i < store->face_count; i++) CFRelease(store->faces[i].font);
+    CFRelease(store->font_numbers);
+    CFRelease(store->font_faces);
+    CFRelease(store->face_numbers);
+    free(store->fonts);
+    free(store->faces);
+    free(store->out);
+    free(store);
+}
+
+/* ---------- Finding fonts ---------- */
+
+/* What a glyph looks like depends on this. Without ligatures, CoreText takes a font that has only other features. */
+static CFArrayRef face_key(CTFontRef font) {
+    double size = CTFontGetSize(font);
+    CFStringRef name = CTFontCopyPostScriptName(font);
+    CFNumberRef size_number = CFNumberCreate(0, kCFNumberDoubleType, &size);
+    CFDictionaryRef variation = CTFontCopyVariation(font);
+    const void *parts[] = {name, size_number, variation};
+    CFArrayRef key = CFArrayCreate(0, parts, variation ? 3 : 2, &kCFTypeArrayCallBacks);
+    CFRelease(name);
+    CFRelease(size_number);
+    if (variation) CFRelease(variation);
+    return key;
+}
+
+static uint32_t face_of(Store *store, CTFontRef font, int32_t size) {
+    const void *number = 0;
+    if (CFDictionaryGetValueIfPresent(store->font_faces, font, &number)) return (uint32_t)(uintptr_t)number;
+    CFArrayRef key = face_key(font);
+    if (!CFDictionaryGetValueIfPresent(store->face_numbers, key, &number)) {
+        store->faces = grown(store->faces, store->face_count, &store->face_room, sizeof *store->faces);
+        store->faces[store->face_count++] = (Face){CFRetain(font), size};
+        number = (const void *)(uintptr_t)store->face_count;
+        CFDictionarySetValue(store->face_numbers, key, number);
+    }
+    CFRelease(key);
+    CFDictionarySetValue(store->font_faces, font, number);
+    return (uint32_t)(uintptr_t)number;
+}
+
+/* The weight of CSS for what CoreText says from -1 to 1. */
+static uint32_t css_weight(double trait) {
+    static const double limits[] = {-0.7, -0.5, -0.2, 0.12, 0.27, 0.35, 0.48, 0.59};
+    uint32_t weight = 100;
+    for (int i = 0; i < 8 && trait > limits[i]; i++) weight += 100;
+    return weight;
+}
+
+/* How far a weight is from the wanted one, by the rules of CSS Fonts 4, 5.2. */
+static uint32_t weight_distance(uint32_t wanted, uint32_t weight) {
+    if (weight == wanted) return 0;
+    if (wanted >= 400 && wanted <= 500) {
+        if (weight > wanted && weight <= 500) return weight - wanted;
+        return weight < wanted ? 1000 + wanted - weight : 2000 + weight - wanted;
+    }
+    int is_preferred = wanted < 400 ? weight < wanted : weight > wanted;
+    return (is_preferred ? 0 : 1000) + (weight > wanted ? weight - wanted : wanted - weight);
+}
+
+static double trait_of(CFDictionaryRef traits, CFStringRef name) {
+    double value = 0;
+    CFNumberRef number = CFDictionaryGetValue(traits, name);
+    if (number) CFNumberGetValue(number, kCFNumberDoubleType, &value);
+    return value;
+}
+
+/* The descriptors that have this name, or 0. */
+static CFArrayRef named(CFStringRef attribute, CFStringRef name) {
+    CFDictionaryRef attributes = CFDictionaryCreate(0, (const void **)&attribute, (const void **)&name, 1,
+                                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFSetRef mandatory = CFSetCreate(0, (const void **)&attribute, 1, &kCFTypeSetCallBacks);
+    CTFontDescriptorRef wanted = CTFontDescriptorCreateWithAttributes(attributes);
+    CFArrayRef found = CTFontDescriptorCreateMatchingFontDescriptors(wanted, mandatory);
+    CFRelease(wanted);
+    CFRelease(mandatory);
+    CFRelease(attributes);
+    if (found && CFArrayGetCount(found) > 0) return found;
+    if (found) CFRelease(found);
+    return 0;
+}
+
+/* The upright member of a family that is nearest to a weight. Without a family, a font with exactly this name. */
+static CTFontDescriptorRef installed(CFStringRef name, uint32_t weight) {
+    CFArrayRef members = named(kCTFontFamilyNameAttribute, name);
+    if (!members && !(members = named(kCTFontNameAttribute, name))) return 0;
+    CTFontDescriptorRef best = 0;
+    double best_distance = INFINITY;
+    for (CFIndex i = 0; i < CFArrayGetCount(members); i++) {
+        CTFontDescriptorRef member = CFArrayGetValueAtIndex(members, i);
+        CFDictionaryRef traits = CTFontDescriptorCopyAttribute(member, kCTFontTraitsAttribute);
+        if (!traits) continue;
+        double distance = weight_distance(weight, css_weight(trait_of(traits, kCTFontWeightTrait)));
+        if ((uint32_t)trait_of(traits, kCTFontSymbolicTrait) & kCTFontTraitItalic) distance += 10000;
+        distance += 100000 * fabs(trait_of(traits, kCTFontWidthTrait));
+        CFRelease(traits);
+        if (distance >= best_distance) continue;
+        best_distance = distance;
+        best = member;
+    }
+    if (best) CFRetain(best);
+    CFRelease(members);
+    return best;
+}
+
+/* The system's own font. Its axis goes to any weight. */
+static CTFontDescriptorRef system_font(double size, uint32_t weight) {
+    CTFontRef plain = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, 0);
+    if (!plain) plain = CTFontCreateWithName(CFSTR("Helvetica"), size, 0);
+    CTFontDescriptorRef found = CTFontCopyFontDescriptor(plain);
+    CFRelease(plain);
+    if (weight == 400) return found;
+    int32_t axis = WEIGHT_AXIS;
+    CFNumberRef key = CFNumberCreate(0, kCFNumberSInt32Type, &axis);
+    CTFontDescriptorRef varied = CTFontDescriptorCreateCopyWithVariation(found, key, weight);
+    CFRelease(key);
+    if (!varied) return found;
+    CFRelease(found);
+    return varied;
+}
+
+/* A descriptor for each family that is there, or for the system's font if there is none. */
+static CFMutableArrayRef descriptors_of(const uint8_t *families, size_t len, double size, uint32_t weight) {
+    CFMutableArrayRef found = CFArrayCreateMutable(0, 0, &kCFTypeArrayCallBacks);
+    for (size_t from = 0; from < len;) {
+        size_t to = from;
+        while (to < len && families[to]) to++;
+        CTFontDescriptorRef each = 0;
+        CFStringRef name = CFStringCreateWithBytes(0, families + from, (CFIndex)(to - from), kCFStringEncodingUTF8, 0);
+        if (name) {
+            each = to == from ? system_font(size, weight) : installed(name, weight);
+            CFRelease(name);
+        }
+        if (each) {
+            CFArrayAppendValue(found, each);
+            CFRelease(each);
+        }
+        from = to + 1;
+    }
+    if (CFArrayGetCount(found) == 0) {
+        CTFontDescriptorRef system = system_font(size, weight);
+        CFArrayAppendValue(found, system);
+        CFRelease(system);
+    }
+    return found;
+}
+
+/* The first descriptor, with the others for what it does not have. */
+static CTFontRef font_with_fallbacks(CFMutableArrayRef descriptors, double size) {
+    CTFontDescriptorRef first = CFRetain(CFArrayGetValueAtIndex(descriptors, 0));
+    CFArrayRemoveValueAtIndex(descriptors, 0);
+    CFStringRef key = kCTFontCascadeListAttribute;
+    CFDictionaryRef attributes = CFDictionaryCreate(0, (const void **)&key, (const void **)&descriptors, 1,
+                                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CTFontDescriptorRef all = CTFontDescriptorCreateCopyWithAttributes(first, attributes);
+    CTFontRef font = CTFontCreateWithFontDescriptor(all, size, 0);
+    CFRelease(all);
+    CFRelease(attributes);
+    CFRelease(first);
+    return font;
+}
+
+uint32_t breact_coretext_font(uint64_t handle, const uint8_t *families, size_t len, int32_t size, uint32_t weight,
+                              int32_t letter_spacing) {
+    Store *store = (Store *)(uintptr_t)handle;
+    size = size < 0 ? 0 : size > MOST_SIZE ? MOST_SIZE : size;
+    weight = weight < 1 ? 1 : weight > 1000 ? 1000 : weight;
+    int32_t numbers[] = {size, (int32_t)weight, letter_spacing};
+    CFMutableDataRef request = CFDataCreateMutable(0, 0);
+    CFDataAppendBytes(request, (const uint8_t *)numbers, sizeof numbers);
+    CFDataAppendBytes(request, families, (CFIndex)len);
+    const void *known = 0;
+    if (!CFDictionaryGetValueIfPresent(store->font_numbers, request, &known)) {
+        void *pool = objc_autoreleasePoolPush();
+        CFMutableArrayRef descriptors = descriptors_of(families, len, points(size), weight);
+        CTFontRef font = font_with_fallbacks(descriptors, points(size));
+        CFRelease(descriptors);
+        store->fonts = grown(store->fonts, store->font_count, &store->font_room, sizeof *store->fonts);
+        known = (const void *)(uintptr_t)store->font_count;
+        store->fonts[store->font_count++] = (Font){font, face_of(store, font, size), size, letter_spacing};
+        CFDictionarySetValue(store->font_numbers, request, known);
+        objc_autoreleasePoolPop(pool);
+    }
+    CFRelease(request);
+    return (uint32_t)(uintptr_t)known;
+}
+
+uint32_t breact_coretext_first_face(uint64_t handle, uint32_t font) {
+    return ((Store *)(uintptr_t)handle)->fonts[font].face;
+}
+
+static int32_t whole_px(double length) { return clamped(lround(length) * 1000L); }
+
+void breact_coretext_metrics(uint64_t handle, uint32_t number, int32_t *out, size_t len) {
+    Face face = ((Store *)(uintptr_t)handle)->faces[number - 1];
+    if (len < 3) return;
+    memset(out, 0, 3 * sizeof *out);
+    if (face.size == 0) return;
+    out[0] = whole_px(CTFontGetAscent(face.font));
+    out[1] = whole_px(CTFontGetDescent(face.font));
+    out[2] = whole_px(CTFontGetLeading(face.font));
+    /* These three are higher in browsers on the Mac, so that they are as high as their counterparts on Windows. */
+    CFStringRef family = CTFontCopyFamilyName(face.font);
+    if (CFEqual(family, CFSTR("Times")) || CFEqual(family, CFSTR("Helvetica")) || CFEqual(family, CFSTR("Courier"))) {
+        out[0] += whole_px(floor((out[0] + out[1]) / 1000 * 0.15 + 0.5));
+    }
+    CFRelease(family);
+}
+
+/* ---------- Shaping ---------- */
+
+static CTLineRef line_of(CFStringRef text, Font font, int is_right_to_left, int has_ligatures) {
+    int32_t level = is_right_to_left ? 1 : 0, ligatures = has_ligatures ? 1 : 0;
+    CFNumberRef level_number = CFNumberCreate(0, kCFNumberSInt32Type, &level);
+    CFNumberRef ligatures_number = CFNumberCreate(0, kCFNumberSInt32Type, &ligatures);
+    const void *names[] = {kCTFontAttributeName, kCTLigatureAttributeName};
+    const void *values[] = {font.font, ligatures_number};
+    CFDictionaryRef attributes = CFDictionaryCreate(0, names, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                                    &kCFTypeDictionaryValueCallBacks);
+    CFAttributedStringRef string = CFAttributedStringCreate(0, text, attributes);
+    const void *option_names[] = {kCTTypesetterOptionForcedEmbeddingLevel, kCTTypesetterOptionAllowUnboundedLayout};
+    const void *option_values[] = {level_number, kCFBooleanTrue};
+    CFDictionaryRef options = CFDictionaryCreate(0, option_names, option_values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                                 &kCFTypeDictionaryValueCallBacks);
+    CTTypesetterRef typesetter = CTTypesetterCreateWithAttributedStringAndOptions(string, options);
+    CTLineRef line = typesetter ? CTTypesetterCreateLine(typesetter, CFRangeMake(0, 0)) : 0;
+    if (typesetter) CFRelease(typesetter);
+    CFRelease(options);
+    CFRelease(string);
+    CFRelease(attributes);
+    CFRelease(ligatures_number);
+    CFRelease(level_number);
+    return line;
+}
+
+/* The glyphs of a line, from the left. */
+static Piece *pieces_of(Store *store, CTLineRef line, Font font, size_t *count) {
+    size_t most = line ? (size_t)CTLineGetGlyphCount(line) : 0;
+    Piece *pieces = allocated(most, sizeof *pieces);
+    CGGlyph *ids = allocated(most, sizeof *ids);
+    CFIndex *places = allocated(most, sizeof *places);
+    CGPoint *points = allocated(most, sizeof *points);
+    CGSize *advances = allocated(most, sizeof *advances);
+    *count = 0;
+    CFArrayRef runs = line ? CTLineGetGlyphRuns(line) : 0;
+    for (CFIndex i = 0; runs && i < CFArrayGetCount(runs); i++) {
+        CTRunRef run = CFArrayGetValueAtIndex(runs, i);
+        size_t glyphs = (size_t)CTRunGetGlyphCount(run);
+        if (glyphs == 0 || glyphs > most - *count) continue;
+        CTRunGetGlyphs(run, CFRangeMake(0, 0), ids);
+        CTRunGetStringIndices(run, CFRangeMake(0, 0), places);
+        CTRunGetPositions(run, CFRangeMake(0, 0), points);
+        CTRunGetAdvances(run, CFRangeMake(0, 0), advances);
+        CTFontRef used = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        uint32_t face = used ? face_of(store, used, font.size) : font.face;
+        for (size_t j = 0; j < glyphs; j++) {
+            pieces[(*count)++] = (Piece){places[j], face, ids[j], points[j].x, points[j].y, advances[j].width};
+        }
+    }
+    free(ids);
+    free(places);
+    free(points);
+    free(advances);
+    return pieces;
+}
+
+/* Characters that show nothing and take no room, as in Chrome. The joiners are not here, because they change others. */
+static int is_invisible(uint32_t c) {
+    return c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x200B || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) ||
+           c == 0xFEFF || c == 0xFFFC;
+}
+
+/* Letters of Arabic, Syriac, Mandaic, N'Ko and Mongolian touch each other, so CSS leaves no space between them. It
+ * does between their digits and commas. */
+static int is_joined(uint32_t c) {
+    if (c == 0x60C || c == 0x61B || c == 0x61F || (c >= 0x660 && c < 0x66A)) return 0;
+    return (c >= 0x600 && c < 0x780) || (c >= 0x7C0 && c < 0x800) || (c >= 0x840 && c < 0x900) || (c >= 0x1800 && c < 0x18B0);
+}
+
+static void put(Store *store, int64_t number) {
+    store->out = grown(store->out, store->out_count, &store->out_room, sizeof *store->out);
+    store->out[store->out_count++] = clamped(number);
+}
+
+/* Where each UTF-16 unit is in the UTF-8. Both halves of a pair are at its start. */
+static uint32_t *utf8_places(const uint8_t *text, size_t len, size_t units) {
+    uint32_t *places = allocated(units + 1, sizeof *places);
+    size_t unit = 0;
+    for (size_t at = 0; at < len && unit < units; at++) {
+        if ((text[at] & 0xC0) == 0x80) continue;
+        places[unit++] = (uint32_t)at;
+        if (text[at] >= 0xF0 && unit < units) places[unit++] = (uint32_t)at;
+    }
+    places[units] = (uint32_t)len;
+    return places;
+}
+
+/* A cluster in the order of the text. */
+typedef struct {
+    size_t first, end; /* its pieces, counted from the start of the text */
+    CFIndex from;
+    double raw_left;
+    int64_t left, advance, spacing;
+    uint32_t face;
+    int is_invisible;
+} Cluster;
+
+/* Adds a cluster, or several: each invisible character is one of its own, also if CoreText gave it no glyph. */
+static void add_cluster(CFStringRef text, Cluster cluster, CFIndex to, Cluster *clusters, size_t *count) {
+    int has_glyphs = 0;
+    for (CFIndex at = cluster.from; at < to;) {
+        CFIndex from = at;
+        while (at < to && !is_invisible(CFStringGetCharacterAtIndex(text, at))) at++;
+        if (at > from) {
+            Cluster each = {.first = has_glyphs ? cluster.end : cluster.first, .end = cluster.end, .from = from};
+            clusters[(*count)++] = each;
+            has_glyphs = 1;
+        }
+        if (at < to) {
+            size_t place = has_glyphs ? cluster.end : cluster.first;
+            clusters[(*count)++] = (Cluster){.first = place, .end = place, .from = at++, .is_invisible = 1};
+        }
+    }
+    /* The glyphs of invisible characters are not drawn, but they count as pieces. */
+    if (!has_glyphs) clusters[*count - 1].end = cluster.end;
+}
+
+/* A cluster starts where all glyphs before it belong to earlier text, and all after it to later text. */
+static Cluster *clusters_of(CFStringRef text, const Piece *pieces, size_t count, int is_right_to_left, size_t *found) {
+    CFIndex length = CFStringGetLength(text);
+    Cluster *clusters = allocated((size_t)length, sizeof *clusters);
+    CFIndex *least = allocated(count + 1, sizeof *least);
+    least[count] = length;
+    for (size_t i = count; i-- > 0;) {
+        CFIndex at = pieces[is_right_to_left ? count - 1 - i : i].at;
+        least[i] = at < least[i + 1] ? at : least[i + 1];
+    }
+    /* Text that has no glyphs is one cluster without any. */
+    *found = 0;
+    Cluster open = {0};
+    CFIndex most = -1;
+    for (size_t i = 0; i < count; i++) {
+        if (i > 0 && least[i] > most && CFStringGetRangeOfComposedCharactersAtIndex(text, least[i]).location == least[i]) {
+            open.end = i;
+            add_cluster(text, open, least[i], clusters, found);
+            open = (Cluster){.first = i, .from = least[i]};
+        }
+        CFIndex at = pieces[is_right_to_left ? count - 1 - i : i].at;
+        if (at > most) most = at;
+    }
+    open.end = count;
+    add_cluster(text, open, length, clusters, found);
+    free(least);
+    return clusters;
+}
+
+uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, const uint8_t *utf8, size_t len, int32_t is_right_to_left,
+                               int32_t has_letter_spacing) {
+    Store *store = (Store *)(uintptr_t)handle;
+    store->out_count = 0;
+    put(store, 0);
+    CFStringRef text = len ? CFStringCreateWithBytes(0, utf8, (CFIndex)len, kCFStringEncodingUTF8, 0) : 0;
+    if (!text) return store->out_count;
+    void *pool = objc_autoreleasePoolPush();
+    Font font = store->fonts[number];
+    int64_t letter_spacing = has_letter_spacing ? font.letter_spacing : 0;
+    CTLineRef line = line_of(text, font, is_right_to_left, letter_spacing == 0);
+    size_t count, cluster_count;
+    Piece *pieces = pieces_of(store, line, font, &count);
+    uint32_t *places = utf8_places(utf8, len, (size_t)CFStringGetLength(text));
+    Cluster *clusters = clusters_of(text, pieces, count, is_right_to_left, &cluster_count);
+    double scale = font.size > 0 ? 1000 : 0;
+
+    /* Totals are rounded, so a word is off by at most half a thousandth. */
+    double total = 0;
+    int64_t given = 0;
+    for (size_t i = 0; i < cluster_count; i++) {
+        Cluster *each = &clusters[i];
+        UniChar unit = CFStringGetCharacterAtIndex(text, each->from);
+        if (each->is_invisible) continue;
+        for (size_t j = each->first; j < each->end; j++) {
+            Piece piece = pieces[is_right_to_left ? count - 1 - j : j];
+            total += piece.advance * scale;
+            if (each->face == 0 && piece.face != font.face) each->face = piece.face;
+        }
+        int64_t rounded = llround(total);
+        each->spacing = is_joined(unit) ? 0 : letter_spacing;
+        each->advance = clamped(rounded - given + each->spacing);
+        given = rounded;
+    }
+    /* From the left, where a cluster from right to left has its letter-spacing. */
+    double raw_left = 0;
+    int64_t left = 0;
+    for (size_t i = 0; i < cluster_count; i++) {
+        Cluster *each = &clusters[is_right_to_left ? cluster_count - 1 - i : i];
+        each->raw_left = raw_left;
+        each->left = left + (is_right_to_left ? each->spacing : 0);
+        for (size_t j = each->first; j < each->end; j++) raw_left += pieces[is_right_to_left ? count - 1 - j : j].advance;
+        left += each->advance;
+    }
+
+    store->out[0] = (int32_t)cluster_count;
+    for (size_t i = 0; i < cluster_count; i++) {
+        put(store, places[clusters[i].from]);
+        put(store, clusters[i].advance);
+        put(store, clusters[i].face);
+    }
+    for (size_t i = 0; i < cluster_count; i++) {
+        const Cluster *each = &clusters[is_right_to_left ? cluster_count - 1 - i : i];
+        if (each->is_invisible || font.size == 0) continue;
+        size_t from = is_right_to_left ? count - each->end : each->first;
+        for (size_t j = from; j < from + each->end - each->first; j++) {
+            if (pieces[j].id == NO_GLYPH) continue;
+            put(store, places[each->from]);
+            put(store, pieces[j].face);
+            put(store, pieces[j].id);
+            put(store, each->left + llround((pieces[j].x - each->raw_left) * scale));
+            put(store, -llround(pieces[j].y * scale));
+        }
+    }
+    free(clusters);
+    free(places);
+    free(pieces);
+    if (line) CFRelease(line);
+    objc_autoreleasePoolPop(pool);
+    CFRelease(text);
+    return store->out_count;
+}
+
+void breact_coretext_take(uint64_t handle, int32_t *out, size_t len) {
+    Store *store = (Store *)(uintptr_t)handle;
+    memcpy(out, store->out, (len < store->out_count ? len : store->out_count) * sizeof *out);
+}

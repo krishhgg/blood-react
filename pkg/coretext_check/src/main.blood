@@ -1,0 +1,51 @@
+/// Test program: says how wide and how high texts are with the fonts of this Mac. `scripts/compare-coretext.mjs` runs
+/// it and compares them with the ones of Chrome.
+namespace breact.coretext_check
+
+/// Each line has the families, the size and the `letter-spacing` in 1/1000 px, the weight, and a text. The answer
+/// is the width of the text, and its height as a line with `line-height: normal`.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, breact.text.Refused } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper } {
+        let words = breact.text.Words.new()
+        for line in input.lines() {
+            let fields = line.split("\t")
+            let font = breact.text.Shaper.font(breact.text.FontRequest {
+                families: fields[0].clone(),
+                size: std.num.parse_i64(fields[1])?.to_i32(),
+                letter_spacing: std.num.parse_i64(fields[2])?.to_i32(),
+                weight: std.num.parse_i64(fields[3])?.to_u32(),
+            })
+            let (width, height) = measure(mut words, font, fields[4])?
+            std.sys.Stdio.write_out("$width $height\n")?
+        }
+    }
+    0
+}
+
+priv fn measure(mut words: breact.text.Words, font: u32, text: str) -> (i64, i64) needs { breact.text.Shaper } fails { breact.text.Refused } {
+    let content = breact.text.Content.new(.Pre, [(0, text.clone())])
+    let spans = [breact.text.Shaper.span(font)]
+    let clusters = try {
+        words.clusters(content, spans)?
+    } catch {
+        breact.text.Missing { words: missing } => {
+            for word in missing {
+                let (found, glyphs): (Vec<breact.text.Cluster>, Vec<breact.text.ShapedGlyph>) = ([], [])
+                breact.text.Shaper.shape(word.font, word.text, word.is_right_to_left, mut found, mut glyphs)
+                words.add(word.clone(), move found)
+            }
+            words.clusters(content, spans) ?? []
+        }
+    }
+    // Each fallback font has its metrics at the place in the list that a cluster names.
+    let metrics: Vec<breact.text.Metrics> = []
+    for i in 0..clusters.len() {
+        if clusters[i].metrics == 0 { continue }
+        metrics.push(breact.text.Shaper.metrics(clusters[i].metrics))
+        clusters[i].metrics = metrics.len().to_u32()
+    }
+    let paragraph = breact.text.Paragraph.new(move content, spans.to_vec(), move metrics, clusters)?
+    let (_, width) = paragraph.widths()
+    (width, paragraph.lines(width, .None).height)
+}
