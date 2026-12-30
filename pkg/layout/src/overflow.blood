@@ -30,6 +30,8 @@ pub fn Layout.scroll_area<S: Source>(layout: Layout, source: S, at: u32) -> Rect
         area.left = inner.left
         area.top = inner.top
     }
+    // Lengths near the largest one can be cut off.
+    area = around(area, inner)
     rect_of(moved_area(area, 0 - inner.left, 0 - inner.top))
 }
 
