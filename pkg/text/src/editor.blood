@@ -362,6 +362,8 @@ priv fn forget_oldest(mut editor: Editor) {
 
 priv fn Editor.put(mut editor: Editor, from: u64, to: u64, text: str) {
     editor.text = "${editor.text[0..from]}$text${editor.text[to..editor.text.len()]}"
+    // What a click selected was in the old text, so dragging goes on by letters.
+    editor.unit = .Char
 }
 
 priv fn Editor.put_caret(mut editor: Editor, at: u64) {
