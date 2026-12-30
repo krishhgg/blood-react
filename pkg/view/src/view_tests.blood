@@ -495,6 +495,7 @@ priv fn delete(mut on: Stand, nodes: [u32]) {
     on.commit(ops)
 }
 
+@tag("native")
 test "tab goes on from where the focus was when its node is gone" {
     provide { breact.text.Shaper.Fixed } {
         // What goes, and where Tab and Shift+Tab lead from the 4th node then.
@@ -670,5 +671,123 @@ test "tab does not scroll the page to what is fixed in the window, and shows the
         assert tab(mut on, 1, 0) == 4
         on.draw()
         assert on.view.scene.origin(page.group).1 + page.rect.y.to_i64() == 40_000
+    }
+}
+
+test "the nodes after a rebuild are other ones, although they have the same numbers" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        on.input(press(5, 5))
+        on.input(release(5, 5))
+        assert on.view.focus().index == 2 && on.view.user.hovered.len() == 2
+        // Until there is a new scene, nothing is under the pointer, and nothing scrolls.
+        on.view.known_epoch = 2
+        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+        assert on.view.target_at(tree, 5_000, 5_000) == breact.wire.NULL_NODE_ID
+        on.view.known_epoch = 1
+        assert on.view.target_at(tree, 5_000, 5_000).index == 2
+        on.view.user.scrolls.set(breact.wire.NodeId { index: 1, gen: 1 }, Scroll { y: 5_000, ..Scroll {} })
+        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, 9)
+        assert on.view.focus() == breact.wire.NULL_NODE_ID
+        assert on.view.user.scrolls.get(breact.wire.NodeId { index: 1, gen: 1 }) == Scroll {}
+        // The new nodes hear that the pointer came, after what the old ones heard.
+        let entered = [event.epoch.structural_epoch for step in on.view.user.steps if step is .Send { event, .. }]
+        assert entered == [2u64, 2]
+        let _ = on.lane.return_tree(mount_one(), move tree)
+    }
+}
+
+test "the pointer is where the button went up" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        on.input(press(5, 5))
+        on.input(release(5, 25))
+        let _ = on.read()
+        on.draw()
+        assert on.read() == "" && on.view.user.hovered == [breact.wire.NodeId { index: 1, gen: 1 }, breact.wire.NodeId { index: 3, gen: 1 }]
+    }
+}
+
+test "a box that no longer scrolls is measured where it shows" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 40, false)
+        add_box(mut ops, 1, 2, 100, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_AUTO)))
+        on.commit(ops)
+        on.draw()
+        on.input(wheel(5, 30))
+        assert top_of(mut on, 2) == -30_000
+        let other = Ops {}
+        op_style(mut other, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .None)
+        on.commit(other)
+        on.draw()
+        assert top_of(mut on, 2) == 0
+    }
+}
+
+priv fn top_of(mut on: Stand, index: u32) -> i32 needs { breact.text.Shaper } {
+    let .Some(tree) = on.lane.lend_tree(mount_one()) else { return -1 }
+    let rect = on.view.measure(mut tree, FRAME, breact.wire.NodeId { index, gen: 1 })
+    let _ = on.lane.return_tree(mount_one(), move tree)
+    rect.y_milli
+}
+
+priv fn wheel_across(y: i32, by: i32) -> Input { .Wheel { x: 5_000, y: y * 1_000, delta_x: by * 1_000, delta_y: 0, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 } }
+
+/// Where the left of a box is in the window.
+priv fn left_of(on: Stand, index: u32) -> i64 {
+    let box = box_named(on.view.scene, index)
+    on.view.scene.origin(box.group).0 + box.rect.x.to_i64()
+}
+
+/// How many boxes a node has in the scene, with its scroll bars.
+priv fn boxes_of(on: Stand, index: u32) -> u64 { on.view.scene.items.count { item => item is .Box(box) && box.node.index == index } }
+
+test "a wheel to the side goes past a box that only scrolls down, and only the last scroller shows its bars" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        // Box 1 can go 100 px to the side, and box 3 in it 60 px down.
+        add_box(mut ops, 0, 1, 60, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_X, .Some(.Enum(breact.style.OVERFLOW_X_AUTO)))
+        add_box(mut ops, 1, 2, 60, false)
+        op_style(mut ops, 2, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(300_000)))
+        add_box(mut ops, 2, 3, 40, false)
+        op_style(mut ops, 3, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_AUTO)))
+        add_box(mut ops, 3, 4, 100, false)
+        on.commit(ops)
+        on.draw()
+        on.input(wheel_across(5, 30))
+        assert left_of(on, 2) == -30_000
+        on.input(wheel_across(5, -20))
+        assert left_of(on, 2) == -10_000
+        on.draw()
+        assert boxes_of(on, 1) == 2 && boxes_of(on, 3) == 1
+        on.input(wheel(5, 30))
+        on.draw()
+        assert boxes_of(on, 1) == 1 && boxes_of(on, 3) == 2
+    }
+}
+
+test "tab scrolls to the side too" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 60, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(100_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_X, .Some(.Enum(breact.style.OVERFLOW_X_AUTO)))
+        add_box(mut ops, 1, 2, 60, false)
+        op_style(mut ops, 2, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(400_000)))
+        add_box(mut ops, 2, 3, 20, true)
+        op_style(mut ops, 3, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(40_000)))
+        op_style(mut ops, 3, breact.wire.STYLE_PROP_MARGIN_LEFT, .Some(.MilliPx(200_000)))
+        on.commit(ops)
+        on.draw()
+        assert tab(mut on, 1, 0) == 3
+        on.draw()
+        // In the middle of the 100 px.
+        assert left_of(on, 3) == 30_000
     }
 }

@@ -9,7 +9,7 @@ Package {
         Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
         Dep { name: "breact.page", allow_ffi: true, caps: [.Clock, .Scheduler] }
         Dep { name: "breact.paint" }
-        Dep { name: "breact.paint_check", allow_ffi: true, caps: [.Env, .Scheduler, .Stdio] }
+        Dep { name: "breact.paint_check", caps: [.Stdio] }
         Dep { name: "breact.scene" }
         Dep { name: "breact.text" }
         Dep { name: "breact.view" }

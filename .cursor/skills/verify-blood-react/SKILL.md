@@ -34,6 +34,7 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [The input method on the Mac](./features/input-method.md) checks from outside that dead keys and the text of input methods come out of the window of `pkg/host`. It needs macOS and Blood, and opens a hidden window.
   - [Window](./features/window.md) sends clicks, keys and text to real windows that stay hidden, and checks what arrives, their sizes and their frames. It needs Blood and a Mac.
   - [An app in a window](./features/app-window.md) runs the first app in a real window that stays hidden, clicks in it, and reads its texts and colors back. It needs Blood, Node 22 and a Mac.
+  - [Scenes as pixels](./features/scene-pixels.md) paints scenes on the CPU and compares them with pictures of Chromium. It needs Node 22 and Blood, but no window and no GPU.
   - [QuickJS React runtime](./features/quickjs-react-runtime.md) builds `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), runs React 18 and 19 in it from source and from bytecode, shows the first frame through Blood `ui`, and prints how long each part took.
   - `spikes/wasm-text-probe/run.sh` (`pkg/web_text_probe`), a standalone Wasm build and headless Chromium test runner that compiles zero-import `wasm32-unknown-unknown` builds, runs multi-script batched text measurement and rendering parity checks (with full reference fonts, standalone JP OTF, or `--allow-missing-fonts` partial smoke mode), and executes `font_validator_test.mjs`.
 - **Isolation:** Each run uses a unique `RUN_ID` with two separate directories outside the repository checkout:
@@ -54,10 +55,10 @@ mkdir -p "$VERIFY_DIR" "$EVIDENCE_DIR"
 
 # Fetch locked Blood dependencies if not cached, then build the standalone binary once.
 blood pkg fetch
-blood build pkg/render_check --release -o "$VERIFY_DIR/paint-check"
+blood build pkg/render_check --release -o "$VERIFY_DIR/render-check"
 ```
 
-**Ready check:** `"$VERIFY_DIR/paint-check"` exists and is executable (`test -x "$VERIFY_DIR/paint-check"`). Because `paint-check` is a short-lived native binary rather than a background daemon, no server stays running between feature drives.
+**Ready check:** `"$VERIFY_DIR/render-check"` exists and is executable (`test -x "$VERIFY_DIR/render-check"`). Because `render-check` is a short-lived native binary rather than a background daemon, no server stays running between feature drives.
 
 ## Doctor
 
@@ -67,26 +68,26 @@ Run this read-only check before driving features or whenever output looks unexpe
 set -euo pipefail
 blood --version
 bash scripts/hygiene-check.sh
-test -x "$VERIFY_DIR/paint-check"
-echo 1 5 | "$VERIFY_DIR/paint-check"
+test -x "$VERIFY_DIR/render-check"
+echo 1 5 | "$VERIFY_DIR/render-check"
 ```
 
 Expected healthy output on macOS:
 
 - `blood --version` starts with `blood 0.0.23`.
 - `scripts/hygiene-check.sh` ends with `ok: all repository hygiene checks passed`.
-- `echo 1 5 | "$VERIFY_DIR/paint-check"` exits `0` and prints a line with `worst is seed` for the scales 1000 and 2000.
+- `echo 1 5 | "$VERIFY_DIR/render-check"` exits `0` and prints a line with `worst is seed` for the scales 1000 and 2000.
 
-Linux and Windows have no renderer yet. There `paint-check` prints `no renderer: Unavailable` and exits `1`. Report features of the GPU as blocked there, not as verified.
+Linux and Windows have no renderer yet. There `render-check` prints `no renderer: Unavailable` and exits `1`. Report features of the GPU as blocked there, not as verified.
 
 ## Drive
 
-Drive mapped features using the compiled `"$VERIFY_DIR/paint-check"` executable and the workspace test suite.
+Drive mapped features using the compiled `"$VERIFY_DIR/render-check"` executable and the workspace test suite.
 
 - **Random scenes with the GPU:**
   ```bash
   mkdir -p "$EVIDENCE_DIR/painting"
-  echo 1 500 | "$VERIFY_DIR/paint-check" > "$EVIDENCE_DIR/painting/random.txt"
+  echo 1 500 | "$VERIFY_DIR/render-check" > "$EVIDENCE_DIR/painting/random.txt"
   ```
 - **Windows (the second one only at a Mac whose screen is on and unlocked):**
   ```bash
@@ -131,7 +132,7 @@ Store all proof artifacts under `$EVIDENCE_DIR/<feature-id>/`.
 
 Required proof standards:
 
-- Exercise the real compiled `paint-check` binary from the user CLI entry points, not internal setters.
+- Exercise the real compiled `render-check` binary from the user CLI entry points, not internal setters.
 - Record the exact command, stdout, stderr, and exit code alongside side-effect artifacts.
 - For rendering features, the comparison of pixels has to pass, not only the exit code.
 - If a path requires an interactive display or GPU driver that is absent on the current host, record the exact command and exit code as blocked. Never mark an unreachable entry point as passed via a different path.

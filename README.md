@@ -39,11 +39,11 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 ## Architecture status
 
 - **React reconciler** — The TypeScript package encodes [structural changes, typed properties, styles, accessibility updates, event operations, text and edit state](packages/reconciler/src/commit-frames.ts) and [measurement and presentation controls](packages/reconciler/src/control-frames.ts) for Wire V1. [Separate dependency trees](packages/reconciler/adapters/) let contributors load React 18.3 and 19.3 with their matching reconcilers in one Node process. The adapter implementations are still planned. The [bridge](packages/reconciler/src/root-bridge.ts) already runs with both React versions in QuickJS, on a [native lane](docs/architecture/scheduler-boundary.md#two-threads) without layout or drawing.
-- **Tailwind & style pipeline (`packages/tailwind`, `pkg/style`):** [Class names become values of the style contract](packages/tailwind/README.md) at build time. Still planned are the scan of TSX files, compact integer style tables and a cached Blood runtime evaluator for dynamic classes and interactive/theme variants.
+- **Tailwind & style pipeline (`packages/tailwind`, `pkg/style`):** [Class names become values of the style contract](packages/tailwind/README.md) at build time. [`packages/cli`](packages/cli/README.md) finds them in TSX files, and [`packages/core`](packages/core/src) follows states such as `hover:` and `md:`. Still planned are compact integer style tables and a cached Blood runtime evaluator for dynamic classes.
 - **Blood core (`pkg/core`, `pkg/web_text_probe`, in progress):** Retained UI tree, custom CSS Flexbox and CSS Grid layout engine (`pkg/layout`), O(1) arithmetic plus sparse/paged virtualization (avoiding dense Fenwick memory overhead on million-row tables), SVG/image pipeline (`pkg/svg`, `pkg/image`), spring animations, hit testing, and accessibility projection.
 - **Desktop runtime (`pkg/host`, `pkg/js`, `pkg/js/spike`, Phase 0 spikes landed; full runtime in progress):** Embedded QuickJS-ng (`v0.19.0`) on a dedicated JavaScript thread that shares a [locked lane](docs/architecture/scheduler-boundary.md#two-threads) with a native Blood UI/GPU thread (Metal on macOS, direct minimal Vulkan 1.1 target on Linux, Direct3D 12 on Windows with `BLOOD_UI_FORCE_WARP=1` CI support), plus multi-window management, native menus, dialogs, clipboard, and notifications. The runnable spike binary `breact.js.spike.main` already builds and runs today; WebView-free auditing ([scripts/audit-no-webview.sh](scripts/audit-no-webview.sh)), size auditing ([benchmarks/harness/run-size-audit.sh](benchmarks/harness/run-size-audit.sh)), and startup benchmarking ([benchmarks/harness/run-startup.mjs](benchmarks/harness/run-startup.mjs)) run their self-tests in CI on Ubuntu and macOS.
 - **Web runtime (`pkg/web_text_probe` landed; `packages/web` planned):** Compiles Blood core to freestanding `wasm32-unknown-unknown`, renders the 12-plane GPU snapshot through WebGPU with planned WebGL2 and Canvas 2D fallback tiers, and bridges real browser font metrics and DOM accessibility/IME.
-- **CLI and dev tooling (`packages/cli`, `packages/devtools`, planned):** Project scaffolding, JSX/TSX bundling, build-time Tailwind compilation, hot module replacement, DevTools inspector, profiler, and cross-platform packaging.
+- **CLI and dev tooling (`packages/cli`, in progress; `packages/devtools`, planned):** `blood-react build` [makes one file for QuickJS](packages/cli/README.md) from an app in TSX with Tailwind classes, such as the [first app](demos/first-app/README.md). Planned: project scaffolding, hot module replacement, DevTools inspector, profiler, and cross-platform packaging.
 
 ## Prerequisites
 
@@ -77,11 +77,11 @@ node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
 node scripts/compare-lane.mjs
 node scripts/compare-layout.mjs
-node scripts/compare-scene.mjs
 node --test scripts/layout-pages.test.mjs
 node scripts/compare-text.mjs
 node scripts/compare-field.mjs
 node scripts/compare-paint.mjs
+node scripts/compare-scene.mjs
 node scripts/check-wasm.mjs
 ```
 
@@ -140,6 +140,7 @@ node benchmarks/harness/run-startup.mjs --runs 10 -- node -e "process.exit(0)"
 - [Style Value Contract](docs/architecture/style-contract.md)
 - [Layout Engine](docs/architecture/layout-engine.md)
 - [Text Engine](docs/architecture/text-engine.md)
+- [Tailwind utilities](docs/compatibility/tailwind-utilities.md)
 - [Pre-Lock Architecture Research](docs/architecture/research.md)
 - [Phase 0 Feasibility Decision (Linux GPU & Windows WARP)](docs/architecture/phase0-feasibility.md)
 - [Phase 0 WindowHost Capability & Resource-Lifetime Spike](docs/architecture/phase0-windowhost-spike.md)

@@ -471,6 +471,7 @@ priv fn Texted.shown(mut page: Texted, count: u32) -> str {
 }
 
 /// After each random commit, the texts must be the ones that are made from the whole tree at once.
+@tag("native")
 test "texts stay right through random commits" {
     provide { breact.text.Shaper.Fixed } {
         let random = Dice { state: 41 }
