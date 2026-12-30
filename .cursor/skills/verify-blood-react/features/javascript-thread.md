@@ -7,7 +7,7 @@ Contributors can check that JavaScript runs on a thread of its own, talks to the
 - `javascript-thread-loop` checks timers, microtasks, `MessageChannel`, `requestAnimationFrame`, errors, unhandled rejections and the log.
 - `javascript-thread-waits` checks that a chunk waits for a slot and a measure for its answer, that nothing else ends these waits, and that closing the root or the runtime does.
 - `javascript-thread-bells` brings a ring and a sleep together in every order.
-- `javascript-thread-messages` checks the order of messages, a message that is longer than the buffer, that the receiver runs again until it asks for the next one, and that a burst does not hold up timers.
+- `javascript-thread-messages` checks the order of messages, a message that is longer than the buffer, that such a message goes with its root, that the receiver runs again until it asks for the next one, and that messages and timers take turns.
 - `javascript-thread-bytecode` compiles a script, runs it, and refuses bytecode that is damaged or from another build.
 
 ## How to get to it (user POV)
@@ -18,8 +18,8 @@ From the checkout root, run `blood test pkg/js/src/thread_tests.blood pkg/js/src
 
 Preconditions: Use Blood 0.0.23 and Clang 16 or newer. Set `EVIDENCE_DIR` as in the verification map and save each output and exit code under `$EVIDENCE_DIR/javascript-thread/`. No window and no Node are needed.
 
-- **Tests** — Run the command above. Expect 33 passing tests.
-- **Sanitizers** — Run it again with `--asan` and then with `--tsan`. Expect the same 33 tests and no report. The two need separate `--slot` names to run at the same time.
+- **Tests** — Run the command above. Expect 34 passing tests.
+- **Sanitizers** — Run it again with `--asan` and then with `--tsan`. Expect the same 34 tests and no report. The two need separate `--slot` names to run at the same time.
 
 ## Gotchas
 

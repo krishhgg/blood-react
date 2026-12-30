@@ -70,12 +70,7 @@ pub fn breact_port_measure(port: u64, frame: [u8], mut reply: [u8]) -> u32 {
 @export("breact_port_close")
 pub fn breact_port_close(port: u64, root_id: u32, root_incarnation: u64) {
     let mount = breact.wire.Mount { root_id, root_incarnation }
-    with_line(port, ()) { line =>
-        enter(line) { mut port =>
-            stop_listening(mut port, mount)
-            let _ = port.lane.close(mount)
-        }
-    }
+    with_line(port, ()) { line => enter(line) { mut port => close_mount(mut port, mount) } }
 }
 
 @export("breact_port_read")

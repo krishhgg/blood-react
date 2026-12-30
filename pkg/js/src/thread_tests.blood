@@ -386,23 +386,20 @@ test "the receiver runs again until it asks for the next message" {
     }
 }
 
-test "a burst of messages does not hold up timers" {
+test "waiting messages and timers take turns" {
     provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
-        let runtime = start(4)?
-        // It reads one message per turn, and each makes the host send another.
-        run(runtime, r#"
-            let messages = 0, ticks = 0;
-            listen(() => { messages++; next(); });
-            const tick = () => { if (++ticks < 50) setTimeout(tick); else console.log(messages >= 49 && messages < 200); };
-            setTimeout(tick);
-        "#)
-        let logs: Vec<Log> = []
-        let end = std.sys.Clock.now() + PATIENCE_NS
-        while logs.is_empty() && std.sys.Clock.now() < end {
-            let _ = runtime.call { mut lane => lane.resize(MOUNT, SIZE, 0) is .Resized(_) }
-            logs = runtime.take_logs()
+        let runtime = start_with(Config { lane: breact.core.LaneConfig { slots: 4, events: 50 } })?
+        let input: breact.wire.TreeInput = .Focus { related: breact.wire.NULL_NODE_ID, kind: breact.wire.FOCUS_WINDOW_GAINED }
+        for _ in 0..50 {
+            assert runtime.call { mut lane => lane.dispatch(epoch_of(1, 1, 1), 0, breact.wire.NULL_NODE_ID, input.clone()) is .Delivered(_) }
         }
-        assert logs == [Log { level: .Info, text: "true" }]
+        // It reads one message per turn, and there is always another. Each timer is due at once.
+        run(runtime, r#"
+            const seen = [];
+            const tick = () => { seen.push('t'); if (seen.length < 100) setTimeout(tick); else console.log(seen.join('')); };
+            listen(() => { if (seen.length === 0) setTimeout(tick); if (next() !== 0) seen.push('m'); });
+        "#)
+        assert log_until(runtime, "t") == "mt".repeat(50)
         runtime.close()
     }
 }
@@ -429,6 +426,28 @@ test "JavaScript hears nothing more of a root that it closed" {
         run(runtime, "listen(() => {}); bloodLane.close(1, 1n); console.log('closed');")
         assert log_until(runtime, "closed") == "closed"
         assert enter(runtime.line) { mut port => port.listening == [OTHER] }
+        runtime.close()
+    }
+}
+
+test "a message that was too long goes with its root, but a font stays" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(4)?
+        assert runtime.call { mut lane => lane.resize(MOUNT, SIZE, 0) is .Resized(_) }
+        assert runtime.call { mut lane => lane.resize(OTHER, SIZE, 0) is .Resized(_) }
+        run(runtime, r#"
+            const short = new Uint8Array(1);
+            listen(() => {});
+            console.log(next(short) > 1);
+            bloodLane.close(1, 1n);
+            console.log(next(short) > 1);
+            bloodLane.close(1, 1n);
+            console.log(next(), next());
+        "#)
+        assert log_until(runtime, "0") == "true|true|resize 2 0"
+        assert runtime.call { mut lane => lane.change_font(2000, 0) is .Changed }
+        run(runtime, "console.log(next(short) > 1); bloodLane.close(2, 1n); console.log(next(), next());")
+        assert log_until(runtime, "0") == "true|font 0"
         runtime.close()
     }
 }

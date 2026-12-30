@@ -19,6 +19,8 @@ priv struct Port {
     /// need more than the space it starts with.
     message: Vec<u8> = Vec.with_capacity(MESSAGE_BYTES)
     message_taken: bool = false
+    /// The root that this message is about. A font is about all of them.
+    message_mount: Option<breact.wire.Mount> = .None
     scripts: Vec<Script> = []
     frame_due: bool = false
     logs: Vec<Log> = []
@@ -179,6 +181,7 @@ priv fn fetch_message(mut port: Port) {
         let mount = port.listening[port.next_root]
         if port.lane.read(mount) is .Some(message) {
             breact.wire.push_message(mut port.message, message)
+            port.message_mount = if message is .FontEpoch(_) { .None } else { .Some(mount) }
             if message is .Event(.Close(_)) { stop_listening(mut port, mount) } else { port.next_root += 1 }
             return
         }
@@ -188,6 +191,13 @@ priv fn fetch_message(mut port: Port) {
 
 priv fn stop_listening(mut port: Port, mount: breact.wire.Mount) {
     port.listening.retain { each => each != mount }
+}
+
+/// JavaScript closes a root, and so reads nothing more from it (spec §9.7).
+priv fn close_mount(mut port: Port, mount: breact.wire.Mount) {
+    stop_listening(mut port, mount)
+    if !port.message_taken && port.message_mount == .Some(mount) { port.message.clear() }
+    let _ = port.lane.close(mount)
 }
 
 /// The rest of the lines is counted, so that a script can't fill the memory.
