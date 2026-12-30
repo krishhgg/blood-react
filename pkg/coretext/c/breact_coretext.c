@@ -295,20 +295,38 @@ uint32_t breact_coretext_first_face(uint64_t handle, uint32_t font) {
     return ((Store *)(uintptr_t)handle)->fonts[font].face;
 }
 
-static int32_t whole_px(double length) { return clamped(lround(length) * 1000L); }
+/* Emoji are wider and higher than their size below 28 px. What counts is their size in device px, so this is the font to
+ * ask for them. Others grow evenly, and for them it is 0. */
+static CTFontRef emoji_in_device_px(CTFontRef font, uint32_t scale) {
+    if (scale < 2 || !(CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs)) return 0;
+    CFStringRef name = CTFontCopyPostScriptName(font);
+    int is_emoji = CFEqual(name, CFSTR("AppleColorEmoji"));
+    CFRelease(name);
+    return is_emoji ? CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * scale, 0, 0) : 0;
+}
 
-void breact_coretext_metrics(uint64_t handle, uint32_t number, int32_t *out, size_t len) {
+static int32_t whole_px(double length, uint32_t scale) { return clamped(lround(length * scale) * 1000L / scale); }
+
+void breact_coretext_metrics(uint64_t handle, uint32_t number, uint32_t scale, int32_t *out, size_t len) {
     Face face = ((Store *)(uintptr_t)handle)->faces[number - 1];
     if (len < 3) return;
     memset(out, 0, 3 * sizeof *out);
     if (face.size == 0) return;
-    out[0] = whole_px(CTFontGetAscent(face.font));
-    out[1] = whole_px(CTFontGetDescent(face.font));
-    out[2] = whole_px(CTFontGetLeading(face.font));
+    CTFontRef emoji = emoji_in_device_px(face.font, scale);
+    if (emoji) {
+        out[0] = whole_px(CTFontGetAscent(emoji) / scale, scale);
+        out[1] = whole_px(CTFontGetDescent(emoji) / scale, scale);
+        out[2] = whole_px(CTFontGetLeading(emoji) / scale, scale);
+        CFRelease(emoji);
+        return;
+    }
+    out[0] = whole_px(CTFontGetAscent(face.font), scale);
+    out[1] = whole_px(CTFontGetDescent(face.font), scale);
+    out[2] = whole_px(CTFontGetLeading(face.font), scale);
     /* These three are higher in browsers on the Mac, so that they are as high as their counterparts on Windows. */
     CFStringRef family = CTFontCopyFamilyName(face.font);
     if (CFEqual(family, CFSTR("Times")) || CFEqual(family, CFSTR("Helvetica")) || CFEqual(family, CFSTR("Courier"))) {
-        out[0] += whole_px(floor((out[0] + out[1]) / 1000 * 0.15 + 0.5));
+        out[0] += whole_px((out[0] + out[1]) / 1000.0 * 0.15, scale);
     }
     CFRelease(family);
 }
@@ -372,13 +390,14 @@ static CTLineRef line_of(CFStringRef text, Font font, int is_right_to_left, int 
 }
 
 /* The glyphs of a line, from the left. */
-static Piece *pieces_of(Store *store, CTLineRef line, Font font, size_t *count) {
+static Piece *pieces_of(Store *store, CTLineRef line, Font font, uint32_t scale, size_t *count) {
     size_t most = line ? (size_t)CTLineGetGlyphCount(line) : 0;
     Piece *pieces = allocated(most, sizeof *pieces);
     CGGlyph *ids = allocated(most, sizeof *ids);
     CFIndex *places = allocated(most, sizeof *places);
     CGPoint *points = allocated(most, sizeof *points);
     CGSize *advances = allocated(most, sizeof *advances);
+    double moved = 0;
     *count = 0;
     CFArrayRef runs = line ? CTLineGetGlyphRuns(line) : 0;
     for (CFIndex i = 0; runs && i < CFArrayGetCount(runs); i++) {
@@ -391,9 +410,17 @@ static Piece *pieces_of(Store *store, CTLineRef line, Font font, size_t *count) 
         CTRunGetAdvances(run, CFRangeMake(0, 0), advances);
         CTFontRef used = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
         uint32_t face = used ? face_of(store, used, font.size) : font.face;
+        CTFontRef emoji = used ? emoji_in_device_px(used, scale) : 0;
         for (size_t j = 0; j < glyphs; j++) {
-            pieces[(*count)++] = (Piece){places[j], face, ids[j], points[j].x, points[j].y, advances[j].width};
+            double more = 0;
+            if (emoji) {
+                more = CTFontGetAdvancesForGlyphs(emoji, kCTFontOrientationHorizontal, &ids[j], 0, 1) / scale -
+                       CTFontGetAdvancesForGlyphs(used, kCTFontOrientationHorizontal, &ids[j], 0, 1);
+            }
+            pieces[(*count)++] = (Piece){places[j], face, ids[j], points[j].x + moved, points[j].y, advances[j].width + more};
+            moved += more;
         }
+        if (emoji) CFRelease(emoji);
     }
     free(ids);
     free(places);
@@ -492,7 +519,7 @@ static Cluster *clusters_of(CFStringRef text, const Piece *pieces, size_t count,
     return clusters;
 }
 
-uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, const uint8_t *utf8, size_t len, int32_t is_right_to_left,
+uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, uint32_t scale, const uint8_t *utf8, size_t len, int32_t is_right_to_left,
                                int32_t has_letter_spacing) {
     Store *store = (Store *)(uintptr_t)handle;
     store->out_count = 0;
@@ -504,10 +531,10 @@ uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, const uint8_t *
     int64_t letter_spacing = has_letter_spacing ? font.letter_spacing : 0;
     CTLineRef line = line_of(text, font, is_right_to_left, letter_spacing == 0);
     size_t count, cluster_count;
-    Piece *pieces = pieces_of(store, line, font, &count);
+    Piece *pieces = pieces_of(store, line, font, scale, &count);
     uint32_t *places = utf8_places(utf8, len, (size_t)CFStringGetLength(text));
     Cluster *clusters = clusters_of(text, pieces, count, is_right_to_left, &cluster_count);
-    double scale = font.size > 0 ? 1000 : 0;
+    double unit_px = font.size > 0 ? 1000 : 0;
 
     /* Totals are rounded, so a word is off by at most half a thousandth. */
     double total = 0;
@@ -518,7 +545,7 @@ uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, const uint8_t *
         if (each->is_invisible) continue;
         for (size_t j = each->first; j < each->end; j++) {
             Piece piece = pieces[is_right_to_left ? count - 1 - j : j];
-            total += piece.advance * scale;
+            total += piece.advance * unit_px;
             if (each->face == 0 && piece.face != font.face) each->face = piece.face;
         }
         int64_t rounded = llround(total);
@@ -552,8 +579,8 @@ uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, const uint8_t *
             put(store, places[each->from]);
             put(store, pieces[j].face);
             put(store, pieces[j].id);
-            put(store, each->left + llround((pieces[j].x - each->raw_left) * scale));
-            put(store, -llround(pieces[j].y * scale));
+            put(store, each->left + llround((pieces[j].x - each->raw_left) * unit_px));
+            put(store, -llround(pieces[j].y * unit_px));
         }
     }
     free(clusters);

@@ -60,46 +60,58 @@ The pixels of single words, in 5 font lists at 5 sizes and weights, and in 6 pai
 | `antialiased` | 49 of 50 | 48 of 50 |
 | emoji at 24, 32 and 48 px | 12 of 12 | 12 of 12 |
 
-The other 21 are in the font of the system at 14 px and 36 px, where some letters are a quarter of a px further left or right. The comparison moves a word up or down if that fits better: 154 of the 350 words at 2x and all emoji. See the first of the differences.
+The other 21 are in the font of the system at 14 px and 36 px, where some letters are a quarter of a px further left or right. The comparison moves only emoji up or down, because they make their line higher.
 
 Known differences:
-
-- **Heights at 2x:** Chrome rounds ascent and descent to device px, so to half CSS px. We round to CSS px, as Chrome does at 1x. So text can be 1 or 2 device px higher or lower on a Retina display.
 
 - **A mark that the font doesn't have**, such as `e\u030b` in Georgia, comes from another font and can have a width of its own.
 - **The font of the system** is up to 0.06% narrower or wider at some sizes and weights, most of all at 29.5 px.
 - **A soft hyphen** in Apple Chancery: we kern across it.
-- **Emoji** below 24 px are 1 px wider. That is what CoreText says.
-- **Japanese and Devanagari** come from other fallback fonts or have other tracking. Widths differ by up to 2.3%.
+- **Emoji** below 24 px are 1 px wider at 1x. That is what CoreText says. At 2x they are as wide as in Chrome.
+- **Japanese and Devanagari** come from other fallback fonts or have other tracking. Widths differ by up to 2.3%, and by up to 2.8% at 2x, where Chrome takes the design for twice the size.
 - **Arabic** with `system-ui` is 1 px lower. With `letter-spacing`, digits and commas beside it get some from us but not from Chrome, as [text-engine.md](text-engine.md) explains.
 - **`❤` without a variation selector** is a black heart, also if the list has an emoji font. In Chrome it is red with the lists of Tailwind.
 - **Kerning with a space:** the comparison takes each word on its own, because the engine shapes words. Chrome kerns some pairs with a space: `AVATAR Type. We Yo To` is 0.5% narrower there in the font of the system.
 
+## Heights and device px
+
+Chrome rounds ascent, descent, line gap and half of what a `line-height` adds to **device** px. On a Retina display that is half a CSS px. `FontRequest.scale` tells the shaper how many device px a CSS px has, and `Span.device_px` tells `pkg/text` what to round to. The font numbers contain the scale, so nothing else has to carry it. Another scale makes all texts and the layout again, so a window that moves to another display is right by itself.
+
+Emoji also depend on it. `AppleColorEmoji` is 21 px wide at 16 px, and 32 px wide at 32 px. Chrome asks for the size in device px, so the same emoji is 21 px wide at 1x and 16 px at 2x. We do the same for its width and height. The picture is the same.
+
+A Chrome with `Emulation.setDeviceMetricsOverride` still rounds to CSS px. Compare only with a Chrome that has `--force-device-scale-factor=2`, as the scripts do.
+
 ## Text fields compared with Chrome
 
-`pkg/view/src/field_look.blood` draws what is in a text field: the text or the placeholder, the caret, the selection, the line below what is composed, and the scrolling that keeps the caret visible. `scripts/compare-fields.mjs` compares the pixels of 146 fields with Chrome, in a hidden window that the painter drew. A field counts only if no channel of any of its px is off by more than 2 of 255.
+`pkg/view/src/field_look.blood` draws what is in a text field: the text or the placeholder, the caret, the selection, the line below what is composed, and the scrolling that keeps the caret visible. `scripts/compare-fields.mjs` compares the pixels of 154 fields with Chrome, in a hidden window that the painter drew. A field counts only if no channel of any of its px is off by more than 2 of 255.
 
 | Fields | At 1x | At 2x |
 | --- | --- | --- |
-| caret | 31 of 36 | 4 of 36 |
-| selection | 9 of 12 | 4 of 12 |
-| selection without the focus of the window | 9 of 12 | 4 of 12 |
+| caret | 31 of 36 | 29 of 36 |
+| selection | 9 of 12 | 9 of 12 |
+| selection without the focus of the window | 9 of 12 | 9 of 12 |
 | without the focus | 10 of 12 | 9 of 12 |
-| scrolled to the end | 10 of 12 | 1 of 12 |
-| composition | 2 of 24 | 0 of 24 |
-| placeholder | 10 of 12 | 2 of 12 |
-| other scripts and emoji | 4 of 10 | 0 of 10 |
-| text areas | 21 of 24 | 9 of 24 |
+| scrolled to the end | 10 of 12 | 8 of 12 |
+| composition | 2 of 24 | 2 of 24 |
+| placeholder | 10 of 12 | 9 of 12 |
+| other scripts and emoji | 4 of 10 | 6 of 10 |
+| text areas | 21 of 24 | 18 of 24 |
 
-Known differences:
+Known differences, with how many of the 55 fields at 2x they explain:
 
-- **At 2x** Chrome rounds the height of a font to half CSS px, and sometimes puts a caret there. We use whole ones. So a caret or a selection can be 1 or 2 device px higher, lower or further to the side.
-- **The line below a composition** ends within a px in Chrome. Ours ends at a whole one, so 1 or 2 px differ. This is all that differs at 1x in 20 of the 22 fields.
+- **Letters** have the differences of the list above (23): most are a quarter of a px further left or right.
+- **The line below a composition** ends within a px in Chrome. Ours ends at a whole one, so 1 device px at each end has another shade (17, and 5 more that also have the difference of the letters). At 1x this is all that differs in 20 of the 22 fields.
+- **The end of a selected line** can be 1 device px further to the right (4). Chrome adds a space that is up to 0.4 px wider than the one of the text.
+- **The caret of an empty field** with a `line-height` of 20 px at 14 px is 1 px higher in Chrome (2).
+- **Japanese** is wider (2), and **a selection in Arabic** is one row of device px higher or lower (2).
 - **The thicker line** of the chosen part of a composition can't be compared, because the debugging protocol has no such part.
-- **The caret of an empty field** with a `line-height` of 20 px at 14 px is 1 px higher in Chrome.
-- **The end of a selected line** can be 1 px further to the right.
 - **A selection made with Shift and an arrow key** scrolls only as far as it has to. In Chrome it goes to the middle.
-- **Letters** have the differences of the list above.
+
+## The first app compared with Chrome
+
+`scripts/compare-app-text.mjs` runs `demos/first-app` with `pkg/app` in a hidden window, clicks on its buttons, and reads the pixels of the window. Chrome shows the same app in the same size, and gets the same clicks. The script compares the box of each text, and what is beside them.
+
+At 2x, 8 of the 9 texts are the same in the first picture, after counting to 3, and after counting below 0: not one px is off by more than 2 of 255. The ninth is the text field, which the app doesn't draw yet. Beside the texts, 154 to 193 px differ by at most 8 of 255, all at round corners.
 
 ## Speed and memory
 

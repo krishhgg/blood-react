@@ -134,8 +134,8 @@ function comparePixels(chrome, program, dir, scale) {
     const found = [];
     for (const [i, each] of asked.entries()) {
       if (each.way !== way) continue;
-      // Chrome rounds the ascent to device px and we to CSS px. An emoji also makes its line higher.
-      const far = way === 'emoji' ? 8 * scale : 2 * (scale - 1);
+      // An emoji makes its line higher.
+      const far = way === 'emoji' ? 8 * scale : 0;
       let best = compare(i, 0);
       for (let shift = -far; shift <= far && best.count > 0; shift++) {
         const other = compare(i, shift);
