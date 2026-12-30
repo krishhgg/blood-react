@@ -23,6 +23,8 @@ Workspace {
         "pkg/page_check",
         "pkg/js",
         "pkg/js_check",
+        "pkg/app",
+        "pkg/app_check",
         "pkg/js/spike",
     ]
     toolchain: "0.0.23"

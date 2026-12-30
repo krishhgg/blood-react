@@ -1,0 +1,18 @@
+Package {
+    name: "breact.app_check"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.app_check.main"
+    caps: [.Clock, .Env, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "breact.core" }
+        Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
+        Dep { name: "breact.page", allow_ffi: true, caps: [.Clock, .Scheduler] }
+        Dep { name: "breact.paint" }
+        Dep { name: "breact.paint_check", caps: [.Stdio] }
+        Dep { name: "breact.scene" }
+        Dep { name: "breact.text" }
+        Dep { name: "breact.view" }
+        Dep { name: "breact.wire" }
+    ]
+}
