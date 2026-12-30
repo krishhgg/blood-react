@@ -65,8 +65,7 @@ function describeRecord(bridge) {
     nodes.push({
       id: idOf(node), parent, kind: node.kind,
       flags: (node.hidden ? wire.NODE_FLAG_HIDDEN : 0) | (node.focusable ? wire.NODE_FLAG_FOCUSABLE : 0), children: childrenOf(node).map(idOf),
-      text: node.input?.text ?? text, selection: node.input?.selection ?? [0, 0],
-      style: [...style].map(([id, { value }]) => `${id}=${value}`).sort(),
+      text: node.input?.text ?? text, selection: node.input?.selection ?? [0, 0], style: [...style].map(([id, { value }]) => `${id}=${value}`).sort(),
       props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
       masks: ['capture', 'bubble', 'passive', 'prevent_default'].map(name => events[`${name}_mask`] ?? 0),
     });

@@ -21,7 +21,6 @@ let unanswered = 0; // Key events whose handler runs later.
 let activity = 0; // Grows with everything that happens, so the host can see that nothing does any more.
 
 const { random, oneIn } = seeded(globalThis.raceSeed * 2 + 1); // The host's numbers start from the seed itself.
-/** What a damaged chunk is rejected with. */
 const damage = [wire.ERR_TRUNCATED, wire.ERR_BAD_MAGIC];
 let calm = false;
 
