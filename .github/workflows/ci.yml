@@ -209,12 +209,27 @@ jobs:
           BREACT_PICTURE: ${{ runner.temp }}/window.png
         run: blood test --timeout 60 -k "a visible window" pkg/host
 
-      - name: Keep the picture of the window
+      - uses: actions/setup-node@v4
+        if: runner.os == 'macOS' && !cancelled()
+        with:
+          node-version: '22'
+
+      - name: The first app in a visible window on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        env:
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_PICTURES: ${{ runner.temp }}
+        run: |
+          demos/first-app/build.sh
+          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 -k "the first app" pkg/app
+
+      - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: window
-          path: ${{ runner.temp }}/window.png
+          path: ${{ runner.temp }}/*.png
 
       - name: Blood test
         run: blood test

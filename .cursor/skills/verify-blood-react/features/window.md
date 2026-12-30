@@ -30,5 +30,5 @@ Preconditions:
 - Without `BREACT_RUN_VISIBLE_TESTS=1` the visible test ends at once and counts as passed.
 - With a locked or sleeping screen the visible test fails, because macOS gives no window the focus and the display sends no frames. Do not wake or unlock it.
 - With another keyboard layout the test of real keys fails and says so. Do not change the layout of the user.
-- macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. In the visible window, clicks and keys go the whole way. The wheel always goes straight to the view.
+- macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. In the visible window, clicks and keys go the whole way. The wheel takes the same queue, but tests can only hand it to the view at its end.
 - Linux and Windows have no window of ours yet. There these tests only check that nothing opens.

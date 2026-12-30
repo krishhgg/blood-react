@@ -41,6 +41,7 @@ Keep internal implementation details out of the map. Name only user entry points
 - [React dependency isolation](./react-isolation.md) checks that each reconciler resolves its matching React and scheduler in development and production.
 - [React host callback order](./react-isolation.md) renders on an in-memory host with both versions and checks when React creates, places, updates and removes host nodes.
 - [Window](./window.md) covers clicks, keys, typed text, input methods, copy and paste, sizes, closing, and frames only while they are wanted.
+- [An app in a window](./app-window.md) covers the program that runs an app on the Mac: its start, clicks, output, errors, sizes, rest and end.
 - [QuickJS React runtime](./quickjs-react-runtime.md) shows the first frame of React 18.3.1 and 19.3.1 in a headless `ui.Window`, from source and from `BRBC` bytecode, with the time that each part took.
 - [JavaScript thread](./javascript-thread.md) runs small scripts on a QuickJS thread with a real lane, and checks the event loop, every wait and wake-up, the order of messages, and closing at any moment. In random runs with React, both threads do what they like and must end with the same tree.
 - [Wasm text probe](./wasm-text-probe.md) covers zero-import `wasm32-unknown-unknown` text layout builds, Chromium batched measurement and rendering parity via `./spikes/wasm-text-probe/run.sh`, `--allow-missing-fonts` partial smoke mode, standalone JP OTF handling, and `font_validator_test.mjs` OpenType/TTC regressions.

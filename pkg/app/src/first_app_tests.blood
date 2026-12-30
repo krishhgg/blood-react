@@ -1,5 +1,6 @@
-/// The first app as a user uses it, in a hidden window: real clicks and keys go through the queue of the app.
-/// `BREACT_FIRST_APP` names its bundle and `BREACT_PICTURES` a folder for pictures of the window.
+/// The first app as a user uses it: clicks go through the queue of the app, and the glyphs and the pixels of the
+/// window say what it shows. `BREACT_FIRST_APP` names its bundle and `BREACT_PICTURES` a folder for pictures. The
+/// window stays hidden without `BREACT_RUN_VISIBLE_TESTS=1`.
 namespace breact.app
 
 /// Which letter a glyph of a face is.
@@ -59,17 +60,20 @@ priv fn App.color_beside(app: App, seen: Seen) -> (u8, u8, u8) needs { ui.Window
     (pixels[at + 2], pixels[at + 1], pixels[at])
 }
 
+/// The variable of the environment, or "".
+priv fn asked(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name).unwrap_or("") }
+
 /// Colors of Tailwind.
 priv const SLATE_200: (u8, u8, u8) = (0xE2, 0xE8, 0xF0)
 priv const SLATE_300: (u8, u8, u8) = (0xCA, 0xD5, 0xE2)
 priv const SLATE_400: (u8, u8, u8) = (0x90, 0xA1, 0xB9)
 
 test "the first app" {
-    let (path, pictures) = provide { std.sys.SystemEnv } { (std.sys.Env.var("BREACT_FIRST_APP").unwrap_or(""), std.sys.Env.var("BREACT_PICTURES").unwrap_or("")) }
+    let (path, pictures, is_hidden) = provide { std.sys.SystemEnv } { (asked("BREACT_FIRST_APP"), asked("BREACT_PICTURES"), asked("BREACT_RUN_VISIBLE_TESTS") != "1") }
     if !is_mac() || path == "" { return }
     let bundle = provide { std.sys.Host } { std.sys.Fs.read(path)? }
     provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
-        let app = App.open("app.js", move bundle, Options { is_hidden: true })?
+        let app = App.open("app.js", move bundle, Options { is_hidden })?
         defer app.close()
         app.window.drive_clipboard()
         assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
