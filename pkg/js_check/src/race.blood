@@ -36,6 +36,9 @@ priv struct Seen {
     inputs: u32 = 0
 }
 
+/// JavaScript has all the time that it needs before each.
+const MOST_DELAYS: u32 = 100
+
 priv struct Race {
     random: u64
     mounts: Vec<breact.wire.Mount> = []
@@ -49,6 +52,8 @@ priv struct Race {
     /// What JavaScript said last, and whether the host has done nothing since it asked.
     last_answer: str = ""
     was_idle: bool = false
+    /// How often both sides were at rest but for what the user did.
+    delays: u32 = 0
     done: bool = false
     failure: str = ""
     seen: Seen = Seen {}
@@ -120,7 +125,7 @@ priv fn take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Cl
         }
     }
     redraw(mut race, runtime)
-    if race.way is .View { for i in 0..race.screens.len() { send_waiting(mut race.screens[i], runtime) } }
+    if race.way is .View { for screen in mut race.screens { send_waiting(mut screen, runtime) } }
     free_screens(mut race, runtime)
     read_logs(mut race, runtime)
 }
@@ -338,6 +343,13 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
     race.asked = false
     if answer == "busy" || answer != race.last_answer || !race.was_idle {
         race.last_answer = answer.clone()
+        return
+    }
+    // A key that had no room until now still gets its answer.
+    if race.screens.any({ screen => screen.view.is_waiting() }) {
+        race.delays += 1
+        if race.delays > MOST_DELAYS { race.failure = "the user still waits for JavaScript, which has nothing to do" }
+        race.last_answer = ""
         return
     }
     race.asked = true
