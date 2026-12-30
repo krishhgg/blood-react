@@ -53,6 +53,13 @@ function look() {
   };
   const milli = ({ x, y, width, height }) => [x, y, width, height].map(length => Math.round(length * 1000));
   const nodes = [];
+  /** Letters of the test font are half as wide as their size. */
+  const textRectOf = (field, style) => {
+    const rect = field.getBoundingClientRect();
+    const side = name => parseFloat(style[`border${name}Width`]) + parseFloat(style[`padding${name}`]);
+    const width = Math.min((field.value || field.placeholder).length * parseFloat(style.fontSize) / 2, rect.width - side('Left') - side('Right'));
+    return { x: rect.x + side('Left'), y: rect.y + side('Top'), width, height: rect.height - side('Top') - side('Bottom') };
+  };
   const visit = node => {
     if (node.nodeType === Node.TEXT_NODE) {
       const range = document.createRange();
@@ -65,7 +72,7 @@ function look() {
     nodes.push({
       kind: node.localName, rect: milli(node.getBoundingClientRect()), fill: colorOf(style.backgroundColor), radius: parseFloat(style.borderTopLeftRadius),
       border: ['Top', 'Right', 'Bottom', 'Left'].map(side => parseFloat(style[`border${side}Width`])), border_color: colorOf(style.borderTopColor),
-      ...(node.localName === 'input' ? { value: node.value, placeholder: node.placeholder } : {}),
+      ...(node.localName === 'input' ? { value: node.value, placeholder: node.placeholder, text_rect: milli(textRectOf(node, style)) } : {}),
       ...(node === document.activeElement ? { has_focus: true } : {}),
       ...(style.overflowY === 'auto' ? { scrolls: true } : {}),
       ...(node.scrollTop > 0 ? { scrolled: node.scrollTop } : {}),

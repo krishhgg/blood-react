@@ -10,6 +10,9 @@ const QUIET_ROUNDS: u32 = 20
 /// Longer than anything takes on a loaded machine.
 const PATIENCE_NS: u64 = 30_000_000_000
 
+/// Longer than anything fades. A caret blinks for ever.
+const REST_NS: u64 = 5_000_000_000
+
 const MARK: str = "breact.app_check: quiet"
 
 pub struct Session {
@@ -52,7 +55,12 @@ pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { 
 
 /// Waits until nothing changes by itself any more, such as scroll bars that fade.
 pub fn Session.rest(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
-    while session.page.next_turn() is .Some(_) {
+    let until = std.sys.Clock.now() + REST_NS
+    while session.page.wants_frames(runtime) || session.page.next_turn() is .Some(_) {
+        if std.sys.Clock.now() > until {
+            session.notes.push("something moves all the time")
+            return
+        }
         runtime.wait(10_000_000)
         if session.page.wants_frames(runtime) { session.page.frame(runtime) } else { session.page.turn(runtime) }
     }
