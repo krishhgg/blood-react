@@ -96,3 +96,19 @@ test "timers and animation frames wake the window, and nothing does at rest" {
         std.test.assert_msg(turns <= 5, "$turns turns at rest")
     }
 }
+
+test "opening and closing an app many times takes no more memory" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        // The first ones fill the caches of the system. The other 30 leave about 20 KiB, and 110 if only the view stays.
+        let first = 0u64
+        for i in 0..40 {
+            let app = opened("console.log('up')")?
+            assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None
+            app.close()
+            if i == 9 { first = breact.host.NativeDriver.memory() / 1024 }
+        }
+        let last = breact.host.NativeDriver.memory() / 1024
+        std.test.assert_msg(first > 1_000 && last < first + 70, "$first KiB, and then $last KiB")
+    }
+}

@@ -9,6 +9,7 @@ The program `breact.app.main` runs the file of an app in a window of macOS. The 
 - `app-window-output` writes what the app gives to `console`, and errors that come later, without ending.
 - `app-window-size` gives the root the size of the window, also after it changed.
 - `app-window-rest` wakes for timers, animation frames and the user, and for nothing else.
+- `app-window-memory` opens and closes an app 40 times without leaving memory.
 - `app-window-close` ends with 0 when the user closes the window, also while JavaScript runs in a loop.
 
 ## How to get to it (user POV)
@@ -31,5 +32,5 @@ Preconditions:
 
 - Without `BREACT_FIRST_APP` the test of the first app ends at once and counts as passed.
 - Text fields can't be typed into yet. So adding, removing and scrolling entries are not checked.
-- While the user drags an edge, the old picture stays. The app gets its new size when the drag ends.
+- Known limit: while the user drags an edge, the old picture stays at the top left, not stretched. The app gets its new size when the drag ends. [`native-bridge.md`](../../../../docs/architecture/native-bridge.md#8-what-stays-of-pkghost-and-the-renderer) has the reason and the fix.
 - Other systems than macOS have no window yet. The program says so and ends with 1.

@@ -300,6 +300,30 @@ test "the colors of a selection are those of the system for light windows" {
     }
 }
 
+test "a window has the px of the display that it moves to, and the same size" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, NoGlyphs } {
+        let window = hidden()
+        defer window.close()
+        let painter = breact.paint.Painter.new()
+        for scale in [1000u32, 2000, 1000] {
+            window.drive_scale(scale)
+            let _ = window.inputs()
+            let size = window.size()
+            let (width, height) = (300 * scale / 1000, 200 * scale / 1000)
+            std.test.assert_msg(size == Size { width: 300_000, height: 200_000, scale, device_width: width, device_height: height }, "$size")
+            painter.paint(a_button(), size.scale, size.device_width, size.device_height)
+            assert window.draw(mut painter, PresentOptions { offscreen: true }) is .Ok(.Drawn)
+            let pass = window.last_pass()
+            assert pass.width == width.to_u64() && pass.height == height.to_u64()
+            assert window.read_pixels().len() == (width * height * 4).to_u64()
+            // A click is where it was.
+            window.drive_mouse(MOUSE_DOWN, 100.0, 90.0)
+            expect(window.inputs(), [.PointerDown { x: 100_000, y: 90_000, button: 1, clicks: 1, mods: 0x10 }])
+        }
+    }
+}
+
 test "a window that is only a picture has its size and no input" {
     provide { ui.WindowHost, NativeView, NativeRenderer } {
         let window = Window.open_picture(300.0, 200.0, ui.BackingScale.Retina2x)

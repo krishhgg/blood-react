@@ -6,7 +6,7 @@ A window opens with a size and a title, reports each click, key and typed text o
 
 - `window-input` checks clicks with their count, drags, the wheel with its phases, keys, modifiers and shortcuts of the menu.
 - `window-text` checks typed text, dead keys, and an input method that composes, replaces and ends.
-- `window-size` checks the size, live resize, the title, closing, and calls after closing.
+- `window-size` checks the size, the px of displays with 1x and 2x, live resize, the title, closing, and calls after closing.
 - `window-visible` checks a window with the focus: each click, turn of the wheel, key and shortcut comes once, and the display sets the pace of the frames.
 - `window-frames` checks that frames come only while they are wanted, and that another thread can wake the window.
 
@@ -30,5 +30,5 @@ Preconditions:
 - Without `BREACT_RUN_VISIBLE_TESTS=1` the visible test ends at once and counts as passed.
 - With a locked or sleeping screen the visible test fails, because macOS gives no window the focus and the display sends no frames. Do not wake or unlock it.
 - With another keyboard layout the test of real keys fails and says so. Do not change the layout of the user.
-- macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. In the visible window, clicks and keys go the whole way. The wheel takes the same queue, but tests can only hand it to the view at its end.
+- macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. In the visible window, clicks and keys go the whole way. Known limit: the wheel takes the same queue, but its last step, from macOS to the view under the pointer, is not tested. A test can't make a wheel event that has a place in a window. Turn a real wheel over a list to check it.
 - Linux and Windows have no window of ours yet. There these tests only check that nothing opens.
