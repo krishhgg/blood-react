@@ -180,7 +180,9 @@ pub fn Boxes.rect_of(mut boxes: Boxes, at: u32, scrolled: |u32| -> (i32, i32)) -
 /// Where a node is in a box of layout, with its size: in itself, or for a string or an inline span in that of its text.
 priv fn own_rect(mut boxes: Boxes, at: u32) -> (u32, i64, i64, i32, i32) {
     let below = at
-    let own = boxes.layout.rect(at)
+    // Without letters, a string or an inline span is only the corner of the box around it.
+    while !has_box(boxes.nodes, below) { below = boxes.nodes.tree.parent_at(below) }
+    let own = if below == at { boxes.layout.rect(at) } else { breact.layout.Rect {} }
     let (width, height) = (own.width, own.height)
     let (x, y) = (0i64, 0i64)
     let text = text_around(boxes.nodes, at)
@@ -211,6 +213,12 @@ priv fn is_shown(nodes: Nodes, at: u32) -> bool {
         above = parent
     }
     true
+}
+
+/// Whether layout has a box for a node that is displayed. The rect of another one is left from an earlier time.
+priv fn has_box(nodes: Nodes, at: u32) -> bool {
+    let part = nodes.texts.parts[at.to_u64()]
+    !is_textual(nodes.tree, at) || part.head == at || part.role is .Box | .OutOfFlow
 }
 
 /// Text fields show nothing of their children, and texts only strings and spans.
