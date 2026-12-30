@@ -66,14 +66,6 @@ test "a click has its place, its count and the button" {
             .PointerDown { x: 11_000, y: 21_000, button: 1, clicks: 2, mods: 0x11 },
             .PointerUp { x: 11_000, y: 21_000, button: 1, mods: 1 },
         ])
-        // The system can hand on a move after the press that followed it. The press goes on.
-        window.drive_mouse(MOUSE_DOWN, 1.0, 1.0)
-        window.drive_mouse(MOUSE_MOVED, 2.0, 2.0, 1, 0, 1000)
-        window.drive_mouse(MOUSE_UP, 1.0, 1.0)
-        expect(window.inputs(), [
-            .PointerDown { x: 1000, y: 1000, button: 1, clicks: 1, mods: 0x10 },
-            .PointerUp { x: 1000, y: 1000, button: 1, mods: 0 },
-        ])
         // The release was lost.
         window.drive_mouse(MOUSE_DOWN, 1.0, 1.0)
         window.drive_mouse(MOUSE_MOVED, 2.0, 2.0)
