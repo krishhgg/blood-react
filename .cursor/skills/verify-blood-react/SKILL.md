@@ -26,10 +26,13 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [React app with Tailwind](./features/react-app.md) builds apps in TSX into a file for the QuickJS runtime and checks their classes and states. Only Node 22 and Corepack are needed.
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
+  - [Text on the Mac](./features/coretext.md) checks which fonts `pkg/coretext` takes and how wide and high texts are and their pixels, against the Chrome of the same Mac. It needs macOS, Node 22, Blood, Clang and Chrome, but no window.
   - [View](./features/view.md) checks the resolved styles and boxes that the host makes of a tree. Only Blood is needed.
   - [Scene](./features/scene.md) checks what the host paints in which order and what is under a point, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium.
   - [Painting](./features/painting.md) draws random scenes with Metal and compares all pixels with a slow painter on the CPU. It needs Blood and a Mac with a GPU, but no visible window.
+  - [The input method on the Mac](./features/input-method.md) checks from outside that dead keys and the text of input methods come out of the window of `pkg/host`. It needs macOS and Blood, and opens a hidden window.
   - [Window](./features/window.md) sends clicks, keys and text to real windows that stay hidden, and checks what arrives, their sizes and their frames. It needs Blood and a Mac.
+  - [An app in a window](./features/app-window.md) runs the first app in a real window that stays hidden, clicks in it, and reads its texts and colors back. It needs Blood, Node 22 and a Mac.
   - [QuickJS React runtime](./features/quickjs-react-runtime.md) builds `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), runs React 18 and 19 in it from source and from bytecode, shows the first frame through Blood `ui`, and prints how long each part took.
   - `spikes/wasm-text-probe/run.sh` (`pkg/web_text_probe`), a standalone Wasm build and headless Chromium test runner that compiles zero-import `wasm32-unknown-unknown` builds, runs multi-script batched text measurement and rendering parity checks (with full reference fonts, standalone JP OTF, or `--allow-missing-fonts` partial smoke mode), and executes `font_validator_test.mjs`.
 - **Isolation:** Each run uses a unique `RUN_ID` with two separate directories outside the repository checkout:

@@ -14,7 +14,9 @@ pub extern service NativeView {
     fn end_preedit(view: u64) = "breact_host_view_end_preedit"
     fn set_cursor(view: u64, css: u32) = "breact_host_view_set_cursor"
     fn set_frames(view: u64, is_on: u32) -> u32 = "breact_host_view_set_frames"
+    fn frames(view: u64) -> u32 = "breact_host_view_frames"
     fn copy(view: u64, text: [u8]) -> u32 = "breact_host_view_copy"
+    fn selection_color(is_active: u32) -> u32 = "breact_host_selection_color"
 }
 
 /// The text field that has the focus, for the input method.

@@ -1,0 +1,149 @@
+/// A window, the JavaScript thread of an app, and what goes between them. All calls are made by the thread that
+/// opened it.
+namespace breact.app
+
+pub linear struct App {
+    pub window: breact.host.Window
+    priv runtime: breact.js.Runtime
+    priv page: breact.page.Page
+    priv painter: breact.paint.Painter
+    /// The size that the page has.
+    priv size: breact.host.Size
+    priv options: Options
+    priv is_loaded: bool = false
+    /// Whether the window has yet to draw the scene of the page.
+    priv is_due: bool = true
+    priv is_shown: bool = false
+    priv lines: Vec<Line> = []
+}
+
+@derive(Copy)
+pub struct Options {
+    /// In CSS px.
+    pub width: f32 = 800.0
+    pub height: f32 = 600.0
+    /// For tests: nobody sees the window, but it takes input and `Window.read_pixels` gives its frames.
+    pub is_hidden: bool = false
+}
+
+/// There is no window or no thread for the app.
+@derive(Eq, Show)
+pub struct OpenError { pub text: str }
+
+/// What the app wrote.
+@derive(Eq, Show)
+pub struct Line {
+    /// Also for warnings.
+    pub is_error: bool
+    pub text: str
+}
+
+/// The script after the app throws this. Then the app has run, and nothing that it does to `console` can hide that.
+const LOADED: str = "blood-react: the app is loaded"
+
+/// Opens the window, and starts the bundle in it. `name` is the one that the bundle has in stacks.
+pub fn App.open(name: str, move bundle: Vec<u8>, options: Options = Options {}) -> App
+needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake } fails { OpenError } {
+    let window = breact.host.Window.open(options.width, options.height, "Blood React")
+    if !window.is_open() { fail OpenError { text: "this system has no window for the app" } }
+    let waker = window.waker()
+    let runtime = breact.js.Runtime.start(breact.js.Config { wake: waker.function, wake_arg: waker.argument }) catch {
+        breact.js.StartError { text } => {
+            window.close()
+            fail OpenError { text }
+        }
+    }
+    let size = window.size()
+    let page = breact.page.Page.open(runtime, 1, wire_size(size))
+    runtime.run_source(name.clone(), move bundle)
+    runtime.run_source("loaded.js", std.bytes.of_str("throw '$LOADED'"))
+    App { window: move window, runtime: move runtime, page: move page, painter: breact.paint.Painter.new(), size, options }
+}
+
+/// Stops JavaScript wherever it is.
+pub fn App.close(move app: App) needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } {
+    let App { window, runtime, page, .. } = move app
+    page.close(runtime)
+    runtime.close()
+    window.close()
+}
+
+/// Waits until something happens, but not longer than `most_ms`, and does all that there is to do. Gives the code
+/// that the program should end with, once it should.
+pub fn App.turn(mut app: App, most_ms: u64) -> Option<u8>
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock } {
+    // Also if the window had no room for the last frame, or the renderer starts anew.
+    app.window.set_frames(app.is_due || app.page.wants_frames(app.runtime))
+    app.window.wait(std.num.min(most_ms, app.sleep_ms()))
+    if app.window.is_closing { return .Some(0) }
+    while app.window.next() is .Some(input) { app.page.input(app.runtime, move input) }
+    app.fit()
+    if app.window.take_frame() { app.page.frame(app.runtime) }
+    app.page.turn(app.runtime)
+    if app.page.take_frame() { app.is_due = true }
+    app.window.set_cursor(app.page.cursor())
+    if app.read_logs() { return .Some(1) }
+    if app.runtime.is_stopped() {
+        app.lines.push(Line { is_error: true, text: "there is no memory for JavaScript" })
+        return .Some(1)
+    }
+    if app.is_due { app.draw() }
+    // An app that shows nothing gets a window too, so that the user can close it.
+    if app.is_loaded && !app.is_shown && !app.options.is_hidden && !app.is_due {
+        app.is_shown = true
+        app.window.show()
+    }
+    .None
+}
+
+/// What the app wrote since the last call.
+pub fn App.take_lines(mut app: App) -> Vec<Line> { std.mem.replace(mut app.lines, []) }
+
+/// Whether the bundle has run to its end.
+pub fn App.is_loaded(app: App) -> bool { app.is_loaded }
+
+/// What the window shows, or shows next.
+pub fn App.scene(app: App) -> view breact.scene.Scene { app.page.scene() }
+
+/// How long the page can wait.
+priv fn App.sleep_ms(app: App) -> u64 needs { std.sys.Clock } {
+    let .Some(next) = app.page.next_turn() else { return std.u64.MAX }
+    let now = std.sys.Clock.now() / 1_000
+    if next <= now { 0 } else { (next - now + 999) / 1_000 }
+}
+
+/// The page gets the size of the window.
+priv fn App.fit(mut app: App) needs { ui.WindowHost, breact.host.NativeView, breact.text.Shaper, std.sys.Clock } {
+    let size = app.window.size()
+    if size == app.size || size.device_width == 0 || size.device_height == 0 { return }
+    app.size = size
+    app.page.resize(app.runtime, wire_size(size))
+    // There is a new ground to paint, also if the scene has to wait for JavaScript.
+    app.is_due = true
+}
+
+/// Whether the app threw while it was loading.
+priv fn App.read_logs(mut app: App) -> bool {
+    let has_failed = false
+    for log in app.runtime.take_logs() {
+        if !app.is_loaded && log.level is .Exception {
+            if log.text == LOADED {
+                app.is_loaded = true
+                continue
+            }
+            has_failed = true
+        }
+        app.lines.push(Line { is_error: !(log.level is .Info), text: log.text.clone() })
+    }
+    has_failed
+}
+
+priv fn App.draw(mut app: App) needs { ui.WindowHost, breact.host.NativeRenderer, breact.host.NativeView, breact.paint.GlyphSource } {
+    app.painter.paint(app.page.scene(), app.size.scale, app.size.device_width, app.size.device_height)
+    let shown = app.window.draw(mut app.painter, breact.host.PresentOptions { offscreen: app.options.is_hidden })
+    app.is_due = !(shown is .Ok(.Drawn))
+}
+
+priv fn wire_size(size: breact.host.Size) -> breact.wire.Size {
+    breact.wire.Size { width_milli: size.width.to_i32(), height_milli: size.height.to_i32(), dpi_scale_milli: size.scale }
+}

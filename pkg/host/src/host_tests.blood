@@ -291,6 +291,15 @@ test "a window has the size of its content, a title bar, and closes when the use
     }
 }
 
+test "the colors of a selection are those of the system for light windows" {
+    if !is_mac() { return }
+    provide { NativeView } {
+        // The user can choose the first, but not the second.
+        let (active, other) = selection_colors()
+        std.test.assert_msg(active % 256 == 255 && active != other && other == 0xDCDCDCFF, "$active $other")
+    }
+}
+
 test "a window that is only a picture has its size and no input" {
     provide { ui.WindowHost, NativeView, NativeRenderer } {
         let window = Window.open_picture(300.0, 200.0, ui.BackingScale.Retina2x)
@@ -305,8 +314,12 @@ test "a window that is only a picture has its size and no input" {
     }
 }
 
+priv shareable extern service ForeignCall {
+    fn wake(function: u64, argument: u64) = "breact_host_drive_wake"
+}
+
 test "another thread wakes a window that waits" {
-    provide { ui.WindowHost, NativeView, NativeRenderer, EventWake, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, NativeView, NativeRenderer, ForeignCall, EventWake, std.tasks.PoolTasks } {
         for is_picture in [false, true] {
             if !is_mac() { return }
             let window = if is_picture { Window.open_picture(64.0, 64.0, ui.BackingScale.Scale1x) } else { Window.open(64.0, 64.0, "test") }
@@ -320,7 +333,7 @@ test "another thread wakes a window that waits" {
             scope {
                 let sender = fork {
                     let _ = never.wait_timeout(30_000_000)
-                    waker.wake()
+                    if is_picture { waker.wake() } else { ForeignCall.wake(waker.function, waker.argument) }
                 }
                 window.wait(5000)
                 std.tasks.Task.join_ok(move sender)
@@ -380,9 +393,9 @@ test "real keys go through the queue of the app, and dead keys make accents" {
         ])
         window.type_key(KEY_E, OPTION)
         expect(window.inputs(), [
-            .KeyDown { key: "´", code: "KeyE", mods: 4, is_repeat: false },
+            .KeyDown { key: "Dead", code: "KeyE", mods: 4, is_repeat: false },
             preedit("´", 1, 1),
-            .KeyUp { key: "´", code: "KeyE", mods: 4 },
+            .KeyUp { key: "Dead", code: "KeyE", mods: 4 },
         ])
         window.type_key(KEY_E)
         expect(only_text(window.inputs()), [text_of("é")])
@@ -413,9 +426,9 @@ test "real keys go through the queue of the app, and dead keys make accents" {
 }
 
 /// The events of Blood itself, that `wait` leaves out: only the kinds of those that are input.
-priv fn Window.blood_input(mut window: Window) -> Vec<u32> needs { ui.WindowHost } {
+priv fn Window.blood_input(mut window: Window, wait_ms: u64 = 0) -> Vec<u32> needs { ui.WindowHost } {
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
-    let count = window.inner.poll(0, mut events)
+    let count = window.inner.poll(wait_ms, mut events)
     let kinds: Vec<u32> = []
     for event in events[0..count] {
         let is_leave = event.kind == ui.engine.EV_MOVE && event.a == -16 && event.b == -16
@@ -447,20 +460,142 @@ test "what reaches the view doesn't come from Blood a second time" {
     }
 }
 
-test "a visible window gets the frames of the display, and none after that" {
-    // It is on the screen for a moment, so it only runs if asked to.
-    let is_asked = provide { std.sys.SystemEnv } { std.sys.Env.var("BREACT_RUN_VISIBLE_TESTS") is .Some("1") }
+/// Waits up to two seconds for as much input as `count`, and a little longer for what may come twice. It leaves out
+/// what a real pointer over the window does.
+priv fn Window.real_inputs(mut window: Window, count: u64) -> Vec<breact.view.Input> needs { ui.WindowHost, NativeView, std.test.Asserts } {
+    let end = std.perf.now_ns() + 2_000_000_000
+    let found: Vec<breact.view.Input> = []
+    let quiet = 0u32
+    while quiet < 5 && std.perf.now_ns() < end {
+        assert window.blood_input(10) == []
+        if found.len() >= count { quiet += 1 }
+        while window.next() is .Some(input) {
+            if input is .PointerMove { .. } || input is .PointerLeave || is_modifier(input) { continue }
+            found.push(input.clone())
+        }
+    }
+    found
+}
+
+priv layer NoGlyphs: breact.paint.GlyphSource {
+    fn shade(_red: u8, _green: u8, _blue: u8) -> u32 { 0 }
+    fn mask(_face: u32, _id: u32, _scale: u32, _place: u32, _shade: u32, mut _pixels: Vec<u8>) -> breact.paint.Mask { breact.paint.Mask {} }
+}
+
+/// A round button on a light ground, in a window of 300 by 200 px.
+priv fn a_button() -> breact.scene.Scene {
+    let scene = breact.scene.Scene.new(300_000, 200_000)
+    scene.background = 0xF3F4_F6FF
+    scene.items.push(.Box(breact.scene.Box {
+        node: breact.wire.NodeId { index: 1, gen: 1 },
+        rect: breact.scene.Rect { x: 50_000, y: 60_000, width: 200_000, height: 80_000 },
+        radius: [16_000, 16_000, 16_000, 16_000],
+        fill: 0x2563_EBFF,
+    }))
+    scene
+}
+
+/// The variable of the environment, or "".
+priv fn asked(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name).unwrap_or("") }
+
+test "a visible window gets the focus, each input once, and the frames of the display" {
+    // It takes the focus for some seconds, so it only runs if asked to.
+    let (is_asked, picture, is_virtual) = provide { std.sys.SystemEnv } { (asked("BREACT_RUN_VISIBLE_TESTS") == "1", asked("BREACT_PICTURE"), asked("BREACT_VIRTUAL_DISPLAY") == "1") }
     if !is_mac() || !is_asked { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, NoGlyphs } {
+        let window = hidden()
+        defer window.close()
+        let painter = breact.paint.Painter.new()
+        window.show()
+        let focus = window.real_inputs(1)
+
+        // All is tried before anything fails, so that one run says what this Mac can do.
+        window.set_frames(true)
+        let has_link = window.has_link
+        // What the display gives if nobody draws.
+        let before = NativeView.frames(window.view)
+        let start = std.perf.now_ns()
+        while std.perf.now_ns() - start < 500_000_000 { window.wait(100) }
+        let without = NativeView.frames(window.view) - before
+        let (drawn, longest) = (0u32, 0u64)
+        let before = NativeView.frames(window.view)
+        let start = std.perf.now_ns()
+        while std.perf.now_ns() - start < 500_000_000 {
+            window.wait(100)
+            let from = std.perf.now_ns()
+            let size = window.size()
+            painter.paint(a_button(), size.scale, size.device_width, size.device_height)
+            if window.draw(mut painter) is .Ok(.Drawn) { drawn += 1 }
+            longest = std.num.max(longest, std.perf.now_ns() - from)
+        }
+        let ticks = NativeView.frames(window.view) - before
+        window.set_frames(false)
+        let idle = window.wakes()
+        let _ = window.inputs()
+        let is_saved = picture == "" || window.screenshot(picture)
+
+        window.set_text_target(field(0))
+        window.drive_mouse(MOUSE_DOWN, 100.0, 90.0)
+        window.drive_mouse(MOUSE_UP, 100.0, 90.0)
+        window.drive_wheel(100.0, 90.0, 0, -7, 1)
+        let pointer = window.real_inputs(3)
+        window.type_key(KEY_J)
+        window.drive_key(KEY_DOWN, 8, "c", COMMAND)
+        window.type_key(KEY_E, OPTION)
+        window.type_key(KEY_E)
+        let keys = window.real_inputs(11)
+
+        let size = window.size()
+        // The virtual display of a CI runner has a rate of its own. Any other one has at least 60 frames a second.
+        let least: u32 = if is_virtual { 1 } else { 15 }
+        let keeps_up = drawn + 2 >= ticks && drawn >= least && (ticks + 2) * 4 >= without * 3
+        let frames = "display link: $has_link, in 500 ms $without frames without drawing, then $ticks and $drawn drawn, at most ${longest / 1000} us each"
+        provide { std.sys.Host } { std.sys.Stdio.eprintln(frames) }
+        std.test.assert_msg(focus == [.WindowFocus(true)] && has_link && keeps_up && idle <= 8 && is_saved,
+            "focus: $focus, $frames, then $idle in 300 ms, picture: $is_saved, $size. Is the screen on and unlocked? Then: $pointer, $keys")
+        expect(pointer, [
+            .PointerDown { x: 100_000, y: 90_000, button: 1, clicks: 1, mods: 0x10 },
+            .PointerUp { x: 100_000, y: 90_000, button: 1, mods: 0 },
+            .Wheel { x: 100_000, y: 90_000, delta_x: 0, delta_y: 7000, phase: 1, mods: 0 },
+        ])
+        expect(keys, [
+            .KeyDown { key: "j", code: "KeyJ", mods: 0, is_repeat: false },
+            text_of("j"),
+            .KeyUp { key: "j", code: "KeyJ", mods: 0 },
+            .KeyDown { key: "c", code: "KeyC", mods: 8, is_repeat: false },
+            .Edit(.Copy),
+            .KeyDown { key: "Dead", code: "KeyE", mods: 4, is_repeat: false },
+            preedit("´", 1, 1),
+            .KeyUp { key: "Dead", code: "KeyE", mods: 4 },
+            .KeyDown { key: "e", code: "KeyE", mods: 0, is_repeat: false },
+            text_of("é"),
+            .KeyUp { key: "e", code: "KeyE", mods: 0 },
+        ])
+    }
+}
+
+test "clicks, the wheel and keys come in the order of the user" {
+    if !is_mac() { return }
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
         let window = hidden()
         defer window.close()
-        window.show()
-        window.set_frames(true)
-        assert window.has_link
-        let frames = window.wakes()
-        window.set_frames(false)
-        let idle = window.wakes()
-        std.test.assert_msg(frames >= 12 && frames <= 45 && idle <= 8, "$frames frames in 300 ms, and then $idle. Is the screen on and unlocked?")
+        for _ in 0..3 {
+            window.drive_wheel(10.0, 10.0, 0, -7, 1)
+            window.drive_mouse(MOUSE_DOWN, 100.0, 90.0)
+            window.drive_mouse(MOUSE_UP, 100.0, 90.0)
+            window.drive_wheel(20.0, 10.0, 0, -7, 2)
+            window.drive_key(KEY_DOWN, 38, "j")
+            window.drive_wheel(30.0, 10.0, 0, -7, 4)
+        }
+        let order = [match input {
+            .PointerDown { .. } => "down"
+            .PointerUp { .. } => "up"
+            .Wheel { x, .. } => "${x / 1000}"
+            .KeyDown { .. } => "key"
+            _ => "other"
+        } for input in window.inputs()]
+        let seen = std.text.join(order, " ")
+        std.test.assert_msg(seen == "10 down up 20 key 30 10 down up 20 key 30 10 down up 20 key 30", seen)
     }
 }
 
@@ -553,6 +688,13 @@ test "a hidden window that wants frames gets them from the clock, and none after
         window.set_frames(true)
         let frames = window.wakes()
         std.test.assert_msg(frames >= 10 && frames <= 30, "$frames frames")
+        let (start, taken) = (std.perf.now_ns(), 0u32)
+        while std.perf.now_ns() - start < 300_000_000 {
+            window.wait(5)
+            if window.take_frame() { taken += 1 }
+            assert !window.take_frame()
+        }
+        std.test.assert_msg(taken >= 8 && taken <= 19, "$taken frames taken")
         window.set_frames(false)
         let idle = window.wakes()
         std.test.assert_msg(idle <= 5, "$idle times without frames")

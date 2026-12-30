@@ -1,0 +1,124 @@
+/// The first app as a user uses it: clicks go through the queue of the app, and the glyphs and the pixels of the
+/// window say what it shows. `BREACT_FIRST_APP` names its bundle and `BREACT_PICTURES` a folder for pictures. The
+/// window stays hidden without `BREACT_RUN_VISIBLE_TESTS=1`.
+namespace breact.app
+
+/// Which letter a glyph of a face is.
+priv struct Letters { known: Map<(u32, u32), str> }
+
+priv const LETTERS: str = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 . , ? + − - …"
+
+/// Knows all fonts that the app has asked for so far.
+priv fn Letters.new() -> Letters needs { breact.text.Shaper } {
+    let known: Map<(u32, u32), str> = Map.new()
+    // Fonts are numbered as they are asked for, so this one is the last.
+    let last = breact.text.Shaper.font(breact.text.FontRequest { families: "Helvetica", size: 1_234 })
+    for font in 0..last {
+        for letter in std.text.split(LETTERS, " ") {
+            let clusters: Vec<breact.text.Cluster> = []
+            let glyphs: Vec<breact.text.ShapedGlyph> = []
+            breact.text.Shaper.shape(font, letter, false, mut clusters, mut glyphs)
+            for glyph in glyphs { known.insert((glyph.face, glyph.id), letter.clone()) }
+        }
+    }
+    Letters { known }
+}
+
+/// A text without its spaces, and where it starts on its baseline, in CSS px of the window.
+@derive(Show)
+priv struct Seen { text: str, x: f64, y: f64 }
+
+/// The texts that the window shows, read back from the glyphs of the scene.
+priv fn App.texts(app: App, letters: Letters) -> Vec<Seen> {
+    let found: Vec<Seen> = []
+    let scene = app.scene()
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        let glyphs = scene.glyphs[text.from.to_u64()..text.to.to_u64()]
+        let (x, y) = scene.origin(text.group)
+        found.push(Seen {
+            text: std.text.join([letters.known.get((text.font, glyph.id)) ?? "�" for glyph in glyphs], "")
+            x: (x + glyphs[0].x.to_i64()).to_f64() / 1000.0
+            y: (y + glyphs[0].y.to_i64()).to_f64() / 1000.0
+        })
+    }
+    found
+}
+
+priv fn App.text_at(app: App, letters: Letters, text: str) -> Seen needs { std.test.Asserts } {
+    for seen in app.texts(letters) { if seen.text == text { return seen.clone() } }
+    std.test.assert_msg(false, "no $text in ${app.texts(letters)}")
+    Seen { text: "", x: 0.0, y: 0.0 }
+}
+
+/// The color that the window shows next to a text, as red, green and blue. It is in the button of the text.
+priv fn App.color_beside(app: App, seen: Seen) -> (u8, u8, u8) needs { ui.WindowHost } {
+    let px = app.size.scale.to_f64() / 1000.0
+    let (x, y) = (((seen.x - 6.0) * px).to_u64(), ((seen.y - 4.0) * px).to_u64())
+    let at = (y * app.size.device_width.to_u64() + x) * 4
+    let pixels = app.window.read_pixels()
+    (pixels[at + 2], pixels[at + 1], pixels[at])
+}
+
+/// The variable of the environment, or "".
+priv fn asked(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name).unwrap_or("") }
+
+/// Colors of Tailwind.
+priv const SLATE_200: (u8, u8, u8) = (0xE2, 0xE8, 0xF0)
+priv const SLATE_300: (u8, u8, u8) = (0xCA, 0xD5, 0xE2)
+priv const SLATE_400: (u8, u8, u8) = (0x90, 0xA1, 0xB9)
+
+test "the first app" {
+    let (path, pictures, is_hidden) = provide { std.sys.SystemEnv } { (asked("BREACT_FIRST_APP"), asked("BREACT_PICTURES"), asked("BREACT_RUN_VISIBLE_TESTS") != "1") }
+    if !is_mac() || path == "" { return }
+    let bundle = provide { std.sys.Host } { std.sys.Fs.read(path)? }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = App.open("app.js", move bundle, Options { is_hidden })?
+        defer app.close()
+        app.window.drive_clipboard()
+        assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
+        let letters = Letters.new()
+        app.expect(letters, "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−|0|+|Add|Nothinghereyet.")
+        assert pictures == "" || app.window.screenshot("$pictures/1-start.png")
+
+        // The counter, with the colors for hover and press.
+        let (less, more) = (app.text_at(letters, "−"), app.text_at(letters, "+"))
+        app.expect_color(more, SLATE_200)
+        app.window.drive_mouse(breact.host.MOUSE_MOVED, more.x, more.y)
+        app.expect_color(more, SLATE_300)
+        app.expect_color(less, SLATE_200)
+        app.window.drive_mouse(breact.host.MOUSE_DOWN, more.x, more.y)
+        app.expect_color(more, SLATE_400)
+        assert pictures == "" || app.window.screenshot("$pictures/2-pressed.png")
+        app.window.drive_mouse(breact.host.MOUSE_UP, more.x, more.y)
+        app.expect_color(more, SLATE_300)
+        app.expect(letters, "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−|1|+|Add|Nothinghereyet.")
+        for _ in 0..3 { app.click(less) }
+        app.expect(letters, "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−|-2|+|Add|Nothinghereyet.")
+        app.expect_color(more, SLATE_200)
+        assert app.take_lines() == []
+    }
+}
+
+/// Waits for texts on the screen, with bars between them.
+priv fn App.expect(mut app: App, letters: Letters, expected: str)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let end = app.run_until({ app => !app.is_due && app.shown(letters) == expected })
+    std.test.assert_msg(end is .None && app.shown(letters) == expected, "$end: ${app.shown(letters)}, but not $expected")
+}
+
+priv fn App.shown(app: App, letters: Letters) -> str { std.text.join([seen.text.clone() for seen in app.texts(letters)], "|") }
+
+priv fn App.expect_color(mut app: App, beside: Seen, expected: (u8, u8, u8))
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let end = std.perf.now_ns() + 10_000_000_000
+    while app.color_beside(beside) != expected && std.perf.now_ns() < end { assert app.turn(1_000) is .None }
+    let found = app.color_beside(beside)
+    std.test.assert_msg(found == expected, "beside ${beside.text}: $found, but not $expected")
+}
+
+priv fn App.click(app: App, on: Seen) needs { breact.host.NativeDriver } {
+    app.window.drive_mouse(breact.host.MOUSE_MOVED, on.x, on.y)
+    app.window.drive_mouse(breact.host.MOUSE_DOWN, on.x, on.y)
+    app.window.drive_mouse(breact.host.MOUSE_UP, on.x, on.y)
+}

@@ -11,6 +11,8 @@ pub struct Line {
     priv to: u32
     /// Where the white space starts that `white-space: normal` drops at the end.
     priv dropped: u32
+    /// Where all white space at the end starts. A hyphen comes before it.
+    priv spaces: u32
     /// The width of a hyphen at the end that the text does not have, or 0.
     pub hyphen: i64
     /// What counts for `text-align` and for the width of the text.
@@ -126,6 +128,7 @@ priv fn line_of(paragraph: Paragraph, first: u64, end: u64) -> Line {
     Line {
         from,
         to: last.to,
+        spaces: last.spaces,
         dropped: after_wide_spaces(paragraph, last).to_u32(),
         hyphen: last.hyphen.to_i64(),
         width,
@@ -141,17 +144,41 @@ priv fn line_of(paragraph: Paragraph, first: u64, end: u64) -> Line {
 priv fn height_of(paragraph: Paragraph, from: u32, to: u32) -> (i64, i64) {
     let highest = height_of_fallbacks(paragraph, from, to, reach(paragraph.spans[0]))
     if paragraph.spans.len() == 1 { return highest }
+    highest = height_of_empty(paragraph, from, to, highest)
     let last: u32 = 0
     for i in from.to_u64()..to.to_u64() {
         let span = paragraph.stops[i].span
         if span == last { continue }
         last = span
-        while span != 0 {
-            highest = higher(highest, reach(paragraph.spans[span.to_u64()]))
-            span = paragraph.spans[span.to_u64()].parent
-        }
+        highest = height_with(paragraph, span, highest)
     }
     highest
+}
+
+/// With a span and all spans around it.
+priv fn height_with(paragraph: Paragraph, inner: u32, highest: (i64, i64)) -> (i64, i64) {
+    let found = highest
+    let span = inner
+    while span != 0 {
+        found = higher(found, reach(paragraph.spans[span.to_u64()]))
+        span = paragraph.spans[span.to_u64()].parent
+    }
+    found
+}
+
+priv fn height_of_empty(paragraph: Paragraph, from: u32, to: u32, highest: (i64, i64)) -> (i64, i64) {
+    let found = highest
+    let low: u64 = 0
+    let high = paragraph.empty_spans.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if paragraph.empty_spans[middle].stop < from { low = middle + 1 } else { high = middle }
+    }
+    for i in low..paragraph.empty_spans.len() {
+        if paragraph.empty_spans[i].stop >= to { break }
+        found = height_with(paragraph, paragraph.empty_spans[i].span, found)
+    }
+    found
 }
 
 priv fn height_of_fallbacks(paragraph: Paragraph, from: u32, to: u32, highest: (i64, i64)) -> (i64, i64) {

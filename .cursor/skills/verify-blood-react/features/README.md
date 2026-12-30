@@ -41,6 +41,7 @@ Keep internal implementation details out of the map. Name only user entry points
 - [React dependency isolation](./react-isolation.md) checks that each reconciler resolves its matching React and scheduler in development and production.
 - [React host callback order](./react-isolation.md) renders on an in-memory host with both versions and checks when React creates, places, updates and removes host nodes.
 - [Window](./window.md) covers clicks, keys, typed text, input methods, copy and paste, sizes, closing, and frames only while they are wanted.
+- [An app in a window](./app-window.md) covers the program that runs an app on the Mac: its start, clicks, output, errors, sizes, rest and end.
 - [QuickJS React runtime](./quickjs-react-runtime.md) shows the first frame of React 18.3.1 and 19.3.1 in a headless `ui.Window`, from source and from `BRBC` bytecode, with the time that each part took.
 - [JavaScript thread](./javascript-thread.md) runs small scripts on a QuickJS thread with a real lane, and checks the event loop, every wait and wake-up, the order of messages, and closing at any moment. In random runs with React, both threads do what they like and must end with the same tree.
 - [Wasm text probe](./wasm-text-probe.md) covers zero-import `wasm32-unknown-unknown` text layout builds, Chromium batched measurement and rendering parity via `./spikes/wasm-text-probe/run.sh`, `--allow-missing-fonts` partial smoke mode, standalone JP OTF handling, and `font_validator_test.mjs` OpenType/TTC regressions.
@@ -56,8 +57,10 @@ Keep internal implementation details out of the map. Name only user entry points
 - [React app with Tailwind](./react-app.md) covers building an app in TSX, its class lists, the errors and warnings of the build, and the states of its elements.
 - [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Text](./text.md) covers white space, line breaks, sizes, alignment, directions, carets and selections of shaped text, compared with Chromium, and the kept words.
+- [Text on the Mac](./coretext.md) covers the fonts, widths, heights and pixels of text shaped and drawn with CoreText, compared with Chrome.
 - [View](./view.md) covers what the host makes of a tree: the resolved style of each node, its box, and the answers to measures, also after random commits.
 - [Scene](./scene.md) covers what the host paints of a tree, in which order, what is cut off, and which box is under a point, compared with Chromium.
 - [Painting](./painting.md) covers how a scene of boxes, borders, clips, faded groups and glyphs becomes pixels with Metal, compared with a slow painter on the CPU.
+- [The input method on the Mac](./input-method.md) covers dead keys, compositions, and long and many texts, from the queue of the app to the `Input` of the window.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.

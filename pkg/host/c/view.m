@@ -99,6 +99,26 @@ static NSString *codeOf(NSEvent *event) {
     return event.keyCode < 128 && CODES[event.keyCode] ? CODES[event.keyCode] : @"";
 }
 
+// Whether the key only starts an accent in this layout. This neither reads nor changes what a dead key before it left.
+static bool isDead(NSEvent *event) {
+    if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return false;
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return false;
+    CFDataRef layout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    UInt32 state = 0;
+    UniChar text[4];
+    UniCharCount length = 0;
+    if (layout) {
+        UInt32 modifiers = (event.modifierFlags & NSEventModifierFlagShift ? shiftKey : 0) |
+                           (event.modifierFlags & NSEventModifierFlagOption ? optionKey : 0) |
+                           (event.modifierFlags & NSEventModifierFlagCapsLock ? alphaLock : 0);
+        UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(layout), event.keyCode, kUCKeyActionDown, modifiers >> 8,
+                       LMGetKbdType(), 0, &state, 4, &length, text);
+    }
+    CFRelease(source);
+    return state && !length;
+}
+
 // The `key` of the DOM.
 static NSString *keyOf(NSEvent *event) {
     NSString *code = codeOf(event);
@@ -115,6 +135,7 @@ static NSString *keyOf(NSEvent *event) {
             return code;
         default: if (event.keyCode >= 96 && event.keyCode < 128 && code.length) return code;
     }
+    if (isDead(event)) return @"Dead";
     // Control would turn letters into control characters. `event.characters` would fix the text of the key now, while a
     // dead key before it may still wait for the text system.
     // With Command, browsers leave out Shift.
@@ -174,6 +195,8 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
     bool takesText;
     NSRange selected, marked;
+    // The frames of the display that the link gave.
+    uint32_t ticks;
     NSRect caret;
 }
 @end
@@ -429,6 +452,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 
 - (void)tick:(id)sender {
     (void)sender;
+    ticks++;
     // Lets Blood's poll return.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
                                     windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
@@ -592,6 +616,21 @@ void breact_host_view_set_cursor(uint64_t handle, uint32_t css) {
     }
 }
 
+// The color behind selected text in the window with the focus, or in another one, as 0xRRGGBBAA in sRGB.
+// The user can change it at any time in the settings of the system. Our windows are light.
+uint32_t breact_host_selection_color(uint32_t isActive) {
+    @autoreleasepool {
+        __block uint32_t color = 0;
+        [[NSAppearance appearanceNamed:NSAppearanceNameAqua] performAsCurrentDrawingAppearance:^{
+            NSColor *system = isActive ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor;
+            NSColor *rgb = [system colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            CGFloat parts[4] = { rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent };
+            for (int i = 0; i < 4; i++) color = color << 8 | (uint32_t)lround(fmin(fmax(parts[i], 0), 1) * 255);
+        }];
+        return color;
+    }
+}
+
 // Lets the poll return at each frame of the display. Gives 0 if the system can't.
 uint32_t breact_host_view_set_frames(uint64_t handle, uint32_t isOn) {
     if (@available(macOS 14.0, *)) {
@@ -608,6 +647,8 @@ uint32_t breact_host_view_set_frames(uint64_t handle, uint32_t isOn) {
     return 0;
 }
 
+uint32_t breact_host_view_frames(uint64_t handle) { return viewOf(handle)->ticks; }
+
 uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t length) {
     @autoreleasepool {
         NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
@@ -620,7 +661,8 @@ uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t le
 // What a user would do, for tests. The events only go to our own window.
 //
 // They go through the queue of the app and Blood's loop, as real ones do. The last step differs for a hidden window:
-// the app drops what is for a window without the focus, so a monitor hands it to the view before that.
+// the app drops what is for a window without the focus, so a monitor hands it to the view before that. The wheel goes
+// that way for every window.
 
 static void hand(NSWindow *window, NSEvent *event) {
     BreactView *view = (BreactView *)window.firstResponder;
@@ -651,6 +693,12 @@ static void drive(NSEvent *event) {
     static id monitor;
     if (!monitor) monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *each) {
         NSWindow *window = each.window;
+        if (each.type == NSEventTypeScrollWheel && !window) {
+            NSWindow *meant = [NSApp windowWithWindowNumber:CGEventGetIntegerValueField(each.CGEvent, kCGEventSourceUserData)];
+            if (![meant.firstResponder isKindOfClass:BreactView.class]) return each;
+            [(BreactView *)meant.firstResponder scrollWheel:each];
+            return nil;
+        }
         if (window.isVisible || ![window.firstResponder isKindOfClass:BreactView.class]) return each;
         hand(window, each);
         return nil;
@@ -682,12 +730,12 @@ void breact_host_drive_wheel(uint64_t handle, int32_t x, int32_t y, int32_t delt
         if (!made) return;
         CGEventSetIntegerValueField(made, kCGScrollWheelEventScrollPhase, phase);
         CGEventSetIntegerValueField(made, kCGScrollWheelEventMomentumPhase, momentum);
-        // An event with the number of a window can't be given a place in it, so this one doesn't go through the queue.
-        // It names no window, so its place on the screen counts as the place in the window.
+        // An event with the number of a window can't be given a place in it. So this one names no window, its place on
+        // the screen counts as the place in the window, and the monitor finds the view by this number.
         NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
         CGEventSetLocation(made, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
-        [view scrollWheel:[NSEvent eventWithCGEvent:made]];
-        [view tick:nil];
+        CGEventSetIntegerValueField(made, kCGEventSourceUserData, view.window.windowNumber);
+        drive([NSEvent eventWithCGEvent:made]);
         CFRelease(made);
     }
 }

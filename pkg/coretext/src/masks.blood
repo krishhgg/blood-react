@@ -1,0 +1,23 @@
+/// Draws the glyphs that `Shaper` found, with the smoothing of Chrome on the Mac.
+namespace breact.coretext
+
+pub layer Masks: breact.paint.GlyphSource needs { CoreText, Fonts } {
+    fn shade(red: u8, green: u8, blue: u8) -> u32 { shade_of(red, green, blue) }
+
+    fn mask(face: u32, id: u32, scale: u32, place: u32, shade: u32, mut pixels: Vec<u8>) -> breact.paint.Mask {
+        let out: Vec<i32> = [0, 0, 0, 0, 0]
+        let count = CoreText.mask(Fonts.store(), face, id, scale, place, shade, mut out)
+        let drawn = Vec.filled(count, 0u8)
+        CoreText.take_pixels(Fonts.store(), mut drawn)
+        pixels.append_move(move drawn)
+        breact.paint.Mask { left: out[0], top: out[1], width: out[2].to_u32(), height: out[3].to_u32(), is_color: out[4] == 1 }
+    }
+}
+
+/// 1 for dark text to 4 for light text: how thick Chrome makes the letters. It looks only at the first two bits of
+/// each channel, and halves them. 0 is for text without this, as with `-webkit-font-smoothing: antialiased`.
+priv fn shade_of(red: u8, green: u8, blue: u8) -> u32 {
+    let halves: [u32; 4] = [0, 36, 73, 109]
+    let lightness = (54 * halves[(red / 64).to_u64()] + 183 * halves[(green / 64).to_u64()] + 19 * halves[(blue / 64).to_u64()]) / 256
+    1 + lightness / 32
+}

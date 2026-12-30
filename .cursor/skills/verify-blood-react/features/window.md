@@ -7,6 +7,7 @@ A window opens with a size and a title, reports each click, key and typed text o
 - `window-input` checks clicks with their count, drags, the wheel with its phases, keys, modifiers and shortcuts of the menu.
 - `window-text` checks typed text, dead keys, and an input method that composes, replaces and ends.
 - `window-size` checks the size, live resize, the title, closing, and calls after closing.
+- `window-visible` checks a window with the focus: each click, turn of the wheel, key and shortcut comes once, and the display sets the pace of the frames.
 - `window-frames` checks that frames come only while they are wanted, and that another thread can wake the window.
 
 ## How to get to it (user POV)
@@ -22,12 +23,12 @@ Preconditions:
 - The machine is a Mac whose user is logged in, with the U.S. keyboard layout.
 
 - **Hidden windows.** Run `mkdir -p "$EVIDENCE_DIR/window" && BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/host > "$EVIDENCE_DIR/window/hidden.txt"`. The last line has `failed=0` and `refused=0`.
-- **Frames of the display.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_RUN_VISIBLE_TESTS=1 blood test --timeout 60 -k "a visible window" pkg/host > "$EVIDENCE_DIR/window/visible.txt"`. The last line has `passed=1`. A window is on the screen for about a second.
+- **A visible window.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_RUN_VISIBLE_TESTS=1 BREACT_PICTURE="$EVIDENCE_DIR/window/visible.png" blood test --timeout 60 -k "a visible window" pkg/host > "$EVIDENCE_DIR/window/visible.txt"`. The last line has `passed=1`. The picture has a blue button on light gray. A window is on the screen and has the focus for about three seconds, so do not type then. The macOS job of CI runs this too and keeps the picture.
 
 ## Gotchas
 
 - Without `BREACT_RUN_VISIBLE_TESTS=1` the visible test ends at once and counts as passed.
-- With a locked or sleeping screen the visible test fails, because the display sends no frames.
+- With a locked or sleeping screen the visible test fails, because macOS gives no window the focus and the display sends no frames. Do not wake or unlock it.
 - With another keyboard layout the test of real keys fails and says so. Do not change the layout of the user.
-- macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. Clicks and the wheel in a window with the focus are not covered here.
+- macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. In the visible window, clicks and keys go the whole way. The wheel takes the same queue, but tests can only hand it to the view at its end.
 - Linux and Windows have no window of ours yet. There these tests only check that nothing opens.
