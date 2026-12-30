@@ -2,9 +2,13 @@
 /// `scripts/compare-text.mjs` runs it and compares them with the ones of Chromium.
 namespace breact.text_check
 
-/// Texts end with an empty line.
+/// Texts end with an empty line. The word `measure` alone asks for the measurements instead.
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    if input == "measure" {
+        measure()?
+        return 0
+    }
     for text in input.split("\n\n") {
         if text.is_empty() { continue }
         std.sys.Stdio.write_out("${check(text)}\n")?

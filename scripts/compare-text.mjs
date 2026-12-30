@@ -4,19 +4,24 @@
  *
  *   node scripts/compare-text.mjs [--write]                                   # the recorded texts, no browser needed
  *   node scripts/compare-text.mjs --chromium PATH [--first SEED] [--seeds N]  # more random texts
+ *   node scripts/compare-text.mjs --wasm                                      # the recorded texts on Wasm and on native
+ *   node scripts/compare-text.mjs --measure                                   # times on native and on Wasm
  *
  * It needs `blood` on PATH. The first form also checks that `texts_fixture.blood` has the exact lines that the
  * program gave. The tests of pkg/text_check compare them on native and the VM. --write updates the file.
+ * --wasm and --measure also need `wasm-ld`.
  */
 
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
 import { encodeCase, isRightToLeft, randomCase, spansOf, styleOf, textsOf } from './text-cases.mjs';
 import { askChromium, loadRecord, recordedCases } from './text-chromium.mjs';
+import { buildProgram, execute } from './tree-check.mjs';
+import { WasmProgram } from './wasm-program.mjs';
 
 const FIXTURE_PATH = 'pkg/text_check/src/texts_fixture.blood';
 
@@ -30,19 +35,12 @@ const TOLERANCE_OF_LINE = 16;
 /** The same for a text in one line, which can have many parts. */
 const TOLERANCE_OF_ALL = 250;
 
-export function buildProgram(dir) {
-  const out = path.join(dir, 'text-check');
-  const built = spawnSync('blood', ['build', 'breact.text_check.main', '-o', out, '--release'], { cwd: REPO_ROOT, encoding: 'utf8' });
-  if (built.status !== 0) throw new Error(`the build failed:\n${built.error ?? built.stdout + built.stderr}`);
-  return out;
-}
-
 /** One line for each text. */
 export function runProgram(program, inputs) {
-  const run = spawnSync(program, [], { input: inputs.join(''), encoding: 'utf8', maxBuffer: 1 << 28 });
-  const lines = run.stdout.split('\n').slice(0, -1);
+  const run = execute(program, Buffer.from(inputs.join('')));
+  const { lines } = run;
   if (run.status !== 0 || lines.length !== inputs.length) {
-    throw new Error(`the program ended with ${run.status ?? run.signal} on text ${lines.length}:\n${inputs[lines.length]}\n${run.stderr}`);
+    throw new Error(`the program ended with ${run.status} on text ${lines.length}:\n${inputs[lines.length]}\n${run.stderr}`);
   }
   return lines;
 }
@@ -245,18 +243,71 @@ function compareLive(program, chromium, first, seeds) {
   return true;
 }
 
+/** The module has to give exactly the lines of the native program. */
+function compareWasm(program, module) {
+  const texts = expectedTexts();
+  const inputs = texts.map(encode);
+  const [expected, found] = [program, module].map((each) => runProgram(each, inputs));
+  const wrong = texts.filter((_, i) => found[i] !== expected[i]);
+  if (wrong.length > 0) {
+    console.error(`FAIL: Wasm gives other lines than native for ${wrong.map(({ name }) => name).join(', ')}`);
+    return false;
+  }
+  console.log(`ok: ${texts.length} texts have the same ${Buffer.byteLength(expected.join('\n'))} bytes of answers on Wasm and on native`);
+  return true;
+}
+
+const [SAMPLES, NO_SAMPLE] = [1000, 0n];
+
+/** Times each step on native, and then the same ones on Wasm, where there is no clock. In nanoseconds. */
+function measure(program, file) {
+  console.log(`load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} cores, V8 ${process.versions.v8}\nnative\ttext\tstep\tsamples\tmin\tmedian\tp99\tmax`);
+  const { lines, status, stderr } = execute(program, Buffer.from('measure'));
+  assert.equal(status, 0, stderr);
+  for (const line of lines) console.log(`native\t${line}`);
+  const module = new WasmProgram(file);
+  const timed = (sample, result) => {
+    const start = process.hrtime.bigint();
+    const isRight = module.call('step_run', sample);
+    const elapsed = Number(process.hrtime.bigint() - start);
+    assert.equal(isRight, result);
+    return elapsed;
+  };
+  const report = (name, times) => {
+    times.sort((a, b) => a - b);
+    const last = times.length - 1;
+    console.log(['wasm', name, times.length, times[0], times[last >> 1], times[Math.floor(last * 0.99)], times[last]].join('\t'));
+  };
+  const names = lines.map((line) => line.split('\t').slice(0, 2).join('\t'));
+  const rows = () => names.map((_, i) => {
+    const sample = module.call('step_open', i >> 2, i & 3);
+    return Array.from({ length: SAMPLES }, () => {
+      module.call('step_prepare', sample);
+      return timed(sample, 1);
+    });
+  });
+  rows(); // V8 only makes fast code of what ran for a while, so this round does not count.
+  rows().forEach((times, i) => report(names[i], times));
+  report('an empty call\t', Array.from({ length: SAMPLES }, () => timed(NO_SAMPLE, 0)));
+}
+
 function main() {
   const { values } = parseArgs({ options: {
     write: { type: 'boolean', default: false },
     chromium: { type: 'string' },
     first: { type: 'string', default: '1001' },
     seeds: { type: 'string', default: '1000' },
+    wasm: { type: 'boolean', default: false },
+    measure: { type: 'boolean', default: false },
   } });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'text-check-'));
   try {
-    const program = buildProgram(dir);
-    const agrees = values.chromium === undefined ? compareRecorded(program, values.write)
-      : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
+    const build = (wasm) => buildProgram(dir, { wasm }, 'text_check');
+    const program = build(false);
+    if (values.measure) return measure(program, build(true));
+    const agrees = values.wasm ? compareWasm(program, build(true))
+      : values.chromium === undefined ? compareRecorded(program, values.write)
+        : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
     if (!agrees) process.exitCode = 1;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

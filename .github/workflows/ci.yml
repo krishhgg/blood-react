@@ -287,5 +287,8 @@ jobs:
           node scripts/compare-scheduler.mjs --wasm --seeds 200
           node scripts/compare-lane.mjs --wasm --seeds 420
 
+      - name: Lines of text on Wasm against the native ones
+        run: node scripts/compare-text.mjs --wasm
+
       - name: Scheduler and lane on Wasm in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood --wasm

@@ -6,6 +6,7 @@ Package {
     caps: [.Stdio]
     deps: [
         Dep { name: "breact.text" }
+        Dep { name: "breact.text_check", caps: [.Stdio] }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["breact_shape_*"]

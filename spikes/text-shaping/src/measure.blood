@@ -23,7 +23,7 @@ priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.s
     let _ = shaper.span()
     std.sys.Stdio.write_out("first font and first word: ${(std.perf.now_ns() - start) / 1_000} us, ${memory() - before} KiB\n")?
     std.sys.Stdio.write_out("text\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
-    for (name, text, spans) in [("a word", "measure", 1u64), ("100 characters", latin(100), 1), ("10,000 characters", latin(10_000), 1), ("10,000 of one word", "a".repeat(10_000), 1), ("10,000 in 1,000 spans", latin(10_000), 1_000)] {
+    for (name, text, spans) in breact.text_check.timed_texts() {
         for step in [Step.FromNothing, .Kept, .OtherWidth, .Keystroke] {
             let times = sample(shaper, text, spans, step)?
             times.sort()
@@ -45,13 +45,12 @@ priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.s
 priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> needs { Harfbuzz } fails { breact.text.Refused } {
     let times: Vec<u64> = []
     let words = breact.text.Words.new()
-    let paragraph = paragraph_with(shaper, mut words, cut(text, spans))?
-    let middle = text.len() / 2
+    let paragraph = paragraph_with(shaper, mut words, breact.text_check.cut(text, spans))?
     for i in 0..SAMPLES {
         let width: i64 = if i % 2 == 0 { 300_000 } else { 400_000 }
         // Each keystroke makes a word that was not there before.
-        let typed = cut("${text[0..middle]}${letters(i)}${text[middle..text.len()]}", spans)
-        let same = cut(text, spans)
+        let typed = breact.text_check.cut(breact.text_check.with_keystroke(text, i), spans)
+        let same = breact.text_check.cut(text, spans)
         if step is .FromNothing { words = breact.text.Words.new() }
         let start = std.perf.now_ns()
         match step {
@@ -64,38 +63,4 @@ priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> ne
         assert height > 0
     }
     times
-}
-
-/// The text in equal parts, each with a span of its own in the text, as in a code editor.
-priv fn cut(text: str, spans: u64) -> Vec<(u32, str)> {
-    if spans == 1 { return [(0, text.clone())] }
-    let parts: Vec<(u32, str)> = []
-    for i in 0..spans { parts.push(((i + 1).to_u32(), text[text.len() * i / spans..text.len() * (i + 1) / spans].clone())) }
-    parts
-}
-
-priv fn letters(number: u64) -> str {
-    let text = ""
-    let left = number + 26
-    while left > 0 {
-        text.push("abcdefghijklmnopqrstuvwxyz"[left % 26..left % 26 + 1])
-        left /= 26
-    }
-    text
-}
-
-/// Words of 1 to 9 letters from a list of 2,000.
-priv fn latin(length: u64) -> str {
-    let text = ""
-    let random: u64 = 1
-    while text.len() < length {
-        random = random * 48_271 % 2_147_483_647
-        let word = random % 2_000 + 1
-        for i in 0..word % 9 + 1 {
-            let letter = (word * 48_271 + i * 7_919) % 1_009 % 26
-            text.push("etaoinshrdlucmfwypvbgkjqxz"[letter..letter + 1])
-        }
-        text.push(" ")
-    }
-    text[0..length].clone()
 }
