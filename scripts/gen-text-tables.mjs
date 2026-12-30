@@ -7,7 +7,7 @@
  *
  * DIR has these files of the Unicode Character Database 17.0.0, from https://www.unicode.org/Public/17.0.0/ucd/:
  * LineBreak.txt, EastAsianWidth.txt, DerivedCoreProperties.txt, auxiliary/GraphemeBreakProperty.txt,
- * emoji/emoji-data.txt, extracted/DerivedGeneralCategory.txt, extracted/DerivedBidiClass.txt and BidiBrackets.txt.
+ * auxiliary/WordBreakProperty.txt, emoji/emoji-data.txt, extracted/DerivedGeneralCategory.txt, extracted/DerivedBidiClass.txt and BidiBrackets.txt.
  * Their directories don't matter. The license is in THIRD-PARTY-NOTICES.md.
  */
 
@@ -26,6 +26,10 @@ const LINE_CLASSES = ['AL', 'AK', 'AP', 'AS', 'B2', 'BA', 'BB', 'BK', 'CB', 'CL'
 /** The classes of UAX 29. */
 const CLUSTER_CLASSES = ['Other', 'CR', 'LF', 'Control', 'Extend', 'ZWJ', 'Regional_Indicator', 'Prepend',
   'SpacingMark', 'L', 'V', 'T', 'LV', 'LVT'];
+/** The word classes of UAX 29. */
+const WORD_CLASSES = ['Other', 'CR', 'LF', 'Newline', 'Extend', 'ZWJ', 'Format', 'Regional_Indicator', 'Katakana',
+  'Hebrew_Letter', 'ALetter', 'Single_Quote', 'Double_Quote', 'MidNumLet', 'MidLetter', 'MidNum', 'Numeric',
+  'ExtendNumLet', 'WSegSpace'];
 /** `Indic_Conjunct_Break`. */
 const CONJUNCT_CLASSES = ['None', 'Consonant', 'Linker', 'Extend'];
 /** The classes of UAX 9. The ones from `R` on make a text need its rules. */
@@ -74,6 +78,7 @@ function readData(dir) {
     width: readProperty(dir, 'EastAsianWidth.txt', first),
     category: readProperty(dir, 'DerivedGeneralCategory.txt', first),
     cluster: readProperty(dir, 'GraphemeBreakProperty.txt', first),
+    word: readProperty(dir, 'WordBreakProperty.txt', first),
     bidi: readBidi(dir),
     brackets: readBrackets(dir),
     pictographic: readProperty(dir, 'emoji-data.txt', ([name]) => (name === 'Extended_Pictographic' ? true : undefined)),
@@ -100,11 +105,12 @@ function propertiesOf(data, c) {
   const cluster = CLUSTER_CLASSES.indexOf(data.cluster[c] ?? 'Other');
   const conjunct = CONJUNCT_CLASSES.indexOf(data.conjunct[c] ?? 'None');
   const bidi = BIDI_CLASSES.indexOf(data.bidi[c]);
-  if (line < 0 || cluster < 0 || conjunct < 0 || bidi < 0) throw new Error(`U+${c.toString(16)} has an unknown class`);
+  const word = WORD_CLASSES.indexOf(data.word[c] ?? 'Other');
+  if (line < 0 || cluster < 0 || conjunct < 0 || bidi < 0 || word < 0) throw new Error(`U+${c.toString(16)} has an unknown class`);
   const isUnassigned = (data.category[c] ?? 'Cn') === 'Cn';
   const isWide = ['F', 'W', 'H'].includes(data.width[c]) || (data.width[c] === undefined && c >= 0x20000 && line === LINE_CLASSES.indexOf('ID'));
   return line | cluster << 6 | conjunct << 10 | (data.pictographic[c] ? 1 << 12 : 0)
-    | (isWide ? 1 << 13 : 0) | (data.pictographic[c] && isUnassigned ? 1 << 14 : 0) | bidi << 16;
+    | (isWide ? 1 << 13 : 0) | (data.pictographic[c] && isUnassigned ? 1 << 14 : 0) | bidi << 16 | word << 21;
 }
 
 /** Cuts values into blocks and keeps each block once. */
@@ -164,6 +170,8 @@ namespace breact.text
 ${constants('LINE', LINE_CLASSES)}
 /// Grapheme cluster classes of UAX 29.
 ${constants('CLUSTER', CLUSTER_CLASSES)}
+/// Its word classes.
+${constants('WORD', WORD_CLASSES)}
 /// Its classes for conjuncts.
 ${constants('CONJUNCT', CONJUNCT_CLASSES)}
 /// Classes of UAX 9. The ones from \`BIDI_R\` on make a text need its rules.

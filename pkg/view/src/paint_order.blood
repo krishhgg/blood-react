@@ -1,0 +1,105 @@
+/// The second walk: puts the boxes and texts that `scene.blood` found into the scene, from the back to the
+/// front.
+namespace breact.view
+
+/// Each stacking context gets its layers in one piece: by `z-index`, and then in the order of the tree.
+priv fn sort_layers(mut maker: Maker) {
+    // The sort keeps the order of equal ones.
+    maker.layers.sort_by { a, b => a.context.cmp(b.context).then(a.z.cmp(b.z)) }
+    let from: u64 = 0
+    while from < maker.layers.len() {
+        let context = maker.layers[from].context
+        let to = from
+        while to < maker.layers.len() && maker.layers[to].context == context { to += 1 }
+        maker.atoms[context.to_u64()].from = from
+        maker.atoms[context.to_u64()].to = to
+        from = to
+    }
+}
+
+priv fn paint<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
+    maker.turns.clear()
+    start(mut maker, 0)
+    while !maker.turns.is_empty() {
+        let last = maker.turns.len() - 1
+        let turn = maker.turns[last]
+        let atom = maker.atoms[turn.atom.to_u64()]
+        match turn.phase {
+            .Own => {
+                if atom.placed != 0 && page.paint(maker.placed[atom.placed.to_u64()].at).is_visible { push_box(maker, page, layout, mut scene, atom.placed) }
+                maker.turns[last].phase = .Below
+            }
+            .Below => {
+                if turn.layer < atom.to && maker.layers[turn.layer].z < 0 { next_layer(mut maker, page, mut scene, last) } else { maker.turns[last].phase = .Blocks }
+            }
+            .Blocks => {
+                let next = atom.blocks.first
+                while next != breact.layout.NONE {
+                    let draw = maker.draws[next.to_u64()]
+                    if draw.what is .Box(placed) { push_box(maker, page, layout, mut scene, placed) }
+                    next = draw.next
+                }
+                maker.turns[last].draw = atom.front.first
+                maker.turns[last].phase = .Front
+            }
+            .Front => {
+                if turn.draw == breact.layout.NONE {
+                    maker.turns[last].phase = .Above
+                    continue
+                }
+                let draw = maker.draws[turn.draw.to_u64()]
+                maker.turns[last].draw = draw.next
+                match draw.what {
+                    .Atom(other) => start(mut maker, other),
+                    .Content(placed) => push_content(maker, page, layout, mut scene, placed),
+                    .Box(_) => {}
+                }
+            }
+            .Above => {
+                if turn.layer < atom.to { next_layer(mut maker, page, mut scene, last) } else { maker.turns.truncate(last) }
+            }
+        }
+    }
+}
+
+priv fn start(mut maker: Maker, atom: u32) {
+    let layer = maker.atoms[atom.to_u64()].from
+    maker.turns.push(Turn { atom, layer })
+}
+
+priv fn next_layer<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, mut scene: breact.scene.Scene, turn: u64) {
+    let layer = maker.layers[maker.turns[turn].layer]
+    maker.turns[turn].layer += 1
+    match layer.what {
+        .Atom(atom) => start(mut maker, atom),
+        .Bars(scroller) => push_bars(page, mut maker.scrollers[scroller.to_u64()], mut scene),
+    }
+}
+
+priv fn push_box<P: Drawn + breact.layout.Source>(maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, index: u32) {
+    let placed = maker.placed[index.to_u64()]
+    let rect = layout.rect(placed.at)
+    if !is_near(maker.bounds[placed.group.to_u64()], moved(breact.layout.Rect { x: 0, y: 0, ..rect }, placed.x, placed.y)) { return }
+    let look = page.paint(placed.at)
+    let radius = radius_of(look, rect)
+    scene.items.push(.Box(breact.scene.Box {
+        node: page.id(placed.at),
+        group: placed.group,
+        rect: breact.scene.Rect { x: stored(placed.x), y: stored(placed.y), width: rect.width, height: rect.height },
+        radius: [radius, radius, radius, radius],
+        fill: look.background,
+        border: page.style(placed.at).border,
+        border_color: look.border_color,
+        is_hit: look.is_hit,
+    }))
+}
+
+priv fn push_content<P: Drawn + breact.layout.Source>(maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, index: u32) {
+    let placed = maker.placed[index.to_u64()]
+    let bounds = maker.bounds[placed.inner.to_u64()]
+    if is_nothing(bounds) { return }
+    let content = layout.content_box(page, placed.at)
+    let rect = breact.scene.Rect { x: stored(placed.inner_x + content.x.to_i64()), y: stored(placed.inner_y + content.y.to_i64()), width: content.width, height: content.height }
+    let visible = breact.scene.Rect { x: stored(bounds.left), y: stored(bounds.top), width: stored(bounds.right - bounds.left), height: stored(bounds.bottom - bounds.top) }
+    page.draw(placed.at, ContentPlace { group: placed.inner, rect, visible }, mut scene)
+}

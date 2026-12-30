@@ -1,0 +1,93 @@
+/// What the numbers of the wire mean for one property, by the rules of `style/v1/contract.json`.
+namespace breact.view
+
+/// The part of a value that a property takes.
+@derive(Copy)
+priv enum Given {
+    /// Not in the contract, so the next layer applies.
+    Nothing
+    Inherit
+    Initial
+    Keyword(u32)
+    Px(i32)
+    Percent(i32)
+    /// 0xRRGGBBAA
+    Color(u32)
+    Number(f64)
+    Text
+}
+
+priv fn given_by(prop_id: u16, value: breact.core.StyleValue) -> Given {
+    if prop_id == 0 || prop_id > breact.wire.STYLE_PROP_MAX_V1 { return .Nothing }
+    let rule = breact.style.RULES[prop_id.to_u64() - 1]
+    match value {
+        .Enum(keyword) => {
+            if keyword == breact.style.KEYWORD_INHERIT { return .Inherit }
+            if keyword == breact.style.KEYWORD_INITIAL { return .Initial }
+            if keyword >= 1 && keyword <= rule.keywords { .Keyword(keyword) } else { .Nothing }
+        }
+        .MilliPx(px) => if takes(rule, breact.wire.STYLE_VAL_MILLI_PX) && px >= rule.milli_px_min { .Px(px) } else { .Nothing },
+        .PercentMilli(percent) => {
+            if takes(rule, breact.wire.STYLE_VAL_PERCENT_MILLI) && percent >= rule.percent_milli_min { .Percent(percent) } else { .Nothing }
+        }
+        .ColorRgba8(bytes) => if takes(rule, breact.wire.STYLE_VAL_COLOR_RGBA8) { .Color(bytes.swap_bytes()) } else { .Nothing },
+        .Float64(number) => if takes(rule, breact.wire.STYLE_VAL_FLOAT64) { number_in(rule, number) } else { .Nothing },
+        .Int32(number) => if takes(rule, breact.wire.STYLE_VAL_INT32) { number_in(rule, number.to_f64()) } else { .Nothing },
+        .String(_) => if takes(rule, breact.wire.STYLE_VAL_STRING) { .Text } else { .Nothing },
+    }
+}
+
+priv fn takes(rule: breact.style.Rule, kind: u8) -> bool { ((rule.kinds >> kind.to_u32()) & 1) == 1 }
+
+priv fn number_in(rule: breact.style.Rule, number: f64) -> Given {
+    // Also false for NaN.
+    if number >= rule.number_min && number <= rule.number_max { return .Number(number) }
+    if !rule.clamp || number.is_nan() || number - number != 0.0 { return .Nothing }
+    .Number(if number < rule.number_min { rule.number_min } else { rule.number_max })
+}
+
+// Each list has the keywords of one property in the order of their numbers, which start at 1.
+
+const DISPLAYS: [breact.layout.Display; 7] = [.None, .Flex, .Block, .Grid, .InlineBlock, .InlineFlex, .InlineGrid]
+const DIRECTIONS: [breact.layout.Direction; 4] = [.Row, .RowReverse, .Column, .ColumnReverse]
+const WRAPS: [breact.layout.Wrap; 3] = [.No, .Yes, .Reverse]
+const POSITIONS: [breact.layout.Position; 5] = [.Static, .Relative, .Absolute, .Fixed, .Sticky]
+const OVERFLOWS: [Overflow; 5] = [.Visible, .Hidden, .Clip, .Scroll, .Auto]
+/// There is no writing direction, so the start is on the left.
+const TEXT_ALIGNS: [breact.text.Align; 5] = [.Left, .Right, .Left, .Right, .Center]
+const WHITE_SPACES: [breact.text.WhiteSpace; 6] = [.Normal, .Nowrap, .Pre, .PreWrap, .PreLine, .BreakSpaces]
+
+/// `justify-content` has the first twelve, and `align-content` all.
+const DISTRIBUTES: [breact.layout.Distribute; 13] = [
+    .Stretch,
+    .Stretch,
+    .FlexStart,
+    .FlexEnd,
+    .Center,
+    .Start,
+    .End,
+    .SafeCenter,
+    .SafeFlexEnd,
+    .SpaceBetween,
+    .SpaceAround,
+    .SpaceEvenly,
+    .FlexStart,
+]
+
+/// `align-items` has these, and `align-self` also `auto` after them.
+const ALIGNS: [breact.layout.Align; 11] = [
+    .Normal,
+    .Stretch,
+    .FlexStart,
+    .FlexEnd,
+    .Center,
+    .Start,
+    .End,
+    .SafeCenter,
+    .SafeFlexEnd,
+    .Baseline,
+    .LastBaseline,
+]
+
+/// `auto` is also `none` for a maximum. Only `flex-basis` has the last one.
+const SIZES: [breact.layout.Size; 5] = [.Auto, .MinContent, .MaxContent, .FitContent, .Content]

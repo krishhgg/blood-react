@@ -1,7 +1,8 @@
 /// The properties of characters that text layout needs, from the generated tables.
 namespace breact.text
 
-/// Bits 0..6 are the line break class, 6..10 the cluster class, 10..12 the conjunct class, 16..21 the bidi class.
+/// Bits 0..6 are the line break class, 6..10 the cluster class, 10..12 the conjunct class, 16..21 the bidi class,
+/// 21..26 the word class.
 @derive(Copy, Eq, Show)
 priv struct Properties {
     bits: u32
@@ -16,7 +17,8 @@ priv fn properties(c: u32) -> Properties {
 priv fn line_class(found: Properties) -> u16 { (found.bits & 63).to_u16() }
 priv fn cluster_class(found: Properties) -> u16 { ((found.bits >> 6) & 15).to_u16() }
 priv fn conjunct_class(found: Properties) -> u16 { ((found.bits >> 10) & 3).to_u16() }
-priv fn bidi_class(found: Properties) -> u16 { (found.bits >> 16).to_u16() }
+priv fn bidi_class(found: Properties) -> u16 { ((found.bits >> 16) & 31).to_u16() }
+priv fn word_class(found: Properties) -> u16 { ((found.bits >> 21) & 31).to_u16() }
 priv fn is_pictographic(found: Properties) -> bool { found.bits & 0x1000 != 0 }
 /// Fullwidth, wide or halfwidth in UAX 11.
 priv fn is_east_asian(found: Properties) -> bool { found.bits & 0x2000 != 0 }

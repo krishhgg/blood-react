@@ -25,6 +25,8 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [Tailwind classes](./features/tailwind-classes.md) turns class names into values of the style contract. Only Node 22 and Corepack are needed.
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
+  - [View](./features/view.md) checks the resolved styles that the host makes of a tree. Only Blood is needed.
+  - [Scene](./features/scene.md) checks what the host paints in which order and what is under a point, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium.
   - [Painting](./features/painting.md) draws random scenes with Metal and compares all pixels with a slow painter on the CPU. It needs Blood and a Mac with a GPU, but no visible window.
   - [Window](./features/window.md) sends clicks, keys and text to real windows that stay hidden, and checks what arrives, their sizes and their frames. It needs Blood and a Mac.
   - [QuickJS React runtime](./features/quickjs-react-runtime.md) builds `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), runs React 18 and 19 in it from source and from bytecode, shows the first frame through Blood `ui`, and prints how long each part took.

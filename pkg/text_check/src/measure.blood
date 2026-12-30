@@ -61,7 +61,7 @@ priv fn paragraph_of(mut words: breact.text.Words, texts: [(u32, str)], spans: V
             words.clusters(content, spans) ?? []
         }
     }
-    try { .Some(breact.text.Paragraph.new(move content, spans.clone(), [], clusters)?) } catch { breact.text.Refused.WordsWithoutSpaces => .None }
+    .Some(breact.text.Paragraph.new(move content, spans.clone(), [], clusters))
 }
 
 /// The texts have only letters of ASCII.
