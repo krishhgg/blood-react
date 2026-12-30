@@ -71,7 +71,8 @@ pub fn Page.resize(mut page: Page, runtime: breact.js.Runtime, size: breact.wire
 /// Handles all that JavaScript asked for.
 pub fn Page.turn(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
     page.view.tick(now())
-    while page.is_open {
+    // Also when the page is closed: JavaScript may still wait for an answer, and the lane keeps what it sent before.
+    loop {
         match runtime.step() {
             .Font(_) => page.view.needs_draw = true,
             .Lane(.Idle) => break,
@@ -85,6 +86,7 @@ pub fn Page.turn(mut page: Page, runtime: breact.js.Runtime) needs { breact.text
 /// over means at once, and `.None` never.
 pub fn Page.next_turn(page: Page) -> Option<u64> {
     if page.has_more { return .Some(0) }
+    if !page.is_open { return .None }
     let next = page.view.next_change()
     if next == .Some(EACH_FRAME) { .None } else { next }
 }
@@ -130,19 +132,20 @@ priv fn handle(mut page: Page, runtime: breact.js.Runtime, move step: breact.cor
 priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
     go_on(mut page, runtime)
     let mount = page.mount
+    // Then JavaScript asks for a frame.
+    let waits_for_present = false
     if page.view.needs_draw {
         match (runtime.call { mut lane => state_of(lane, mount) }) {
-            .Some(state) => if can_redraw(state) { draw(mut page, runtime, state.size) },
+            .Some(state) => if can_redraw(state) { draw(mut page, runtime, state.size) } else { waits_for_present = true },
             .None => page.is_open = false,
         }
     }
-    let needed_draw = page.view.needs_draw
     let has_step = runtime.rest { mut lane =>
         page.view.go_on(mut lane)
         page.view.is_waiting()
     }
     // JavaScript may have made room only now, for something that the user did.
-    page.has_more = has_step || page.view.has_stale_fields() || (page.view.needs_draw && !needed_draw)
+    page.has_more = has_step || (page.is_open && (page.view.has_stale_fields() || (page.view.needs_draw && !waits_for_present)))
     page.view.lay_out_fields(now())
 }
 
