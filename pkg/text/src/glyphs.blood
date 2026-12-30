@@ -23,6 +23,12 @@ pub struct DrawnGlyph {
     pub y: i64
 }
 
+/// The glyphs of a text of its own that a paragraph may need: a hyphen or an ellipsis.
+priv struct Mark {
+    font: u32
+    glyphs: Vec<ShapedGlyph>
+}
+
 const HYPHEN: str = "\u{2010}"
 const ELLIPSIS: str = "\u{2026}"
 
@@ -41,7 +47,28 @@ pub fn Paragraph.shape(mut words: Words, move content: Content, move spans: Vec<
     let metrics = metrics_of(mut clusters)
     let paragraph = Paragraph.new(move content, move spans, move metrics, clusters)
     place_glyphs(mut paragraph, clusters, glyphs)
+    let first = paragraph.spans[0].font
+    paragraph.ellipsis = shape_mark(mut words, first, ELLIPSIS)
+    if paragraph.content.text.contains("\u{AD}") {
+        for i in 0..paragraph.spans.len() {
+            let font = paragraph.spans[i].font
+            let is_known = paragraph.hyphens.any { mark => mark.font == font }
+            if !is_known { paragraph.hyphens.push(Mark { font, glyphs: shape_mark(mut words, font, HYPHEN) }) }
+        }
+    }
     paragraph
+}
+
+/// The glyphs of a text that is a word of its own.
+priv fn shape_mark(mut words: Words, font: u32, text: str) -> Vec<ShapedGlyph> needs { Shaper } {
+    let word = Word { font, is_right_to_left: false, text: text.clone() }
+    let clusters: Vec<Cluster> = []
+    let glyphs: Vec<ShapedGlyph> = []
+    if !push_known(mut words, mut clusters, mut glyphs, word, 0) {
+        shape_word(mut words, word)
+        let _ = push_known(mut words, mut clusters, mut glyphs, word, 0)
+    }
+    glyphs
 }
 
 /// Shapes a word and keeps it.
@@ -118,7 +145,7 @@ priv fn after_joined(paragraph: Paragraph, stop: u64) -> u64 {
 }
 
 /// What to draw, line by line from left to right, with the hyphens and ellipses that the text does not have.
-pub fn Paragraph.glyphs(paragraph: Paragraph, lines: Lines, align: Align, overflow: Overflow, mut words: Words) -> Vec<DrawnGlyph> needs { Shaper } {
+pub fn Paragraph.glyphs(paragraph: Paragraph, lines: Lines, align: Align, overflow: Overflow) -> Vec<DrawnGlyph> {
     let found: Vec<DrawnGlyph> = []
     for number in 0..lines.lines.len() {
         let (pieces, ellipsis) = shown_pieces(paragraph, lines, number, align, overflow)
@@ -127,10 +154,11 @@ pub fn Paragraph.glyphs(paragraph: Paragraph, lines: Lines, align: Align, overfl
             push_glyphs(paragraph, piece, y, mut found)
             if piece.hyphen > 0 {
                 let x = if is_odd(piece.level) { piece.x } else { piece.x + piece.width }
-                push_mark(mut words, paragraph.spans[piece.span.to_u64()].font, HYPHEN, DrawnGlyph { span: piece.span, face: 0, id: 0, x, y }, mut found)
+                let font = paragraph.spans[piece.span.to_u64()].font
+                for mark in paragraph.hyphens { if mark.font == font { push_mark(mark.glyphs, piece.span, x, y, mut found) } }
             }
         }
-        if ellipsis is .Some(x) { push_mark(mut words, paragraph.spans[0].font, ELLIPSIS, DrawnGlyph { span: 0, face: 0, id: 0, x, y }, mut found) }
+        if ellipsis is .Some(x) { push_mark(paragraph.ellipsis, 0, x, y, mut found) }
     }
     found
 }
@@ -167,14 +195,6 @@ priv fn first_glyph(paragraph: Paragraph, stop: u64) -> u64 {
     low
 }
 
-/// The glyphs of a text of its own at the place of `mark`.
-priv fn push_mark(mut words: Words, font: u32, text: str, mark: DrawnGlyph, mut found: Vec<DrawnGlyph>) needs { Shaper } {
-    let word = Word { font, is_right_to_left: false, text: text.clone() }
-    let clusters: Vec<Cluster> = []
-    let glyphs: Vec<ShapedGlyph> = []
-    if !push_known(mut words, mut clusters, mut glyphs, word, 0) {
-        shape_word(mut words, word)
-        let _ = push_known(mut words, mut clusters, mut glyphs, word, 0)
-    }
-    for glyph in glyphs { found.push(DrawnGlyph { face: glyph.face, id: glyph.id, x: mark.x + glyph.x.to_i64(), y: mark.y + glyph.y.to_i64(), ..mark }) }
+priv fn push_mark(glyphs: [ShapedGlyph], span: u32, x: i64, y: i64, mut found: Vec<DrawnGlyph>) {
+    for glyph in glyphs { found.push(DrawnGlyph { span, face: glyph.face, id: glyph.id, x: x + glyph.x.to_i64(), y: y + glyph.y.to_i64() }) }
 }
