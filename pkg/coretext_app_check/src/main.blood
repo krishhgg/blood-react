@@ -1,0 +1,66 @@
+/// Runs an app in its real window, which stays hidden, and gives the pixels of the window. The standard input is the
+/// length of the steps in 4 bytes, the steps, and the file of the app. `scripts/compare-app-text.mjs` sends a line for each:
+///
+///     size WIDTH HEIGHT        the first line, in px
+///     click X Y                in px of the window
+///     type TEXT                as an input method gives it
+///     compose CARET TEXT       the same, not final yet, with the caret after so many units of UTF-16
+///     look                     writes the width and the height in 4 bytes each, and then B, G, R, A for each px
+namespace breact.coretext_app_check
+
+/// Nothing is left to do when nothing happened for so long.
+const QUIET_MS: u64 = 100
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, breact.app.OpenError } {
+    provide { std.sys.Host, std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks } {
+        run()?
+    }
+    0
+}
+
+priv fn run()
+needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper }
+fails { std.sys.IoError, std.Malformed, std.Overflow, breact.app.OpenError } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    let length = std.bytes.load_u32_le(input, 0).to_u64()
+    let steps = std.text.from_utf8_lossy(input.view_of()[4..4 + length]).split("\n")
+    let size = steps[0].split(" ")
+    let options = breact.app.Options { width: std.num.parse_i32(size[1])?.to_f32(), height: std.num.parse_i32(size[2])?.to_f32(), is_hidden: true }
+    let app = breact.app.App.open("app.js", input.view_of()[4 + length..].to_vec(), options)?
+    defer app.close()
+    settle(mut app)
+    for step in steps[1..] {
+        let words = step.split(" ")
+        match words[0] {
+            "click" => {
+                let place = [std.num.parse_i32(number)?.to_f64() for number in words[1..]]
+                for kind in [breact.host.MOUSE_MOVED, breact.host.MOUSE_DOWN, breact.host.MOUSE_UP] { app.window.drive_mouse(kind, place[0], place[1]) }
+            }
+            "type" => app.window.drive_insert(std.text.join(words[1..].to_vec(), " "))
+            "compose" => {
+                let caret = std.num.parse_i32(words[1])?.to_u32()
+                app.window.drive_preedit(std.text.join(words[2..].to_vec(), " "), caret, caret)
+            }
+            _ => {
+                let size = app.window.size()
+                let head: Vec<u8> = []
+                for number in [size.device_width, size.device_height] {
+                    for shift in [0u32, 8, 16, 24] { head.push(((number >> shift) & 255).to_u8()) }
+                }
+                std.sys.Stdio.write_out(head)?
+                std.sys.Stdio.write_out(app.window.read_pixels())?
+            }
+        }
+        settle(mut app)
+    }
+}
+
+priv fn settle(mut app: breact.app.App)
+needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper } {
+    loop {
+        let start = std.sys.Clock.now()
+        assert app.turn(QUIET_MS) is .None
+        for line in app.take_lines() { std.sys.Stdio.eprintln(line.text) }
+        if app.is_loaded() && std.sys.Clock.now() - start >= (QUIET_MS - 1) * 1_000_000 { return }
+    }
+}
