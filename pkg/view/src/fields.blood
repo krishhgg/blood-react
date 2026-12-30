@@ -114,7 +114,7 @@ pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.No
         fields.all[i].is_read_only = boxes.nodes.tree.has_prop_at(at, "readOnly")
         // From now on it would not take the end of the composition either.
         if fields.all[i].is_read_only && fields.all[i].editor.marked.is_some() {
-            fields.all[i].editor.stop_composing()
+            fields.all[i].drop_composition()
             fields.ends_preedit = true
         }
         fields.all[i].look = look
@@ -142,6 +142,9 @@ pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.No
     fields.blinks = .None
     if fields.find(focus) is .Some(i) {
         let entry: view FieldEntry = fields.all[i]
+        let at = boxes.nodes.tree.position(focus) ?? breact.core.NONE
+        // A field that is not displayed has its last look, and no caret to see.
+        if at == breact.core.NONE || !is_displayed(boxes.nodes, at) { return }
         if entry.field.next_change(entry.editor, entry.look, millis(time)) is .Some(next) { fields.blinks = .Some(next.to_u64() * 1_000) }
     }
 }
@@ -222,8 +225,14 @@ pub fn Fields.is_line(fields: Fields, node: breact.wire.NodeId) -> bool {
 pub fn Fields.leave(mut fields: Fields, node: breact.wire.NodeId) {
     let .Some(i) = fields.find(node) else { return }
     if fields.all[i].editor.marked.is_none() { return }
-    fields.all[i].editor.stop_composing()
+    fields.all[i].drop_composition()
     fields.ends_preedit = true
+}
+
+/// The text stays, and the selection as JavaScript knows it.
+priv fn FieldEntry.drop_composition(mut entry: FieldEntry) {
+    let (anchor, caret) = (entry.editor.anchor, entry.editor.caret.at)
+    entry.editor.select(anchor, caret)
 }
 
 /// Lays out the texts that changed since the last frame.
