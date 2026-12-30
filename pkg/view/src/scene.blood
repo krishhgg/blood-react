@@ -8,9 +8,8 @@ namespace breact.view
 pub trait Drawn {
     fn id(page: Self, at: u32) -> breact.wire.NodeId
     fn paint(page: Self, at: u32) -> Paint
-    fn scroll(page: Self, at: u32) -> Scroll
     /// Adds the glyphs of a node that layout measures, or the picture of an image.
-    fn draw(page: Self, at: u32, place: ContentPlace, mut scene: breact.scene.Scene)
+    fn draw(mut page: Self, at: u32, place: ContentPlace, mut scene: breact.scene.Scene)
 }
 
 /// How far the content of a box is scrolled to the right and down.
@@ -20,6 +19,28 @@ pub struct Scroll {
     pub y: i32 = 0
     /// How dark the scroll bars are, from 0 to 255.
     pub bars: u8 = 0
+}
+
+/// How far the boxes of a root are scrolled. A node that is gone may stay in it until `retain`.
+pub struct Scrolls {
+    priv of: Map<breact.wire.NodeId, Scroll>
+}
+
+pub fn Scrolls.new() -> Scrolls { Scrolls { of: Map.new() } }
+
+/// The null node is the page in the window.
+pub fn Scrolls.get(scrolls: Scrolls, node: breact.wire.NodeId) -> Scroll { scrolls.of.get_cloned(node) ?? Scroll {} }
+
+pub fn Scrolls.set(mut scrolls: Scrolls, node: breact.wire.NodeId, scroll: Scroll) {
+    let _ = scrolls.of.remove(node)
+    if scroll != (Scroll {}) { scrolls.of.insert(node, scroll) }
+}
+
+/// Drops the nodes that are gone.
+pub fn Scrolls.retain(mut scrolls: Scrolls, tree: breact.core.Tree) {
+    for node in scrolls.of.keys() {
+        if tree.position(node).is_none() { let _ = scrolls.of.remove(node) }
+    }
 }
 
 /// Where the content box of a node is.
@@ -71,6 +92,8 @@ pub struct Maker {
     priv bounds: Vec<Bounds> = []
     /// How far each box is scrolled, also one that the user can't scroll.
     priv offsets: Vec<(u32, (i32, i32))> = []
+    /// The texts, fields and images that the last scene shows, by position in the tree.
+    pub contents: Vec<(u32, ContentPlace)> = []
     /// Those of the last scene, from the outside in.
     pub scrollers: Vec<Scroller> = []
 }
@@ -167,7 +190,7 @@ priv struct Bounds {
 pub fn Maker.new() -> Maker { Maker {} }
 
 /// `layout` must be done with this page at this size.
-pub fn Maker.scene<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, width: i32, height: i32) -> breact.scene.Scene {
+pub fn Maker.scene<P: Drawn + breact.layout.Source>(mut maker: Maker, mut page: P, scrolls: Scrolls, layout: breact.layout.Layout, width: i32, height: i32) -> breact.scene.Scene {
     maker.placed.clear()
     maker.path.clear()
     maker.atoms.clear()
@@ -175,30 +198,31 @@ pub fn Maker.scene<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, l
     maker.layers.clear()
     maker.bounds.clear()
     maker.scrollers.clear()
+    maker.contents.clear()
     maker.offsets.clear()
     let scene = breact.scene.Scene.new(width, height)
     maker.bounds.push(Bounds { left: 0, top: 0, right: width.to_i64(), bottom: height.to_i64() })
     if page.count() == 0 { return scene }
-    place_window(mut maker, page, layout, mut scene)
-    walk(mut maker, page, layout, mut scene)
+    place_window(mut maker, page, scrolls, layout, mut scene)
+    walk(mut maker, page, scrolls, layout, mut scene)
     sort_layers(mut maker)
-    paint(mut maker, page, layout, mut scene)
+    paint(mut maker, mut page, scrolls, layout, mut scene)
     scene
 }
 
 /// The page scrolls in the window, but boxes that are `fixed` to the window do not.
-priv fn place_window<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
+priv fn place_window<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, scrolls: Scrolls, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
     maker.atoms.push(Atom { placed: 0 })
     let window = breact.scene.Rect { width: scene.width, height: scene.height }
     let clip = breact.scene.Clip { rect: window }
-    let group = open_scroller(mut maker, page, layout, mut scene, Opened { at: breact.layout.ROOT, group: 0, x: 0, y: 0, window, clip, scrolls: (true, true) })
+    let group = open_scroller(mut maker, page, scrolls, layout, mut scene, Opened { at: breact.layout.ROOT, group: 0, x: 0, y: 0, window, clip, scrolls: (true, true) })
     maker.placed.push(Placed { at: breact.layout.ROOT, group: 0, x: 0, y: 0, inner: group, inner_x: 0, inner_y: 0, atom: 0, context: 0, faded: 0, shift: (0, 0) })
     maker.path.push(0)
     if !maker.scrollers.is_empty() { maker.layers.push(Layer { context: 0, z: BARS, what: .Bars(0) }) }
 }
 
 /// Goes over the tree in its order. Boxes that nobody can see are left out with all that is in them.
-priv fn walk<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
+priv fn walk<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, scrolls: Scrolls, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
     let at = page.first_child(breact.layout.ROOT)
     loop {
         if at == breact.layout.NONE {
@@ -208,13 +232,13 @@ priv fn walk<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout:
             at = page.next(maker.placed[done.to_u64()].at)
             continue
         }
-        let goes_in = page.style(at).display != .None && place(mut maker, page, layout, mut scene, at)
+        let goes_in = page.style(at).display != .None && place(mut maker, page, scrolls, layout, mut scene, at)
         at = if goes_in { page.first_child(at) } else { page.next(at) }
     }
 }
 
 /// Returns whether the walk goes into the node. It is the last of the path then.
-priv fn place<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, at: u32) -> bool {
+priv fn place<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, scrolls: Scrolls, layout: breact.layout.Layout, mut scene: breact.scene.Scene, at: u32) -> bool {
     let parent = maker.path[maker.path.len() - 1]
     let above = maker.placed[parent.to_u64()]
     let style = page.style(at)
@@ -266,7 +290,7 @@ priv fn place<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout
         add_draw(mut maker, mut blocks, .Box(index))
         maker.atoms[placed.atom.to_u64()].blocks = blocks
     }
-    open_content(mut maker, page, layout, mut scene, mut placed, style, look, rect)
+    open_content(mut maker, page, scrolls, layout, mut scene, mut placed, style, look, rect)
     maker.placed.push(placed)
     if is_box {
         maker.path.push(index)
@@ -366,7 +390,7 @@ priv fn open_fade(mut maker: Maker, mut scene: breact.scene.Scene, parent: u32, 
 priv fn is_scrolling(style: breact.layout.Style) -> bool { style.scrolls_x || style.scrolls_y }
 
 /// A group for what is in the box, if the box cuts it off.
-priv fn open_content<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, mut placed: Placed, style: breact.layout.Style, look: Paint, rect: breact.layout.Rect) {
+priv fn open_content<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, scrolls: Scrolls, layout: breact.layout.Layout, mut scene: breact.scene.Scene, mut placed: Placed, style: breact.layout.Style, look: Paint, rect: breact.layout.Rect) {
     let (cuts_x, cuts_y) = (style.scrolls_x || style.clips_x, style.scrolls_y || style.clips_y)
     if !cuts_x && !cuts_y { return }
     let window = padding_box(style, rect, placed.x, placed.y)
@@ -376,9 +400,9 @@ priv fn open_content<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P,
     if !cuts_x { clip.rect = breact.scene.Rect { x: -FAR, width: 2 * FAR, ..window } }
     if !cuts_y { clip.rect = breact.scene.Rect { y: -FAR, height: 2 * FAR, ..clip.rect } }
     if is_scrolling(style) {
-        let scrolls = (look.overflow_x is .Scroll | .Auto, look.overflow_y is .Scroll | .Auto)
+        let can_scroll = (look.overflow_x is .Scroll | .Auto, look.overflow_y is .Scroll | .Auto)
         let before = maker.scrollers.len()
-        placed.inner = open_scroller(mut maker, page, layout, mut scene, Opened { at: placed.at, group: placed.group, x: placed.x, y: placed.y, window, clip, scrolls })
+        placed.inner = open_scroller(mut maker, page, scrolls, layout, mut scene, Opened { at: placed.at, group: placed.group, x: placed.x, y: placed.y, window, clip, scrolls: can_scroll })
         placed.inner_x = 0
         placed.inner_y = 0
         if maker.scrollers.len() > before { maker.layers.push(Layer { context: placed.context, z: BARS, what: .Bars(before.to_u32()) }) }
@@ -403,12 +427,10 @@ priv struct Opened {
 }
 
 /// The group of a content that is moved by an offset. Its origin is the one of the border box.
-priv fn open_scroller<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, opened: Opened) -> u32 {
+priv fn open_scroller<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, scrolls: Scrolls, layout: breact.layout.Layout, mut scene: breact.scene.Scene, opened: Opened) -> u32 {
     let window = opened.window
-    let area = layout.scroll_area(page, opened.at)
-    let least = (std.num.min(area.x, 0), std.num.min(area.y, 0))
-    let most = (std.num.max(stored(end_of(area.x, area.width) - window.width.to_i64()), 0), std.num.max(stored(end_of(area.y, area.height) - window.height.to_i64()), 0))
-    let asked = page.scroll(opened.at)
+    let (least, most) = scroll_limits(page, layout, opened.at)
+    let asked = scrolls.get(page.id(opened.at))
     let offset = (std.num.clamp(asked.x, least.0, most.0), std.num.clamp(asked.y, least.1, most.1))
     maker.offsets.push((opened.at, offset))
     let (x, y) = (stored(opened.x), stored(opened.y))
@@ -436,6 +458,15 @@ priv fn open_scroller<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P
         maker.scrollers.push(Scroller { node: page.id(opened.at), at: opened.at, group, x, y, window, offset, least, most })
     }
     group
+}
+
+/// The least and the most that a box can be scrolled.
+priv fn scroll_limits<P: breact.layout.Source>(page: P, layout: breact.layout.Layout, at: u32) -> ((i32, i32), (i32, i32)) {
+    let window = padding_box(page.style(at), layout.rect(at), 0, 0)
+    let area = layout.scroll_area(page, at)
+    let least = (std.num.min(area.x, 0), std.num.min(area.y, 0))
+    let most = (std.num.max(stored(end_of(area.x, area.width) - window.width.to_i64()), 0), std.num.max(stored(end_of(area.y, area.height) - window.height.to_i64()), 0))
+    (least, most)
 }
 
 priv fn end_of(start: i32, length: i32) -> i64 { start.to_i64() + length.to_i64() }

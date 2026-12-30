@@ -1,0 +1,152 @@
+/// One root in a window: what it shows, and what the user does with it. The host calls this and nothing below it.
+///
+/// `draw` and `measure` need the tree on loan. `take` and `go_on` need the lane, and are quick enough for its lock.
+/// Nothing here waits. Times are microseconds of one clock.
+namespace breact.view
+
+pub struct View {
+    priv mount: breact.wire.Mount
+    priv boxes: Boxes
+    priv maker: Maker
+    priv user: Interaction
+    /// What the window shows, or is about to.
+    pub scene: breact.scene.Scene
+    /// The structural epoch of the scene, or 0 before the first one.
+    priv shown_epoch: u64 = 0
+    /// The scene is no longer what it should be, although JavaScript changed nothing.
+    pub needs_draw: bool = false
+    /// One of `breact.style.CURSOR_*`.
+    pub cursor: u32 = breact.style.CURSOR_DEFAULT
+}
+
+pub fn View.new(mount: breact.wire.Mount) -> View {
+    View { mount, boxes: Boxes.new(), maker: Maker.new(), user: Interaction.new(mount), scene: breact.scene.Scene.new(0, 0) }
+}
+
+/// Makes the scene of the tree. Afterwards other things can be under the pointer, so call `go_on` too.
+pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time: u64) needs { breact.text.Shaper } {
+    view.user.keep(tree)
+    fade_bars(mut view.user, time)
+    view.boxes.swap_tree(mut tree)
+    let _ = view.boxes.update(frame)
+    view.scene = view.maker.scene(mut view.boxes.nodes, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
+    view.boxes.swap_tree(mut tree)
+    view.shown_epoch = frame.structural_epoch
+    view.needs_draw = false
+    let .Some((x, y)) = view.user.pointer() else { return }
+    let target = view.target_at(tree, x, y)
+    view.user.hover(tree, view.epoch(), target, time)
+    view.set_cursor(tree, target)
+}
+
+/// The border box of a node in the window, or an empty one if it has none.
+pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
+    let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    view.boxes.swap_tree(mut tree)
+    let _ = view.boxes.update(frame)
+    // The next frame has other boxes than the last scene, even if the tree is the same then.
+    view.needs_draw = true
+    let offsets = view.offsets_around(at)
+    let rect = view.boxes.rect_of(at, { box =>
+        for (holder, offset) in offsets { if holder == box { return offset } }
+        (0i32, 0i32)
+    })
+    view.boxes.swap_tree(mut tree)
+    rect
+}
+
+/// How far each box around a node is scrolled, as far as it can be now.
+priv fn View.offsets_around(view: View, at: u32) -> Vec<(u32, (i32, i32))> {
+    let nodes: view Nodes = view.boxes.nodes
+    let found: Vec<(u32, (i32, i32))> = []
+    let above = at
+    while above != breact.core.ROOT && above != breact.core.NONE {
+        above = nodes.tree.parent_at(above)
+        if above == breact.core.NONE { return found }
+        let asked = view.user.scrolls.get(nodes.tree.id_at(above))
+        if asked.x == 0 && asked.y == 0 { continue }
+        let (least, most) = scroll_limits(nodes, view.boxes.layout, above)
+        found.push((above, (std.num.clamp(asked.x, least.0, most.0), std.num.clamp(asked.y, least.1, most.1))))
+    }
+    found
+}
+
+priv fn View.epoch(view: View) -> breact.wire.Epoch { breact.wire.Epoch { mount: view.mount, structural_epoch: view.shown_epoch } }
+
+priv fn tree_of(lane: breact.core.Lane, at: u64) -> view breact.core.Tree { lane.thread().roots()[at].root.tree() }
+
+/// Takes what happened to the window. Call `go_on` after it.
+pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time: u64) {
+    let .Some(at) = find_open(lane, view.mount) else { return }
+    let tree = tree_of(lane, at)
+    view.user.keep(tree)
+    let target = breact.wire.NULL_NODE_ID
+    match input {
+        .PointerMove { x, y, .. } | .PointerDown { x, y, .. } | .PointerUp { x, y, .. } => {
+            target = view.target_at(tree, x, y)
+            view.set_cursor(tree, target)
+        }
+        .Wheel { x, y, delta_x, delta_y, phase, .. } => {
+            let item = view.scene.hit(x, y)
+            let epoch = view.epoch()
+            if scroll_by(mut view.user, epoch, mut view.maker.scrollers, mut view.scene, item, (delta_x, delta_y), phase, time) { view.needs_draw = true }
+            return
+        }
+        _ => {}
+    }
+    let epoch = view.epoch()
+    view.user.take(tree, epoch, target, move input, time)
+}
+
+/// The answers to events that came with an accepted commit. Call `go_on` after it.
+pub fn View.take_answers(mut view: View, answers: [breact.core.EventDisposition]) { view.user.take_answers(answers) }
+
+/// Sends what waits to JavaScript, as far as there is room.
+pub fn View.go_on(mut view: View, mut lane: breact.core.Lane) {
+    let nodes: view Nodes = view.boxes.nodes
+    let count = view.known()
+    view.user.go_on(mut lane, { at => at.to_u64() < count && nodes.styles.layout(at).display != .None })
+}
+
+/// How many positions the styles know.
+priv fn View.known(view: View) -> u64 { view.boxes.told.len() }
+
+/// Whether events wait for room in the lane, or for JavaScript to read the last one. Then call `go_on` again after
+/// JavaScript did something.
+pub fn View.is_waiting(view: View) -> bool { view.user.is_waiting() }
+
+/// When something on the screen changes by itself next, such as scroll bars that fade. `.None` if nothing does.
+pub fn View.next_change(view: View) -> Option<u64> { next_change(view.user) }
+
+/// The time came that `next_change` gave.
+pub fn View.tick(mut view: View, time: u64) {
+    if fade_bars(mut view.user, time) { view.needs_draw = true }
+}
+
+/// The node with the focus, or the null node.
+pub fn View.focus(view: View) -> breact.wire.NodeId { view.user.focus }
+
+/// The node that the window shows at a point, or the null node. A string or an inline span is found by its letters.
+priv fn View.target_at(view: View, tree: breact.core.Tree, x: i32, y: i32) -> breact.wire.NodeId {
+    let .Some(item) = view.scene.hit(x, y) else { return breact.wire.NULL_NODE_ID }
+    let .Box(box) = view.scene.items[item] else { return breact.wire.NULL_NODE_ID }
+    let .Some(at) = tree.position(box.node) else { return box.node }
+    if at.to_u64() >= view.known() || !is_textual(tree, at) || !view.boxes.nodes.texts.is_text(at) { return box.node }
+    for (text, place) in view.maker.contents {
+        if text != at { continue }
+        let origin = view.scene.origin(place.group)
+        let (in_x, in_y) = (x.to_i64() - origin.0 - place.rect.x.to_i64(), y.to_i64() - origin.1 - place.rect.y.to_i64())
+        let found = view.boxes.nodes.texts.node_at(at, in_x, in_y) ?? tree.parent_at(at)
+        // The position can belong to a node that is newer than the frame.
+        if found != breact.core.NONE && (tree.change_at(found) & breact.core.CHANGED_NODE) == 0 { return tree.id_at(found) }
+    }
+    box.node
+}
+
+priv fn View.set_cursor(mut view: View, tree: breact.core.Tree, target: breact.wire.NodeId) {
+    view.cursor = breact.style.CURSOR_DEFAULT
+    let .Some(at) = tree.position(target) else { return }
+    if at.to_u64() >= view.known() { return }
+    let cursor = view.boxes.nodes.styles.paint(at).cursor
+    view.cursor = if cursor != breact.style.CURSOR_AUTO { cursor } else if is_field(tree, at) { breact.style.CURSOR_TEXT } else { breact.style.CURSOR_DEFAULT }
+}
