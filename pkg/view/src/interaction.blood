@@ -253,6 +253,7 @@ pub fn Interaction.is_waiting(user: Interaction) -> bool { !user.steps.is_empty(
 /// Takes as many steps as it can. `is_shown` says of a position whether the node has a box that one sees.
 /// Stops at an edit whose field is stale.
 pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut fields: Fields, is_shown: (u32) -> bool) {
+    if fields.ends_preedit { user.drop_preedits() }
     while !user.steps.is_empty() {
         let .Some(at) = find_open(lane, user.mount) else {
             user.steps.clear()
@@ -263,8 +264,15 @@ pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut 
             if lane.thread().roots()[at].root.tree().pending_acks().any({ ack => ack.event_seq == seq }) { return }
             user.awaited = .None
         }
-        if !take_step(mut user, mut lane, at, mut fields, is_shown) { return }
+        let goes_on = take_step(mut user, mut lane, at, mut fields, is_shown)
+        if fields.ends_preedit { user.drop_preedits() }
+        if !goes_on { return }
     }
+}
+
+/// The input method hears that its composition is over. So what waits of it may not begin one in the next field.
+priv fn Interaction.drop_preedits(mut user: Interaction) {
+    user.steps.retain { step => !(step is .Type { typed: .Preedit { .. }, .. }) }
 }
 
 priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u64> {

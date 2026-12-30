@@ -255,6 +255,16 @@ pub enum Outcome {
 /// Does it to the field `node`, tells JavaScript, and stores it in the tree. If JavaScript cannot be told, nothing
 /// changes.
 pub fn Fields.take(mut fields: Fields, mut lane: breact.core.Lane, at_root: u64, node: breact.wire.NodeId, typed: Typed, time: u64) -> Outcome {
+    let outcome = fields.try_take(mut lane, at_root, node, typed, time)
+    // The input method must not go on composing what no field takes.
+    if outcome is .Done { .. } && typed is .Preedit { .. } && !fields.is_composing(node) && !is_end(typed) { fields.ends_preedit = true }
+    outcome
+}
+
+/// Some systems end a composition with an empty text.
+priv fn is_end(typed: Typed) -> bool { if typed is .Preedit { text, .. } { text.is_empty() } else { false } }
+
+priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root: u64, node: breact.wire.NodeId, typed: Typed, time: u64) -> Outcome {
     let nothing = Outcome.Done { changed: false }
     let .Some(i) = fields.find(node) else { return nothing }
     let state = lane.thread().roots()[at_root].root.state()
