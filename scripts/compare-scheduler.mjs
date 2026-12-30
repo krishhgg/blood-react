@@ -458,6 +458,7 @@ function measure(program) {
     const run = spawnWithInput('/usr/bin/time', ['-f', '%M', program], Buffer.of(MEASURE_LARGEST, samples));
     if (run.error) throw run.error;
     if (run.status !== 0) throw new Error(`the memory measurement ended with ${run.status ?? run.signal}\n${run.stderr}`);
+    if (!/^\d+\n$/.test(run.stderr)) throw new Error(`the memory measurement wrote this instead of a number:\n${run.stderr}`);
     return Number(run.stderr);
   };
   console.log(`peak memory: ${peak(0)} KiB with the tree alone, ${peak(1)} KiB with one of the largest commits`);

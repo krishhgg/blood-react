@@ -144,11 +144,14 @@ priv fn commit(mut root: Root, mut input: Input) -> str {
     let commit_seq = next_u64(mut input)
     let op_count = next_u32(mut input)
     let payload = next_bytes(mut input)
-    if breact.wire.validate_commit_ops(payload, op_count) is .Err(error) { return describe_error(error) }
+    let ops = match (try breact.wire.check_commit_ops(payload, op_count)) {
+        .Ok(ops) => ops,
+        .Err(error) => return describe_error(error),
+    }
     let bytes = root.tree.canonical_bytes(root.header)
     let slots = root.tree.allocator_snapshot()
     let pending = root.tree.pending_acks().to_vec()
-    match root.tree.apply(payload, op_count, commit_seq) {
+    match root.tree.apply(ops, commit_seq) {
         .Applied(applied) => {
             root.header.latest_applied_commit = commit_seq
             describe_applied(applied)

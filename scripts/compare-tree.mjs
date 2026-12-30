@@ -43,7 +43,9 @@ const REBIND = C.STYLE_FLAG_CLEAR_OVERRIDES | C.STYLE_FLAG_APPLY_TABLE;
 const REPLACES_STYLE = 'styles replaced';
 const REPLACES_PROPS = 'props replaced';
 const ROLLED_BACK = ', then rolled back';
-const REPLACEMENTS = [REPLACES_STYLE, REPLACES_STYLE + ROLLED_BACK, REPLACES_PROPS, REPLACES_PROPS + ROLLED_BACK];
+const HAS_MANY_PROPS = 'many props changed';
+const MANY_PROPS = 32; // With more, Blood searches an index.
+const REPLACEMENTS = [HAS_MANY_PROPS, HAS_MANY_PROPS + ROLLED_BACK, REPLACES_STYLE, REPLACES_STYLE + ROLLED_BACK, REPLACES_PROPS, REPLACES_PROPS + ROLLED_BACK];
 
 // What a commit that applied has to hold at least once.
 const isNan = (kind) => ({ val_kind, value }) => val_kind === kind && typeof value === 'bigint';
@@ -58,7 +60,8 @@ const VALUES = new Map([
   ['SVG node', createsKind(C.NODE_KIND_SVG)],
   ['canvas node', createsKind(C.NODE_KIND_CANVAS)],
   ['portal node', createsKind(C.NODE_KIND_PORTAL)],
-  ['last style property', ({ overrides }) => overrides?.some(({ prop_id }) => prop_id === C.STYLE_PROP_MAX_V1)],
+  ['last style property', ({ overrides }) => overrides?.some(({ prop_id, val_kind }) =>
+    prop_id === C.STYLE_PROP_MAX_V1 && val_kind !== C.STYLE_VAL_UNSET)],
   ['table ID 0', bindsTable((version, id) => version !== 0 && id === 0)],
   ['table version 0', bindsTable((version, id) => version === 0 && id !== 0)],
   ['positive style integer', setsSignedStyle((value) => value > 0)],
@@ -73,8 +76,9 @@ const REFUSALS = [NO_ACK_FOR_NULL, NO_ACK_FOR_DEAD, NO_EDIT_OF_DEAD, NO_EDIT_OF_
 const isNull = ({ index }) => index === NULL_ID.index;
 
 /**
- * Finds the operations that replace all overrides or props of a node that had some. Looks only at
- * the first such change to a node in a commit, because only then is it known what the node had.
+ * Finds the operations that replace all overrides or props of a node that had some, or that change
+ * a node with many props. Looks only at the first such change to a node in a commit, because only
+ * then is it known what the node had.
  */
 function findReplacements(sim, ops) {
   const changed = new Set();
@@ -88,7 +92,9 @@ function findReplacements(sim, ops) {
     const replaces = isStyle
       ? style_flags === REBIND && node.style_overrides.size > 0 && overrides.some(({ val_kind }) => val_kind !== C.STYLE_VAL_UNSET)
       : mode_flags === C.PROPS_MODE_REPLACE_ALL && node.props.size > 0 && entries.some(({ val_kind }) => val_kind !== C.PROP_VAL_REMOVE);
-    return replaces ? [{ i, name: isStyle ? REPLACES_STYLE : REPLACES_PROPS }] : [];
+    const found = replaces ? [{ i, name: isStyle ? REPLACES_STYLE : REPLACES_PROPS }] : [];
+    if (!isStyle && !replaces && node.props.size > MANY_PROPS && entries.length > 0) found.push({ i, name: HAS_MANY_PROPS });
+    return found;
   });
 }
 

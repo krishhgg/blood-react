@@ -43,8 +43,7 @@ priv struct Content {
     style: StyleBinding = StyleBinding {}
     /// Sorted by property ID.
     overrides: Vec<StyleOverride> = []
-    /// Sorted by the bytes of the key.
-    props: Vec<Prop> = []
+    props: Props = Props {}
     /// Empty or one record. Few nodes have one, so it is stored out of line.
     a11y: Vec<A11y> = []
 }
@@ -74,19 +73,6 @@ priv enum StyleValue {
     ColorRgba8(u32)
     Float64(f64)
     Int32(i32)
-    String(str)
-}
-
-priv struct Prop {
-    key: str
-    value: PropValue
-}
-
-priv enum PropValue {
-    Null
-    Bool(bool)
-    Int64(i64)
-    Float64(f64)
     String(str)
 }
 

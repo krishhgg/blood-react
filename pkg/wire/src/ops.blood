@@ -1,7 +1,7 @@
-/// Reads the operations of a commit payload that [[validate_commit_ops]] accepted.
+/// Reads the operations of a commit that passed the validator.
 ///
 /// The reader does not check anything again. Text comes back as slices of the payload that are
-/// already known to be UTF-8. On other input it may trap or return nonsense.
+/// already known to be UTF-8.
 namespace breact.wire
 
 @derive(Copy, Eq, Show)
@@ -73,16 +73,35 @@ pub enum Op {
     EventAck { node_id: NodeId, event_seq: u64, event_bit: u32, prevented: bool }
 }
 
+/// A payload that [[validate_commit_ops]] accepted, without a copy of it. Only this package can make
+/// one, so nothing else can hand unchecked bytes to the reader.
+@derive(Copy)
+pub struct ValidatedCommitOps {
+    priv payload: [u8]
+    priv op_count: u32
+}
+
+pub fn check_commit_ops(payload: [u8], op_count: u32) -> ValidatedCommitOps fails { Error } {
+    match validate_commit_ops(payload, op_count) {
+        .Ok { .. } => ValidatedCommitOps { payload, op_count },
+        .Err(error) => fail error,
+    }
+}
+
+pub fn ValidatedCommitOps.len(ops: ValidatedCommitOps) -> u32 {
+    ops.op_count
+}
+
+pub fn ValidatedCommitOps.reader(ops: ValidatedCommitOps) -> OpReader {
+    OpReader { payload: ops.payload, pos: 0, left: ops.op_count }
+}
+
 /// Walks the operations of one payload in order.
 @derive(Copy)
 pub struct OpReader {
     priv payload: [u8]
     priv pos: u64
     priv left: u32
-}
-
-pub fn read_commit_ops(payload: [u8], op_count: u32) -> OpReader {
-    OpReader { payload, pos: 0, left: op_count }
 }
 
 pub fn OpReader.next(mut r: OpReader) -> Option<Op> {

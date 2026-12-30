@@ -32,15 +32,15 @@ priv struct Commit {
     outcome: Applied
 }
 
-/// Applies a payload that `breact.wire.validate_commit_ops` accepted. The caller has already
-/// checked that `commit_seq` is the next one.
-pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64) -> ApplyResult {
+/// The caller has already checked that `commit_seq` is the next one.
+pub fn Tree.apply(mut tree: Tree, valid: breact.wire.ValidatedCommitOps, commit_seq: u64) -> ApplyResult {
     let high_water_index = tree.high_water_index
-    let commit = begin(payload, op_count, commit_seq)
+    let commit = new_commit(commit_seq)
     add_container(mut tree)
-    let ops = breact.wire.read_commit_ops(payload, op_count)
-    for i in 0..op_count {
+    let ops = valid.reader()
+    for i in 0..valid.len() {
         let .Some(op) = ops.next() else { break }
+        make_room(mut commit, op, valid.len() - i)
         let refused = (try apply_op(mut tree, mut commit, op)).err()
         if refused is .Some(why) {
             roll_back(mut tree, move commit.journal, high_water_index)
@@ -51,17 +51,19 @@ pub fn Tree.apply(mut tree: Tree, payload: [u8], op_count: u32, commit_seq: u64)
     .Applied(move commit.outcome)
 }
 
-/// Reserves all the room that rolling back and reporting need, before anything changes.
-priv fn begin(payload: [u8], op_count: u32, seq: u64) -> Commit {
-    let entries: u64 = 0
-    let acks: u64 = 0
-    let ops = breact.wire.read_commit_ops(payload, op_count)
-    while ops.next() is .Some(op) {
-        entries += undo_entries(op)
-        if op is .EventAck { .. } { acks += 1 }
-    }
-    let event_acks = Vec.with_capacity(std.num.min(acks, breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()))
-    Commit { seq, journal: Vec.with_capacity(entries), outcome: Applied { event_acks } }
+priv fn new_commit(seq: u64) -> Commit {
+    Commit { seq, journal: [], outcome: Applied { event_acks: [] } }
+}
+
+/// Reserves all that taking back and reporting one operation need, before it changes anything. So
+/// memory can only run out while everything done so far can still be taken back.
+///
+/// Most operations add one or two entries. With room for two for each that is `left`, a usual commit
+/// reserves once, and a large one takes memory for what it changes and not for what it could.
+priv fn make_room(mut commit: Commit, op: breact.wire.Op, left: u32) {
+    let needed = undo_entries(op)
+    if commit.journal.cap() - commit.journal.len() < needed { commit.journal.reserve(needed + 2 * (left - 1).to_u64()) }
+    if op is .EventAck { .. } { commit.outcome.event_acks.reserve(1) }
 }
 
 /// Frees what the commit deleted. Only now can nothing bring it back.
@@ -260,22 +262,22 @@ priv fn delete(mut tree: Tree, mut commit: Commit, top: u32) {
 
 priv fn set_props(mut tree: Tree, mut commit: Commit, at: u32, replace_all: bool, entries: breact.wire.PropEntries) {
     if replace_all {
-        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props, [])
+        let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props, Props {})
         commit.journal.push(.PropsCleared { at, props: move old })
     }
     let rest = entries
     while rest.next() is .Some(entry) {
-        let (i, found) = find_prop(tree.slots[at.to_u64()].content.props, entry.key)
+        let found = find_prop(mut tree.slots[at.to_u64()].content.props, entry.key)
         if owned_prop(entry.change) is .Some(value) {
-            if found {
-                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props[i].value, move value)
+            if found is .Some(i) {
+                let old = std.mem.replace(mut tree.slots[at.to_u64()].content.props.items[i].value, move value)
                 commit.journal.push(.PropReplaced { at, i, value: move old })
             } else {
-                commit.journal.push(.PropAdded { at, i })
-                insert_at(mut tree.slots[at.to_u64()].content.props, i, Prop { key: owned_text(entry.key), value })
+                commit.journal.push(.PropAdded { at })
+                add_prop(mut tree.slots[at.to_u64()].content.props, Prop { key: owned_text(entry.key), value })
             }
-        } else if found {
-            if tree.slots[at.to_u64()].content.props.try_remove(i) is .Some(prop) {
+        } else if found is .Some(i) {
+            if take_prop(mut tree.slots[at.to_u64()].content.props, i) is .Some(prop) {
                 commit.journal.push(.PropRemoved { at, i, prop })
             }
         }
@@ -304,21 +306,6 @@ priv fn set_overrides(mut tree: Tree, mut commit: Commit, at: u32, clear: bool, 
             }
         }
     }
-}
-
-/// Where `key` is, or where it belongs.
-priv fn find_prop(props: Vec<Prop>, key: [u8]) -> (u64, bool) {
-    let low: u64 = 0
-    let high = props.len()
-    while low < high {
-        let middle = low + (high - low) / 2
-        match std.bytes.cmp(props[middle].key, key) {
-            .Less => { low = middle + 1 }
-            .Equal => return (middle, true),
-            .Greater => { high = middle }
-        }
-    }
-    (low, false)
 }
 
 /// Where `prop_id` is, or where it belongs. There are at most 60 IDs.

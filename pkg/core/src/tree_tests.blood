@@ -122,8 +122,10 @@ priv fn describe_slots(tree: Tree) -> str {
 
 /// Validates a payload and applies it, as the scheduler will.
 priv fn run(mut tree: Tree, payload: [u8], op_count: u32, seq: u64) -> ApplyResult {
-    if breact.wire.validate_commit_ops(payload, op_count) is .Err(error) { return .Rejected(error) }
-    tree.apply(payload, op_count, seq)
+    match (try breact.wire.check_commit_ops(payload, op_count)) {
+        .Ok(ops) => tree.apply(ops, seq),
+        .Err(error) => .Rejected(error),
+    }
 }
 
 priv fn assert_outcome(result: ApplyResult, expected: Outcome) {
@@ -270,6 +272,31 @@ priv fn roll_back_without_allocating(mut tree: Tree, move journal: Vec<Undo>, hi
     roll_back(mut tree, move journal, high_water_index)
 }
 
+priv fn valid_ops(payload: [u8], op_count: u32) -> breact.wire.ValidatedCommitOps {
+    breact.wire.check_commit_ops(payload, op_count) catch {
+        breact.wire.Error { .. } => {
+            assert false
+            return valid_ops([], 0)
+        }
+    }
+}
+
+/// Applies valid operations as `Tree.apply` does, but not to the end. No operation may need more
+/// room than there was before it.
+priv fn apply_all(mut tree: Tree, payload: [u8], op_count: u32, seq: u64) -> Commit {
+    let commit = new_commit(seq)
+    let ops = valid_ops(payload, op_count).reader()
+    for i in 0..op_count {
+        let .Some(op) = ops.next() else { break }
+        make_room(mut commit, op, op_count - i)
+        let (used, room, acks) = (commit.journal.len(), commit.journal.cap(), commit.outcome.event_acks.cap())
+        assert (try apply_op(mut tree, mut commit, op)).is_ok()
+        assert commit.journal.len() - used <= undo_entries(op)
+        assert (commit.journal.cap() == room && commit.outcome.event_acks.cap() == acks) || !engine_reserves_room()
+    }
+    commit
+}
+
 test "rolling back every kind of change allocates nothing, and the journal had room for all of it" {
     let setup: Vec<u8> = []
     push_create(mut setup, 1, breact.wire.NODE_KIND_INPUT)
@@ -296,24 +323,37 @@ test "rolling back every kind of change allocates nothing, and the journal had r
     push_op(mut payload, breact.wire.OP_DELETE_SUBTREE, 2)
     push_op(mut payload, breact.wire.OP_DELETE_SUBTREE, 1)
     let op_count = 2 * EVERY_CHANGE_OPS + 6
-    assert breact.wire.validate_commit_ops(payload, op_count) is .Ok(_)
 
     let bytes = tree.canonical_bytes(first_header(1))
     let slots = tree.allocator_snapshot()
-    let state = begin(payload, op_count, 2)
-    let room = state.journal.cap()
-    let ops = breact.wire.read_commit_ops(payload, op_count)
-    while ops.next() is .Some(op) {
-        let used = state.journal.len()
-        assert (try apply_op(mut tree, mut state, op)).is_ok()
-        assert state.journal.len() - used <= undo_entries(op)
-    }
-    assert state.journal.cap() == room || !engine_reserves_room()
+    let state = apply_all(mut tree, payload, op_count, 2)
     assert tree.canonical_bytes(first_header(1)) != bytes
     roll_back_without_allocating(mut tree, move state.journal, 2)
     assert tree.canonical_bytes(first_header(1)) == bytes
     assert tree.allocator_snapshot() == slots
     assert tree.pending_acks().len() == 1 && !tree.pending_acks()[0].settled
+}
+
+/// The one allocation is the journal.
+@budget(max_heap_allocs: 1)
+priv fn apply_reserving_once(mut tree: Tree, ops: breact.wire.ValidatedCommitOps, seq: u64) -> ApplyResult {
+    tree.apply(ops, seq)
+}
+
+test "the journal of a commit with two changes in each operation is reserved once" {
+    let setup: Vec<u8> = []
+    push_create(mut setup, 1, breact.wire.NODE_KIND_INPUT)
+    let tree = Tree.new()
+    assert run(mut tree, setup, 1, 1) is .Applied(_)
+    let payload: Vec<u8> = []
+    for rev in 1u64..=50 {
+        push_op(mut payload, breact.wire.OP_SET_TEXT, 1)
+        payload.push_u32_le(breact.wire.SET_TEXT_FLAG_HAS_ACK_EDIT_REV.to_u32())
+        payload.push_u64_le(rev)
+        payload.push_u32_le(1)
+        payload.push_byte(0x61)
+    }
+    assert apply_reserving_once(mut tree, valid_ops(payload, 50), 2) is .Applied(_)
 }
 
 /// Removes the accessibility record of a node.
@@ -360,10 +400,7 @@ test "rolling back a reused slot and a cleared accessibility record allocates no
     payload.push_u32_le(0)
     payload.push_u64_le(0)
     push_long_text(mut payload)
-    assert breact.wire.validate_commit_ops(payload, 4) is .Ok(_)
-    let state = begin(payload, 4, 3)
-    let ops = breact.wire.read_commit_ops(payload, 4)
-    while ops.next() is .Some(op) { assert (try apply_op(mut tree, mut state, op)).is_ok() }
+    let state = apply_all(mut tree, payload, 4, 3)
     assert state.journal[0] is .A11yReplaced { a11y, .. } && a11y.len() == 1
     assert state.journal[1] is .Reused { .. }
     assert tree.slots[1].content.a11y.is_empty() && tree.slots[2].state == breact.wire.SLOT_STATE_LIVE
@@ -377,6 +414,69 @@ test "rolling back a reused slot and a cleared accessibility record allocates no
     push_reuse(mut reuse)
     assert run(mut tree, reuse, 2, 3) is .Applied(_)
     assert tree.slots[2].content.text.is_empty()
+}
+
+/// Changes `count` properties in a scattered order. 7919 is prime.
+priv fn push_many_props(mut out: Vec<u8>, count: u32, change: u8) {
+    push_op(mut out, breact.wire.OP_SET_PROPS, 1)
+    out.push_u16_le(0)
+    out.push_u16_le(count.to_u16())
+    for i in 0..count {
+        let key = "property ${i * 7919 % count}"
+        out.push_u32_le(key.len().to_u32())
+        out.push_str(key)
+        out.push_byte(change)
+        if change == breact.wire.PROP_VAL_SET_INT64 { out.push_u64_le(i.to_u64()) }
+    }
+}
+
+const MANY: u32 = 100
+
+priv fn tree_of_many_props() -> Tree {
+    let payload: Vec<u8> = []
+    push_create(mut payload, 1, breact.wire.NODE_KIND_VIEW)
+    push_many_props(mut payload, MANY, breact.wire.PROP_VAL_SET_INT64)
+    let tree = Tree.new()
+    assert run(mut tree, payload, 2, 1) is .Applied(_)
+    assert tree.slots[1].content.props.index.len() == 1
+    tree
+}
+
+/// Makes changes to many properties and takes them back, then makes them again.
+priv fn change_twice(changes: [u8], op_count: u32) -> Tree {
+    let tree = tree_of_many_props()
+    let bytes = tree.canonical_bytes(first_header(1))
+    let state = apply_all(mut tree, changes, op_count, 2)
+    let changed = tree.canonical_bytes(first_header(1))
+    assert changed != bytes
+    roll_back_without_allocating(mut tree, move state.journal, 1)
+    assert tree.canonical_bytes(first_header(1)) == bytes
+    assert run(mut tree, changes, op_count, 2) is .Applied(_)
+    assert tree.canonical_bytes(first_header(1)) == changed
+    tree
+}
+
+test "many properties are found with an index, also after a rollback" {
+    let more: Vec<u8> = []
+    push_many_props(mut more, MANY + 20, breact.wire.PROP_VAL_SET_NULL)
+    let tree = change_twice(more, 1)
+    assert tree.slots[1].content.props.items.len() == MANY.to_u64() + 20
+    let none: Vec<u8> = []
+    push_many_props(mut none, MANY + 20, breact.wire.PROP_VAL_REMOVE)
+    assert run(mut tree, none, 1, 3) is .Applied(_)
+    assert tree.slots[1].content.props.items.is_empty()
+
+    let fewer: Vec<u8> = []
+    push_many_props(mut fewer, 40, breact.wire.PROP_VAL_REMOVE)
+    assert change_twice(fewer, 1).slots[1].content.props.items.len() == MANY.to_u64() - 40
+
+    let all_kinds: Vec<u8> = []
+    push_many_props(mut all_kinds, MANY, breact.wire.PROP_VAL_SET_NULL)
+    push_many_props(mut all_kinds, 80, breact.wire.PROP_VAL_REMOVE)
+    push_many_props(mut all_kinds, 50, breact.wire.PROP_VAL_SET_INT64)
+    push_replacements(mut all_kinds, 1)
+    push_many_props(mut all_kinds, MANY, breact.wire.PROP_VAL_SET_NULL)
+    assert change_twice(all_kinds, 6).slots[1].content.props.items.len() == MANY.to_u64() + 1
 }
 
 test "a deep chain is built, hashed, rolled back and deleted without recursion" {

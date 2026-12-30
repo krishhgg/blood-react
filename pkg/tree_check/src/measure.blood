@@ -19,8 +19,62 @@ priv fn measure() needs { std.sys.Stdio } fails { std.sys.IoError } {
             std.sys.Stdio.write_out("$line\n")?
         }
     }
+    measure_props()?
     check_deep_chain(DEEPEST)
     std.sys.Stdio.write_out("$DEEPEST levels: hashed, rolled back and deleted\n")?
+}
+
+/// Changes the properties of one node, which can have few or very many. Prints nanoseconds per
+/// `Tree.apply`, and checks that eight times the properties take less than 24 times as long.
+priv fn measure_props() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("properties\tcommit\tsamples\tmin\tmedian\tp99\tmax\n")?
+    let fewer: [u64; 4] = [0, 0, 0, 0]
+    for (count, samples) in [(1u32, SAMPLES), (8, SAMPLES), (16, SAMPLES), (32, SAMPLES), (33, SAMPLES), (64, SAMPLES), (5_000, 50), (40_000, 10)] {
+        let tree = breact.core.Tree.new()
+        let seq = fill(mut tree, 2, false)
+        let (set, set_ops) = props_payload(count, breact.wire.PROP_VAL_SET_NULL)
+        let (remove, remove_ops) = props_payload(count, breact.wire.PROP_VAL_REMOVE)
+        let (one, _) = props_payload(1, breact.wire.PROP_VAL_SET_NULL)
+        let refused = set.clone()
+        push_op(mut refused, breact.wire.OP_DELETE_SUBTREE, 9, 1)
+        let times: [Vec<u64>; 4] = [[], [], [], []]
+        for _ in 0..samples {
+            times[0].push(apply_timed(mut tree, refused, set_ops + 1, seq + 1, false))
+            times[1].push(apply_timed(mut tree, set, set_ops, seq + 1, true))
+            times[2].push(apply_timed(mut tree, one, 1, seq + 2, true))
+            times[3].push(apply_timed(mut tree, remove, remove_ops, seq + 3, true))
+            seq += 3
+        }
+        for i in 0u64..4 {
+            times[i].sort()
+            assert count != 40_000 || times[i][0] < 24 * fewer[i]
+            fewer[i] = times[i][0]
+        }
+        write_times("$count\tset all, then refused", mut times[0])?
+        write_times("$count\tset all", mut times[1])?
+        write_times("$count\tset one again", mut times[2])?
+        write_times("$count\tremove all", mut times[3])?
+    }
+}
+
+/// Names `count` properties in a scattered order, in as few operations as the limits allow.
+priv fn props_payload(count: u32, change: u8) -> (Vec<u8>, u32) {
+    let out: Vec<u8> = []
+    let op_count: u32 = 0
+    for i in 0..count {
+        if i % breact.wire.MAX_PROPS_PER_OP == 0 {
+            push_op(mut out, breact.wire.OP_SET_PROPS, 2, 1)
+            out.push_u16_le(0)
+            out.push_u16_le(std.num.min(count - i, breact.wire.MAX_PROPS_PER_OP).to_u16())
+            op_count += 1
+        }
+        // 7919 is prime and divides no count, so each number comes once.
+        let key = "property-${i * 7919 % count}"
+        out.push_u32_le(key.len().to_u32())
+        out.push_str(key)
+        out.push_byte(change)
+    }
+    (out, op_count)
 }
 
 /// Native stacks are a few megabytes, so a walk that calls itself for each level would end here.
@@ -113,9 +167,14 @@ priv fn sample(mut tree: breact.core.Tree, nodes: u32, kind: Change, mut seq: u6
 }
 
 priv fn apply_timed(mut tree: breact.core.Tree, payload: Vec<u8>, op_count: u32, seq: u64, applies: bool) -> u64 {
-    assert breact.wire.validate_commit_ops(payload, op_count) is .Ok(_)
+    let ops = breact.wire.check_commit_ops(payload, op_count) catch {
+        breact.wire.Error { .. } => {
+            assert false
+            return 0
+        }
+    }
     let start = std.perf.now_ns()
-    let result = tree.apply(payload, op_count, seq)
+    let result = tree.apply(ops, seq)
     let elapsed = std.perf.now_ns() - start
     assert (result is .Applied(_)) == applies
     elapsed

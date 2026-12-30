@@ -125,9 +125,7 @@ priv fn receive(mut root: Root, seq: u64, bytes: [u8]) -> CommitResult fails { b
         if header.epoch.mount != root.state.mount { fail whole_commit(breact.wire.ERR_STALE_INCARNATION) }
         if header.epoch != current_epoch(root) { fail whole_commit(breact.wire.ERR_STALE_STRUCTURAL_EPOCH) }
         // The operations of a whole commit are read from the frame itself.
-        if header.chunk_count == 1 {
-            return .Accepted(apply(mut root, seq, header.commit_seq, frame.payload, header.op_count)?)
-        }
+        if frame.ops is .Some(ops) { return .Accepted(apply(mut root, seq, header.commit_seq, ops)?) }
         if header.chunk_index != 0 { fail whole_commit(breact.wire.ERR_CHUNK_OUT_OF_ORDER) }
     }
     stage(mut root, seq, frame)
@@ -135,8 +133,8 @@ priv fn receive(mut root: Root, seq: u64, bytes: [u8]) -> CommitResult fails { b
         return .Staged { chunk_index: header.chunk_index, chunk_count: header.chunk_count }
     }
     let .Some(staged) = std.mem.replace(mut root.staged, .None) else { fail whole_commit(breact.wire.ERR_CHUNK_HEADER_MISMATCH) }
-    if breact.wire.validate_commit_ops(staged.payload, staged.op_count) is .Err(error) { fail error }
-    .Accepted(apply(mut root, seq, staged.commit_seq, staged.payload, staged.op_count)?)
+    let ops = breact.wire.check_commit_ops(staged.payload, staged.op_count)?
+    .Accepted(apply(mut root, seq, staged.commit_seq, ops)?)
 }
 
 /// While chunks are staged, only the next chunk of the same commit may follow.
@@ -176,12 +174,12 @@ priv fn stage(mut root: Root, seq: u64, frame: breact.wire.CommitFrame) {
     root.staged = .Some(move staged)
 }
 
-priv fn apply(mut root: Root, seq: u64, commit_seq: u64, payload: [u8], op_count: u32) -> Accepted fails { breact.wire.Error } {
+priv fn apply(mut root: Root, seq: u64, commit_seq: u64, ops: breact.wire.ValidatedCommitOps) -> Accepted fails { breact.wire.Error } {
     if commit_seq <= root.state.applied_commit { fail whole_commit(breact.wire.ERR_DUPLICATE_COMMIT_SEQ) }
     if commit_seq != seq || seq != root.state.applied_commit + 1 { fail whole_commit(breact.wire.ERR_COMMIT_SEQ_GAP) }
     // Room for the result comes first, so that nothing after the tree needs memory.
     let ready_measures: Vec<breact.wire.MeasureRequest> = Vec.with_capacity(root.measures.len())
-    let applied = match root.tree.apply(payload, op_count, commit_seq) {
+    let applied = match root.tree.apply(ops, commit_seq) {
         .Applied(applied) => applied,
         .Rejected(error) => fail error,
     }

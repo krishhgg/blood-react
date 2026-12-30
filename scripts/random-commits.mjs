@@ -20,6 +20,8 @@ const KEYS = ['a', 'ab', 'b', 'Z', 'é', '漢', '🙂', '\uffee', 'a key that is
 // The last three are the bits of a NaN that is not the canonical one.
 const FLOATS = [0, -0, 1.5, -1e300, 5e-324, Infinity, -Infinity, NaN, 0x7ff8000000000001n, 0xfff8000000000000n, 0x7ff0000000000001n];
 const INT32S = [0, 1, -1, 1000, -1000, 2 ** 31 - 1, -(2 ** 31)];
+// Enough for a node to get an index of its properties in Blood.
+const MANY_KEYS = Array.from({ length: 90 }, (_, i) => `key ${i}${i % 9 === 0 ? ' with more than twenty-three bytes' : ''}`);
 const INTS = [0n, -1n, 9007199254740993n, -(1n << 63n), (1n << 63n) - 1n];
 export const EVENT_BITS = [C.EVENT_MASK_POINTER_DOWN, C.EVENT_MASK_KEY_DOWN, C.EVENT_MASK_SCROLL];
 
@@ -106,13 +108,18 @@ class Draft {
   }
 }
 
-const changeProps = (random) => Array.from({ length: random.below(5) }, () => {
-  const key = random.pick(KEYS);
+function changeProps(random) {
+  const isMany = random.chance(0.1);
+  return Array.from({ length: isMany ? random.below(150) : random.below(5) }, () => changeProp(random, isMany ? MANY_KEYS : KEYS));
+}
+
+function changeProp(random, keys) {
+  const key = random.pick(keys);
   const val_kind = 1 + random.below(6);
   const value = { [C.PROP_VAL_SET_STRING]: random.pick(TEXTS), [C.PROP_VAL_SET_INT64]: random.pick(INTS),
     [C.PROP_VAL_SET_FLOAT64]: random.pick(FLOATS), [C.PROP_VAL_SET_BOOL]: random.chance(0.5) }[val_kind];
   return { key, val_kind, value };
-});
+}
 
 const changeStyle = (random) => Array.from({ length: random.below(5) }, () => {
   const val_kind = random.below(8);

@@ -27,11 +27,11 @@ pub struct CommitHeader {
     pub op_count: u32
 }
 
-@derive(Copy)
 pub struct CommitFrame {
     pub header: CommitHeader
-    /// The operations of a commit in one chunk are valid. Those of a longer one can only be checked together.
     pub payload: [u8]
+    /// The operations of a commit in one chunk. Those of a longer one can only be checked together.
+    pub ops: Option<ValidatedCommitOps>
 }
 
 @derive(Copy, Eq, Show)
@@ -115,7 +115,13 @@ pub fn read_commit_frame(bytes: [u8]) -> CommitFrame fails { Error } {
         chunk_count: valid.chunk_count,
         op_count: valid.op_count,
     }
-    CommitFrame { header, payload: bytes[valid.payload_offset..] }
+    let payload = bytes[valid.payload_offset..]
+    let ops: Option<ValidatedCommitOps> = if valid.chunk_count == 1 {
+        .Some(ValidatedCommitOps { payload, op_count: valid.op_count })
+    } else {
+        .None
+    }
+    CommitFrame { header, payload, ops }
 }
 
 /// Reads a control frame that JavaScript may send. One that only the host sends is an unknown opcode here.
