@@ -164,8 +164,9 @@ test "the keys of a composition say so, also the one that ends it" {
 
 test "a composition that the view ends is told to the input method, and its text stays" {
     provide { breact.text.Shaper.Fixed } {
-        // A click elsewhere in the field, Tab, a click into another field, and another text from React.
-        for how in 0..4 {
+        // A click elsewhere in the field, Tab, a click into another field, and another text from React,
+        // which can also come right before the next letter. Last, the app makes the field read-only.
+        for how in 0..6 {
             let on = form(64)
             on.input(press(75, 5))
             on.input(preedit("ni"))
@@ -180,11 +181,18 @@ test "a composition that the view ends is told to the input method, and its text
                     on.input(press(5, 65))
                 }
                 2 => on.input(press(5, 65)),
+                5 => {
+                    let ops = Ops {}
+                    op_true(mut ops, 1, "readOnly")
+                    on.commit(ops)
+                    on.draw()
+                    on.input(preedit(""))
+                }
                 _ => {
                     let ops = Ops {}
                     op_value(mut ops, 1, 9, "new", 3)
                     on.commit(ops)
-                    on.draw()
+                    if how == 3 { on.draw() } else { on.input(preedit("nih")) }
                     expected = "new"
                 }
             }
