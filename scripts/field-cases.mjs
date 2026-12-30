@@ -97,6 +97,23 @@ function casesByHand() {
   add('a composition that is given up', 'ab|c', [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ['insertText', 'x']]);
   add('a composition that is given up over a selection', 'a[bc|d', [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ['undo']]);
   add('moving in a composition', 'ab|c', [['setMarkedText', 'かん', 2, 2], 'moveLeft:', ['insertText', 'x']]);
+  for (const text of ['a = b', 'a + b == c', 'a => b', 'a $5 b', 'a €5 b', 'a → b', 'a 👋 b', 'a ... b', 'a -- b', 'a "" b', '(=) b', 'a* b', 'a # b', 'a % b', 'a @b', 'a & b', 'a ~ b', 'a | b'.replace('|', '¦'), 'a × b', 'a © b', 'a ^ b', 'a \\ b', 'a / b', 'a _ b', 'x=1;', 'a.b(c)=d']) {
+    for (const [mark, selectors] of [['back', ['moveWordLeft:', 'deleteWordBackward:']], ['forward', ['moveWordRight:', 'deleteWordForward:']]]) {
+      for (const selector of selectors) add(`symbols ${text}, ${selector}`, mark === 'back' ? `${text}|` : `|${text}`, times(4, selector));
+    }
+  }
+  add('undo typing and deleting more', 'xy|', [...typed('ab'), ...times(3, 'deleteBackward:'), ['undo'], ['undo'], ['redo'], ['redo']]);
+  add('undo all that was typed', 'xy|', [...typed('ab'), ...times(2, 'deleteBackward:'), ['undo'], ['undo']]);
+  add('undo deleting and typing', 'xyz|', [...times(2, 'deleteBackward:'), ...typed('ab'), ['undo'], ['undo'], ['redo']]);
+  add('undo typing over a selection and deleting', 'a[bc|d', [...typed('xy'), 'deleteBackward:', 'deleteBackward:', ['undo'], ['undo']]);
+  add('undo typing and deleting a word', '|', [...typed('ab cd'), 'deleteWordBackward:', ['undo'], ['undo']]);
+  add('undo deleting in both directions', 'ab|cd', ['deleteBackward:', 'deleteForward:', ['undo'], ['undo']]);
+  add('undo typing with a selection between', 'ab|', [...typed('c'), extending('moveLeft:'), 'moveRight:', ...typed('d'), ['undo'], ['undo']]);
+  add('undo new lines', '|', [...times(3, 'insertNewline:'), ['undo'], ['redo']]);
+  add('undo a composition and typing', 'ab|', [...typed('c'), ['setMarkedText', 'か', 1, 1], ['insertText', '化'], ...typed('d'), ['undo'], ['undo'], ['undo']]);
+  for (const side of ['Backward', 'Forward']) {
+    for (const text of ['ab cd\nef gh| ij\nkl', 'ab\nc[d\n\nef| gh\nij', 'ab\nc|d\n\nef[ gh\nij']) add(`paragraphs ${side}, ${text}`, text, times(4, `moveParagraph${side}AndModifySelection:`));
+  }
   add('select all', 'ab\ncd|', [['selectAll'], 'moveLeft:', ['selectAll'], 'moveDown:', ['selectAll'], extending('moveLeft:')]);
   return cases;
 }
@@ -115,8 +132,11 @@ const PARTS = ['a', 'to', 'the', 'end', 'x.', '(b', 'c)', '3.14', 'it\'s', 'co-o
 
 /** Few commands on a short text, because all after a first difference says little. */
 function randomCase(seed) {
-  const random = randomFrom(seed * 7919);
-  const text = Array.from({ length: 4 + random.below(9) }, () => random.pick(PARTS)).join(' ');
+  const random = randomFrom(seed * 104729);
+  const columns = random.pick([WIDE, 12, 9]);
+  // The Mac ends a line after the slash of `a/b`, and Chromium does not.
+  const parts = columns === WIDE ? PARTS : PARTS.filter((part) => part !== 'a/b');
+  const text = Array.from({ length: 4 + random.below(9) }, () => random.pick(parts)).join(' ');
   const [from, to] = [random.below(text.length + 1), random.below(text.length + 1)];
   const marks = random.below(2) === 0 ? [[from, '|']] : from === to ? [[from, '|']] : [[from, '['], [to, '|']];
   marks.sort((a, b) => b[0] - a[0]);
@@ -127,7 +147,7 @@ function randomCase(seed) {
     if (kind < 8) return extending(random.pick(MOVES));
     return kind === 8 ? random.pick(DELETES) : ['insertText', random.pick(['x', 'y z', ' '])];
   };
-  return { name: `random ${seed}`, text: marked, columns: random.pick([WIDE, 12, 9]), commands: Array.from({ length: 5 }, command) };
+  return { name: `random ${seed}`, text: marked, columns, commands: Array.from({ length: 5 }, command) };
 }
 
 /** One line for each case. */

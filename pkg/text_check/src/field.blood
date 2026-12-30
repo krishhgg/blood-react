@@ -58,9 +58,9 @@ priv fn run_command(mut editor: breact.text.Editor, layout: breact.text.FieldLay
 }
 
 priv fn motion_of(name: str) -> breact.text.Motion fails { Wrong } {
-    let all: [breact.text.Motion; 18] = [
+    let all: [breact.text.Motion; 20] = [
         .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft, .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight, .LineStart, .LineEnd,
-        .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd,
+        .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd, .ParagraphBack, .ParagraphForward,
     ]
     for motion in all { if "$motion".ends_with(".$name") { return motion } }
     fail Wrong { what: name.clone() }

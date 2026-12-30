@@ -35,26 +35,37 @@ pub fn word_around(text: str, at: u64) -> (u64, u64) {
 }
 
 /// The end of the first word that ends after `at`. Without one, the end of the text.
-pub fn next_word_end(text: str, at: u64) -> u64 {
+pub fn next_word_end(text: str, at: u64) -> u64 { word_end_after(text, at, false) }
+
+/// For deleting, a symbol such as `=` can count as a word.
+priv fn word_end_after(text: str, at: u64, counts_symbols: bool) -> u64 {
     let (_, end) = word_around(text, at)
     let from = word_around(text, at).0
     while from < text.len() && at < text.len() {
         end = segment_end(text, from)
-        if end > at && is_word(text, from, end) { return end }
+        if end > at && (is_word(text, from, end) || (counts_symbols && is_symbol(text, from))) { return end }
         from = end
     }
     text.len()
 }
 
 /// The start of the last word that starts before `at`. Without one, the start of the text.
-pub fn previous_word_start(text: str, at: u64) -> u64 {
+pub fn previous_word_start(text: str, at: u64) -> u64 { word_start_before(text, at, false) }
+
+priv fn word_start_before(text: str, at: u64, counts_symbols: bool) -> u64 {
     let before = at
     while before > 0 {
         let (from, end) = word_around(text, before - 1)
-        if is_word(text, from, end) { return from }
+        if is_word(text, from, end) || (counts_symbols && is_symbol(text, from)) { return from }
         before = from
     }
     0
+}
+
+/// The symbols of ASCII, which are no punctuation.
+priv fn is_symbol(text: str, at: u64) -> bool {
+    let byte = text.byte(at)
+    byte == 36 || byte == 43 || (byte >= 60 && byte <= 62) || byte == 94 || byte == 96 || byte == 124 || byte == 126
 }
 
 /// Whether there is a letter, a digit or an ideograph in a segment, and not only spaces or punctuation.

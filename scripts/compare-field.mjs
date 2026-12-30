@@ -5,7 +5,8 @@
  *   node scripts/compare-field.mjs [--all]
  *
  * `scripts/field-cases.mjs` writes the cases, and `scripts/field-mac.m` records on a Mac what its field does after
- * each command. The comparison needs no Mac. A case is compared up to its first difference. The ones in `ON_PURPOSE`
+ * each command. The system has two halves for text, TextKit 1 and 2, which differ in some cases. Ours has to be as one of
+ * them in all of a case. The comparison needs no Mac. The differences in `ON_PURPOSE`
  * have to be there. --all shows all others, and not only 40. It needs `blood` on PATH.
  */
 
@@ -24,8 +25,8 @@ const ON_PURPOSE = [];
 const MOTIONS = {
   Left: 'Left', Right: 'Right', Backward: 'Back', Forward: 'Forward', Up: 'Up', Down: 'Down', WordLeft: 'WordLeft', WordRight: 'WordRight',
   WordBackward: 'WordBack', WordForward: 'WordForward', ToLeftEndOfLine: 'LineLeft', ToRightEndOfLine: 'LineRight', ToBeginningOfLine: 'LineStart',
-  ToEndOfLine: 'LineEnd', ToBeginningOfParagraph: 'ParagraphStart', ToEndOfParagraph: 'ParagraphEnd', ParagraphBackward: 'ParagraphStart',
-  ParagraphForward: 'ParagraphEnd', ToBeginningOfDocument: 'TextStart', ToEndOfDocument: 'TextEnd',
+  ToEndOfLine: 'LineEnd', ToBeginningOfParagraph: 'ParagraphStart', ToEndOfParagraph: 'ParagraphEnd', ParagraphBackward: 'ParagraphBack',
+  ParagraphForward: 'ParagraphForward', ToBeginningOfDocument: 'TextStart', ToEndOfDocument: 'TextEnd',
 };
 
 const escape = (text) => text.replaceAll('\\', '\\s').replaceAll('\n', '\\n').replaceAll('\t', '\\t');
@@ -52,7 +53,9 @@ const parseLine = (line) => line.split('\t').map((step) => {
   return [Number(from), Number(to), Number(markedFrom), Number(markedTo), side === '-' ? null : Number(side), text.replaceAll('\\n', '\n').replaceAll('\\t', '\t').replaceAll('\\s', '\\')];
 });
 
-const isSame = (expected, found) => expected.every((value, i) => value === found[i] || (i === 4 && found[i] === null));
+/** The place of the first step that differs, or -1. TextKit 2 often says that a caret is at the end of a line where it is not. */
+const firstDifference = (expected, other, found) => expected.findIndex((step, j) => step.some((value, i) => (
+  value !== found[j][i] && !(i === 4 && (found[j][i] === null || other[j][i] === found[j][i])))));
 
 /** The text with its selection in brackets, or with `|` for a caret. */
 function show([from, to, markedFrom, markedTo, side, text]) {
@@ -81,7 +84,8 @@ function main() {
     const found = parseLine(lines[i]);
     const expected = recorded[i].steps;
     if (expected.length !== found.length) throw new Error(`${test.name}: the record has ${expected.length} steps, and we have ${found.length}`);
-    const at = expected.findIndex((step, j) => !isSame(step, found[j]));
+    const older = recorded[i].older ?? expected;
+    const at = firstDifference(older, expected, found) < 0 ? -1 : firstDifference(expected, older, found);
     steps += at < 0 ? expected.length : at;
     if (at < 0) continue;
     const reason = ON_PURPOSE.findIndex(([, matches]) => matches(test, test.commands[at], expected[at], found[at]));
