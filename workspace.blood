@@ -6,6 +6,7 @@ Workspace {
         "pkg/style",
         "pkg/scene",
         "pkg/paint",
+        "pkg/view",
         "pkg/layout",
         "pkg/layout_check",
         "pkg/host",
