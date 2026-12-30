@@ -287,7 +287,7 @@ jobs:
   react-in-quickjs:
     name: React in QuickJS on the native lane
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
