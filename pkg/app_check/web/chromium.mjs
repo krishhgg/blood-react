@@ -95,7 +95,9 @@ function placeOf(name) {
  */
 export async function runInChromium(executable, { entry, size, steps, scale = 1, hasTestFont = true }, use) {
   const profile = fs.mkdtempSync(join(os.tmpdir(), 'app-chromium-'));
-  const page = await openPage(executable, profile, ['--disable-lcd-text', '--force-color-profile=srgb']);
+  const page = await openPage(executable, profile, [
+    '--disable-lcd-text', '--force-color-profile=srgb', `--force-device-scale-factor=${scale}`,
+  ]);
   try {
     const { send, evaluate } = page;
     let [width, height] = size;
