@@ -7,7 +7,10 @@
 // event after it is asked for. By then the app side has said whether a text field has the focus.
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <malloc/malloc.h>
+#include <objc/runtime.h>
 #include <stdint.h>
 
 void *blood_mac_nswindow(uint64_t host);
@@ -23,7 +26,7 @@ enum { PHASE_NONE, PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED, PHASE_MOMENTUM };
 
 // Motions, in the order of `breact.text.Motion`.
 enum { LEFT, RIGHT, BACK, FORWARD, UPWARD, DOWNWARD, WORD_LEFT, WORD_RIGHT, WORD_BACK, WORD_FORWARD, LINE_LEFT, LINE_RIGHT,
-       LINE_START, LINE_END, PARAGRAPH_START, PARAGRAPH_END, TEXT_START, TEXT_END };
+       LINE_START, LINE_END, PARAGRAPH_START, PARAGRAPH_END, TEXT_START, TEXT_END, PARAGRAPH_BACK, PARAGRAPH_FORWARD };
 
 static const struct { const char *selector; int edit, motion; } COMMANDS[] = {
     { "moveLeft:", EDIT_MOVE, LEFT },
@@ -60,8 +63,8 @@ static const struct { const char *selector; int edit, motion; } COMMANDS[] = {
     { "moveToEndOfLineAndModifySelection:", EDIT_EXTEND, LINE_END },
     { "moveToBeginningOfParagraphAndModifySelection:", EDIT_EXTEND, PARAGRAPH_START },
     { "moveToEndOfParagraphAndModifySelection:", EDIT_EXTEND, PARAGRAPH_END },
-    { "moveParagraphBackwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_START },
-    { "moveParagraphForwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_END },
+    { "moveParagraphBackwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_BACK },
+    { "moveParagraphForwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_FORWARD },
     { "moveToBeginningOfDocumentAndModifySelection:", EDIT_EXTEND, TEXT_START },
     { "moveToEndOfDocumentAndModifySelection:", EDIT_EXTEND, TEXT_END },
     { "deleteBackward:", EDIT_DELETE, BACK },
@@ -834,4 +837,43 @@ void breact_host_drive_resize(uint64_t handle, uint32_t width, uint32_t height, 
         [window setContentSize:NSMakeSize(width2, height2)];
         for (NSView *view in window.contentView.subviews) [view viewDidEndLiveResize];
     });
+}
+
+static const void *const SCALE = &SCALE;
+static CGFloat (*scaleOfDisplay)(NSWindow *, SEL);
+
+static CGFloat scaleOf(NSWindow *self, SEL _cmd) {
+    NSNumber *driven = objc_getAssociatedObject(self, SCALE);
+    return driven ? driven.doubleValue : scaleOfDisplay(self, _cmd);
+}
+
+static void tellScale(NSView *view) {
+    [view viewDidChangeBackingProperties];
+    for (NSView *each in view.subviews) tellScale(each);
+}
+
+// As if the window moved to a display with this scale, in thousandths.
+void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
+    @autoreleasepool {
+        NSWindow *window = viewOf(handle).window;
+        if (!window) return;
+        if (!scaleOfDisplay) {
+            // The class of the window, not one that the system puts over it to observe it.
+            SEL name = @selector(backingScaleFactor);
+            scaleOfDisplay = (CGFloat(*)(NSWindow *, SEL))class_getMethodImplementation(window.class, name);
+            class_replaceMethod(window.class, name, (IMP)scaleOf, "d@:");
+        }
+        objc_setAssociatedObject(window, SCALE, @(scale / 1000.0), OBJC_ASSOCIATION_RETAIN);
+        tellScale(window.contentView);
+    }
+}
+
+// The bytes that the process has on its heap and on the GPU. What the system counts against the process goes up and
+// down by tens of MiB, as it takes memory back late.
+uint64_t breact_host_drive_memory(void) {
+    @autoreleasepool {
+        malloc_statistics_t heap;
+        malloc_zone_statistics(NULL, &heap);
+        return heap.size_in_use + MTLCreateSystemDefaultDevice().currentAllocatedSize;
+    }
 }

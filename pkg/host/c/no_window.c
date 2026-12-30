@@ -60,3 +60,5 @@ void breact_host_drive_close(uint64_t view) { (void)view; }
 void breact_host_drive_resize(uint64_t view, uint32_t width, uint32_t height, uint32_t width2, uint32_t height2) {
     (void)view; (void)width; (void)height; (void)width2; (void)height2;
 }
+void breact_host_drive_scale(uint64_t view, uint32_t scale) { (void)view; (void)scale; }
+uint64_t breact_host_drive_memory(void) { return 0; }

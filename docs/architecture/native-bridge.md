@@ -236,7 +236,13 @@ What the input lacks:
 - There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
 - The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
 - If the app is busy and a modifier goes down and up in that time, it can be missing. Keys and clicks still say which modifiers were down.
+- The last step of a real wheel, from the system to the view under the pointer, is not tested: a made event has no place in a window. The tests send it through the same queue, and hand it to the view there.
 - Not tried: a real Japanese or Chinese input method and its list, dictation, the emoji picker, and the menu with accents of a held key. The tests make the calls that these make.
+
+**The program** is [`pkg/app`](../../pkg/app/src/app.blood): one window, one runtime and one page, in the loop of section 4. It does not do **live resize** as section 4 wants it. While the user drags an edge, the old frame stays unscaled at the top left, and the app gets its size when the drag ends.
+
+- **The reason:** during the drag macOS runs a loop of its own and only calls a C function of ours. Such a function gets its state from a box of `std.hot`, and these boxes refuse linear types. `breact.js.Runtime` is linear.
+- **The fix:** `pkg/js` gives a second, copyable handle for the calls of the page. Then the page and the painter go into such a box, and the callback does one `App.turn`.
 
 **The renderer** has the interface that the Vulkan spike proposes. Metal, D3D12 and WebGPU can implement it:
 

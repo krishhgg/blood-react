@@ -112,7 +112,8 @@ priv fn edit(what: i32, by: breact.text.Motion) -> breact.view.Edit {
 }
 
 /// In the order of `c/view.m`.
-priv const MOTIONS: [breact.text.Motion; 18] = [
+priv const MOTIONS: [breact.text.Motion; 20] = [
     .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft, .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight,
-    .LineStart, .LineEnd, .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd,
+    .LineStart, .LineEnd, .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd, .ParagraphBack,
+    .ParagraphForward,
 ]

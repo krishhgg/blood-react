@@ -2,11 +2,17 @@
 /// `scripts/compare-text.mjs` runs it and compares them with the ones of Chromium.
 namespace breact.text_check
 
-/// Texts end with an empty line. The word `measure` alone asks for the measurements instead.
+/// Texts end with an empty line. The word `measure` alone asks for the measurements instead, and the word `field` in
+/// a line of its own comes before the cases of a text field, for `scripts/compare-field.mjs`.
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
     if input == "measure" {
         measure()?
+        return 0
+    }
+    if input.starts_with("field\n") {
+        let cases = input[6..input.len()].clone()
+        for text in cases.split("\n\n") { if !text.is_empty() { std.sys.Stdio.write_out("${run_field(text)}\n")? } }
         return 0
     }
     for text in input.split("\n\n") {

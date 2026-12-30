@@ -16,5 +16,7 @@ Package {
             libs: ["objc"]
             frameworks: ["CoreFoundation", "CoreGraphics", "CoreText"]
         }
+        linux: Link { c_sources: ["c/no_coretext.c"], include_dirs: ["c"] }
+        windows: Link { c_sources: ["c/no_coretext.c"], include_dirs: ["c"] }
     } }
 }

@@ -24,19 +24,15 @@ pub struct Editor {
     priv undone: Vec<Change> = []
     /// The size of the texts in `done`.
     priv size: u64 = 0
-    /// Whether the next change of the same kind goes into the last one.
+    /// Whether typing goes on in the last step of `done`, if it is at the same place.
     priv is_open: bool = false
 }
 
 @derive(Copy, Eq)
 priv enum Grain { Char, Word, Paragraph }
 
-@derive(Copy, Eq)
-priv enum ChangeKind { Typing, Deleting, Composing, Other }
-
 /// At `at`, `removed` became `inserted`.
 priv struct Change {
-    kind: ChangeKind
     at: u64
     removed: str
     inserted: str
@@ -78,10 +74,10 @@ pub fn Editor.selection(editor: Editor) -> (u64, u64) {
 
 /// Selects from `anchor` to `at`. An offset inside of a code point goes to its start.
 pub fn Editor.select(mut editor: Editor, anchor: u64, at: u64) {
-    editor.stop_composing()
+    editor.marked = .None
     editor.anchor = character_start(editor.text, anchor)
     editor.caret = Caret { at: character_start(editor.text, at), side: .After }
-    editor.settle()
+    editor.goal = .None
 }
 
 pub fn Editor.select_all(mut editor: Editor) { editor.select(0, editor.text.len()) }
@@ -103,12 +99,12 @@ pub fn Editor.cut(mut editor: Editor) -> str {
 /// the keyboard, the input method and the clipboard. In an `Input` a line end becomes a space, but not at the end.
 pub fn Editor.insert(mut editor: Editor, text: str, replaces: Option<(u64, u64)>) {
     let (from, to) = editor.replaced(replaces)
-    let composes = editor.marked is .Some(_)
     let new = editor.pasted(text)
-    let is_typing = new != "\n" && new.len() > 0 && first_end(new) == new.len()
+    let composes = editor.replaces_marked(from, to)
     editor.marked = .None
-    editor.change(if composes { .Composing } else if is_typing { .Typing } else { .Other }, from, to, new)
-    if !is_typing || composes { editor.is_open = false }
+    // What takes the place of a selection starts a step.
+    if from != to && !composes { editor.is_open = false }
+    editor.change(from, to, new, composes || (new.len() > 0 && first_end(new) == new.len()))
 }
 
 /// Enter. Returns false in an `Input`, where the app decides what happens.
@@ -124,10 +120,10 @@ pub fn Editor.compose(mut editor: Editor, text: str, from: u64, to: u64, replace
     let new = editor.pasted(text)
     if new.is_empty() && editor.marked is .None { return }
     let (start, end) = editor.replaced(replaces)
-    editor.change(.Composing, start, end, new)
+    if start != end && !editor.replaces_marked(start, end) { editor.is_open = false }
+    editor.change(start, end, new, true)
     if new.is_empty() {
         editor.marked = .None
-        editor.is_open = false
         return
     }
     editor.marked = .Some((start, start + new.len()))
@@ -135,37 +131,49 @@ pub fn Editor.compose(mut editor: Editor, text: str, from: u64, to: u64, replace
     editor.caret = Caret { at: start + character_start(new, to), side: .After }
 }
 
-/// The composition ends and its text stays.
+/// The composition ends and its text stays, with the caret after it.
 pub fn Editor.stop_composing(mut editor: Editor) {
-    if editor.marked is .Some(_) { editor.is_open = false }
+    if editor.marked is .Some((_, to)) { editor.put_caret(to) }
     editor.marked = .None
+}
+
+priv fn Editor.replaces_marked(editor: Editor, from: u64, to: u64) -> bool {
+    if editor.marked is .Some((start, end)) { start == from && end == to } else { false }
 }
 
 /// Moves the caret, or with `extends` the end of the selection.
 pub fn Editor.move_by(mut editor: Editor, layout: FieldLayout, motion: Motion, extends: bool) {
-    editor.stop_composing()
+    editor.marked = .None
     let (from, to) = editor.selection()
     let goal = editor.goal
     if !extends && from != to {
         let at = if editor.starts_at_first(layout, motion) { from } else { to }
-        if at != editor.caret.at { editor.caret = Caret { at, side: .After } }
+        editor.caret = Caret { at, side: .After }
         editor.anchor = at
-        goal = .None
+        // Down goes on from the last line, below the start of the selection.
+        goal = if motion is .Down { .Some(place_of(layout, Caret { at: from, side: .After }).x) } else { .None }
         if motion is .Left | .Right | .Back | .Forward {
-            editor.settle()
+            editor.goal = .None
             return
         }
     }
     let x = goal ?? { place_of(layout, editor.caret).x }
-    let caret = target_of(layout, editor.text, editor.caret, motion, x)
+    // A selection that ends where a line wraps ends on the line before.
+    let is_in_line = motion is .LineLeft | .LineRight | .LineStart | .LineEnd
+    let start = if extends && is_in_line && from != to && editor.caret.at == to { caret_before(editor.text, to) } else { editor.caret }
+    let caret = target_of(layout, editor.text, start, motion, x, extends)
     if !extends {
         editor.anchor = caret.at
     } else if is_to_edge(motion) {
         // A selection only grows this way, so both ends can move one after the other.
         if caret.at < from { editor.anchor = to } else if caret.at > to { editor.anchor = from }
+    } else if motion is .WordLeft | .WordRight | .WordBack | .WordForward | .ParagraphBack | .ParagraphForward {
+        // By words and paragraphs it stops where the selection started, before it grows on the other side.
+        let anchor = editor.anchor
+        if (caret.at < anchor && anchor < editor.caret.at) || (editor.caret.at < anchor && anchor < caret.at) { caret = caret_after(anchor) }
     }
-    editor.caret = caret
-    editor.settle()
+    editor.caret = if extends && from != to && caret.at == editor.anchor { caret_after(caret.at) } else { caret }
+    editor.goal = .None
     if motion is .Up | .Down { editor.goal = .Some(x) }
 }
 
@@ -178,7 +186,7 @@ priv fn Editor.starts_at_first(editor: Editor, layout: FieldLayout, motion: Moti
             // In text from the right, the first letter is not at the left.
             (motion == .Left) != (first.line == last.line && first.x > last.x)
         }
-        .Back | .Up | .WordLeft | .WordBack | .LineLeft | .LineStart | .ParagraphStart | .TextStart => true,
+        .Back | .Up | .WordLeft | .WordBack | .LineLeft | .LineStart | .ParagraphStart | .ParagraphBack | .TextStart => true,
         _ => false,
     }
 }
@@ -187,26 +195,26 @@ priv fn is_to_edge(motion: Motion) -> bool {
     motion is .LineLeft | .LineRight | .LineStart | .LineEnd | .ParagraphStart | .ParagraphEnd | .TextStart | .TextEnd
 }
 
-/// Deletes the selection, or if there is none, up to where the motion leads. At the edge of a line or a paragraph
-/// that is one character, so that the key does something each time.
+/// Deletes the selection, or if there is none, up to where the motion leads. At the end of a line or a paragraph
+/// that is one character, which joins two lines. At the start it is nothing.
 pub fn Editor.delete(mut editor: Editor, layout: FieldLayout, motion: Motion) {
-    editor.stop_composing()
+    editor.marked = .None
     let (from, to) = editor.selection()
     if from == to {
         let at = editor.caret.at
         let x = place_of(layout, editor.caret).x
-        let target = target_of(layout, editor.text, editor.caret, motion, x).at
-        if target == at && is_to_edge(motion) {
-            target = neighbor_of(layout, at, motion is .LineLeft | .LineStart | .ParagraphStart | .TextStart)
+        let target = match motion {
+            .WordLeft | .WordBack => word_start_before(editor.text, at, true),
+            .WordRight | .WordForward => word_end_after(editor.text, at, true),
+            _ => target_of(layout, editor.text, editor.caret, motion, x, false).at,
         }
+        if target == at && motion is .LineRight | .LineEnd | .ParagraphEnd | .TextEnd { target = neighbor_of(layout, at, false) }
         from = std.num.min(at, target)
         to = std.num.max(at, target)
         if from == to { return }
-        // Only single characters are undone together.
-        let is_character = motion is .Left | .Right | .Back | .Forward
-        if !is_character { editor.is_open = false }
-        editor.change(.Deleting, from, to, "")
-        if !is_character { editor.is_open = false }
+        // Only the characters before the caret are undone together.
+        let is_character = motion is .Left | .Back
+        editor.change(from, to, "", is_character)
         return
     }
     editor.insert("", .None)
@@ -215,7 +223,7 @@ pub fn Editor.delete(mut editor: Editor, layout: FieldLayout, motion: Motion) {
 /// The mouse button goes down. The second click selects a word, the third one a paragraph. With shift, the nearer end
 /// of the selection moves.
 pub fn Editor.press(mut editor: Editor, layout: FieldLayout, x: i64, y: i64, clicks: u32, extends: bool) {
-    editor.stop_composing()
+    editor.marked = .None
     let caret = layout.caret_at(x, y)
     if extends {
         let (from, to) = editor.selection()
@@ -229,7 +237,7 @@ pub fn Editor.press(mut editor: Editor, layout: FieldLayout, x: i64, y: i64, cli
         editor.anchor = editor.pressed.0
         editor.caret = if editor.unit is .Char { caret } else { Caret { at: editor.pressed.1, side: .Before } }
     }
-    editor.settle()
+    editor.goal = .None
 }
 
 /// The mouse moves with the button down. The selection grows by what the click selected: letters, words or paragraphs.
@@ -242,7 +250,7 @@ pub fn Editor.drag(mut editor: Editor, layout: FieldLayout, x: i64, y: i64) {
         editor.anchor = if is_back { editor.pressed.1 } else { editor.pressed.0 }
         editor.caret = if is_back { Caret { at: from, side: .After } } else { Caret { at: std.num.max(to, editor.pressed.1), side: .Before } }
     }
-    editor.settle()
+    editor.goal = .None
 }
 
 priv fn Editor.unit_at(editor: Editor, layout: FieldLayout, x: i64, y: i64) -> (u64, u64) {
@@ -262,19 +270,19 @@ priv fn Editor.unit_at(editor: Editor, layout: FieldLayout, x: i64, y: i64) -> (
 
 /// Returns whether there was something to undo.
 pub fn Editor.undo(mut editor: Editor) -> bool {
-    editor.stop_composing()
+    editor.marked = .None
     let change = editor.done.pop() ?? { return false }
     editor.size -= change.removed.len() + change.inserted.len()
     editor.put(change.at, change.at + change.inserted.len(), change.removed)
     editor.anchor = change.anchor
     editor.caret = change.caret
     editor.undone.push(change)
-    editor.settle()
+    editor.goal = .None
     true
 }
 
 pub fn Editor.redo(mut editor: Editor) -> bool {
-    editor.stop_composing()
+    editor.marked = .None
     let change = editor.undone.pop() ?? { return false }
     editor.size += change.removed.len() + change.inserted.len()
     editor.put(change.at, change.at + change.removed.len(), change.inserted)
@@ -300,48 +308,47 @@ priv fn Editor.pasted(editor: Editor, text: str) -> str {
     kept.replace("\n", " ")
 }
 
-/// Changes the text and notes how to undo it. The caret goes to the end of what is new.
-priv fn Editor.change(mut editor: Editor, kind: ChangeKind, from: u64, to: u64, text: str) {
+/// Changes the text and notes how to undo it. The caret goes to the end of what is new. With `joins`, a change at the
+/// end of what the last step put there belongs to it, as typing and taking back do.
+priv fn Editor.change(mut editor: Editor, from: u64, to: u64, text: str, joins: bool) {
     if from == to && text.is_empty() { return }
     let removed = editor.text[from..to].clone()
-    let was_open = editor.is_open && joins_last(editor.done, kind, from, to)
-    if was_open {
-        let last = editor.done.len() - 1
-        editor.size += text.len() + removed.len()
-        match kind {
-            .Typing => { editor.done[last].inserted.push(text) }
-            .Composing => {
-                editor.size -= removed.len() * 2
-                editor.done[last].inserted = text.clone()
-                // Given up, and nothing was there before it.
-                if text.is_empty() && editor.done[last].removed.is_empty() { editor.done.truncate(last) }
-            }
-            _ => {
-                if from < editor.done[last].at { editor.done[last].removed = "$removed${editor.done[last].removed}" } else { editor.done[last].removed.push(removed) }
-                editor.done[last].at = from
-            }
-        }
-    } else {
-        editor.size += text.len() + removed.len()
-        editor.done.push(Change { kind, at: from, removed, inserted: text.clone(), anchor: editor.anchor, caret: editor.caret })
-    }
     editor.undone.clear()
+    if !(joins && editor.is_open && join_last(mut editor, from, to, removed, text)) {
+        editor.size += text.len() + removed.len()
+        editor.done.push(Change { at: from, removed, inserted: text.clone(), anchor: editor.anchor, caret: editor.caret })
+        editor.is_open = joins
+    }
     editor.put(from, to, text)
     editor.put_caret(from + text.len())
-    editor.is_open = true
+    // The caret stays beside the letter before it, also where a line ends.
+    editor.caret = caret_before(editor.text, editor.caret.at)
     forget_oldest(mut editor)
 }
 
-/// Whether a change goes on where the last one ended.
-priv fn joins_last(done: [Change], kind: ChangeKind, from: u64, to: u64) -> bool {
-    if done.is_empty() || done[done.len() - 1].kind != kind { return false }
-    let Change { at, inserted, .. } = done[done.len() - 1]
-    match kind {
-        .Typing => from == to && from == at + inserted.len(),
-        .Composing => from == at && to == at + inserted.len(),
-        .Deleting => to == at || from == at,
-        .Other => false,
+/// Puts a change into the last step. Returns false if it is at another place.
+priv fn join_last(mut editor: Editor, from: u64, to: u64, removed: str, text: str) -> bool {
+    if editor.done.is_empty() { return false }
+    let last = editor.done.len() - 1
+    let at = editor.done[last].at
+    let length = editor.done[last].inserted.len()
+    if from >= at && to == at + length {
+        if from < to { editor.done[last].inserted = editor.done[last].inserted[0..from - at].clone() }
+        editor.done[last].inserted.push(text)
+        editor.size -= removed.len()
+        editor.size += text.len()
+        // All that was typed is taken back, and nothing was there before it.
+        if editor.done[last].inserted.is_empty() && editor.done[last].removed.is_empty() {
+            editor.done.truncate(last)
+            editor.is_open = false
+        }
+        return true
     }
+    if to != at || length > 0 { return false }
+    editor.done[last].removed = "$removed${editor.done[last].removed}"
+    editor.done[last].at = from
+    editor.size += removed.len()
+    true
 }
 
 priv fn forget_oldest(mut editor: Editor) {
@@ -360,13 +367,12 @@ priv fn Editor.put(mut editor: Editor, from: u64, to: u64, text: str) {
 priv fn Editor.put_caret(mut editor: Editor, at: u64) {
     editor.anchor = at
     editor.caret = Caret { at, side: .After }
-    editor.settle()
+    editor.goal = .None
 }
 
-/// After anything but typing: what comes next is a change of its own.
-priv fn Editor.settle(mut editor: Editor) {
-    editor.goal = .None
-    editor.is_open = false
+/// A caret beside the letter before it. After a line end there is none.
+priv fn caret_before(text: str, at: u64) -> Caret {
+    Caret { at, side: if at > 0 && text.byte(at - 1) != 10 { .Before } else { .After } }
 }
 
 /// The end of the first character.
