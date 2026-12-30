@@ -261,6 +261,10 @@ const actions = [
     if (oneIn(2)) for (const name of Object.keys(styles)) if (oneIn(3)) delete styles[name];
     item.styles = styles;
   },
+  function stopScrolling() { // Or begin again.
+    const scrollers = everyItem().filter(({ item }) => item.type === 'scroller');
+    if (scrollers.length > 0) { const { item } = pick(scrollers); item.styles = { ...item.styles, 'overflow-x': 'visible', 'overflow-y': item.styles['overflow-y'] === 'visible' ? 'auto' : 'visible' }; }
+  },
   function relabel() {
     const texts = everyItem().filter(({ item }) => item.type === 'text');
     if (texts.length > 0) Object.assign(pick(texts).item, { text: pick(words), span: pick(words) });

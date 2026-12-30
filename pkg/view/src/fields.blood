@@ -217,7 +217,9 @@ pub fn Fields.is_line(fields: Fields, node: breact.wire.NodeId) -> bool {
 pub fn Fields.leave(mut fields: Fields, node: breact.wire.NodeId) {
     let .Some(i) = fields.find(node) else { return }
     if fields.all[i].editor.marked.is_none() { return }
-    fields.all[i].editor.stop_composing()
+    // The selection stays as JavaScript knows it.
+    let (anchor, caret) = (fields.all[i].editor.anchor, fields.all[i].editor.caret.at)
+    fields.all[i].editor.select(anchor, caret)
     fields.ends_preedit = true
 }
 

@@ -513,3 +513,17 @@ test "a commit can move the caret and leave the text" {
         assert value_of(on, 1) == "o!nes two"
     }
 }
+
+test "a field that loses the focus keeps the selection that JavaScript knows" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.input(preedit("ni"))
+        on.input(.PointerMove { x: 9_000, y: 5_000, mods: PRESSED })
+        on.input(press(5, 65))
+        assert on.view.focus().index == 3 && on.view.take_end_preedit()
+        let .Some(i) = on.view.shown.fields.find(breact.wire.NodeId { index: 1, gen: 1 }) else { assert false; return }
+        let (_, stored) = on.lane.thread().roots()[0].root.tree().edit_at(1)
+        assert stored.start_utf16 != stored.end_utf16 && selection_of(on.view.shown.fields.all[i].editor) == stored
+    }
+}

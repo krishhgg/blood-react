@@ -257,7 +257,7 @@ priv fn Race.find_unrest(mut race: Race, runtime: breact.js.Runtime) -> str need
     let steps = 0u32
     while race.page.wants_frames(runtime) || race.page.next_turn() is .Some(_) {
         steps += 1
-        if steps > 200 { return "the page never comes to rest" }
+        if steps > 200 { return "the page never comes to rest, and JavaScript wants a frame: ${runtime.wants_frame()}" }
         breact.page_check.Loop.pass(if race.page.next_turn() is .Some(due) { due.saturating_sub(breact.page_check.Loop.now_us()) + 1 } else { 16_000 })
         if race.page.wants_frames(runtime) { race.page.frame(runtime) } else { race.page.turn(runtime) }
         race.look(runtime)

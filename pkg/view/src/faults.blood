@@ -80,6 +80,8 @@ priv fn Fields.find_other(fields: Fields, boxes: Boxes, focus: breact.wire.NodeI
         if entry.is_stale { return "the text of the field $name is not laid out" }
         let (_, stored) = nodes.tree.edit_at(at)
         if stored != entry.stored { return "the field $name has another selection than the tree" }
+        let own = selection_of(entry.editor)
+        if own != stored { return "in the field $name $own is selected, and the tree has $stored" }
         let (look, width, height) = fields.look(boxes, at, focus)
         if look != entry.look || width != entry.width || height != entry.height { return "the field $name looks as before" }
         let length = text.len()
