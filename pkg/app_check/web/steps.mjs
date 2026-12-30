@@ -1,19 +1,9 @@
-// What a user does in demos/first-app. Elements are named by their label or their text.
-
-/** Of the window, in px. */
-export const SIZE = [800, 600];
-
-/** The steps after which the pixels are compared too, with the files for them. */
-export const PICTURES = {
-  'the app has started': 'started.png',
-  'scrolled the list': 'scrolled.png',
-  'a narrow window': 'narrow.png',
-};
+// What a user does in the apps. Elements are named by their label or their text.
 
 const click = name => [['point', name], ['press'], ['release']];
 const add = text => [['type', text], ['enter']];
 
-export const steps = [
+const steps = [
   { name: 'the app has started', actions: [] },
   { name: 'the pointer is over a button', actions: [['point', 'More']] },
   { name: 'the button is pressed', actions: [['press']] },
@@ -33,4 +23,46 @@ export const steps = [
   { name: 'the key Tab gives the focus to a button', actions: [['tab']] },
   { name: 'Enter clicks it', actions: [['enter']] },
   { name: 'a narrow window', actions: [['resize', [420, 500]]] },
+];
+
+/** The same app with 12 entries from the start. */
+const listSteps = [
+  { name: 'the list is full', actions: [] },
+  { name: 'scrolled the list', actions: [['point', 'Entries'], ['wheel', 130]] },
+  { name: 'scrolled to the end', actions: [['wheel', 5000]] },
+  { name: 'pressed Remove', actions: [['point', 'Remove Entry 9'], ['press']] },
+  { name: 'removed an entry', actions: [['release']] },
+  { name: 'pointed at another Remove', actions: [['point', 'Remove Entry 8']] },
+  { name: 'scrolled under the pointer', actions: [['wheel', -45]] },
+  { name: 'scrolled back', actions: [['wheel', -5000]] },
+  { name: 'the field has the focus', actions: click('New entry') },
+  { name: 'Tab passes over the disabled button', actions: [['tab']] },
+  { name: 'Tab goes on', actions: [['tab']] },
+  { name: 'Enter removes the entry with the focus', actions: [['enter']] },
+  { name: 'a narrow window', actions: [['resize', [420, 500]]] },
+  { name: 'a wide window again', actions: [['resize', [800, 600]]] },
+  { name: 'Tab after the focused button is gone', actions: [['tab']] },
+  { name: 'the field has the focus again', actions: click('New entry') },
+  { name: 'Tab to an entry out of sight', actions: Array.from({ length: 9 }, () => ['tab']) },
+];
+
+/**
+ * `record` is the file for what Chromium shows, and `pictures` are the files for its pixels after some steps.
+ * `not_yet` is the first step that the host cannot do yet. `findings` are known mistakes of the host: what is wrong
+ * after a step, and how each difference looks. A step without its mistake fails too, so that none stays here.
+ */
+export const APPS = [
+  {
+    entry: 'demos/first-app/src/main.tsx', record: 'first-app.json', size: [800, 600], steps,
+    pictures: { 'the app has started': 'started.png', 'scrolled the list': 'scrolled.png', 'a narrow window': 'narrow.png' },
+    not_yet: { step: 'typed a text', why: 'no typing into fields' },
+    findings: {},
+  },
+  {
+    entry: 'demos/first-app/test/full-list.tsx', record: 'full-list.json', size: [800, 600], steps: listSteps, pictures: {},
+    findings: {
+      'Tab after the focused button is gone': { what: 'Tab begins at the top of the page, and not where the button was', looks: /\(button\): fill / },
+      'Tab to an entry out of sight': { what: 'the list does not scroll to the focus', looks: /: rect / },
+    },
+  },
 ];

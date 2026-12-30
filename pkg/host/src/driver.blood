@@ -2,6 +2,8 @@
 namespace breact.host
 
 pub extern service NativeDriver {
+    fn scale(view: u64, scale: u32) = "breact_host_drive_scale"
+    fn memory() -> u64 = "breact_host_drive_memory"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
     fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"
@@ -69,6 +71,13 @@ pub fn Window.drive_preedit(window: Window, text: str, from: u32, to: u32) needs
     if window.view != 0 { NativeDriver.preedit(window.view, std.bytes.of_str(text).view_of(), from, to) }
 }
 
+/// Whether the system still composes a text.
+pub fn Window.drive_is_composing(window: Window) -> bool needs { NativeDriver } {
+    let state: [i32; 6] = [-1; 6]
+    if window.view != 0 { NativeDriver.text_state(window.view, mut state) }
+    state[0] != -1
+}
+
 /// Gives the final text of an input method, in place of a part of the field if there is one.
 pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.view.Range16> = .None) needs { NativeDriver } {
     if window.view == 0 { return }
@@ -77,6 +86,12 @@ pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.vi
         .Some(part) => NativeDriver.insert(window.view, bytes.view_of(), part.from.to_i32(), part.to.to_i32())
         .None => NativeDriver.insert(window.view, bytes.view_of(), -1, -1)
     }
+}
+
+/// Moves the window to a display with this scale, in thousandths, as far as the window and Blood can tell. `size`
+/// has it after the next `wait`.
+pub fn Window.drive_scale(window: Window, scale: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.scale(window.view, scale) }
 }
 
 /// Clicks the red button of the title bar.
