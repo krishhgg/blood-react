@@ -48,7 +48,7 @@ export function readConditions(selector: string, media: readonly string[], name:
 
 function readMedia(query: string): StyleCondition | undefined {
   if (query === '(prefers-color-scheme: dark)') return { name: 'dark' };
-  const [, amount, unit] = /^\(width >= ([\d.]+)(rem|px)\)$/.exec(query) ?? [];
+  const [, amount, unit] = /^\(width >= (\d*\.?\d+)(rem|px)\)$/.exec(query) ?? [];
   const name = BREAKPOINTS.get(Number(amount) * (unit === 'rem' ? 16 : 1));
   return name && { name };
 }

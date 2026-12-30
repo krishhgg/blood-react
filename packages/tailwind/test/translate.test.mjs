@@ -101,6 +101,7 @@ test('conditions', () => {
   const cases = {
     'md:p-1': [['md']],
     'min-[768px]:p-1': [['md']],
+    'min-[768.0px]:p-1': [['md']],
     'dark:md:hover:p-1': [['dark', 'md', 'hover']],
     'data-open:p-1': [['data-[open]']],
     'data-[size=very_big]:p-1': [['data-[size=very big]']],
@@ -112,7 +113,7 @@ test('conditions', () => {
   };
   for (const [name, expected] of Object.entries(cases)) assert.deepEqual(conditions(name), expected, name);
   const none = [
-    'max-md:p-1', 'min-[700px]:p-1', 'first:p-1', 'peer-hover:p-1', 'not-hover:p-1', 'has-checked:p-1', 'in-focus:p-1', '*:p-1', 'space-x-2',
+    'max-md:p-1', 'min-[700px]:p-1', 'min-[48.rem]:p-1', 'min-[48.0.0rem]:p-1', 'first:p-1', 'peer-hover:p-1', 'not-hover:p-1', 'has-checked:p-1', 'in-focus:p-1', '*:p-1', 'space-x-2',
     'before:p-1', 'focus-within:p-1', 'print:p-1', '@md:p-1', 'data-[a^=b]:p-1', 'data-[a=b_i]:p-1', 'group-[.is-x]:p-1', '[&>p]:p-1',
     'supports-[display:grid]:p-1',
     // One ancestor has to meet both, and conditions of V1 could be met by two.
