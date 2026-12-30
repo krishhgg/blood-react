@@ -11,6 +11,7 @@ import {
   MirroredRoot,
   describeAcks,
   describeRoot,
+  describeSize,
   eventFrame,
   hex,
   writeBinding,
@@ -85,7 +86,7 @@ const STEPS = {
   chunk: (res, sim, { binding }) => commitWord(res, sim, binding),
   abort: (res, sim, { binding }) => commitWord(res, sim, binding),
   resync: (res) => (res.error_code === C.ERR_COUNTER_EXHAUSTED ? 'exhausted' : res.status),
-  present: (res) => (res.status === 'authorized' ? res.status : `refused ${res.error_code}`),
+  present: (res) => (res.status === 'authorized' ? `authorized ${describeSize(res.size)}` : `refused ${res.error_code}`),
   measure: (res) => (res.status === 'pending' ? 'measure' : 'answered'),
   close: () => 'close',
 };

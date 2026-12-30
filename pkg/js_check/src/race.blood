@@ -118,7 +118,7 @@ priv fn handle(mut race: Race, runtime: breact.js.Runtime, step: breact.core.Lan
             .Rejected(_) => race.seen.rejected += 1,
             _ => {}
         },
-        .Present { result, .. } => if result is .Authorized { race.seen.presented += 1 },
+        .Present { result, .. } => if result is .Authorized(_) { race.seen.presented += 1 },
         .Resync { result, .. } => if result is .Resynced { race.seen.resynced += 1 },
         .Measure(request) => {
             // Anything can come between the question and the answer.

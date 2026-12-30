@@ -177,6 +177,247 @@
       ]
     },
     {
+      "id": "a_frame_has_the_size_it_was_measured_for",
+      "description": "A root that has measured holds a new size until it has presented. The step that authorizes the frame then admits this size, but the frame is for the one before. A root that never measured is drawn at the size it has, also if the request is for an older one.",
+      "slots": 2,
+      "events": 1,
+      "steps": [
+        {
+          "action": "mount",
+          "key": "1/1"
+        },
+        {
+          "action": "mount",
+          "key": "2/1"
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "2/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "measure",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "request_id": "1",
+          "node_id": {
+            "index": 1,
+            "gen": 1
+          },
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "pending"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "measure_status": 0
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 1,
+              "structural_epoch": "1",
+              "commit_seq": "1",
+              "acked_delete_seq": "1",
+              "released_node_count": 0,
+              "released_image_count": 0
+            }
+          }
+        },
+        {
+          "action": "size",
+          "key": "1/1",
+          "width_milli": 900000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "event_kind": 7,
+              "new_resize_epoch": "2"
+            }
+          }
+        },
+        {
+          "action": "size",
+          "key": "1/1",
+          "width_milli": 800000,
+          "expect": {
+            "status": "held"
+          }
+        },
+        {
+          "action": "present",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "resize_epoch": "2",
+          "commit_seq": "1",
+          "ctrl_flags": 1,
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "authorized",
+            "size": {
+              "width_milli": 900000,
+              "height_milli": 800000,
+              "dpi_scale_milli": 2000
+            },
+            "presented": {
+              "1/1": [
+                "1/2/1"
+              ]
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "event_kind": 7,
+              "new_resize_epoch": "3",
+              "width_milli": 800000
+            }
+          }
+        },
+        {
+          "action": "size",
+          "key": "2/1",
+          "width_milli": 700000,
+          "expect": {
+            "status": "resized"
+          }
+        },
+        {
+          "action": "present",
+          "key": "2/1",
+          "structural_epoch": "1",
+          "resize_epoch": "1",
+          "commit_seq": "1",
+          "ctrl_flags": 1,
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "authorized",
+            "size": {
+              "width_milli": 700000,
+              "height_milli": 800000,
+              "dpi_scale_milli": 2000
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "closing_a_root_ends_its_waits",
       "description": "JavaScript waits for a measure and then for a slot. Each time the host closes the root it waits for, and the wait ends at once. Entries of the closed root do nothing, and the other root goes on.",
       "slots": 1,

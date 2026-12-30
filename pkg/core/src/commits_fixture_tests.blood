@@ -239,6 +239,9 @@ priv fn fixture_steps() -> Vec<Step> {
     steps.push(root(1, 1, 1, 0))
     steps.push(commit(1, 2, other(7), applied(0, 0, 0), 0xb9063c70b250ff02, "hw=1|1:1:1:0"))
     steps.push(commit(2, 2, other(27), applied(0, 0, 0), 0x5c96e15aa3895050, "hw=2|1:1:1:0,2:1:1:0"))
+    // a_frame_has_the_size_it_was_measured_for
+    steps.push(root(2, 1, 1, 0))
+    steps.push(commit(1, 2, other(7), applied(0, 0, 0), 0x6c36a77ee75381e1, "hw=1|1:1:1:0"))
     // closing_a_root_ends_its_waits
     steps.push(root(3, 1, 1, 0))
     steps.push(commit(1, 2, other(7), applied(0, 0, 0), 0xf1f88ba6ee3e7900, "hw=1|1:1:1:0"))
@@ -253,9 +256,6 @@ priv fn fixture_steps() -> Vec<Step> {
     steps.push(commit(1, 2, other(7), applied(0, 0, 0), 0xb9063c70b250ff02, "hw=1|1:1:1:0"))
     steps.push(commit(2, 2, other(27), applied(0, 0, 0), 0x5c96e15aa3895050, "hw=2|1:1:1:0,2:1:1:0"))
     steps.push(commit(3, 2, other(31), applied(0, 0, 0), 0x6e63abe2579a0120, "hw=3|1:1:1:0,2:1:1:0,3:1:1:0"))
-    // an_unfinished_commit_fails_at_the_next_entry
-    steps.push(root(2, 1, 1, 0))
-    steps.push(commit(1, 2, other(7), applied(0, 0, 0), 0x6c36a77ee75381e1, "hw=1|1:1:1:0"))
     // an_unfinished_rebuild_closes_its_root_before_a_measure
     steps.push(root(1, 1, 1, 0))
     steps.push(resync(0x76f862c4a669e261, "hw=0|"))
