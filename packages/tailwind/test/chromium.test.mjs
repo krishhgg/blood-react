@@ -28,6 +28,7 @@ test('the comparison sees the smallest wrong values', () => {
     ['font-family', '"Open Sans", serif', 'string', '"Open Sans", serif', ['"Open Sans", "serif"', 'Open Sans', 'serif, "Open Sans"', '"Open Sans, serif"']],
     ['font-family', '"serif"', 'string', '"serif"', ['serif', "'serifs'"]],
     ['font-family', '"A, B"', 'string', '"A, B"', ['A, B']],
+    ['font-family', 'flow-end', 'string', 'flow-end', ['flex-end']],
     ['font-family', 'serif, math', 'string', 'SERIF, Math', ['"SERIF", Math']],
     ['font-family', '"A\\"B", "C\\\\"', 'string', `'A"B', "C\\\\"`, [`"A'B", "C\\\\"`]],
     ['font-family', '\u00a0Arial', 'string', '"\u00a0Arial"', ['Arial', '\u00a0 Arial']],
@@ -53,6 +54,9 @@ test('the comparison sees the smallest wrong values', () => {
     ['opacity', '0.37', 'float64', 0.37, [0.37001, 0.36999]],
     ['background-color', 'color(srgb 0.2 0.4 0.6)', 'color_rgba8', [51, 102, 153, 255], [[52, 102, 153, 255], [51, 102, 153, 254]]],
     ['background-color', 'color(srgb 0.3 0.7 0.5)', 'color_rgba8', [77, 179, 128, 255], [[76, 179, 128, 255], [77, 178, 128, 255], [77, 179, 127, 255]]],
+    ['background-color', 'color(srgb 0.30004 0 0)', 'color_rgba8', [77, 0, 0, 255], [[76, 0, 0, 255]]],
+    ['background-color', 'color(srgb 0 0.860784 0)', 'color_rgba8', [0, 220, 0, 255], [[0, 218, 0, 255], [0, 221, 0, 255]]],
+    ['background-color', 'lab: color(srgb 0.613674 0 0)', 'color_rgba8', [157, 0, 0, 255], [[155, 0, 0, 255], [158, 0, 0, 255]]],
     ['background-color', 'color(srgb 0.2 0.4 0.6 / 0.3)', 'color_rgba8', [51, 102, 153, 77], [[51, 102, 153, 76], [51, 102, 153, 78]]],
     ['display', 'flex', 'enum', 2, [1, 3]],
   ];

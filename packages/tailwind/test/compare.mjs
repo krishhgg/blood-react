@@ -15,7 +15,7 @@ const INITIAL = contract.wide_keywords.initial;
 
 const keywordOf = (property, number) => Object.entries(property.accepts.enum).find(([, value]) => value === number)?.[0];
 
-/** What CSS would call the value: a keyword, `{ px }`, `{ percent }`, `{ number }`, `{ integer }`, `{ rgba }` or `{ families }`. */
+/** What CSS would call the value: a keyword, `{ px }`, `{ percent }`, `{ number }`, `{ integer }`, `{ rgba }`, `{ srgb }` or `{ families }`. */
 function fromWire(property, { kind, value }, plain) {
   switch (kind) {
     case 'milli_px': return { px: value / 1000 };
@@ -39,8 +39,8 @@ function initialInChromium(property) {
 }
 
 function fromChromium(property, text) {
-  const color = /^color\(srgb (\S+) (\S+) (\S+?)(?: \/ (\S+))?\)$/.exec(text);
-  if (color) return { rgba: [color[1], color[2], color[3], color[4] ?? 1].map(channel => channel === 'none' ? 0 : channel * 255) };
+  const color = /^(\S+: )?color\(srgb (\S+) (\S+) (\S+?)(?: \/ (\S+))?\)$/.exec(text);
+  if (color) return { srgb: [color[2], color[3], color[4], color[5] ?? 1].map(channel => channel === 'none' ? 0 : Number(channel)), isConverted: color[1] !== undefined };
   if (property.accepts.string) return { families: text };
   const number = /^(-?[\d.]+(?:e[+-]\d+)?)(px|%)?$/.exec(text);
   if (!number) return property.css === 'letter-spacing' && text === 'normal' ? { px: 0 } : text;
@@ -123,9 +123,15 @@ function isSame(expected, found) {
   if (expected.integer !== undefined) return expected.integer === found.integer;
   if (number !== undefined) return isNumber(number, found.number, isLineHeight);
   if (expected.families !== undefined) return familyNames(expected.families) === familyNames(found.families);
-  const [red, green, blue, alpha] = expected.rgba.map((channel, i) => Number((Math.min(Math.max(found.rgba[i], 0), 255) - channel).toFixed(4)));
-  // Half a step is rounded up. The matrices for lab() are a little off: 156.487 where the definitions give 156.509. Alpha has none.
-  return [red, green, blue].every(rest => Math.abs(rest) <= 0.525 && rest !== 0.5) && alpha >= -0.5 && alpha < 0.5;
+  // The color of a box without classes.
+  if (expected.srgb !== undefined) return expected.srgb.join() === found.srgb.join();
+  return expected.rgba.every((channel, i) => {
+    const rest = withoutNoise(Math.min(Math.max(found.srgb[i], 0), 1) * 255) - channel;
+    // Chromium prints six digits. Its matrices for lab() are a little off: 156.487 where the definitions give 156.509.
+    const lost = found.isConverted && i < 3 ? 0.025 : 0.00013;
+    // Half a step is rounded up.
+    return rest !== 0.5 && Math.abs(rest) <= 0.5 + lost;
+  });
 }
 
 /** The properties that differ, by number. All 60 are compared, also those that no class sets. */
@@ -143,8 +149,9 @@ export function differences(values, answer, plain) {
   compute(expected, parseFloat(answer['font-size'] ?? plain['font-size']));
   return contract.properties.flatMap(property => {
     const css = cssName(property);
+    const text = answer[css] ?? plain[css];
     // Chromium writes flex-end as flow-end, also in `style/v1/chromium.json`.
-    const found = fromChromium(property, (answer[css] ?? plain[css]).replace(/\bflow-(start|end)$/, 'flex-$1'));
+    const found = fromChromium(property, property.accepts.enum?.['flex-end'] ? text.replace(/\bflow-(start|end)$/, 'flex-$1') : text);
     return isSame(expected[css], found) ? [] : [{ property: property.id, text: `${css}: ${JSON.stringify(expected[css])}, but Chromium says ${JSON.stringify(found)}` }];
   });
 }

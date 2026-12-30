@@ -79,7 +79,9 @@ function read(properties, colors, chosen) {
   const toSrgb = value => {
     if (!srgb.has(value)) {
       probe.style.color = `color(from ${value} srgb r g b / alpha)`;
-      srgb.set(value, getComputedStyle(probe).color);
+      // The name of another color space goes in front, because its conversion is not exact.
+      const [, space] = /^(?:color\()?([\w-]+)/.exec(value);
+      srgb.set(value, (/^s?rgba?$/.test(space) ? '' : `${space}: `) + getComputedStyle(probe).color);
     }
     return srgb.get(value);
   };
