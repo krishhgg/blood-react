@@ -58,15 +58,13 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
     ""
 }
 
-/// After an edit, a node can still have no answer although a box below that moved around is gone.
 priv fn compare_reach(page: Page, layout: breact.layout.Layout, fresh: breact.layout.Layout) -> str {
     let (window, expected_window) = (layout.scroll_area(page, breact.layout.ROOT), fresh.scroll_area(page, breact.layout.ROOT))
     if window != expected_window { return "the window scrolls to $window, expected $expected_window" }
     for at in 1..page.nodes.len().to_u32() {
         if !is_displayed(page, at) { continue }
         let (found, expected) = (layout.reach(page, at), fresh.reach(page, at))
-        if expected is .None && found is .Some(_) { return "$at has a box in a containing block above" }
-        if found is .Some(_) && found != expected { return "the reach of $at is $found, expected $expected" }
+        if found != expected { return "the reach of $at is $found, expected $expected" }
         let (stuck, expected_stuck) = (layout.sticky(page, at), fresh.sticky(page, at))
         if stuck != expected_stuck { return "$at sticks at $stuck, expected $expected_stuck" }
     }
