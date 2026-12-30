@@ -272,7 +272,11 @@ priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root:
     let tree: view breact.core.Tree = lane.thread().roots()[at_root].root.tree()
     let .Some(at) = tree.position(node) else { return nothing }
     let (rev, _) = tree.edit_at(at)
-    if fields.all[i].follow(tree, at) { fields.ends_preedit = true }
+    if fields.all[i].follow(tree, at) {
+        fields.ends_preedit = true
+        // It belongs to the composition that is over.
+        if typed is .Preedit { .. } { return nothing }
+    }
     if fields.all[i].is_stale && needs_layout(typed) { return .NeedsLayout }
     if fields.all[i].is_read_only && changes_text(typed) { return nothing }
 

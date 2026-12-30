@@ -27,6 +27,8 @@ pub struct User {
     priv letters: u32 = 0
     priv model: Model = Model {}
     priv names: Vec<str> = []
+    /// Fields where React took back what the user typed, because it hides them for now. They have no model in this round.
+    pub taken_back: Vec<str> = []
 }
 
 /// A text field after simple edits. All letters are one UTF-16 unit long.
@@ -271,6 +273,7 @@ priv fn User.follow(mut user: User, page: breact.page.Page, runtime: breact.js.R
     if user.model.is_known || page.is_waiting() || !user.composed.is_empty() || page.is_composing() { return }
     let .Some(target) = page.text_target() else { return }
     let node = page.focus()
+    if user.taken_back.contains("${node.index}") { return }
     let .Some((text, prevents, epoch)) = runtime.call { mut lane => plain_text(lane, node) } else { return }
     user.model = Model { is_known: true, node, from: target.selection.from.to_u64(), to: target.selection.to.to_u64(), prevents, epoch }
     for letter: u32 in std.text.chars(text) { user.model.text.push(letter) }
@@ -307,6 +310,10 @@ pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.R
     if was_composing && !user.is_composing && !user.composed.is_empty() { return "the page ended a composition and nobody told the input method" }
     if user.is_composing && user.composed.is_empty() && (runtime.call { mut lane => is_running(lane) }) { return "the page composes a text that the input method does not have" }
     if !user.model.is_known { return "" }
+    if user.taken_back.contains("${user.model.node.index}") {
+        user.model.is_known = false
+        return ""
+    }
     let model: view Model = user.model
     if page.focus() != model.node {
         user.model.is_known = false

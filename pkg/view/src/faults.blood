@@ -97,6 +97,12 @@ priv fn Boxes.find_other(boxes: Boxes, fresh: Boxes) -> str {
         let name = nodes.tree.id_at(at).index
         let (old, new) = (boxes.layout.rect(at), fresh.layout.rect(at))
         if old != new { return "the box $name is at $old, and in a new layout at $new, in ${around(nodes, at)}" }
+        let (old_area, new_area) = (boxes.layout.scroll_area(nodes, at), fresh.layout.scroll_area(nodes, at))
+        if old_area != new_area { return "the box $name scrolls over $old_area, and in a new layout over $new_area, in ${around(nodes, at)}" }
+        let (old_reach, new_reach) = (boxes.layout.reach(nodes, at), fresh.layout.reach(nodes, at))
+        // `.None` means that nobody knows, and layout may say so for longer than it must.
+        if old_reach is .Some(_) && old_reach != new_reach { return "the box $name reaches $old_reach, and in a new layout $new_reach, in ${around(nodes, at)}" }
+        if boxes.layout.sticky(nodes, at) != fresh.layout.sticky(nodes, at) { return "the box $name sticks elsewhere in a new layout, in ${around(nodes, at)}" }
     }
     ""
 }
@@ -134,12 +140,13 @@ priv fn View.find_other_text(view: View, mut fresh: Boxes) -> str needs { breact
     ""
 }
 
-/// How far things are scrolled and the time stay as they are.
+/// How far things are scrolled and the time stay as they are. The layout stays too: it was compared before, and may draw
+/// a box out of sight that a new one would leave out.
 priv fn View.find_other_scene(mut view: View, mut fresh: Boxes) -> str {
     let .Some(frame) = view.boxes.frame else { return "" }
     std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
     let maker = Maker.new()
-    let scene = maker.scene(mut view.shown, view.user.scrolls, fresh.layout, frame.width, frame.height)
+    let scene = maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
     std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
     if scene.groups != view.scene.groups { return "the scene has the groups ${view.scene.groups}, and a new one ${scene.groups}" }
     for i in 0..std.num.min(scene.items.len(), view.scene.items.len()) {

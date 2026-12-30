@@ -311,6 +311,7 @@ function onEvent(event) {
   const node = bridge.record.findNode(event.structural_epoch, event.target_node);
   if (event.kind === 'input') {
     if (node) bridge.handleEdit(node, event, () => { heard.set(node, event.text); change(node, event.text); });
+    if (node) checkText(node);
     return;
   }
   try {
@@ -327,6 +328,15 @@ function onEvent(event) {
   }
 }
 const heard = new WeakMap(); // The last text that the app heard of each field.
+
+/** React may only take a text back that the app accepted if it hides the field, while something in a Suspense waits. */
+function checkText(node) {
+  if (!node.fields.props?.has('plain') || node.input.text === heard.get(node)) return;
+  let above = node;
+  while (above && !above.hidden) above = above.parent;
+  must(above, `React has '${node.input.text}' instead of '${heard.get(node)}' in a field that shows`);
+  console.log(`back ${bridge.record.nodeId(node)?.index}`);
+}
 
 const pauses = [
   () => null,

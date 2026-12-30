@@ -121,6 +121,7 @@ priv fn random_size(mut dice: Dice) -> breact.wire.Size {
 
 priv fn Race.start_round(mut race: Race, runtime: breact.js.Runtime) {
     race.stage = .Running
+    race.user.taken_back.clear()
     run_script(runtime, if race.takes_turns { "go(1)" } else { "go(15)" })
 }
 
@@ -131,7 +132,9 @@ priv fn Race.take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.s
     if is_user_free && race.dice.below(2) == 0 { race.do_something(runtime) }
     race.page.turn(runtime)
     race.look(runtime)
+    race.read_logs(runtime)
     race.compare_field(runtime)
+    if race.failure != "" || race.done { return }
     if race.page.wants_frames(runtime) && (!is_user_free || race.dice.below(3) > 0) {
         race.seen.ticks += 1
         race.page.frame(runtime)
@@ -209,6 +212,7 @@ priv fn Race.read_logs(mut race: Race, runtime: breact.js.Runtime) needs { std.s
         let words = std.text.split(log.text, " ")
         match words[0] {
             "quiet" => race.calm_down(runtime),
+            "back" => race.user.taken_back.push(words[1].clone()),
             "rest" => race.answer_rest(runtime, words[1]),
             "checked" => race.end_round(runtime),
             // The host closes a root if the commit that makes the tree again is lost too.
