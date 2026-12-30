@@ -30,8 +30,6 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It is a table of cases without a window.
 - **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. Add `--asan` for the address sanitizer.
 - **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
-- **Random runs of a whole page:** Run `node adapters/quickjs/run-page-races.mjs` there. An app with fields, scrollers, spans, components that measure and Suspense changes at random, while a user points, types, composes, scrolls and uses Tab. Expect `ok: 400 seeds from 1` and how often each thing happened. None may be 0. It takes about a minute. The threads meet as they like, so repeat a failure a few times with the command that it prints. Known until layout is fixed, in about 1 of 450 seeds: a string in a span that keeps an old rectangle (`the box … is at`), and a group for something out of sight (`the scene has … groups`). That is why CI does not run it yet.
-
 - **A random app and user:** Run `node adapters/quickjs/run-page-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1` and how often each thing happened. Use `--seeds` for more, and `--asan` or `--tsan` for a sanitizer, with 40 seeds. A failure names the last inputs and the command that repeats it. The threads meet as they like, so the same seed can need many tries, for example with `for i in $(seq 40)`.
 
 ## Gotchas

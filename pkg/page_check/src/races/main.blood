@@ -238,6 +238,7 @@ priv fn Race.read_logs(mut race: Race, runtime: breact.js.Runtime) needs { std.s
 priv fn Race.calm_down(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
     if race.takes_turns { for _ in 0..race.dice.below(4) { race.do_something(runtime) } }
     race.page.input(runtime, .WindowFocus(false))
+    race.look(runtime)
     race.stage = .Asked
     race.last_answer = ""
     run_script(runtime, "rest()")
@@ -299,6 +300,7 @@ priv fn Race.end_round(mut race: Race, runtime: breact.js.Runtime) needs { std.s
         return
     }
     race.page.input(runtime, .WindowFocus(true))
+    race.look(runtime)
     race.start_round(runtime)
 }
 

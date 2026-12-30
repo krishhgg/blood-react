@@ -226,7 +226,6 @@ priv fn focusable_around(tree: breact.core.Tree, node: breact.wire.NodeId) -> br
 pub fn Interaction.keep(mut user: Interaction, tree: breact.core.Tree) {
     if user.focus != breact.wire.NULL_NODE_ID && focusable_around(tree, user.focus) != user.focus { user.focus = breact.wire.NULL_NODE_ID }
     if !user.place.is_empty() && !tree.changed_positions().is_empty() && tree.position(user.place[0].node).is_some() { user.place = place_of(tree, user.place[0].node) }
-    user.hovered.retain { node => tree.position(node).is_some() }
     if user.held is .Some(node) { if tree.position(node).is_none() { user.held = .Some(breact.wire.NULL_NODE_ID) } }
     user.scrolls.retain(tree)
 }
