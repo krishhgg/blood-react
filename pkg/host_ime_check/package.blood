@@ -6,7 +6,6 @@ Package {
     deps: [
         Dep { name: "breact.host", allow_ffi: true, caps: [.Env, .Stdio, .Scheduler] },
         Dep { name: "breact.view" },
-        Dep { name: "breact.wire" },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
     ]
     ffi: .Some { value: Ffi {

@@ -27,7 +27,7 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
   - [Text on the Mac](./features/coretext.md) checks which fonts `pkg/coretext` takes and how wide and high texts are and their pixels, against the Chrome of the same Mac, the look of text fields, and the running first app. It needs macOS, Node 22, Blood, Clang and Chrome, but no window.
-  - [View](./features/view.md) checks the resolved styles and boxes that the host makes of a tree. Only Blood is needed.
+  - [View](./features/view.md) checks the resolved styles and boxes that the host makes of a tree, and what pointing, typing and scrolling do. It needs Blood, and Node 22 to run a React app in it.
   - [Scene](./features/scene.md) checks what the host paints in which order and what is under a point, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium.
   - [Painting](./features/painting.md) draws random scenes with Metal and compares all pixels with a slow painter on the CPU. It needs Blood and a Mac with a GPU, but no visible window.
   - [The input method on the Mac](./features/input-method.md) checks from outside that dead keys and the text of input methods come out of the window of `pkg/host`. It needs macOS and Blood, and opens a hidden window.

@@ -205,7 +205,6 @@ jobs:
         timeout-minutes: 4
         env:
           BREACT_RUN_VISIBLE_TESTS: "1"
-          BREACT_VIRTUAL_DISPLAY: "1"
           BREACT_PICTURE: ${{ runner.temp }}/window.png
         run: blood test --timeout 60 -k "a visible window" pkg/host
 
@@ -224,12 +223,19 @@ jobs:
           demos/first-app/build.sh
           BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 -k "the first app" pkg/app
 
+      - name: The start command on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        run: node packages/cli/test/start-on-mac.mjs
+
       - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: window
-          path: ${{ runner.temp }}/*.png
+          path: |
+            ${{ runner.temp }}/*.png
+            ${{ runner.temp }}/*.txt
 
       - name: Blood test
         run: blood test
@@ -299,7 +305,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
           fi
-          blood test --asan pkg/core/ pkg/wire/ pkg/tree_check/
+          blood test --asan pkg/core/ pkg/wire/ pkg/tree_check/ pkg/scene/ pkg/view/ pkg/page/
           node scripts/compare-tree.mjs --asan
           node scripts/compare-scheduler.mjs --asan --seeds 200
           node scripts/compare-lane.mjs --asan --seeds 420

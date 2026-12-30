@@ -16,21 +16,26 @@ priv fn scroll_by(mut user: Interaction, epoch: breact.wire.Epoch, mut scrollers
     scrollers[i].move_to(mut scene, x, y)
     let new = scrollers[i].offset
     if new == old { return false }
+    let window = scrollers[i].window
+    has_scrolled(mut user, epoch, node, old, new, (window.width, window.height), phase, time)
+    true
+}
+
+/// Keeps the new offset, shows the scroll bars, and tells JavaScript.
+priv fn has_scrolled(mut user: Interaction, epoch: breact.wire.Epoch, node: breact.wire.NodeId, old: (i32, i32), new: (i32, i32), window: (i32, i32), phase: u8, time: u64) {
     if user.bars is .Some((other, _)) { if other != node { user.scrolls.set(other, Scroll { bars: 0, ..user.scrolls.get(other) }) } }
     user.bars = .Some((node, time))
     user.scrolls.set(node, Scroll { x: new.0, y: new.1, bars: BAR_ALPHA })
-    let window = scrollers[i].window
     let input = breact.wire.TreeInput.Scroll(breact.wire.Scroll {
         x_milli: new.0.to_i64(),
         y_milli: new.1.to_i64(),
         delta_x_milli: new.0 - old.0,
         delta_y_milli: new.1 - old.1,
         phase,
-        viewport_w_milli: window.width,
-        viewport_h_milli: window.height,
+        viewport_w_milli: window.0,
+        viewport_h_milli: window.1,
     })
     send(mut user, epoch, node, node, move input, time)
-    true
 }
 
 const BAR_ALPHA: u8 = 128

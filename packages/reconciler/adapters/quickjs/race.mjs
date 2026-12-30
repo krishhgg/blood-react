@@ -113,6 +113,9 @@ function Deep({ levels }) {
   return h('view', { label: levels }, levels > 0 && h(Deep, { levels: levels - 1 }));
 }
 
+/** In the runs with the real view (`run_race` in race.blood) the user scrolls, so a node can be above the window. */
+const canScroll = globalThis.raceSeed % 6 >= 4;
+
 /** Shows the epochs it was last measured in. */
 function Sized({ app, label }) {
   const { bridge } = app;
@@ -125,7 +128,7 @@ function Sized({ app, label }) {
     must(status !== wire.MEASURE_STATUS_INVALID_NODE || !isKnown, 'Blood does not know a node that has an ID');
     if (status !== wire.MEASURE_STATUS_OK) return;
     must(width_milli === app.state.width, `a measure had the width ${width_milli} and the app ${app.state.width}`);
-    must(y_milli > 0, 'a measure had the place of the input');
+    must(y_milli > 0 || canScroll, 'a measure had the place of the input');
     setSize(`${bridge.structural_epoch}/${bridge.resize_epoch}`);
   }), []);
   return h('view', { ref, size, label });

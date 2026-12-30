@@ -36,6 +36,9 @@ priv struct Seen {
     inputs: u32 = 0
 }
 
+/// JavaScript has all the time that it needs before each.
+const MOST_DELAYS: u32 = 100
+
 priv struct Race {
     random: u64
     mounts: Vec<breact.wire.Mount> = []
@@ -51,6 +54,8 @@ priv struct Race {
     /// What JavaScript said last, and whether the host has done nothing since it asked.
     last_answer: str = ""
     was_idle: bool = false
+    /// How often both sides were at rest but for what the user did.
+    delays: u32 = 0
     done: bool = false
     failure: str = ""
     seen: Seen = Seen {}
@@ -344,6 +349,13 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
         race.last_answer = answer.clone()
         return
     }
+    // A key that had no room until now still gets its answer, and a last frame can move things under the pointer.
+    if race.way is .View && (race.screens.any({ screen => screen.view.is_waiting() }) || runtime.call({ mut lane => lane.unread_events().len() > 0 })) {
+        race.delays += 1
+        if race.delays > MOST_DELAYS { race.failure = "JavaScript has nothing to do, but does not take what the user did" }
+        race.last_answer = ""
+        return
+    }
     race.asked = true
     let problem = runtime.call { mut lane => find_unrest(lane) }
     if problem != "" {
@@ -358,7 +370,6 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
             // What React rendered is compared from the top.
             put_in(mut race.screens[i], runtime, .Wheel { x: 1_000, y: 300_000, delta_x: 0, delta_y: -1_000_000_000, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 })
             draw_frame(mut race, runtime, mount, state.size)
-            if race.screens[i].view.is_waiting() { race.failure = "root ${mount.root_id} still has something to tell JavaScript" }
             run_script(runtime, "checkLetters(${mount.root_id}, ${letters_json(race.screens[i].view.scene)})")
             continue
         }

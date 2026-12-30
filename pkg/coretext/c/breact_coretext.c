@@ -298,7 +298,7 @@ uint32_t breact_coretext_first_face(uint64_t handle, uint32_t font) {
 /* Emoji are wider and higher than their size below 28 px. What counts is their size in device px, so this is the font to
  * ask for them. Others grow evenly, and for them it is 0. */
 static CTFontRef emoji_in_device_px(CTFontRef font, uint32_t scale) {
-    if (scale < 2 || !(CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs)) return 0;
+    if (!(CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs)) return 0;
     CFStringRef name = CTFontCopyPostScriptName(font);
     int is_emoji = CFEqual(name, CFSTR("AppleColorEmoji"));
     CFRelease(name);
@@ -414,7 +414,9 @@ static Piece *pieces_of(Store *store, CTLineRef line, Font font, uint32_t scale,
         for (size_t j = 0; j < glyphs; j++) {
             double more = 0;
             if (emoji) {
-                more = CTFontGetAdvancesForGlyphs(emoji, kCTFontOrientationHorizontal, &ids[j], 0, 1) / scale -
+                /* Browsers give an emoji the room of its picture. The advance is often 1 px more. */
+                double wide = CTFontGetBoundingRectsForGlyphs(emoji, kCTFontOrientationHorizontal, &ids[j], 0, 1).size.width;
+                more = (double)lround(wide) / scale -
                        CTFontGetAdvancesForGlyphs(used, kCTFontOrientationHorizontal, &ids[j], 0, 1);
             }
             pieces[(*count)++] = (Piece){places[j], face, ids[j], points[j].x + moved, points[j].y, advances[j].width + more};
@@ -679,6 +681,8 @@ uint64_t breact_coretext_mask(uint64_t handle, uint32_t number, uint32_t id, uin
         CFRelease(font);
         font = CTFontCreateCopyWithAttributes(face.font, points(face.size) * scale, 0, 0);
         scale = 1;
+        /* Browsers place letters at quarters of a px, but emoji at whole ones. */
+        shift = (place & 3) >= 2;
     }
     Box box = box_of(font, (CGGlyph)id, scale, shift);
     if (box.right > box.left) {
