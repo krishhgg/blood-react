@@ -99,6 +99,23 @@ test "a second window gets the glyphs that the painter already has" {
     }
 }
 
+test "below 8 groups that fade, each box and glyph fades by itself" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        let scene = breact.scene.Scene.new(96_000, 96_000)
+        for parent in 0u32..10 { scene.groups.push(breact.scene.Group { parent, opacity: if parent < 8 { 0.8 } else { 0.6 } }) }
+        // They don't overlap, so this looks the same as fading the groups as a whole.
+        scene.items.push(.Box(breact.scene.Box { node: NODE, group: 10, rect: breact.scene.Rect { x: 0, y: 0, width: 96_000, height: 40_000 }, fill: 0xFF }))
+        for id in 0u32..3 { scene.glyphs.push(breact.scene.Glyph { id, x: id.to_i32() * 32_000 + 4000, y: 80_000 }) }
+        scene.items.push(.Text(breact.scene.Text { node: NODE, group: 10, font: 0, color: 0xFF, from: 0, to: 3 }))
+        assert stage.show(scene) is .Ok(.Drawn)
+        let off = stage.compare(scene)
+        std.test.assert_msg(off.flat < FLAT_LIMIT, "$off")
+    }
+}
+
 test "a frame that points outside of its tables is refused" {
     provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Scale1x)
