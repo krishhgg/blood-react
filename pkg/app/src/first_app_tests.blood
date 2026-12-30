@@ -57,8 +57,8 @@ priv fn App.color_beside(app: App, seen: Seen) -> (u8, u8, u8) needs { ui.Window
 /// Red, green and blue.
 priv fn App.color_at(app: App, x: f64, y: f64) -> (u8, u8, u8) needs { ui.WindowHost } {
     let px = app.size.scale.to_f64() / 1000.0
-    let (x, y) = ((x * px).to_u64(), (y * px).to_u64())
-    let at = (y * app.size.device_width.to_u64() + x) * 4
+    let (column, row) = ((x * px).to_u64(), (y * px).to_u64())
+    let at = (row * app.size.device_width.to_u64() + column) * 4
     let pixels = app.window.read_pixels()
     (pixels[at + 2], pixels[at + 1], pixels[at])
 }
