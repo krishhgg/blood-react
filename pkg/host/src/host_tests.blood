@@ -291,6 +291,15 @@ test "a window has the size of its content, a title bar, and closes when the use
     }
 }
 
+test "the colors of a selection are those of the system for light windows" {
+    if !is_mac() { return }
+    provide { NativeView } {
+        // The user can choose the first, but not the second.
+        let (active, other) = selection_colors()
+        std.test.assert_msg(active % 256 == 255 && active != other && other == 0xDCDCDCFF, "$active $other")
+    }
+}
+
 test "a window that is only a picture has its size and no input" {
     provide { ui.WindowHost, NativeView, NativeRenderer } {
         let window = Window.open_picture(300.0, 200.0, ui.BackingScale.Retina2x)
@@ -305,8 +314,12 @@ test "a window that is only a picture has its size and no input" {
     }
 }
 
+priv shareable extern service ForeignCall {
+    fn wake(function: u64, argument: u64) = "breact_host_drive_wake"
+}
+
 test "another thread wakes a window that waits" {
-    provide { ui.WindowHost, NativeView, NativeRenderer, EventWake, std.tasks.PoolTasks } {
+    provide { ui.WindowHost, NativeView, NativeRenderer, ForeignCall, EventWake, std.tasks.PoolTasks } {
         for is_picture in [false, true] {
             if !is_mac() { return }
             let window = if is_picture { Window.open_picture(64.0, 64.0, ui.BackingScale.Scale1x) } else { Window.open(64.0, 64.0, "test") }
@@ -320,7 +333,7 @@ test "another thread wakes a window that waits" {
             scope {
                 let sender = fork {
                     let _ = never.wait_timeout(30_000_000)
-                    waker.wake()
+                    if is_picture { waker.wake() } else { ForeignCall.wake(waker.function, waker.argument) }
                 }
                 window.wait(5000)
                 std.tasks.Task.join_ok(move sender)

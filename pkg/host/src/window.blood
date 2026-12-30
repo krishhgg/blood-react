@@ -133,20 +133,29 @@ pub fn Window.set_frames(mut window: Window, is_on: bool) needs { NativeView } {
     window.has_link = window.view != 0 && NativeView.set_frames(window.view, if is_on && window.is_shown { 1 } else { 0 }) == 1 && window.is_shown
 }
 
-/// Lets `wait` return, from any thread.
+/// Lets `wait` return, from any thread. It works until the window closes, and does nothing after that.
 @derive(Copy)
-pub struct Waker { priv host: u64 }
-
-pub shareable extern service EventWake {
-    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+pub struct Waker {
+    /// The address of a C function `void wake(uint64_t argument)`, for threads that aren't Blood's.
+    pub function: u64
+    pub argument: u64
 }
 
-/// Works until the window closes, and does nothing after that.
-pub fn Window.waker(window: Window) -> Waker { Waker { host: window.inner.host_handle() } }
+pub shareable extern service EventWake {
+    fn wake(host: u64) = "breact_host_wake"
+    fn address() -> u64 = "breact_host_wake_address"
+}
 
-pub fn Waker.wake(waker: Waker) needs { EventWake } {
-    // Blood numbers its own kinds from 1 and leaves those from 100 to us.
-    if waker.host != 0 { let _ = EventWake.post_event(waker.host, 100, 0, 0, 0) }
+pub fn Window.waker(window: Window) -> Waker needs { EventWake } {
+    Waker { function: EventWake.address(), argument: window.inner.host_handle() }
+}
+
+pub fn Waker.wake(waker: Waker) needs { EventWake } { EventWake.wake(waker.argument) }
+
+/// The colors behind selected text, in the window with the focus and in another one, as 0xRRGGBBAA in sRGB.
+/// The user can change them in the settings of the system at any time.
+pub fn selection_colors() -> (u32, u32) needs { NativeView } {
+    (NativeView.selection_color(1), NativeView.selection_color(0))
 }
 
 /// Writes a PNG with what the window shows.

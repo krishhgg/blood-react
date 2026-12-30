@@ -613,6 +613,21 @@ void breact_host_view_set_cursor(uint64_t handle, uint32_t css) {
     }
 }
 
+// The color behind selected text in the window with the focus, or in another one, as 0xRRGGBBAA in sRGB.
+// The user can change it at any time in the settings of the system. Our windows are light.
+uint32_t breact_host_selection_color(uint32_t isActive) {
+    @autoreleasepool {
+        __block uint32_t color = 0;
+        [[NSAppearance appearanceNamed:NSAppearanceNameAqua] performAsCurrentDrawingAppearance:^{
+            NSColor *system = isActive ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor;
+            NSColor *rgb = [system colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            CGFloat parts[4] = { rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent };
+            for (int i = 0; i < 4; i++) color = color << 8 | (uint32_t)lround(fmin(fmax(parts[i], 0), 1) * 255);
+        }];
+        return color;
+    }
+}
+
 // Lets the poll return at each frame of the display. Gives 0 if the system can't.
 uint32_t breact_host_view_set_frames(uint64_t handle, uint32_t isOn) {
     if (@available(macOS 14.0, *)) {
