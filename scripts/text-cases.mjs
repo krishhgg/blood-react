@@ -39,13 +39,14 @@ export const canBeCut = (test) => styleOf(test)['max-lines'] !== 'none' || style
 /** Whether the text has parts from right to left. */
 export const isRightToLeft = (test) => textsOf(test).some(({ text }) => /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text));
 
-/** The strings in order, each with the place of its span. */
-export function textsOf(test) {
+/** The strings in order, each with the place of its span. A browser keeps nothing for an empty one. */
+export const textsOf = (test) => allTextsOf(test).filter(({ text }) => text !== '');
+
+function allTextsOf(test) {
   const texts = [];
   let count = 1;
   const visit = (content, span) => {
     for (const child of content) {
-      if (child === '') continue;
       if (typeof child === 'string') texts.push({ span, text: child });
       else visit(child.slice(1), count++);
     }
@@ -81,9 +82,10 @@ export function encodeCase(test, { fonts, metrics = [], advances }, answers) {
     lines.push(['span', parent, ascent, descent, gap, lineHeight, space, least_tab, hyphen, ellipsis]);
   });
   for (const each of metrics) lines.push(['metrics', ...each]);
-  textsOf(test).forEach(({ span, text }, i) => {
-    lines.push(['text', span, escapeText(text), advances[i].map((pair) => pair.join()).join(' ')]);
-  });
+  let measured = 0;
+  for (const { span, text } of allTextsOf(test)) {
+    lines.push(['text', span, escapeText(text), text === '' ? '' : advances[measured++].map((pair) => pair.join()).join(' ')]);
+  }
   for (const { width, points = [], ranges = [] } of answers) {
     lines.push(['width', milli(width)]);
     for (const [x, y] of points) lines.push(['point', milli(x), milli(y)]);

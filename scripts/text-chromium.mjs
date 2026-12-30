@@ -224,6 +224,9 @@ function ask(questions, enlarged) {
         const isAgain = boxes.length > 1 && ['left', 'top'].every((each) => Math.abs(boxes.at(-2)[each] - boxes.at(-1)[each]) < 0.1);
         const box = isAgain ? boxes.at(-2) : boxes.at(-1);
         if (!box || milli(box.top) + ascent > end - 40) continue;
+        // The space after a soft hyphen that ends a line has the box of the hyphen.
+        const { space, hyphen } = fonts[elements.indexOf(node.parentElement)];
+        if (node.data.slice(from - 1, to) === '\u00ad ' && Math.abs(milli(box.width) - hyphen) < Math.abs(milli(box.width) - space)) continue;
         const baseline = milli(box.top) + ascent;
         if (lines.length === 0 || Math.abs(lines.at(-1).baseline - baseline) > 40) lines.push({ from: base + from, left: box.left, right: box.right, baseline });
         const line = lines.at(-1);
