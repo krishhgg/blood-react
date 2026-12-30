@@ -196,7 +196,7 @@ function evaluate(text: string): Quantity {
   if (node === undefined || nodes.length > 1 || !(isFunctionNode(node) || (isTokenNode(node) && isNumeric(node)))) {
     throw noForm(text);
   }
-  checkMath(node.tokens(), LENGTHS);
+  checkMath(node.tokens(), [...UNITS, 'em']);
   if (isTokenNode(node)) return writtenNumber(node);
   const result = calc(forCalc(node.toString()), { precision: 17, toCanonicalUnits: true });
   const { value, unit } = readResult(result, text);
@@ -217,9 +217,8 @@ function writtenNumber({ value: token }: TokenNode): Quantity {
   return { value: intoFinite(token[4].value), decimal, factor, unit: isLength ? 'px' : written, isCalculated: false, isInteger };
 }
 
-const LENGTHS = [...Object.keys(PX), 'em'];
-/** In a color a length only occurs in a comparison such as `sign(1px)`. */
-const UNITS_IN_COLORS = [...Object.keys(PX), 'deg', 'grad', 'rad', 'turn'];
+/** The units of calculations, also in colors, where a length only occurs in a comparison such as `sign(1px)`. */
+const UNITS = [...Object.keys(PX), 'deg', 'grad', 'rad', 'turn'];
 
 /** `calc` takes any unit, even `fr` and the one of `1px-2`, and signs without spaces. CSS does not. */
 function checkMath(tokens: readonly CSSToken[], units: readonly string[]): void {
@@ -227,6 +226,8 @@ function checkMath(tokens: readonly CSSToken[], units: readonly string[]): void 
   tokens.forEach((token, i) => {
     const isSign = isTokenDelim(token) && /^[+-]$/.test(token[4].value);
     if (isSign && !(isSpaceAt(i - 1) && isSpaceAt(i + 1))) throw new Unsupported(`${token[4].value} needs a space on both sides`);
+    // `calc` and Chromium differ in log(x, 0), sin(-0) and the sine of a large number.
+    if (/^(?:log|sin|cos|tan)\($/i.test(token[1])) throw new Unsupported(`V1 cannot calculate with ${token[1]})`);
     const unit = unitOf(token);
     if (unit !== undefined && !units.includes(unit)) throw new Unsupported(`V1 has no unit ${unit} here`);
   });
@@ -239,15 +240,17 @@ const isNumeric = (node: ComponentValue): boolean => isTokenNode(node) && isNume
 
 /**
  * Gives every length in px, so that round(1cm, 1px) rounds px and not cm.
- * A number too large for a double becomes the largest one: in CSS 1e999px * 0 is 0 and not NaN.
+ * For a number like 1e999, functions such as mod() give what the browser's largest number gives.
  */
 const forCalc = (text: string): string => tokenize({ css: text }).map(token => {
   if (!isNumericToken(token)) return token[1];
   const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit;
   const isLength = Object.hasOwn(PX, unit.toLowerCase());
   const [px, parts] = isLength ? PX[unit.toLowerCase()]!.map(Number) as [number, number] : [1, 1];
+  const value = token[4].value * px / parts;
+  if (!Number.isFinite(value)) throw new Unsupported(`V1 cannot calculate with ${token[1]}`);
   // The comment keeps the number apart from one before it: in -1+1rem the sign belongs to the second.
-  return `/**/${intoFinite(token[4].value * px / parts)}${isLength ? 'px' : unit}`;
+  return `/**/${Object.is(value, -0) ? '-0' : value}${isLength ? 'px' : unit}`;
 }).join('');
 
 /** Reads `4px`, or `calc(infinity * 1px)`, which has no shorter form. */
@@ -273,9 +276,7 @@ function readResult(result: string, text: string): { value: number; unit: string
 function translateColor(text: string): Rgba {
   const tokens = tokenize({ css: text });
   const css = forCalc(text.trim());
-  checkMath(tokens, UNITS_IN_COLORS);
-  // In CSS `1e999 * 0` is 0, and for `color` it is NaN.
-  if (tokens.some(token => isNumericToken(token) && !Number.isFinite(token[4].value))) throw noForm(text);
+  checkMath(tokens, UNITS);
   const own = parseColor(css);
   // The relative color brings every other color space to sRGB and leaves the channels unclamped.
   // Going through it, a channel that is far too large would change the others.

@@ -42,7 +42,6 @@ test('every value is accepted by the contract', () => {
     ['width', '.05e-1px', 'milli_px', 5],
     ['width', '1e999px', 'milli_px', 2147483647],
     ['width', '1e-999px', 'milli_px', 0],
-    ['width', 'max(1e999px * 0, 1px)', 'milli_px', 1000],
     ['width', '1e999rem', 'milli_px', 2147483647],
     ['flex-grow', '1e999', 'float64', Number.MAX_VALUE],
     ['line-height', '1e999', 'float64', Number.MAX_VALUE],
@@ -68,7 +67,9 @@ test('every value is accepted by the contract', () => {
     ['color', 'oklch(0.5 none none)', 'color_rgba8', [99, 99, 99, 255]],
     ['width', 'mod(round(1001cm, 1px), 3px)', 'milli_px', 0], ['width', 'round(1.5PC, 1in)', 'milli_px', 0],
     ['color', 'rgb(calc(255 * sign(mod(round(1001cm, 1px), 3px))) 0 0)', 'color_rgba8', [0, 0, 0, 255]],
-    ['color', 'rgb(1e5 10 calc(20 / sign(1rem)))', 'color_rgba8', [255, 10, 20, 255]], ['color', 'color(srgb 0.5 calc(1 / 0) none)', 'color_rgba8', [128, 255, 0, 255]],
+    ['opacity', 'calc(1 / -0)', 'float64', 0], ['width', 'min(10px, 1px / -0)', 'milli_px', 0], ['width', 'min(10px, 1px / sign(-0rem))', 'milli_px', 0],
+    ['color', 'rgb(calc(1 / -0) calc(1 / 0) 0)', 'color_rgba8', [0, 255, 0, 255]],
+    ['color', 'rgb(1e9 10 calc(20 / sign(1rem)))', 'color_rgba8', [255, 10, 20, 255]], ['color', 'color(srgb 0.5 calc(1 / 0) none)', 'color_rgba8', [128, 255, 0, 255]],
     ['font-family', '-apple-system,\n  "Segoe UI"', 'string', '-apple-system, "Segoe UI"'],
     ['font-family', String.raw`"a\"b"`, 'string', `'a"b'`],
     ['grid-template-rows', 'repeat(2,minmax(0,1fr))', 'int32', 2],
@@ -88,6 +89,7 @@ test('values without a form give a reason', () => {
     // With a font size of 0 these are not what they are with any other.
     ['width', 'calc(sign(1em) * 100px)'], ['z-index', 'sign(-1EM)'], ['line-height', 'sign(1em)'], ['color', 'rgb(calc(sign(1em) * 255) 0 0)'],
     ['color', 'rgb(calc(sign(1fr) * 255) 0 0)'], ['color', 'rgb(calc(1+-2) 0 0)'], ['color', 'rgb(calc(1e999 * 0 + 9) 0 0)'],
+    ['width', 'max(1e999px * 0, 1px)'], ['width', 'mod(1e308in, 3px)'], ['z-index', 'round(log(8, 2))'], ['width', 'calc(10px * Sin(30deg))'], ['width', 'calc(1deg)'], ['width', '1deg'],
     ['font-weight', '400.5'], ['font-weight', 'calc(400.5)'], ['z-index', '1.5'], ['z-index', '1.0'], ['z-index', '1e0'], ['font-weight', '1001'], ['font-weight', 'bolder'], ['color', 'canvas'], ['color', 'light-dark(red, blue)'],
     ['font-family', 'sans-serif foo'], ['font-family', 'a,,b'], ['font-family', String.raw`"a\"b'"`], ['grid-template-rows', 'repeat(10001, minmax(0, 1fr))'],
   ];

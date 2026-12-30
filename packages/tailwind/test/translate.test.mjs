@@ -280,7 +280,7 @@ test('variables of the theme that Tailwind writes', async () => {
   for (const name of written) assert.deepEqual(values(name, own), { 'z-index': ['int32', 12] }, name);
   assert.deepEqual(values(String.raw`z-(--half\.5)`, own), { 'z-index': ['int32', 13] });
   // The browser does not have these, as Tailwind reads `1*var` as the name of a function.
-  const missing = ['[z-index:VAR(--number)]', String.raw`[z-index:v\61r(--number)]`, `[z-index:var(/*'*/--number/*'*/)]`, 'z-(--hidden)', 'tight'];
+  const missing = ['[z-index:VAR(--number)]', String.raw`[z-index:v\61r(--number)]`, `[z-index:var(/*'*/--number/*'*/)]`, 'z-(--hidden)', 'tight', '[z-index:max(var(--tw-leading,1),VAR(--number))]'];
   for (const name of missing) assert.deepEqual(reasons(name, own), ['Tailwind does not see that the class uses --number'], name);
 });
 
@@ -295,6 +295,7 @@ test('utilities of the app', async () => {
     @utility local { --number: 5px; width: var(--number); }
     @utility escaped { --b\\61se: 5px; w\\69 DTH: var(--bas\\65); Height: 1Fr; width x: 6px; }
     @utility root { --base: 5px; width: var(--same); }
+    @utility root-later { width: var(--same); @media (width >= 40rem) { --base: 9px; } }
     @utility root-too { --base: var(--same); width: var(--base); }
     @utility spaced { z-index: var( --number ); }
     @utility hidden-first { border-style: none; border-width: 2px; border-top-style: solid; }
@@ -328,6 +329,7 @@ test('utilities of the app', async () => {
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);
   assert.deepEqual(width('root-too'), [['width', 3000]]);
+  assert.deepEqual(width('root-later'), [['width', 3000]]);
   // A class of that element can set the other one.
   assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and other classes of the page can change --tw-leading']);
   assert.deepEqual(reasons('leading-(--from-page)', own), reasons('w-(--from-page)', own));
