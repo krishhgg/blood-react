@@ -55,7 +55,7 @@ Keep internal implementation details out of the map. Name only user entry points
 - [React app with Tailwind](./react-app.md) covers building an app in TSX, its class lists, the errors and warnings of the build, and the states of its elements.
 - [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Text](./text.md) covers white space, line breaks, sizes, alignment, directions, carets and selections of shaped text, compared with Chromium, and the kept words.
-- [View](./view.md) covers what the host makes of a tree: the resolved style of each node, its box, and the answers to measures, also after random commits.
+- [View](./view.md) covers what the host makes of a tree: the resolved style of each node, its box, the answers to measures, also after random commits, and what the pointer, keys, typing and the wheel do.
 - [Scene](./scene.md) covers what the host paints of a tree, in which order, what is cut off, and which box is under a point, compared with Chromium.
 - [Scenes as pixels](./scene-pixels.md) covers what is under a point, and boxes with borders and round corners in groups that move, clip and fade, compared with pictures of Chromium.
 - [Tailwind classes](./tailwind-classes.md) covers class names, themes, variants, gaps and conflicts, compared with Chromium in 14,128 cases, and the page of utilities that work.

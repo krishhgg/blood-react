@@ -1,0 +1,65 @@
+/// What happens to a window, for the view. Whoever owns the window fills this in, in the order in which
+/// the system reports it. The view finds the targets and does the rest.
+///
+/// Positions are thousandths of a CSS px from the top left of the content of the window. `mods` has the
+/// bits of `breact.wire.MOD_*`, with the mouse buttons that are down after the event.
+namespace breact.view
+
+@derive(Eq, Show)
+pub enum Input {
+    /// Only the last of several moves in a row matters, so the window may leave out the others.
+    PointerMove { x: i32, y: i32, mods: u32 }
+    /// `button` is one of `breact.wire.POINTER_BUTTON_*`. `clicks` is 1, or 2 for the second press of a
+    /// double click, and so on, as the system counts them.
+    PointerDown { x: i32, y: i32, button: u8, clicks: u32, mods: u32 }
+    /// Also when the pointer is outside of the window by now.
+    PointerUp { x: i32, y: i32, button: u8, mods: u32 }
+    /// The pointer left the window. While a button is down, the moves go on instead.
+    PointerLeave
+    /// The system took the pointer away, so there is no `PointerUp`.
+    PointerCancel
+    /// `delta_y` is above 0 when the content should show what is further down, and `delta_x` for what is
+    /// further right. `phase` is one of `breact.wire.SCROLL_PHASE_*`, and `NONE` for a wheel with steps.
+    Wheel { x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u8, mods: u32 }
+    /// `key` and `code` are as in the DOM: "a" and "KeyA", "Enter" and "Enter", "ArrowLeft" and "ArrowLeft",
+    /// " " and "Space". What the system makes of the key comes right after it, as `Insert`, `Preedit` or
+    /// `Edit`. The view gives up those that belong to a key if the app prevents its default.
+    KeyDown { key: str, code: str, mods: u32, is_repeat: bool }
+    KeyUp { key: str, code: str, mods: u32 }
+    /// Text from the keyboard, the input method, the emoji picker or dictation. It ends a composition.
+    /// `replaces` is the part of the field that it goes in place of, if the system names one.
+    Insert { text: str, replaces: Option<Range16> }
+    /// The input method shows text that is not final. It goes in place of what it showed before.
+    /// `selection` is the caret or the chosen part in `text`. An empty text ends the composition.
+    Preedit { text: str, selection: Range16, replaces: Option<Range16> }
+    /// The composition ends, and its text stays as it is.
+    EndPreedit
+    /// The text of the clipboard, for a shortcut or the menu.
+    Paste { text: str }
+    Edit(Edit)
+    /// The window became the one that gets the keys, or no longer is.
+    WindowFocus(bool)
+}
+
+/// From one position in a text to another, in UTF-16 units, as the systems count.
+@derive(Copy, Eq, Show)
+pub struct Range16 {
+    pub from: u32
+    pub to: u32
+}
+
+/// What a key means in a text field, by the key bindings of the system and the user.
+@derive(Copy, Eq, Show)
+pub enum Edit {
+    /// Moves the caret. `extends` keeps the other end of the selection where it is.
+    Move { by: breact.text.Motion, extends: bool }
+    /// Deletes the selection, or if there is none, up to where the motion goes.
+    Delete(breact.text.Motion)
+    SelectAll
+    /// Enter. A field of one line leaves it to the app.
+    NewLine
+    Copy
+    Cut
+    Undo
+    Redo
+}
