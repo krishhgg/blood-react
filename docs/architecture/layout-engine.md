@@ -219,7 +219,7 @@ And for boxes with `absolute` and `fixed`:
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for four random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for four random pages that need up to 0.04 px. The script names them with their reasons. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000.
 - Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `clip`, `scroll` or `auto` as `overflow`, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
   - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
@@ -255,7 +255,7 @@ And for boxes with `absolute` and `fixed`:
 
 A tree of 100,000 levels took 139 to 255 ms from nothing and 165 to 315 ms after its lowest text changed (one sample in each of the three runs).
 
-The comparisons that follow are older than this table and were built without `--lto=full`, so their times are longer.
+The next three comparisons are older than this table and were built without `--lto=full`, so their times are longer.
 
 With rows of inline boxes and last baselines, layout became 7% to 12% slower in the median, and 17% to 24% for a text whose height changes: three runs of each version in turn, on the same machine. A second line of text moves the last baseline, so one node more has to answer. The version with one kept answer was 4% to 20% faster still, but could show wrong boxes after some edits.
 

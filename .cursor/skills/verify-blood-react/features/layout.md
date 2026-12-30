@@ -28,6 +28,6 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 
 ## Gotchas
 
-- If you change the random pages, record them again. Text can break elsewhere if Chromium cuts a width to less than the text needs, in about one page in 50,000.
+- If you change the random pages, record them again. Text can break elsewhere if Chromium cuts a width to less than the text needs, in about one page in 50,000. A live comparison names such a page and does not count it as wrong.
 - A style that `pkg/layout` cannot do is refused with its name. Remove the refusal only together with the feature.
 - CI compares with the record and starts no browser.

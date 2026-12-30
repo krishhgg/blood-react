@@ -49,9 +49,9 @@ function buildProgram(dir, ...flags) {
   return out;
 }
 
-/** One line for each page. */
+/** One line for each page, which is encoded. */
 function runProgram(program, pages) {
-  const run = spawnSync(program, [], { input: pages.map(encodePage).join(''), encoding: 'utf8', maxBuffer: 1 << 28 });
+  const run = spawnSync(program, [], { input: pages.join(''), encoding: 'utf8', maxBuffer: 1 << 28 });
   const lines = run.stdout.split('\n').slice(0, -1);
   if (run.status !== 0 || lines.length !== pages.length) {
     throw new Error(`the program ended with ${run.status ?? run.signal} on page ${lines.length}: ` +
@@ -72,6 +72,16 @@ function differenceOf(page, line, expected, tolerance) {
     ? box !== found[i] : box.some((value, j) => !(Math.abs(value - found[i][j]) <= tolerance))));
   if (wrong < 0 && found.length === expected.length) return null;
   return `box ${wrong} (${boxes[wrong]?.box[0]}): expected ${JSON.stringify(expected[wrong])}, found ${JSON.stringify(found[wrong])}`;
+}
+
+/** Chromium cuts each length to 1/64 px, so a width that is made of several others can be this many of them off. */
+const MOST_CUTS = 3;
+
+/** Whether the boxes agree with a little more or less room for each line. Then a text just fits, or just does not. */
+function isAtEdge(program, page, boxes) {
+  const rooms = Array.from({ length: 2 * MOST_CUTS + 1 }, (_, i) => i - MOST_CUTS);
+  const inputs = rooms.map((room) => `0 ${room}\n${encodePage(page)}`);
+  return runProgram(program, inputs).some((line) => differenceOf(page, line, boxes, LIVE) === null);
 }
 
 /** Compares pages with the boxes they should have. Returns whether all agree. */
@@ -120,7 +130,7 @@ function fixtureSource(pages, lines) {
 
 function compareRecorded(program, write) {
   const pages = expectedPages();
-  const lines = runProgram(program, pages.map(({ page }) => page));
+  const lines = runProgram(program, pages.map(({ page }) => encodePage(page)));
   if (!compare(pages, lines, (name) => (name in ROUNDED_PAGES ? ROUNDED : EXACT))) return false;
   const needless = pages.filter(({ name, page, boxes }, i) => name in ROUNDED_PAGES && differenceOf(page, lines[i], boxes, EXACT) === null);
   if (needless.length > 0) {
@@ -144,10 +154,15 @@ function compareRecorded(program, write) {
 function compareLive(program, chromium, first, seeds) {
   const made = Array.from({ length: seeds }, (_, i) => ({ name: `random ${first + i}`, page: randomPage(first + i) }));
   const answers = askChromium(chromium, made.map(({ page }) => page));
-  const all = runProgram(program, made.map(({ page }) => page));
+  const all = runProgram(program, made.map(({ page }) => encodePage(page)));
   const isRefused = (line) => line.startsWith('refused');
-  const pages = made.map((page, i) => ({ ...page, boxes: answers[i] })).filter((_, i) => !isRefused(all[i]));
-  const lines = all.filter((line) => !isRefused(line));
+  const isOut = all.map((line, i) => isRefused(line)
+    || (differenceOf(made[i].page, line, answers[i], LIVE) !== null && isAtEdge(program, made[i].page, answers[i])));
+  for (const [i, { name }] of made.entries()) {
+    if (isOut[i] && !isRefused(all[i])) console.log(`not compared, a line of text just fits or just does not: ${name}`);
+  }
+  const pages = made.map((page, i) => ({ ...page, boxes: answers[i] })).filter((_, i) => !isOut[i]);
+  const lines = all.filter((_, i) => !isOut[i]);
   if (!compare(pages, lines, () => LIVE)) return false;
   const rounded = pages.filter(({ page, boxes }, i) => differenceOf(page, lines[i], boxes, EXACT) !== null).length;
   console.log(`ok: ${pages.length} of ${seeds} random pages from seed ${first} agree with Chromium within ${EXACT} px, ` +
