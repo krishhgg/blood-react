@@ -5,6 +5,8 @@ namespace breact.app_check
 /// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR`, and strings
 /// `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`, with the text of the glyphs. `none` is a node that is not in the scene.
 priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
+    // An app that has not rendered yet has no nodes at all.
+    if tree.position_count() == 0 { return "" }
     let lines: Vec<str> = []
     let at = tree.first_child_at(breact.core.ROOT)
     while at != breact.core.NONE {
