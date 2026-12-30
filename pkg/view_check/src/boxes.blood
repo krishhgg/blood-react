@@ -40,9 +40,8 @@ impl breact.layout.Source for Page {
 impl breact.view.Drawn for Page {
     fn id(page: Page, at: u32) -> breact.wire.NodeId { breact.wire.NodeId { index: at, gen: 1 } }
     fn paint(page: Page, at: u32) -> breact.view.Paint { page.nodes[at.to_u64()].paint }
-    fn scroll(page: Page, at: u32) -> breact.view.Scroll { page.nodes[at.to_u64()].scroll }
     /// One glyph in the top left corner.
-    fn draw(page: Page, at: u32, place: breact.view.ContentPlace, mut scene: breact.scene.Scene) {
+    fn draw(mut page: Page, at: u32, place: breact.view.ContentPlace, mut scene: breact.scene.Scene) {
         if page.nodes[at.to_u64()].text == 0 { return }
         let from = scene.glyphs.len().to_u32()
         scene.glyphs.push(breact.scene.Glyph { id: at, x: place.rect.x, y: place.rect.y })
@@ -112,4 +111,10 @@ priv fn read_box(numbers: [i64]) -> Node {
     node.paint.is_hit = numbers[6] == 1
     node.scroll = breact.view.Scroll { x: px(numbers[18]), y: px(numbers[19]) }
     node
+}
+
+priv fn scrolls_of(page: Page) -> breact.view.Scrolls {
+    let scrolls = breact.view.Scrolls.new()
+    for at in 0..page.nodes.len() { scrolls.set(breact.wire.NodeId { index: at.to_u32(), gen: 1 }, page.nodes[at].scroll) }
+    scrolls
 }

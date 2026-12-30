@@ -111,6 +111,9 @@ pub struct Paragraph {
     priv fallbacks: Vec<Fallback> = []
     /// In the order of the text. Empty if the shaper gives none, as in a browser.
     priv glyphs: Vec<PlacedGlyph> = []
+    /// What the text does not have, but its lines can end in. There is a hyphen for each font.
+    priv ellipsis: Vec<ShapedGlyph> = []
+    priv hyphens: Vec<Mark> = []
     /// It has Thai, Lao, Khmer or Burmese, whose words have no spaces between them. Lines end only at spaces and
     /// other sure places, because finding the words needs a dictionary.
     pub needs_dictionary: bool = false

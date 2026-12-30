@@ -1,4 +1,4 @@
-// Builds and runs `pkg/js_check`, the host of React in QuickJS.
+// Builds and runs `pkg/js_check`, the host of React in QuickJS, or another such program.
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +9,7 @@ import { REPO_ROOT } from '../../../../scripts/wire-v1-codec.mjs';
 const run = promisify(execFile);
 const limits = { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28 };
 
-/** Calls `use` with the program and its folder, which is gone afterwards. `options` are those of the scripts. */
+/** Calls `use` with the program and its folder, which is gone afterwards. `options` are those of the scripts, and `main` if it is another program. */
 export async function withProgram(options, use) {
   const dir = fs.mkdtempSync(join(os.tmpdir(), 'js-check-'));
   try {
@@ -22,7 +22,7 @@ export async function withProgram(options, use) {
 function buildProgram(dir, options) {
   const out = join(dir, 'js-check');
   const sanitizer = ['asan', 'tsan'].filter(name => options[name]).flatMap(name => [`--${name}`, '--slot', name]); // Two builds in one slot would stop each other.
-  const args = ['build', 'breact.js_check.main', '-o', out, '--release', ...sanitizer];
+  const args = ['build', options.main ?? 'breact.js_check.main', '-o', out, '--release', ...sanitizer];
   const built = spawnSync('blood', args, limits);
   if (built.status !== 0) throw new Error(`blood ${args.join(' ')} failed:\n${built.error ?? built.stdout + built.stderr}`);
   return out;

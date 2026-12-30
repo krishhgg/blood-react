@@ -172,10 +172,7 @@ One pure function decides, from the state and the time. It can be tested without
 
 **Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list.
 
-**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. Two things are missing in `pkg/js`:
-
-- The bell of the port has to wake that event loop. `EventWake` in `pkg/host` can do it. Today it is a semaphore.
-- JavaScript has to tell the host that callbacks of `requestAnimationFrame` wait. Today the host calls `Runtime.frame` without knowing.
+**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, or room for an event that had none. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
 
 **Live resize** must never show an old frame stretched.
 

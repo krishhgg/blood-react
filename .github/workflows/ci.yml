@@ -266,6 +266,7 @@ jobs:
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
+          node adapters/quickjs/run-page.mjs --asan
 
       - name: No-webview audit self-test
         shell: bash
