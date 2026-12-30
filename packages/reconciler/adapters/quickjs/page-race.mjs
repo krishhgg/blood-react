@@ -12,7 +12,7 @@ import { NativeThread } from '../../dist/packages/reconciler/src/native-transpor
 import { RootBridge } from '../../dist/packages/reconciler/src/root-bridge.js';
 import { openRecordRenderer } from '../record-renderer.mjs';
 import { sameTree } from './canonical.mjs';
-import { must, seeded, unreliable } from './race-tools.mjs';
+import { must, placeOf, seeded, unreliable } from './race-tools.mjs';
 
 const seed = globalThis.raceSeed;
 const { React, attach, change, settle, flushSync, errors } = openRecordRenderer(packages);
@@ -33,7 +33,7 @@ let isClosed = false;
 
 const transport = new NativeThread(globalThis.bloodLane).openRoot({ root_id: 1, root_incarnation: 1n }, {
   receive(message) { note(`message ${message.kind ?? message.type ?? ''}`); bridge.receive(message); },
-  onEvent(event) { note(`event ${event.kind}`); onEvent(event); },
+  onEvent(event) { note(`event ${event.kind} ${event.phase ?? ''}`); onEvent(event); },
 });
 const losesCommits = seed % 8 === 3;
 const bridge = new RootBridge({
@@ -336,10 +336,10 @@ function onEvent(event) {
  * the app has removed the field and a transition still shows it. Then the host must not expect what the user typed.
  */
 function tellRestored(node, { text, target_node: { index, gen } }) {
-  if (node.fields.value === undefined || node.fields.value === text || !bridge.record.nodeId(node)) return;
-  let isHidden = false;
-  for (let at = node; at; at = at.parent) isHidden ||= at.hidden;
-  must(isHidden || !itemOf(node.fields.props.get('item').value), `React put '${node.fields.value}' over '${text}'`);
+  if (node.fields.value === undefined || node.fields.value === text) return;
+  const place = placeOf(node, bridge.record.root);
+  if (place === 'removed') return;
+  must(place === 'hidden' || !itemOf(node.fields.props.get('item').value), `React put '${node.fields.value}' over '${text}'`);
   console.log(`restored ${index}:${gen}`);
 }
 const heard = new WeakMap(); // The last text that the app heard of each field.
