@@ -14,7 +14,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one.
 - `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer.
-- `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens.
+- `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
 
 ## How to get to it (user POV)
 
