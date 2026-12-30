@@ -34,6 +34,7 @@ priv fn clip_share(scale: u32, x: i32, y: i32) -> f64 {
 /// of the clip cuts, and how many px have ink.
 priv fn compare(found: Vec<u8>, text: Picture, ground: u32, scale: u32, is_clipped: bool, opacity: f64) -> (f64, f64, u32) {
     let (whole, cut, ink) = (0.0f64, 0.0f64, 0u32)
+    assert found.len() == text.pixels.len()
     for y in 0..text.height {
         for x in 0..text.width {
             let at = (y * text.width + x).to_u64() * 4
@@ -89,8 +90,7 @@ priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.hos
             painter.paint(scene, scale, size.device_width, size.device_height)
             assert painter.frame.lost_glyphs == 0
             assert window.draw(mut painter, breact.host.PresentOptions { offscreen: true }) is .Ok(.Drawn)
-            let found = window.read_pixels()
-            let (whole, cut, ink) = compare(found, text, ground, scale, is_clipped, opacity)
+            let (whole, cut, ink) = compare(window.read_pixels(), text, ground, scale, is_clipped, opacity)
             std.test.assert_msg(ink > 4_000 && whole < WHOLE_LIMIT && cut < CUT_LIMIT, "scale $scale, clip $is_clipped, opacity $opacity: $ink px of ink, off by $whole, at the edge of the clip by $cut")
         }
     }

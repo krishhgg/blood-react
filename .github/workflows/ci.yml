@@ -202,6 +202,22 @@ jobs:
       - name: Blood test
         run: blood test
 
+      # The other window tests keep their windows hidden. This one needs a screen that is on, and the focus.
+      - name: A visible window on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 4
+        env:
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_PICTURE: ${{ runner.temp }}/window.png
+        run: blood test --timeout 60 -k "a visible window" pkg/host
+
+      - name: Keep the picture of the window
+        if: runner.os == 'macOS' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window
+          path: ${{ runner.temp }}/window.png
+
       - name: Blood VM tests (pure packages)
         run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/ pkg/view_check/
 

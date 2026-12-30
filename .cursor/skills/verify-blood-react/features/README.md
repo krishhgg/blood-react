@@ -60,5 +60,6 @@ Keep internal implementation details out of the map. Name only user entry points
 - [View](./view.md) covers the resolved style of each node of a tree: its own values, what it inherits, and which nodes a commit changes.
 - [Scene](./scene.md) covers what the host paints of a tree, in which order, what is cut off, and which box is under a point, compared with Chromium.
 - [Painting](./painting.md) covers how a scene of boxes, borders, clips, faded groups and glyphs becomes pixels with Metal, compared with a slow painter on the CPU.
+- [The input method on the Mac](./input-method.md) covers dead keys, compositions, and long and many texts, from the queue of the app to the `Input` of the window.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.
