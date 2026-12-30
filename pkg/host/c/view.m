@@ -207,6 +207,12 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 @end
 
+// Temporary.
+static void note(const char *what, NSEvent *event, int buttons) {
+    if (getenv("BREACT_LOG_MOUSE")) fprintf(stderr, "MOUSE %s at %.6f (now %.6f) %.0f,%.0f buttons %x number %ld\n", what, event.timestamp, NSProcessInfo.processInfo.systemUptime,
+        event.locationInWindow.x, event.locationInWindow.y, buttons, (long)event.eventNumber);
+}
+
 @implementation BreactView
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -266,6 +272,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 
 - (void)down:(NSEvent *)event button:(int)button {
+    note("down", event, buttons);
     if (button > BUTTON_AUX2) return;
     if (button <= BUTTON_MIDDLE) buttons |= MOD_BUTTON_LEFT << (button - 1);
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
@@ -275,6 +282,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 
 - (void)up:(NSEvent *)event button:(int)button {
+    note("up", event, buttons);
     if (button > BUTTON_AUX2) return;
     if (button <= BUTTON_MIDDLE) buttons &= ~(MOD_BUTTON_LEFT << (button - 1));
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
@@ -284,6 +292,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    note("moved", event, buttons);
     // From before the press, but handed on after it.
     if (buttons && event.timestamp <= pressedAt) return;
     // No button is down, so the system kept a release for itself.
@@ -293,8 +302,8 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     }
     [self move:event];
 }
-- (void)mouseEntered:(NSEvent *)event { [self move:event]; }
-- (void)mouseExited:(NSEvent *)event { (void)event; [self leave]; }
+- (void)mouseEntered:(NSEvent *)event { note("entered", NULL, buttons); [self move:event]; }
+- (void)mouseExited:(NSEvent *)event { note("exited", NULL, buttons); (void)event; [self leave]; }
 - (void)leave {
     if (buttons || !isInside) return;
     isInside = false;
@@ -456,13 +465,13 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 
 // Window
 
-- (void)becameKey:(NSNotification *)note {
-    (void)note;
+- (void)becameKey:(NSNotification *)n {
+    (void)n; note("became key", NULL, buttons);
     flags = NSEvent.modifierFlags;
     PUSH(FOCUS, 1);
 }
-- (void)resignedKey:(NSNotification *)note {
-    (void)note;
+- (void)resignedKey:(NSNotification *)n {
+    (void)n; note("resigned key", NULL, buttons);
     [self leave];
     flags = 0;
     PUSH(FOCUS, 0);

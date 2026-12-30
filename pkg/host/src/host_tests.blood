@@ -740,3 +740,27 @@ test "a hidden window that wants frames gets them from the clock, and none after
         std.test.assert_msg(idle <= 5, "$idle times without frames")
     }
 }
+
+/// Temporary: which part leaves memory on this Mac.
+test "what windows leave" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, NoGlyphs } {
+        for how in 0u32..7 {
+            let first = (0u64, 0u64)
+            for i in 0u32..40 {
+                let window = if how == 5 { Window.open_picture(300.0, 200.0, ui.BackingScale.Scale1x) } else { Window.open(300.0, 200.0, "test") }
+                let painter = breact.paint.Painter.new()
+                let size = window.size()
+                painter.paint(a_button(), size.scale, size.device_width, size.device_height)
+                if how >= 1 { let _ = window.draw(mut painter, PresentOptions { offscreen: how == 2 || how == 3 || how == 5 }) }
+                if how == 3 { let _ = window.read_pixels() }
+                if how == 4 { for _ in 0..3 { window.wait(5); let _ = window.draw(mut painter) } }
+                if how == 6 { window.set_frames(true); window.wait(20) }
+                window.close()
+                if i == 9 { first = (NativeDriver.memory(0) / 1024, NativeDriver.memory(1) / 1024) }
+            }
+            let last = (NativeDriver.memory(0) / 1024, NativeDriver.memory(1) / 1024)
+            provide { std.sys.Host } { std.sys.Stdio.eprintln("LEFT how $how: heap ${first.0} to ${last.0}, GPU ${first.1} to ${last.1} KiB") }
+        }
+    }
+}

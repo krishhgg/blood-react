@@ -234,12 +234,19 @@ jobs:
         timeout-minutes: 6
         run: node packages/cli/test/start-on-mac.mjs
 
-      # Temporary, see the file.
-      - name: What the GPU of this Mac keeps of frames that are gone
+      # Temporary.
+      - name: What windows leave on the Mac, and how AppKit hands on the mouse
         if: runner.os == 'macOS' && !cancelled()
+        env:
+          BREACT_LOG_MOUSE: "1"
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_PICTURES: ${{ runner.temp }}/again
         run: |
-          clang -fobjc-arc -O1 scripts/gpu-memory-probe.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/gpu-memory-probe"
-          "$RUNNER_TEMP/gpu-memory-probe" | tee "$RUNNER_TEMP/gpu-memory.txt"
+          mkdir -p "$BREACT_PICTURES"
+          blood test --timeout 120 --show-output -k "what windows leave" pkg/host
+          for i in 1 2 3; do
+            BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 --show-output -k "pictures of the first app" pkg/app || true
+          done
 
       - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
@@ -251,6 +258,7 @@ jobs:
             ${{ runner.temp }}/*.txt
 
       - name: Blood test
+        if: ${{ !cancelled() }}
         run: blood test
 
       - name: Blood VM tests (pure packages)
