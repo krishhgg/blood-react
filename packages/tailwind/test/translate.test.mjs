@@ -71,7 +71,14 @@ test('shorthands', () => {
   assert.deepEqual(values('ps-1'), { 'padding-left': px(4) });
   assert.deepEqual(values('flex-1'), { 'flex-grow': ['float64', 1], 'flex-shrink': ['float64', 1], 'flex-basis': ['percent_milli', 0] });
   assert.deepEqual(values('flex-none'), { 'flex-grow': ['float64', 0], 'flex-shrink': ['float64', 0], 'flex-basis': ['enum', 1] });
+  const flex = (grow, shrink, basis) => ({ 'flex-grow': ['float64', grow], 'flex-shrink': ['float64', shrink], 'flex-basis': basis });
+  assert.deepEqual(values('flex-[2]'), flex(2, 1, ['percent_milli', 0]));
+  assert.deepEqual(values('flex-[1_0]'), flex(1, 0, ['percent_milli', 0]));
+  assert.deepEqual(values('flex-[2_3_0]'), flex(2, 3, px(0)));
+  assert.deepEqual(values('flex-[20px_2]'), flex(2, 1, px(20)));
+  assert.deepEqual(values('flex-[20px_2_3]'), flex(2, 3, px(20)));
   assert.deepEqual(values('line-clamp-3'), { 'overflow-x': ['enum', 2], 'overflow-y': ['enum', 2], 'max-lines': ['int32', 3] });
+  assert.deepEqual(values('line-clamp-none'), { 'overflow-x': ['enum', 1], 'overflow-y': ['enum', 1], 'max-lines': ['enum', 1001] });
   assert.deepEqual(Object.values(values('border-none')), [px(0), px(0), px(0), px(0)]);
   assert.deepEqual(values('border-solid'), {});
 });
@@ -127,6 +134,12 @@ test('what V1 cannot carry is reported', () => {
     '[max-lines:3]': 'the style contract does not know max-lines',
     'box-content': 'every box of V1 is border-box',
     'text-justify': 'V1 has no form for justify',
+    '[font-size:constructor]': 'V1 has no form for constructor',
+    '[padding:1px_initial]': 'padding does not take 1px initial',
+    '[margin:inherit_2px]': 'margin does not take inherit 2px',
+    '[flex:1_1_inherit]': 'flex does not take 1 1 inherit',
+    'flex-[2_10px_3]': 'V1 has no form for flex: 2 10px 3',
+    'flex-[1_1_1]': 'V1 has no form for flex: 1 1 1',
   };
   for (const [name, reason] of Object.entries(cases)) assert.deepEqual(reasons(name), [reason], name);
   assert.deepEqual(translate('px-4!').gaps, [
@@ -139,12 +152,15 @@ test('every class that Tailwind lists gives accepted values or a reason', async 
   const names = (await loadDesign()).getClassList().map(([name]) => name);
   assert.equal(names.length, 23286);
   const silent = [];
+  let inFull = 0;
   for (const { name, isKnown, rules, gaps } of plain.translate(names).values()) {
     assert.ok(isKnown, name);
     const entries = rules.flatMap(rule => rule.entries);
     for (const { property: id, kind, value } of entries) assert.ok(accepts(contract, contract.properties[id - 1], kind, value), name);
+    if (gaps.length === 0) inFull++;
     if (entries.length === 0 && gaps.length === 0) silent.push(name);
   }
+  assert.equal(inFull, 4931);
   assert.deepEqual(silent, ['border-solid', 'box-border']);
 });
 
@@ -172,4 +188,31 @@ test('themes', async () => {
   assert.match(reasons('md:p-1', themed)[0], /^V1 has no condition for @media \(width >= 50rem\)/);
   assert.match(reasons('dark:p-1', themed)[0], /^V1 has no condition for /);
   await assert.rejects(loadTranslator('@theme {'));
+});
+
+test('a theme with a prefix', async () => {
+  const prefixed = await loadTranslator(`
+    @theme prefix(tw) {
+      --color-brand: red;
+      --color-accent: var(--tw-color-brand);
+      --color-lost: var(--color-brand);
+    }`);
+  assert.deepEqual(values('tw:bg-brand/50', prefixed), { 'background-color': ['color_rgba8', [255, 0, 0, 128]] });
+  assert.deepEqual(values('tw:bg-accent', prefixed), { 'background-color': ['color_rgba8', [255, 0, 0, 255]] });
+  assert.deepEqual(values('tw:w-4', prefixed), { width: ['milli_px', 16000] });
+  assert.deepEqual(reasons('tw:bg-lost', prefixed), ['V1 has no CSS variables, and --color-brand is not in the theme']);
+  // Only a variable that another class can set is one that the rule reads.
+  assert.deepEqual([...translate('tw:text-lg', prefixed).rules[0].links.reads.keys()], ['--tw-leading']);
+  assert.equal(translate('w-4', prefixed).isKnown, false);
+});
+
+test('utilities of the app', async () => {
+  const own = await loadTranslator(`
+    @theme { --number: 12; --pair: 1px 2px; }
+    @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }`);
+  assert.deepEqual(values('cut', own), { display: ['enum', 4], 'max-lines': ['int32', 2], width: ['milli_px', 5000] });
+  assert.deepEqual(values('m-(--pair)', own), values('m-[1px_2px]'));
+  // In a browser the two stay two tokens.
+  assert.equal(translate('[width:var(--number)px]', own).gaps.length, 1);
+  assert.equal(translate('[padding:var(--number)px]', own).gaps.length, 1);
 });

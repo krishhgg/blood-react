@@ -7,7 +7,8 @@ import {
   type ComponentValue,
 } from '@csstools/css-parser-algorithms';
 import {
-  isTokenComma, isTokenDimension, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString, tokenize,
+  NumberType, isTokenComma, isTokenDelim, isTokenDimension, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
+  isTokenWhitespace, tokenize,
 } from '@csstools/css-tokenizer';
 import { STYLE_PROPERTIES, STYLE_WIDE_KEYWORDS } from '../../../style/v1/constants.js';
 
@@ -50,6 +51,9 @@ const KEYWORD_VALUES: { readonly [css in StyleProperty]?: Readonly<Record<string
 };
 /** Where 1em is 100%. */
 const EM_IS_PERCENT: ReadonlySet<StyleProperty> = new Set(['font-size', 'line-height', 'letter-spacing']);
+const CALCULABLE = /^(?:px|cm|mm|q|in|pt|pc|r?em)$/i;
+/** Keywords that every property takes, but only as its whole value. */
+const WIDE_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i;
 
 export const parseList = (text: string): ComponentValue[] => parseListOfComponentValues(tokenize({ css: text }));
 const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
@@ -70,6 +74,8 @@ export function splitAtSpaces(text: string): string[] {
   return parts;
 }
 
+export const isWideKeyword = (text: string): boolean => WIDE_KEYWORD.test(text);
+
 export function translateValue(property: StyleProperty, text: string): StyleValue {
   const accepts: Accepts = STYLE_PROPERTIES[property].accepts;
   const keyword = splitAtSpaces(text).join(' ').toLowerCase();
@@ -77,8 +83,8 @@ export function translateValue(property: StyleProperty, text: string): StyleValu
   if (keyword === 'inherit' || keyword === 'initial') return wideKeyword(keyword);
   const number = accepts.enum && Object.hasOwn(accepts.enum, keyword) ? accepts.enum[keyword] : undefined;
   if (number !== undefined) return { kind: 'enum', value: number };
-  const meaning = KEYWORD_VALUES[property]?.[keyword];
-  if (meaning !== undefined) return translateValue(property, meaning);
+  const meanings = KEYWORD_VALUES[property];
+  if (meanings && Object.hasOwn(meanings, keyword)) return translateValue(property, meanings[keyword]!);
 
   if (accepts.color_rgba8) return { kind: 'color_rgba8', value: translateColor(text) };
   if (accepts.string) return { kind: 'string', value: translateFamilies(text) };
@@ -99,13 +105,16 @@ function trackCount(text: string, range: Range): number {
 }
 
 function translateNumber(property: StyleProperty, accepts: Accepts, text: string): StyleValue {
-  const { value, unit, isCalculated } = evaluate(text);
+  const { value, unit, isCalculated, isInteger } = evaluate(text);
+  // Before rounding, which can make a small negative number 0.
+  if (value < 0 && !isCalculated && !accepts.float64?.clamp && minimum(accepts, unit) === 0) throw outOfRange();
   if (unit === '' && accepts.float64) {
     return { kind: 'float64', value: intoRange(value, accepts.float64, isCalculated) };
   }
   if (unit === '' && accepts.int32) {
-    // calc() rounds halves up. Without it CSS rejects a fraction, except in font-weight.
-    if (!isCalculated && !Number.isInteger(value)) throw new Unsupported(`${text.trim()} is not a whole number`);
+    // calc() rounds halves up. Without it CSS rejects even 1.0, except in font-weight.
+    const isWhole = isInteger || (property === 'font-weight' && Number.isInteger(value));
+    if (!isCalculated && !isWhole) throw new Unsupported(`${text.trim()} is not a whole number`);
     return { kind: 'int32', value: intoRange(intoI32(Math.floor(value + 0.5)), accepts.int32, isCalculated) };
   }
   if (unit === '%' && accepts.float64?.clamp) {
@@ -131,11 +140,22 @@ const milliPercent = (percent: number) => intoI32(Math.trunc(withoutNoise(percen
 
 function intoRange(value: number, { min = -Infinity, max = Infinity, clamp }: Range, isCalculated: boolean): number {
   if (value >= min && value <= max) return value;
-  if (!clamp && !isCalculated) throw new Unsupported('the value is outside the range of the property');
+  if (!clamp && !isCalculated) throw outOfRange();
   return Math.min(Math.max(value, min), max);
 }
 
-interface Quantity { readonly value: number; readonly unit: string; readonly isCalculated: boolean }
+const outOfRange = () => new Unsupported('the value is outside the range of the property');
+
+const minimum = (accepts: Accepts, unit: string): number | undefined =>
+  (unit === '%' || unit === 'em' ? accepts.percent_milli : unit === 'px' ? accepts.milli_px : accepts.float64)?.min;
+
+interface Quantity {
+  readonly value: number;
+  readonly unit: string;
+  readonly isCalculated: boolean;
+  /** Written as a whole number: `1`, but not `1.0` or `1e0`. */
+  readonly isInteger: boolean;
+}
 
 function evaluate(text: string): Quantity {
   const nodes = parseList(text).filter(node => !isSpace(node));
@@ -143,11 +163,28 @@ function evaluate(text: string): Quantity {
   if (node === undefined || nodes.length > 1 || !(isFunctionNode(node) || (isTokenNode(node) && isNumeric(node)))) {
     throw noForm(text);
   }
+  if (isFunctionNode(node)) checkMath(node);
   // The wrapper lets calc() also bring a plain 1in to px.
   const result = calc(`calc(${withoutRem(text)})`, { precision: 17, toCanonicalUnits: true });
   const { value, unit } = readResult(result, text);
-  if (Number.isNaN(value)) return { value: 0, unit, isCalculated: true };
-  return { value: unit === '' && !Number.isFinite(value) ? Math.sign(value) * Number.MAX_VALUE : value, unit, isCalculated: isFunctionNode(node) };
+  if (Number.isNaN(value)) return { value: 0, unit, isCalculated: true, isInteger: false };
+  return {
+    value: unit === '' && !Number.isFinite(value) ? Math.sign(value) * Number.MAX_VALUE : value,
+    unit,
+    isCalculated: isFunctionNode(node),
+    isInteger: isTokenNode(node) && isTokenNumber(node.value) && node.value[4].type === NumberType.Integer,
+  };
+}
+
+/** `calc` takes any unit, even `fr` and the one of `1px-2`, and signs without spaces. CSS does not. */
+function checkMath(node: ComponentValue): void {
+  const tokens = node.tokens();
+  const isSpaceAt = (i: number) => tokens[i] !== undefined && isTokenWhitespace(tokens[i]);
+  tokens.forEach((token, i) => {
+    const isSign = isTokenDelim(token) && /^[+-]$/.test(token[4].value);
+    if (isSign && !(isSpaceAt(i - 1) && isSpaceAt(i + 1))) throw new Unsupported(`${token[4].value} needs a space on both sides`);
+    if (isTokenDimension(token) && !CALCULABLE.test(token[4].unit)) throw new Unsupported(`V1 has no unit ${token[4].unit.toLowerCase()} here`);
+  });
 }
 
 const isNumeric = (node: ComponentValue): boolean =>

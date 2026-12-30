@@ -128,7 +128,7 @@ function translateDeclarations(
 ): UnplacedRule {
   const own = declarations.filter(({ property }) => property.startsWith('--tw-'));
   const variables = { theme, tailwind: new Map([...initial, ...own.map(({ property, value }) => [property, value] as const)]) };
-  const isLineClamp = declarations.some(({ property }) => property === '-webkit-line-clamp');
+  const lineClamp = declarations.find(({ property }) => property === '-webkit-line-clamp')?.value;
   const entries = new Map<number, StyleEntry>();
   const reads = new Map<string, number[]>();
   const borders = new Map<number, BorderState>();
@@ -140,8 +140,7 @@ function translateDeclarations(
       else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
       continue;
     }
-    // `max-lines` needs no special display.
-    if (isLineClamp && (property === 'display' || property === '-webkit-box-orient')) continue;
+    if (lineClamp !== undefined && isForLineClamp(property, value, lineClamp)) continue;
     if (important) {
       report(declaration, 'V1 has no !important');
       continue;
@@ -164,6 +163,12 @@ function translateDeclarations(
     }
   }
   return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
+}
+
+/** Whether `line-clamp-*` only has the declaration for the special box that a clamp needs in CSS. `max-lines` needs none. */
+function isForLineClamp(property: string, value: string, lineClamp: string): boolean {
+  const [display, orient] = lineClamp === 'unset' ? ['block', 'horizontal'] : ['-webkit-box', 'vertical'];
+  return (property === 'display' && value === display) || (property === '-webkit-box-orient' && value === orient);
 }
 
 const idOf = (css: StyleProperty): number => STYLE_PROPERTIES[css].id;

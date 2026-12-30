@@ -2,13 +2,12 @@
 
 import contract from '../../../style/v1/contract.json' with { type: 'json' };
 import { STYLE_ALIASES, STYLE_PROPERTIES } from '../../../style/v1/constants.js';
-import { Unsupported, splitAtSpaces, translateValue, type StyleProperty, type StyleValue } from './values.js';
+import { Unsupported, isWideKeyword, splitAtSpaces, translateValue, type StyleProperty, type StyleValue } from './values.js';
 
 export type Translated = readonly (readonly [StyleProperty, StyleValue])[];
 
 const GAPS: ReadonlySet<string> = new Set(contract.gaps.flatMap(gap => gap.css));
 const NOT_PLANNED: ReadonlySet<string> = new Set(contract.unsupported);
-const WIDE_KEYWORD = /^(?:inherit|initial|unset)$/i;
 const BORDER_WIDTHS = STYLE_ALIASES['border-width'];
 
 type BorderWidth = (typeof BORDER_WIDTHS)[number];
@@ -54,10 +53,17 @@ function translateBorderStyle(sides: readonly BorderWidth[], text: string): Tran
   throw new Unsupported('V1 only has solid borders');
 }
 
+/** The parts of a shorthand. A keyword such as `inherit` has to stand alone. */
+function shorthandParts(property: string, text: string): string[] {
+  const parts = splitAtSpaces(text);
+  if (parts.length > 1 && parts.some(isWideKeyword)) throw new Unsupported(`${property} does not take ${text.trim()}`);
+  return parts;
+}
+
 /** Gives 1 to 4 values to the properties of an alias, which stand in the order of CSS. */
 function translateAlias(alias: keyof typeof STYLE_ALIASES, text: string): Translated {
   const properties: readonly StyleProperty[] = STYLE_ALIASES[alias];
-  const parts = splitAtSpaces(text);
+  const parts = shorthandParts(alias, text);
   if (parts.length === 0 || parts.length > properties.length) throw new Unsupported(`${alias} does not take ${text.trim()}`);
   return properties.map((property, i) => {
     // The left side takes the value of the right one, and the bottom that of the top.
@@ -67,7 +73,7 @@ function translateAlias(alias: keyof typeof STYLE_ALIASES, text: string): Transl
 }
 
 function translateFlex(text: string): Translated {
-  const [grow, shrink, basis] = flexParts(splitAtSpaces(text), text);
+  const [grow, shrink, basis] = flexParts(shorthandParts('flex', text), text);
   return [
     ['flex-grow', translateValue('flex-grow', grow)],
     ['flex-shrink', translateValue('flex-shrink', shrink)],
@@ -76,17 +82,19 @@ function translateFlex(text: string): Translated {
 }
 
 function flexParts(parts: readonly string[], text: string): readonly [string, string, string] {
-  const [first = '', second] = parts;
-  if (parts.length === 1 && WIDE_KEYWORD.test(first)) return [first, first, first];
+  const [first = ''] = parts;
+  if (parts.length === 1 && isWideKeyword(first)) return [first, first, first];
   if (parts.length === 1 && first.toLowerCase() === 'none') return ['0', '0', 'auto'];
-  const numbers = parts.findIndex(part => !isNumber(part));
-  const count = numbers < 0 ? parts.length : numbers;
-  const basis = parts[count];
-  if (parts.length === 0 || parts.length > 3 || count > 2 || parts.length > count + 1) {
+  // The basis comes before or after the numbers. A 0 without a unit is only the basis after two of them.
+  const isBasis = parts.map((part, i) => !isNumber(part) || (i === 2 && Number(part) === 0));
+  const at = isBasis.indexOf(true);
+  const [grow = '1', shrink = '1', ...rest] = parts.filter((_, i) => i !== at);
+  const isBetween = at === 1 && parts.length === 3;
+  if (parts.length === 0 || rest.length > 0 || isBetween || isBasis.lastIndexOf(true) !== at) {
     throw new Unsupported(`V1 has no form for flex: ${text.trim()}`);
   }
   // Without a basis it is 0%, as in Chromium.
-  return [count > 0 ? first : '1', count > 1 ? second! : '1', basis ?? '0%'];
+  return [grow, shrink, parts[at] ?? '0%'];
 }
 
 function isNumber(text: string): boolean {

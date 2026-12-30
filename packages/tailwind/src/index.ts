@@ -18,7 +18,8 @@ export interface Translator {
 /** `theme` is CSS for Tailwind, such as `@theme { --color-brand: #123456 }`. */
 export async function loadTranslator(theme?: string): Promise<Translator> {
   const design = await loadDesign(theme);
-  const themeVariable = (name: string) => design.resolveThemeValue(name);
+  const prefix = design.theme.prefix ? `--${design.theme.prefix}-` : '--';
+  const themeVariable = (name: string) => name.startsWith(prefix) ? design.resolveThemeValue(`--${name.slice(prefix.length)}`) : undefined;
 
   function translate(names: Iterable<string>): Map<string, TranslatedClass> {
     const unique = [...new Set(names)];
