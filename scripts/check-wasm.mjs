@@ -126,25 +126,30 @@ function checkGrowth(program) {
 
 /** The commit that could change the most entries, of a node that isn't there. Undoing nothing must not take much memory. */
 function checkRefusedCommit(program) {
-  const opBytes = 21 + 4 * C.MAX_STYLE_OVERRIDES_PER_OP;
-  const op_count = Math.floor(C.MAX_COMMIT_PAYLOAD_BYTES / opBytes);
-  const op = encodeOpsPayload([{ opcode: C.OP_SET_STYLE, node_id: { index: 1, gen: 1 }, style_flags: 0,
-    overrides: Array(C.MAX_STYLE_OVERRIDES_PER_OP).fill({ prop_id: 1, val_kind: C.STYLE_VAL_UNSET }) }]);
-  assert.equal(op.length, opBytes);
-  const payload = Buffer.concat(Array(op_count).fill(op));
+  const [headBytes, overrideBytes, most] = [21, 4, C.MAX_STYLE_OVERRIDES_PER_OP];
+  const opOf = (count) => encodeOpsPayload([{ opcode: C.OP_SET_STYLE, node_id: { index: 1, gen: 1 }, style_flags: 0,
+    overrides: Array(count).fill({ prop_id: 1, val_kind: C.STYLE_VAL_UNSET }) }]);
+  const op = opOf(most);
+  assert.equal(op.length, headBytes + most * overrideBytes);
+  const full = Math.floor(C.MAX_COMMIT_PAYLOAD_BYTES / op.length);
+  // A smaller operation takes what is left of the payload.
+  const rest = Math.floor((C.MAX_COMMIT_PAYLOAD_BYTES - full * op.length - headBytes) / overrideBytes);
+  assert.ok(rest > 0 && full < C.MAX_OPS_PER_COMMIT, 'the last operation has no room');
+  const payload = Buffer.concat([...Array(full).fill(op), opOf(rest)]);
+  assert.ok(payload.length <= C.MAX_COMMIT_PAYLOAD_BYTES && payload.length + overrideBytes > C.MAX_COMMIT_PAYLOAD_BYTES);
   const commit = (count, bytes) => command((w) => { w.u8(6); w.u64(1n); w.u32(count); w.u32(bytes.length); w.bytes(bytes); });
   const root = command((w) => { w.u8(1); w.u32(1); w.u64(1n); w.u64(1n); });
   const module = new WasmProgram(program);
   const sizes = [];
   // The first commit fails too, once the module holds all commands.
-  for (const line of module.lines(Buffer.concat([root, commit(1, op), commit(op_count, payload)]))) {
+  for (const line of module.lines(Buffer.concat([root, commit(1, op), commit(full + 1, payload)]))) {
     assert.match(line, new RegExp(`^rejected ${C.ERR_NODE_NOT_FOUND} 0 `));
     sizes.push(module.view({ at: 0, size: undefined }).length);
   }
   assert.equal(sizes.length, 2);
   const grown = sizes[1] - sizes[0];
   assert.ok(grown <= 16 * 2 ** 20, `a refused commit took ${grown} bytes`);
-  return { overrides: op_count * C.MAX_STYLE_OVERRIDES_PER_OP, grown };
+  return { overrides: full * most + rest, grown };
 }
 
 /** The rounds that `compare-lane.mjs --measure --wasm` measures. */
