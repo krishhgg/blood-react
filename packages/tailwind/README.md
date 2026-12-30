@@ -19,7 +19,7 @@ The theme is CSS for Tailwind: `@theme`, and also `@utility` and `@custom-varian
 
 ## Classes that change each other
 
-A few classes change what another class gives, through a CSS variable or the style of a border. In `leading-6 md:text-lg` the line height stays that of `leading-6`, and in `border-none md:border-2` there is no border. The rules of a single class cannot say this. `findConflicts` finds such classes in the list of one element, with the properties that they change. `finalValues` gives the values of a list under a set of conditions, but can be wrong for the properties that `findConflicts` names, and where a class has a gap.
+A few classes change what another class gives, through a CSS variable or the style of a border. In `leading-6 md:text-lg` the line height stays that of `leading-6`, and in `border-none md:border-2` there is no border. The rules of a single class cannot say this. `findConflicts` finds such classes in the list of one element, with the properties that they change. `finalValues` gives the values of a list under a set of conditions, written as by `conditionText`. The set needs all that are true: for `data-size="big"` both `data-[size]` and `data-[size=big]`. The values can be wrong for the properties that `findConflicts` names, and where a class has a gap.
 
 ## How it works
 
