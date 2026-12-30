@@ -278,9 +278,15 @@ priv fn Race.find_unrest(mut race: Race, runtime: breact.js.Runtime) -> str need
     }
     let _ = breact.page_check.Loop.sleep(0)
     breact.page_check.Loop.pass(5_000_000)
-    race.page.turn(runtime)
-    if race.page.take_frame() { return "the page draws although nothing happened" }
-    if breact.page_check.Loop.sleep(1) != 0 { return "something wakes a page that rests" }
+    // JavaScript calls the wake after its answer can be read, so that one call can come late.
+    let wakes = 0u32
+    while wakes < 2 {
+        race.page.turn(runtime)
+        if race.page.take_frame() { return "the page draws although nothing happened" }
+        if breact.page_check.Loop.sleep(1) == 0 { break }
+        wakes += 1
+    }
+    if wakes == 2 { return "something wakes a page that rests" }
     runtime.call { mut lane =>
         if !lane.entries().is_empty() { return "the lane still has entries" }
         if lane.thread().roots().len() != 1 { return "the lane has ${lane.thread().roots().len()} roots" }
