@@ -78,16 +78,16 @@ test "pending text in a box does not hold up the flow" {
     page.delays = true
     let layout = breact.layout.Layout.new()
     page.run += 1
-    assert layout.run(mut page, page.width, page.height) == .Pending
+    assert run(mut page, mut layout) == .Pending
     page.run += 1
-    assert layout.run(mut page, page.width, page.height) == .Pending
+    assert run(mut page, mut layout) == .Pending
     page.run += 1
     // The flow has its lines and is done, but the first box still waits for its own.
-    assert layout.run(mut page, page.width, page.height) == .Pending
+    assert run(mut page, mut layout) == .Pending
     assert layout.rect(2) == breact.layout.Rect { x: 0, y: 0, width: 50_000, height: 20_000 }
     page.delays = false
     let answers = computed(layout)
-    assert layout.run(mut page, page.width, page.height) == .Done
+    assert run(mut page, mut layout) == .Done
     assert computed(layout) - answers <= 4
     assert is_as_from_nothing(mut page, layout)
 }
@@ -99,12 +99,12 @@ test "the flow goes on while a changed text in a box is pending" {
     page.delays = true
     text_changed(mut page, mut layout, 4, "some words")
     page.run += 1
-    assert layout.run(mut page, page.width, page.height) == .Pending
+    assert run(mut page, mut layout) == .Pending
     // The text is not there yet. The spot of the box moves.
     page.nodes[1].style.height = .Px(30_000)
     layout.mark_style(1)
     let boxes = layout.counts().boxes
-    assert layout.run(mut page, page.width, page.height) == .Pending
+    assert run(mut page, mut layout) == .Pending
     assert layout.rect(2).y == 30_000
     // The box is not placed with old answers.
     assert layout.counts().boxes == boxes && layout.rect(3).y == 30_000
@@ -136,7 +136,7 @@ test "a box that goes away while it is pending leaves its place once" {
     page.delays = true
     let layout = breact.layout.Layout.new()
     page.run += 1
-    assert layout.run(mut page, page.width, page.height) == .Pending
+    assert run(mut page, mut layout) == .Pending
     page.nodes[1].style.position = .Static
     layout.forget(1)
     layout.mark_content(0)

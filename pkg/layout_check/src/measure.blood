@@ -59,7 +59,7 @@ priv fn sample(nodes: u64, step: Step, samples: u32) -> (Vec<u64>, u64) {
             _ => { change_text(mut page, mut layout, spread, step is .OtherHeight) }
         }
         let start = std.perf.now_ns()
-        let progress = layout.run(mut page, page.width, page.height)
+        let progress = run(mut page, mut layout)
         times.push(std.perf.now_ns() - start)
         assert progress == .Done
         if step is .FromNothing { answers += computed(layout) }
@@ -237,7 +237,7 @@ priv fn sample_canvas(step: CanvasStep) -> (Vec<u64>, u64) {
         change_canvas(mut page, mut layout, step, spread, i)
         let before = if step is .FromNothing { 0 } else { computed(layout) }
         let start = std.perf.now_ns()
-        let progress = layout.run(mut page, page.width, page.height)
+        let progress = run(mut page, mut layout)
         times.push(std.perf.now_ns() - start)
         assert progress == .Done
         answers += computed(layout) - before

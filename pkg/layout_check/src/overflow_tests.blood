@@ -132,7 +132,7 @@ test "two new nodes never share the data of an old one, also if a run had to sto
     page.delays = true
     let layout = breact.layout.Layout.new()
     // The first box is still on the lists.
-    assert layout.run(mut page, 400_000, 300_000) == .Pending
+    assert run(mut page, mut layout) == .Pending
     take_out(mut page, 1)
     layout.forget(1)
     layout.forget(2)
