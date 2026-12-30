@@ -68,4 +68,9 @@ void breact_host_drive_resize(uint64_t view, uint32_t width, uint32_t height, ui
 void breact_host_drive_scale(uint64_t view, uint32_t scale) { (void)view; (void)scale; }
 uint32_t breact_host_drive_is_key(uint64_t view) { (void)view; return 0; }
 uint32_t breact_host_drive_shader_sets(void) { return 0; }
+uint32_t breact_host_drive_live_views(void) { return 0; }
+uint32_t breact_host_drive_live_renderers(void) { return 0; }
+uint32_t breact_host_drive_live_windows(void) { return 0; }
+void breact_host_drive_keep(uint64_t object, uint32_t is_kept) { (void)object; (void)is_kept; }
+uint32_t breact_host_drive_is_virtual_gpu(void) { return 0; }
 uint64_t breact_host_drive_memory(uint32_t is_gpu) { (void)is_gpu; return 0; }
