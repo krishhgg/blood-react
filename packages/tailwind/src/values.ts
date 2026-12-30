@@ -51,7 +51,11 @@ const KEYWORD_VALUES: { readonly [css in StyleProperty]?: Readonly<Record<string
 };
 /** Where 1em is 100%. */
 const EM_IS_PERCENT: ReadonlySet<StyleProperty> = new Set(['font-size', 'line-height', 'letter-spacing']);
-const CALCULABLE = /^(?:px|cm|mm|q|in|pt|pc|r?em)$/i;
+/** The length of a unit in px, as a fraction. */
+const PX: Readonly<Record<string, readonly [bigint, bigint]>> = {
+  px: [1n, 1n], rem: [BigInt(ROOT_FONT_SIZE_PX), 1n], in: [96n, 1n], pc: [16n, 1n], pt: [4n, 3n],
+  cm: [4800n, 127n], mm: [480n, 127n], q: [120n, 127n],
+};
 /** Keywords that every property takes, but only as its whole value. */
 const WIDE_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i;
 
@@ -105,7 +109,7 @@ function trackCount(text: string, range: Range): number {
 }
 
 function translateNumber(property: StyleProperty, accepts: Accepts, text: string): StyleValue {
-  const { value, decimal, unit, isCalculated, isInteger } = evaluate(text);
+  const { value, decimal, factor, unit, isCalculated, isInteger } = evaluate(text);
   // Before rounding, which can make a small negative number 0.
   if (value < 0 && !isCalculated && !accepts.float64?.clamp && minimum(accepts, unit) === 0) throw outOfRange();
   if (unit === '' && accepts.float64) {
@@ -125,11 +129,11 @@ function translateNumber(property: StyleProperty, accepts: Accepts, text: string
     return { kind: 'float64', value: intoRange(value / 100, accepts.float64, isCalculated) };
   }
   if (accepts.milli_px && (unit === 'px' || (unit === '' && value === 0 && !isCalculated))) {
-    return { kind: 'milli_px', value: intoRange(shiftPoint(decimal, 3, 'nearest'), accepts.milli_px, isCalculated) };
+    return { kind: 'milli_px', value: intoRange(inThousandths(decimal, factor, 'nearest'), accepts.milli_px, isCalculated) };
   }
   const isPercent = unit === '%' || (unit === 'em' && EM_IS_PERCENT.has(property));
   if (accepts.percent_milli && isPercent) {
-    const milliPercent = shiftPoint(decimal, unit === 'em' ? 5 : 3, 'cut');
+    const milliPercent = inThousandths(decimal, unit === 'em' ? [100n, 1n] : [1n, 1n], 'cut');
     return { kind: 'percent_milli', value: intoRange(milliPercent, accepts.percent_milli, isCalculated) };
   }
   throw new Unsupported(unit === '' || unit === '%' || unit === 'px' ? `${property} does not take ${text.trim()}` :
@@ -138,13 +142,15 @@ function translateNumber(property: StyleProperty, accepts: Accepts, text: string
 
 /** Removes the error that a calculation leaves in the last digits, as in 0.29 * 100. */
 const withoutNoise = (value: number, digits: number) => Number(value.toPrecision(digits));
-/** Moves the point of a decimal number to the right and cuts or rounds what is behind it, halves away from zero. */
-function shiftPoint(decimal: string, places: number, rounding: 'cut' | 'nearest'): number {
+/** A decimal number times a fraction, in thousandths, without the error of floating point. Halves go away from zero. */
+function inThousandths(decimal: string, [over, under]: readonly [bigint, bigint], rounding: 'cut' | 'nearest'): number {
   const [, sign, whole = '', fraction = '', exponent = '0'] = /^([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d+))?$/i.exec(decimal)!;
-  const digits = whole + fraction;
-  const point = whole.length + Number(exponent) + places;
-  const kept = Number(`${point > 0 ? digits.slice(0, point) || 0 : 0}e${Math.max(point - digits.length, 0)}`);
-  const size = rounding === 'nearest' && point >= 0 && digits.charAt(point) >= '5' ? kept + 1 : kept;
+  const digits = BigInt(whole + fraction);
+  // Far above the largest number and far below the smallest, the exact power doesn't matter.
+  const power = Math.min(Math.max(Number(exponent) - fraction.length + 3, -whole.length - fraction.length - 9), 99);
+  const dividend = digits * over * 10n ** BigInt(Math.max(power, 0));
+  const divisor = under * 10n ** BigInt(Math.max(-power, 0));
+  const size = Number(rounding === 'nearest' ? (2n * dividend + divisor) / (2n * divisor) : dividend / divisor);
   return intoI32(sign === '-' ? -size : size);
 }
 const intoFinite = (value: number) => Math.min(Math.max(value, -Number.MAX_VALUE), Number.MAX_VALUE);
@@ -165,6 +171,8 @@ interface Quantity {
   readonly value: number;
   /** The digits as written, which can be more than `value` holds. Those of a calculation have no noise. */
   readonly decimal: string;
+  /** What to multiply `decimal` with to get px. */
+  readonly factor: readonly [bigint, bigint];
   readonly unit: string;
   readonly isCalculated: boolean;
   /** Written as a whole number: `1`, but not `1.0` or `1e0`. */
@@ -177,25 +185,23 @@ function evaluate(text: string): Quantity {
   if (node === undefined || nodes.length > 1 || !(isFunctionNode(node) || (isTokenNode(node) && isNumeric(node)))) {
     throw noForm(text);
   }
-  if (isFunctionNode(node)) checkMath(node);
-  const written = isTokenNode(node) ? writtenNumber(node) : undefined;
-  if (written) return written;
-  // The wrapper lets calc() also bring a plain 1in to px.
-  const result = calc(`calc(${forCalc(text)})`, { precision: 17, toCanonicalUnits: true });
+  if (isTokenNode(node)) return writtenNumber(node);
+  checkMath(node);
+  const result = calc(forCalc(node.toString()), { precision: 17, toCanonicalUnits: true });
   const { value, unit } = readResult(result, text);
   const finite = Number.isNaN(value) ? 0 : intoFinite(value);
   const decimal = String(withoutNoise(finite, 14));
-  return { value: finite, decimal, unit, isCalculated: isFunctionNode(node) || Number.isNaN(value), isInteger: false };
+  return { value: finite, decimal, factor: PX['px']!, unit, isCalculated: true, isInteger: false };
 }
 
-/** A number that needs no conversion. A length such as 1in does. */
-function writtenNumber({ value: token }: TokenNode): Quantity | undefined {
-  if (!isTokenNumber(token) && !isTokenPercentage(token) && !isTokenDimension(token)) return undefined;
-  const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit.toLowerCase();
-  if (!['', '%', 'px', 'em'].includes(unit)) return undefined;
+function writtenNumber({ value: token }: TokenNode): Quantity {
+  if (!isTokenNumber(token) && !isTokenPercentage(token) && !isTokenDimension(token)) throw new Error('not a number');
+  const written = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit.toLowerCase();
+  const isLength = Object.hasOwn(PX, written);
+  const factor = isLength ? PX[written]! : PX['px']!;
   const [decimal] = /^[+-]?[\d.]+(?:e[+-]?\d+)?/i.exec(token[1])!;
   const isInteger = isTokenNumber(token) && token[4].type === NumberType.Integer;
-  return { value: intoFinite(token[4].value), decimal, unit, isCalculated: false, isInteger };
+  return { value: intoFinite(token[4].value), decimal, factor, unit: isLength ? 'px' : written, isCalculated: false, isInteger };
 }
 
 /** `calc` takes any unit, even `fr` and the one of `1px-2`, and signs without spaces. CSS does not. */
@@ -205,7 +211,8 @@ function checkMath(node: ComponentValue): void {
   tokens.forEach((token, i) => {
     const isSign = isTokenDelim(token) && /^[+-]$/.test(token[4].value);
     if (isSign && !(isSpaceAt(i - 1) && isSpaceAt(i + 1))) throw new Unsupported(`${token[4].value} needs a space on both sides`);
-    if (isTokenDimension(token) && !CALCULABLE.test(token[4].unit)) throw new Unsupported(`V1 has no unit ${token[4].unit.toLowerCase()} here`);
+    const unit = isTokenDimension(token) ? token[4].unit.toLowerCase() : 'em';
+    if (unit !== 'em' && !Object.hasOwn(PX, unit)) throw new Unsupported(`V1 has no unit ${unit} here`);
   });
 }
 

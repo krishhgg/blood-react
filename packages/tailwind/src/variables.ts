@@ -9,6 +9,8 @@ export interface Variables {
   readonly theme: (name: string) => string | undefined;
   /** The variables that this rule sets. */
   readonly own: ReadonlyMap<string, string>;
+  /** The variables that other rules of the same class set. */
+  readonly elsewhere: ReadonlySet<string>;
   /** The initial values of `@property`. */
   readonly initial: ReadonlyMap<string, string>;
 }
@@ -39,6 +41,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
 
   function resolveNodes(nodes: readonly ComponentValue[], scope: Scope): string {
     return nodes.map(node => {
+      if (isSimpleBlockNode(node)) return `${node.startToken[1]}${resolveNodes(node.value, scope)}${node.endToken[1]}`;
       if (!isFunctionNode(node)) return node.toString();
       if (node.getName().toLowerCase() === 'var') return resolveVar(node.value, scope);
       return `${node.name[1]}${resolveNodes(node.value, scope)})`;
@@ -48,6 +51,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   function resolveVar(argument: readonly ComponentValue[], { own, open }: Scope): string {
     const { name, fallback } = readVar(argument);
     if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
+    if (own !== NONE && variables.elsewhere.has(name)) throw new Unsupported(`another rule of the class sets ${name}`);
     const isTailwinds = name.startsWith('--tw-');
     // With `prefix(tw)` the variables of the theme start with --tw- too.
     const theme = own.has(name) || variables.initial.has(name) ? undefined : variables.theme(name);

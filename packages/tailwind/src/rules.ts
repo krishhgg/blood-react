@@ -59,7 +59,8 @@ export function translateNodes(
   const rules: StyleRule[] = [];
   const gaps: StyleGap[] = [];
   for (const block of blocks) {
-    const translated = translateBlock(className, block, theme, initial);
+    const others = blocks.filter(other => other !== block).flatMap(({ declarations }) => declarations);
+    const translated = translateBlock(className, block, others, { theme, initial });
     gaps.push(...translated.gaps);
     if (translated.rule) rules.push({ ...translated.rule, order: firstOrder + rules.length });
   }
@@ -101,10 +102,11 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
 }
 
 type UnplacedRule = Omit<StyleRule, 'order'>;
+type Context = Pick<Variables, 'theme' | 'initial'>;
 type Report = (declaration: Declaration, reason: string) => void;
 
 function translateBlock(
-  className: string, block: Block, theme: Variables['theme'], initial: ReadonlyMap<string, string>,
+  className: string, block: Block, others: readonly Declaration[], context: Context,
 ): { rule?: UnplacedRule; gaps: StyleGap[] } {
   const { declarations } = block;
   const gaps: StyleGap[] = [];
@@ -117,17 +119,17 @@ function translateBlock(
     for (const declaration of declarations) report(declaration, `V1 has no condition for ${where}`);
     return { gaps };
   }
-  const rule = translateDeclarations(conditions, declarations, theme, initial, report);
+  const rule = translateDeclarations(conditions, declarations, others, context, report);
   const isEmpty = rule.entries.length + rule.links.borders.size + rule.links.sets.length === 0;
   return isEmpty ? { gaps } : { rule, gaps };
 }
 
 function translateDeclarations(
   conditions: readonly StyleCondition[], declarations: readonly Declaration[],
-  theme: Variables['theme'], initial: ReadonlyMap<string, string>, report: Report,
+  others: readonly Declaration[], context: Context, report: Report,
 ): UnplacedRule {
   const own = declarations.filter(({ property }) => property.startsWith('--tw-'));
-  const variables = { theme, own: ownVariables(declarations), initial };
+  const variables = { ...context, own: ownVariables(declarations), elsewhere: new Set(others.map(({ property }) => property)) };
   const isLineClamp = hasLineClamp(declarations);
   const entries = new Map<number, StyleEntry>();
   const reads = new Map<string, number[]>();
@@ -147,6 +149,7 @@ function translateDeclarations(
     }
     try {
       checkProperty(property);
+      if (sharesBorder(declaration, declarations, others)) throw new Unsupported('another rule of the class sets this border too');
       const resolved = resolveVariables(value, variables);
       const translated = translateDeclaration(property, resolved.text);
       const sides = borderSides(property).map(idOf);
@@ -165,6 +168,15 @@ function translateDeclarations(
   // A hidden border has no width, wherever the rule sets one.
   for (const [property, state] of borders) if (state === 'hidden') entries.set(property, { property, kind: 'milli_px', value: 0 });
   return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
+}
+
+/** Whether this is a border that is hidden or not solid somewhere in the class, and that `others` set too. */
+function sharesBorder({ property }: Declaration, own: readonly Declaration[], others: readonly Declaration[]): boolean {
+  const bordersOf = (name: string) => borderSides(name.replace(/width$/, 'style'));
+  const sides = bordersOf(property);
+  const isHere = (side: StyleProperty) => sides.some(name => name === side);
+  return others.some(other => bordersOf(other.property).some(isHere)) &&
+    [...own, ...others].some(other => borderSides(other.property).some(isHere) && other.value.trim().toLowerCase() !== 'solid');
 }
 
 function ownVariables(declarations: readonly Declaration[]): Map<string, string> {

@@ -206,6 +206,28 @@ test('a theme with a prefix', async () => {
   assert.equal(translate('w-4', prefixed).isKnown, false);
 });
 
+test('a utility with several rules', async () => {
+  const own = await loadTranslator(`
+    @theme { --number: 12px; }
+    @utility outer { --number: 8px; height: 1px; @media (width >= 40rem) { width: var(--number); } }
+    @utility inner { width: var(--number); @media (width >= 40rem) { --number: 8px; } }
+    @utility each { --number: 8px; width: var(--number); @media (width >= 40rem) { height: 2px; } }
+    @utility hidden-outside { border-style: none; @media (width >= 40rem) { border-width: 2px; } }
+    @utility hidden-inside { border-width: 2px; @media (width >= 40rem) { border-top-style: hidden; } }
+    @utility solid { border-style: solid; border-width: 1px; @media (width >= 40rem) { border-width: 2px; } }`);
+  const css = name => translate(name, own).rules.flatMap(rule => rule.entries.map(({ property, value }) =>
+    [...rule.conditions.map(conditionText), contract.properties[property - 1].css, value].join(' ')));
+  // Which value counts depends on the condition of the other rule.
+  assert.deepEqual(css('outer'), ['height 1000']);
+  assert.deepEqual(reasons('outer', own), ['V1 has no CSS variables', 'another rule of the class sets --number']);
+  assert.deepEqual(css('inner'), []);
+  assert.deepEqual(css('each'), ['width 8000', 'sm height 2000']);
+  const shared = 'another rule of the class sets this border too';
+  assert.deepEqual([css('hidden-outside'), reasons('hidden-outside', own)], [[], [shared, shared]]);
+  assert.deepEqual([css('hidden-inside'), reasons('hidden-inside', own)], [[], [shared, shared]]);
+  assert.deepEqual(css('solid').slice(3), ['border-left-width 1000', 'sm border-top-width 2000', 'sm border-right-width 2000', 'sm border-bottom-width 2000', 'sm border-left-width 2000']);
+});
+
 test('utilities of the app', async () => {
   const own = await loadTranslator(`
     @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --shown: var(--tw-shown, 4px); }
@@ -243,6 +265,7 @@ test('utilities of the app', async () => {
   });
   assert.deepEqual(reasons('[z-index:var(--number,1_!_2)]', own), ['the fallback of --number is not valid']);
   assert.deepEqual(values('[z-index:var(--number,)]', own), { 'z-index': ['int32', 12] });
+  assert.deepEqual(values('w-[calc((var(--base)_+_2px)*2)]', own), { width: ['milli_px', 10000] });
   assert.deepEqual(values('spaced', own), { 'z-index': ['int32', 12] });
   assert.deepEqual(values('m-(--pair)', own), values('m-[1px_2px]'));
   // In a browser the two stay two tokens.

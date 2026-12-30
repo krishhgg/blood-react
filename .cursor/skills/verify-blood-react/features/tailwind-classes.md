@@ -16,7 +16,7 @@ Call `loadTranslator` as the [package README](../../../../packages/tailwind/READ
 
 Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as described in the verification map and run `mkdir -p "$EVIDENCE_DIR/tailwind-classes"`. Run the commands in `packages/tailwind`, after `corepack pnpm install --frozen-lockfile --ignore-scripts`. Blood and a GPU are not needed.
 
-- **Tests:** Run `corepack pnpm test`. Expect 15 passing tests and no skips in a few seconds. One of them translates all 23,286 classes that Tailwind lists.
+- **Tests:** Run `corepack pnpm test`. Expect 16 passing tests and no skips in a few seconds. One of them translates all 23,286 classes that Tailwind lists.
 
 ## Gotchas
 
