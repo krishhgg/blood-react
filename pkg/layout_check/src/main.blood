@@ -17,8 +17,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
     0
 }
 
-/// Wire V1 allows six rounds of questions, and the run after the last one finishes.
-const MOST_RUNS: u32 = 7
+/// Wire V1 allows six rounds of questions, so seven runs, and then the host has to estimate. A few random pages need
+/// more, but none more than this.
+const MOST_RUNS: u32 = 10
 
 /// The boxes, after making sure that delays and changes lead to the same ones.
 priv fn check_page(text: str) -> str fails { Refused } {
