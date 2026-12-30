@@ -31,7 +31,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 
 ## Gotchas
 
-- With `--engine vm`, leave out the tests with random commits (`--skip-tag native`), because they need more memory than the VM allows.
+- With `--engine vm`, leave out the tests that are tagged `native` (`--skip-tag native`), because they need more memory than the VM allows.
 - The text comes from a simple font of the tests, in which each letter is 8 px wide at 16 px. Real fonts need a Mac.
 - The place of a `sticky` box is the one without scrolling, also in a measure.
 - Style tables, `hover` and other conditions are not there yet. A node has only the values that `OP_SET_STYLE` gives it.
