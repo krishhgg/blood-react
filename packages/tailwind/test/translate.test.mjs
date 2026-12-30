@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { accepts, loadContract } from '../../../scripts/style-contract.mjs';
 import { conditionText, loadTranslator } from '../dist/packages/tailwind/src/index.js';
-import { loadDesign } from '../dist/packages/tailwind/src/tailwind.js';
+import { TAILWINDS_VARIABLES, loadDesign } from '../dist/packages/tailwind/src/tailwind.js';
 
 const contract = loadContract();
 const plain = await loadTranslator();
@@ -156,6 +156,8 @@ test('what V1 cannot carry is reported', () => {
 test('every class that Tailwind lists gives accepted values or a reason', async () => {
   const names = (await loadDesign()).getClassList().map(([name]) => name);
   assert.equal(names.length, 23286);
+  const css = JSON.stringify((await loadDesign()).candidatesToAst(names));
+  assert.deepEqual(new Set(css.match(/--tw-[\w-]*\w/g)), TAILWINDS_VARIABLES);
   const silent = [];
   let inFull = 0;
   for (const { name, isKnown, rules, gaps } of plain.translate(names).values()) {
@@ -241,13 +243,38 @@ test('variables that another element or stylesheet sets', async () => {
     assert.deepEqual(values(`${start}[width:var(${name.replace('far', 'near')},3px)]`, own), { width: ['milli_px', 1000] });
   }
   // `border-none` on a parent sets it, and only `border` keeps it from the children.
-  assert.deepEqual(reasons('[display:var(--tw-border-style,flex)]'), ['V1 has no CSS variables, and a parent can set --tw-border-style']);
+  const others = name => [`V1 has no CSS variables, and another element can set ${name}`];
+  assert.deepEqual(reasons('[display:var(--tw-border-style,flex)]'), others('--tw-border-style'));
   assert.deepEqual(reasons('border'), []);
+  // The theme sets it on the root element, and `leading-6` keeps that from every element.
+  for (const [theme, start] of [['@theme { --tw-border-style: flex; --tw-leading: 3px; }', ''], ['@theme prefix(tw) { --border-style: flex; --leading: 3px; }', 'tw:']]) {
+    const own = await loadTranslator(theme);
+    assert.deepEqual(reasons(`${start}[display:var(--tw-border-style,grid)]`, own), others('--tw-border-style'));
+    assert.deepEqual(reasons(`${start}text-sm`, own), others('--tw-leading'));
+    assert.deepEqual(reasons(`${start}leading-6`, own), []);
+  }
+  // Only Tailwind's own names are special.
+  assert.deepEqual(reasons('[width:var(--tw-mine,3px)]'), ['V1 has no CSS variables, and --tw-mine is not in the theme']);
+});
+
+test('variables of the theme that Tailwind writes', async () => {
+  const own = await loadTranslator(String.raw`
+    @theme { --number: 12; --half\.5: 13; --hidden: calc(1*var(--number)); --shown: calc(1 * var(--number)); }
+    @utility tight { z-index: calc(1*var(--number)); }
+    @utility loose { z-index: calc(1* var(--number)); }
+    @utility lines { z-index: calc(1 *\r\n var(\r\n--number\r\n)); }`.replaceAll('\\r\\n', '\r\n').replaceAll('\\\\', '\\'));
+  const written = ['[z-index:var(--number)]', '[z-index:var(--number/**/)]', '[z-index:var(/**/--number)]', '[z-index:var(/**/_--number_/**/,2)]',
+    '[z-index:CALC(var(--number))]', '[z-index:calc(1*var(--number))]', '[z-index:var(--number,VAR(--number))]', 'z-(--shown)', 'loose', 'lines'];
+  for (const name of written) assert.deepEqual(values(name, own), { 'z-index': ['int32', 12] }, name);
+  assert.deepEqual(values(String.raw`z-(--half\.5)`, own), { 'z-index': ['int32', 13] });
+  // The browser does not have these, as Tailwind reads `1*var` as the name of a function.
+  const missing = ['[z-index:VAR(--number)]', String.raw`[z-index:v\61r(--number)]`, `[z-index:var(/*'*/--number/*'*/)]`, 'z-(--hidden)', 'tight'];
+  for (const name of missing) assert.deepEqual(reasons(name, own), ['Tailwind does not see that the class uses --number'], name);
 });
 
 test('utilities of the app', async () => {
   const own = await loadTranslator(`
-    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --shown: var(--tw-shown, 4px); }
+    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --from-page: var(--tw-leading, 4px); }
     @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }
     @utility upright { display: grid; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     @utility uncut { display: block; -webkit-line-clamp: unset; }
@@ -284,7 +311,8 @@ test('utilities of the app', async () => {
   assert.deepEqual(width('local'), [['width', 5000]]);
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);
-  assert.equal(translate('w-(--shown)', own).rules[0].links.reads.size, 0);
+  // A class of that element can set the other one.
+  assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and another element can set --tw-leading']);
   assert.deepEqual(width('strong'), [['width', 6000]]);
   assert.deepEqual(width('unset'), [['width', 8000]]);
   assert.deepEqual(width('nested'), [['width', 9000]]);
@@ -298,11 +326,10 @@ test('utilities of the app', async () => {
   assert.deepEqual(values('hidden-first', own), {
     'border-top-width': ['milli_px', 2000], 'border-right-width': ['milli_px', 0], 'border-bottom-width': ['milli_px', 0], 'border-left-width': ['milli_px', 0],
   });
-  // Tailwind doesn't find the variable, so the stylesheet can be without it.
-  for (const text of ['VAR(--number)', 'var(--number/**/)', 'var(--gone,VAR(--number))']) {
-    assert.deepEqual(reasons(`[z-index:${text}]`, own), ['Tailwind only finds --number when it is written as var(--number)'], text);
-  }
   assert.deepEqual(reasons('[z-index:var(--number,1_!_2)]', own), ['the fallback of --number is not valid']);
+  for (const text of ['1/*', '"1', 'var(--number,[(1/*)*/])']) {
+    assert.deepEqual(reasons(`[z-index:${text}]`, own), [`${text} is not valid CSS`]);
+  }
   assert.deepEqual(values('[z-index:var(--number,)]', own), { 'z-index': ['int32', 12] });
   assert.deepEqual(values('w-[calc((var(--base)_+_2px)*2)]', own), { width: ['milli_px', 10000] });
   assert.deepEqual(values('spaced', own), { 'z-index': ['int32', 12] });

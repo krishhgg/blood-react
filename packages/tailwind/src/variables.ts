@@ -1,7 +1,8 @@
 /** Replaces `var()` in a value. */
 
-import { isCommentNode, isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
+import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
 import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
+import { TAILWINDS_VARIABLES } from './tailwind.js';
 import { Unsupported, isSpace, isWideKeyword, parseList } from './values.js';
 
 export interface Variables {
@@ -24,6 +25,8 @@ export interface Resolved {
 interface Scope {
   /** What the rule sets. The theme stands on the root element, so its values don't see that. */
   readonly own: ReadonlyMap<string, string>;
+  /** The variables that Tailwind finds in the same value. */
+  readonly found: ReadonlySet<string>;
   /** The variables around this place, to find one that refers to itself. */
   readonly open: readonly string[];
 }
@@ -36,10 +39,10 @@ export const BORDER_STYLE = '--tw-border-style';
 export function resolveVariables(text: string, variables: Variables): Resolved {
   const reads: string[] = [];
 
-  function resolveText(value: string, scope: Scope): string {
+  function resolveText(value: string, scope: Omit<Scope, 'found'>): string {
     const nodes = parseList(value);
     checkSyntax(nodes);
-    return resolveNodes(nodes, scope);
+    return resolveNodes(nodes, { ...scope, found: findVariables(value) });
   }
 
   function resolveNodes(nodes: readonly ComponentValue[], scope: Scope): string {
@@ -51,24 +54,30 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     }).reduce(joinTokens, '');
   }
 
-  function resolveVar(argument: readonly ComponentValue[], { own, open }: Scope): string {
+  function resolveVar(argument: readonly ComponentValue[], scope: Scope): string {
+    const { own, open } = scope;
     const { name, fallback } = readVar(argument);
     if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
     if (own !== NONE && variables.elsewhere.has(name)) throw new Unsupported(`another rule of the class sets ${name}`);
-    const isTailwinds = name.startsWith('--tw-');
-    // With `prefix(tw)` the variables of the theme start with --tw- too.
-    const theme = own.has(name) || variables.registered.has(name) ? undefined : variables.theme(name);
-    if (theme !== undefined) return resolveText(theme, { own: NONE, open: [...open, name] });
-    // `border-dashed` sets it without registering it, as only `border` does.
-    if (name === BORDER_STYLE && !own.has(name) && !variables.registered.has(name)) {
-      throw new Unsupported(`V1 has no CSS variables, and a parent can set ${name}`);
+    const inside = { own, open: [...open, name] };
+    if (TAILWINDS_VARIABLES.has(name)) {
+      const isKept = own.has(name) || (own !== NONE && variables.registered.has(name));
+      // `border-dashed` sets it without registering it, as only `border` does.
+      if (!isKept && (own === NONE || name === BORDER_STYLE || variables.theme(name) !== undefined)) {
+        throw new Unsupported(`V1 has no CSS variables, and another element can set ${name}`);
+      }
+      reads.push(name);
+    } else if (!own.has(name)) {
+      const value = variables.theme(name);
+      if (value === undefined) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
+      // Tailwind only writes the variables of the theme that it finds in the CSS.
+      if (!scope.found.has(name)) throw new Unsupported(`Tailwind does not see that the class uses ${name}`);
+      return resolveText(value, { ...inside, own: NONE });
     }
-    if (isTailwinds && own !== NONE) reads.push(name);
     const value = ownValue(name, own.get(name)?.trim());
-    if (value !== undefined) return resolveText(value, { own, open: [...open, name] });
-    if (!isTailwinds && !own.has(name)) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
+    if (value !== undefined) return resolveText(value, inside);
     if (fallback === undefined) throw new Unsupported(`${name} has no value`);
-    return resolveNodes(fallback, { own, open });
+    return resolveNodes(fallback, scope);
   }
 
   /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
@@ -92,7 +101,6 @@ function readVar(argument: readonly ComponentValue[]): { name: string; fallback?
   // Without escapes, as the theme has it: --spacing-1.5 and not --spacing-1\\.5.
   const name = token && isTokenIdent(token) ? token[4].value : '';
   if (others.length > 0 || !/^--./.test(name)) throw new Unsupported(`var(${argument.join('')}) needs one name`);
-  if (beforeComma.some(isCommentNode)) throw notFound(name);
   if (comma < 0) return { name };
   const fallback = argument.slice(comma + 1);
   if (fallback.some(node => isTokenNode(node) && (isTokenSemicolon(node.value) || (isTokenDelim(node.value) && node.value[4].value === '!')))) {
@@ -101,17 +109,37 @@ function readVar(argument: readonly ComponentValue[]): { name: string; fallback?
   return { name, fallback };
 }
 
-/** Tailwind only writes the variables of the theme that it finds in the CSS, and it doesn't find `VAR(--x)` or `var(--x/**\/)`. */
-const notFound = (name: string) => new Unsupported(`Tailwind only finds ${name} when it is written as var(${name})`);
+/** Finds what Tailwind finds: `var(--x)`, but neither `VAR(--x)` nor the one in `2*var(--x)`. */
+function findVariables(value: string): Set<string> {
+  const found = new Set<string>();
+  /** For each open bracket, whether it is inside `var()`. */
+  const open: boolean[] = [];
+  let word = '';
+  // Escapes and strings belong to the word around them.
+  for (const [part] of value.matchAll(/\\[^]|"(?:\\[^]|[^\\"])*"|'(?:\\[^]|[^\\'])*'|[^]/g)) {
+    if (!/^[ \t\n:,=<>/()]$/.test(part)) {
+      word += part;
+      continue;
+    }
+    if (part === '(') open.push(open.at(-1) === true || word === 'var');
+    else if (open.at(-1) && word.startsWith('--')) found.add(identOf(word));
+    if (part === ')') open.pop();
+    word = '';
+  }
+  return found;
+}
+
+/** The name without escapes: --spacing-1.5 and not --spacing-1\\.5. */
+function identOf(css: string): string {
+  const [token] = tokenize({ css });
+  return token && isTokenIdent(token) && token[1] === css ? token[4].value : '';
+}
 
 /** A mistake in a fallback makes the whole value wrong, also when the fallback is not used. */
 function checkSyntax(nodes: readonly ComponentValue[]): void {
   for (const node of nodes) {
     if (!isFunctionNode(node) && !isSimpleBlockNode(node)) continue;
-    if (isFunctionNode(node) && isVar(node)) {
-      const { name } = readVar(node.value);
-      if (node.name[1] !== 'var(') throw notFound(name);
-    }
+    if (isFunctionNode(node) && isVar(node)) readVar(node.value);
     checkSyntax(node.value);
   }
 }

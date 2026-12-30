@@ -59,7 +59,12 @@ const PX: Readonly<Record<string, readonly [bigint, bigint]>> = {
 /** Keywords that every property takes, but only as its whole value. */
 const WIDE_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i;
 
-export const parseList = (text: string): ComponentValue[] => parseListOfComponentValues(tokenize({ css: text }));
+export function parseList(text: string): ComponentValue[] {
+  // Such as an open bracket, which also takes the CSS after the value.
+  const onParseError = () => { throw new Unsupported(`${text} is not valid CSS`); };
+  return parseListOfComponentValues(tokenize({ css: text }, { onParseError }), { onParseError });
+}
+
 export const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
 
 /** Splits `1px calc(1px + 2px)` at the spaces outside of functions. */
