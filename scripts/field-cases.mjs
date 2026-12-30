@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+/**
+ * The cases in which a text field is compared with one of the Mac, written to `text/v1/field-cases.json`.
+ *
+ *   node scripts/field-cases.mjs [--check]
+ *
+ * Each case has a text, the selection it starts with and commands. `[` and `|` are both ends of the selection, or
+ * `|` is the caret. A line is `columns` letters wide. A command is the selector of a key binding of the Mac, or
+ *
+ *   ["insertText", TEXT]
+ *   ["setMarkedText", TEXT, FROM, TO]   what an input method shows, with its own selection
+ *   ["unmarkText"], ["selectAll"], ["undo"], ["redo"]
+ *   ["word", AT], ["paragraph", AT]     a double and a triple click on a character
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { REPO_ROOT } from './style-contract.mjs';
+
+const CASES_PATH = 'text/v1/field-cases.json';
+const WIDE = 60;
+
+const words = 'one two, three.four  don\'t stop\n\nx_1 = f(a, b); 3.14 co-op\n  end';
+const wrapped = 'aaa bbb ccc ddd eee fff';
+
+const MOVES = ['moveLeft:', 'moveRight:', 'moveBackward:', 'moveForward:', 'moveUp:', 'moveDown:', 'moveWordLeft:', 'moveWordRight:',
+  'moveWordBackward:', 'moveWordForward:', 'moveToLeftEndOfLine:', 'moveToRightEndOfLine:', 'moveToBeginningOfLine:', 'moveToEndOfLine:',
+  'moveToBeginningOfParagraph:', 'moveToEndOfParagraph:', 'moveToBeginningOfDocument:', 'moveToEndOfDocument:'];
+const extending = (selector) => selector.replace(':', 'AndModifySelection:');
+const PARAGRAPH_MOVES = ['moveParagraphBackwardAndModifySelection:', 'moveParagraphForwardAndModifySelection:'];
+const DELETES = ['deleteBackward:', 'deleteForward:', 'deleteWordBackward:', 'deleteWordForward:', 'deleteToBeginningOfLine:', 'deleteToEndOfLine:',
+  'deleteToBeginningOfParagraph:', 'deleteToEndOfParagraph:'];
+
+const times = (count, command) => Array(count).fill(command);
+const typed = (text) => [...text].map((each) => ['insertText', each]);
+
+function casesByHand() {
+  const cases = [];
+  const add = (name, text, commands, columns = WIDE) => cases.push({ name, text, columns, commands });
+  for (const selector of ['moveWordLeft:', 'moveWordRight:', extending('moveWordLeft:'), extending('moveWordRight:'), 'deleteWordBackward:', 'deleteWordForward:']) {
+    const isBack = /Left|Backward/.test(selector);
+    add(`words, ${selector}`, isBack ? `${words}|` : `|${words}`, times(24, selector));
+  }
+  for (const selector of [...MOVES, ...MOVES.map(extending), ...PARAGRAPH_MOVES]) {
+    for (const [name, text] of [['a selection', 'ab cd\nef [gh ij| kl\nmn op'], ['a selection to the left', 'ab cd\nef |gh ij[ kl\nmn op'], ['a selection of lines', 'ab c[d\nef gh\nij| kl'], ['a caret', 'ab cd\nef gh| ij\nkl']]) {
+      add(`${name}, ${selector}`, text, times(3, selector));
+    }
+  }
+  for (const selector of DELETES) {
+    add(`from the middle, ${selector}`, 'ab cd\nef gh| ij\nkl mn', times(4, selector));
+    add(`a selection, ${selector}`, 'ab cd\nef [gh| ij\nkl mn', times(2, selector));
+    add(`wrapped, ${selector}`, 'aaa bbb cc|c ddd eee fff', times(3, selector), 8);
+  }
+  for (const [first, second] of [['moveToLeftEndOfLine:', 'moveToRightEndOfLine:'], ['moveToBeginningOfParagraph:', 'moveToEndOfParagraph:'], ['moveToBeginningOfDocument:', 'moveToEndOfDocument:'], ['moveWordLeft:', 'moveWordRight:'], ['moveLeft:', 'moveRight:'], ['moveUp:', 'moveDown:']]) {
+    add(`${first} and back, extending`, 'ab cd\nef gh| ij\nkl mn', [first, second, second, first].map(extending));
+    add(`${first} and back from a selection`, 'ab cd\nef [gh| ij\nkl mn', [first, second, second, first].map(extending));
+  }
+  add('columns', 'abcdef|\ngh\n\nijklmnop', [...times(4, 'moveDown:'), ...times(4, 'moveUp:'), 'moveLeft:', 'moveDown:', 'moveDown:']);
+  add('columns from the end of the text', 'abcdef\ngh|', ['moveDown:', 'moveUp:', 'moveUp:', 'moveDown:', 'moveDown:']);
+  add('columns, extending', 'abc|def\ngh\nijklmnop', [...times(4, extending('moveDown:')), ...times(5, extending('moveUp:'))]);
+  add('Option+Up', 'ab cd\nef gh| ij\nkl', times(3, ['moveBackward:', 'moveToBeginningOfParagraph:']).flat());
+  add('Option+Down', 'ab cd\nef gh| ij\nkl', times(3, ['moveForward:', 'moveToEndOfParagraph:']).flat());
+  add('wrapped, by letter', `|${wrapped}`, times(12, 'moveRight:'), 8);
+  add('wrapped, down', `a|${wrapped.slice(1)}`, [...times(4, 'moveDown:'), ...times(4, 'moveUp:')], 8);
+  add('wrapped, line ends', `aa|${wrapped.slice(2)}`, ['moveToRightEndOfLine:', 'moveToRightEndOfLine:', 'moveRight:', 'moveToLeftEndOfLine:', 'moveLeft:', 'moveToRightEndOfLine:', 'moveDown:', ['insertText', 'x']], 8);
+  add('wrapped, line ends, extending', `aa|${wrapped.slice(2)}`, ['moveToRightEndOfLine:', 'moveDown:', 'moveToLeftEndOfLine:', 'moveUp:'].map(extending), 8);
+  add('a long word', '|abcdefghijklmnopqrst uv', [...times(4, 'moveDown:'), 'moveToLeftEndOfLine:', 'moveUp:', 'moveToRightEndOfLine:'], 8);
+  add('an empty text', '|', [...MOVES, ...DELETES, 'insertNewline:', 'deleteBackward:']);
+  add('after the last line end', 'ab\n|', ['moveUp:', 'moveDown:', 'moveToLeftEndOfLine:', 'deleteToBeginningOfLine:', 'insertNewline:', 'moveUp:', 'moveUp:', 'moveDown:']);
+  add('emoji and marks', 'e\u0301👋🏽👨‍👩‍👧🇺🇸🇩🇪é|', times(6, 'moveLeft:'));
+  add('deleting emoji and marks', 'ae\u0301👋🏽👨‍👩‍👧🇺🇸🇩🇪é|', times(8, 'deleteBackward:'));
+  add('deleting emoji and marks forward', '|ae\u0301👋🏽👨‍👩‍👧🇺🇸🇩🇪é', times(8, 'deleteForward:'));
+  add('Chinese and Japanese', '|日本語のテキスト。カタカナ、漢字', times(8, 'moveWordRight:'));
+  add('right to left', 'ab |שלום עולם cd', times(14, 'moveRight:'));
+  add('right to left, back', 'ab שלום עולם c|d', times(14, 'moveLeft:'));
+  add('right to left, words', '|ab שלום עולם cd', [...times(5, 'moveWordRight:'), ...times(5, 'moveWordLeft:')]);
+  add('right to left, forward', '|ab שלום cd', times(10, 'moveForward:'));
+  add('right to left, a selection', 'ab ש[לו|ם cd', ['moveLeft:', extending('moveLeft:'), extending('moveLeft:'), extending('moveRight:'), 'moveRight:']);
+  for (const kind of ['word', 'paragraph']) {
+    for (const at of [0, 3, 4, 7, 9, 13, 14, 19, 21, 25, 30, 31, 32, 35, 39, 47, 53, 57, 60, 62]) add(`${kind} at ${at}`, `|${words}`, [[kind, at]]);
+  }
+  add('typing', '|', [...typed('ab c'), 'insertNewline:', ...typed('de'), 'deleteBackward:', ['insertText', '日本']]);
+  add('typing over a selection', 'a[bc|d', typed('xy'));
+  add('undo typing', '|', [...typed('ab c'), ['undo'], ['redo'], ['undo']]);
+  add('undo typing in two places', 'xy|', [...typed('ab'), 'moveLeft:', ...typed('cd'), ['undo'], ['undo'], ['redo'], ['redo']]);
+  add('undo typing over a selection', 'a[bc|d', [...typed('xy'), ['undo'], ['redo']]);
+  add('undo deleting', 'abcdef|', [...times(3, 'deleteBackward:'), ['undo'], ['redo']]);
+  add('undo deleting forward', 'ab|cdef', [...times(3, 'deleteForward:'), ['undo'], ['redo']]);
+  add('undo deleting words', 'ab cd ef|', [...times(2, 'deleteWordBackward:'), ['undo'], ['undo'], ['redo']]);
+  add('undo typing and deleting', '|', [...typed('abc'), 'deleteBackward:', 'deleteBackward:', ...typed('de'), ['undo'], ['undo'], ['undo']]);
+  add('undo a new line', 'ab|', [...typed('c'), 'insertNewline:', ...typed('d'), ['undo'], ['undo'], ['undo']]);
+  add('undo a deleted selection', 'a[bc|d', ['deleteBackward:', ['undo'], ['redo']]);
+  add('a composition', 'ab|c', [['setMarkedText', 'k', 1, 1], ['setMarkedText', 'か', 1, 1], ['setMarkedText', 'かん', 2, 2], ['insertText', '感'], ['undo'], ['redo']]);
+  add('a composition over a selection', 'a[bc|d', [['setMarkedText', 'k', 1, 1], ['setMarkedText', 'か', 0, 1], ['insertText', '化'], ['undo']]);
+  add('a composition that ends', 'ab|c', [['setMarkedText', 'かん', 0, 1], ['unmarkText'], ['insertText', 'x']]);
+  add('a composition that is given up', 'ab|c', [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ['insertText', 'x']]);
+  add('a composition that is given up over a selection', 'a[bc|d', [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ['undo']]);
+  add('moving in a composition', 'ab|c', [['setMarkedText', 'かん', 2, 2], 'moveLeft:', ['insertText', 'x']]);
+  add('select all', 'ab\ncd|', [['selectAll'], 'moveLeft:', ['selectAll'], 'moveDown:', ['selectAll'], extending('moveLeft:')]);
+  return cases;
+}
+
+/** The same numbers for a seed on every machine. */
+function randomFrom(seed) {
+  let state = seed;
+  const below = (count) => {
+    state = (state * 48271) % 2147483647;
+    return state % count;
+  };
+  return { below, pick: (list) => list[below(list.length)] };
+}
+
+const PARTS = ['a', 'to', 'the', 'end', 'x.', '(b', 'c)', '3.14', 'it\'s', 'co-op', 'one,', '\n', '\n', ' ', 'word', 'foo_bar', 'a/b', '"q"'];
+
+/** Few commands on a short text, because all after a first difference says little. */
+function randomCase(seed) {
+  const random = randomFrom(seed * 7919);
+  const text = Array.from({ length: 4 + random.below(9) }, () => random.pick(PARTS)).join(' ');
+  const [from, to] = [random.below(text.length + 1), random.below(text.length + 1)];
+  const marks = random.below(2) === 0 ? [[from, '|']] : from === to ? [[from, '|']] : [[from, '['], [to, '|']];
+  marks.sort((a, b) => b[0] - a[0]);
+  const marked = marks.reduce((all, [at, mark]) => all.slice(0, at) + mark + all.slice(at), text);
+  const command = () => {
+    const kind = random.below(10);
+    if (kind < 4) return random.pick(MOVES);
+    if (kind < 8) return extending(random.pick(MOVES));
+    return kind === 8 ? random.pick(DELETES) : ['insertText', random.pick(['x', 'y z', ' '])];
+  };
+  return { name: `random ${seed}`, text: marked, columns: random.pick([WIDE, 12, 9]), commands: Array.from({ length: 5 }, command) };
+}
+
+/** One line for each case. */
+export const fieldCases = () => [...casesByHand(), ...Array.from({ length: 400 }, (_, i) => randomCase(i + 1))];
+const format = (cases) => `[\n${cases.map((each) => `  ${JSON.stringify(each)}`).join(',\n')}\n]\n`;
+
+export const readCases = () => JSON.parse(fs.readFileSync(path.join(REPO_ROOT, CASES_PATH), 'utf8'));
+export const areCurrent = () => fs.readFileSync(path.join(REPO_ROOT, CASES_PATH), 'utf8') === format(fieldCases());
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes('--check')) {
+    if (!areCurrent()) throw new Error(`${CASES_PATH} is not what this script writes`);
+  } else {
+    fs.writeFileSync(path.join(REPO_ROOT, CASES_PATH), format(fieldCases()));
+  }
+  console.log(`ok: ${fieldCases().length} cases with ${fieldCases().reduce((sum, { commands }) => sum + commands.length, 0)} commands`);
+}
