@@ -81,6 +81,7 @@ node scripts/compare-scene.mjs
 node --test scripts/layout-pages.test.mjs
 node scripts/compare-text.mjs
 node scripts/compare-field.mjs
+node scripts/compare-paint.mjs
 node scripts/check-wasm.mjs
 ```
 

@@ -1,4 +1,4 @@
-namespace breact.paint_check
+namespace breact.render_check
 
 /// A window that is only a picture, with what draws into it.
 pub struct Stage {
@@ -47,7 +47,7 @@ pub const CURVED_LIMIT: f64 = 12.0
 /// Compares the px of `stage` with the slow way to draw `scene`.
 pub fn Stage.compare(stage: Stage, scene: breact.scene.Scene) -> Difference needs { breact.paint.GlyphSource } {
     let side = stage.side.to_u64()
-    let right = draw_slowly(scene, stage.scale, side.to_i64(), side.to_i64())
+    let right = breact.paint_check.draw_slowly(scene, stage.scale, side.to_i64(), side.to_i64())
     let most = Difference {}
     for i in 0..side * side {
         let expected = right.at(i)

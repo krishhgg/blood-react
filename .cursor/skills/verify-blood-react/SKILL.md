@@ -1,6 +1,6 @@
 ---
 name: verify-blood-react
-description: "End-to-end verification skill for Blood React native executables (`breact.paint_check.main`, `breact.js.spike.main`), the zero-import Wasm text probe (`spikes/wasm-text-probe/run.sh`), and workspace checks. Use when verifying Metal rendering, the input, sizes and frames of windows, dedicated-thread QuickJS-ng React 18.3/19.3 execution, or Wasm batched text measurement and OpenType/TTC font validation."
+description: "End-to-end verification skill for Blood React native executables (`breact.render_check.main`, `breact.js.spike.main`), the zero-import Wasm text probe (`spikes/wasm-text-probe/run.sh`), and workspace checks. Use when verifying Metal rendering, the input, sizes and frames of windows, dedicated-thread QuickJS-ng React 18.3/19.3 execution, or Wasm batched text measurement and OpenType/TTC font validation."
 ---
 
 # Verify Blood React
@@ -29,6 +29,7 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [Text on the Mac](./features/coretext.md) checks which fonts `pkg/coretext` takes and how wide and high texts are and their pixels, against the Chrome of the same Mac, the look of text fields, and the running first app. It needs macOS, Node 22, Blood, Clang and Chrome, but no window.
   - [View](./features/view.md) checks the resolved styles and boxes that the host makes of a tree. Only Blood is needed.
   - [Scene](./features/scene.md) checks what the host paints in which order and what is under a point, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium.
+  - [Scenes as pixels](./features/scene-pixels.md) paints scenes on the CPU and compares them with pictures of Chromium. It needs Node 22 and Blood, but no window and no GPU.
   - [Painting](./features/painting.md) draws random scenes with Metal and compares all pixels with a slow painter on the CPU. It needs Blood and a Mac with a GPU, but no visible window.
   - [The input method on the Mac](./features/input-method.md) checks from outside that dead keys and the text of input methods come out of the window of `pkg/host`. It needs macOS and Blood, and opens a hidden window.
   - [Window](./features/window.md) sends clicks, keys and text to real windows that stay hidden, and checks what arrives, their sizes and their frames. It needs Blood and a Mac.
@@ -53,7 +54,7 @@ mkdir -p "$VERIFY_DIR" "$EVIDENCE_DIR"
 
 # Fetch locked Blood dependencies if not cached, then build the standalone binary once.
 blood pkg fetch
-blood build pkg/paint_check --release -o "$VERIFY_DIR/paint-check"
+blood build pkg/render_check --release -o "$VERIFY_DIR/paint-check"
 ```
 
 **Ready check:** `"$VERIFY_DIR/paint-check"` exists and is executable (`test -x "$VERIFY_DIR/paint-check"`). Because `paint-check` is a short-lived native binary rather than a background daemon, no server stays running between feature drives.

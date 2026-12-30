@@ -14,6 +14,7 @@ Workspace {
         "pkg/layout_check",
         "pkg/host",
         "pkg/paint_check",
+        "pkg/render_check",
         "pkg/web_text_probe",
         "pkg/text",
         "pkg/text_check",
