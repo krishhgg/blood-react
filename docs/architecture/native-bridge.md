@@ -294,6 +294,22 @@ The races with the real view found two crashes that no unit test had: Tab before
 
 To see whether the checks of the stand-in work, we broke the code in six ways, with 40 runs each. Five were found: the newest size instead of the authorized one, drawing again although components must measure, an old parent that is not noted, a copy without the links of siblings, and a typed text that is not noted. **One was not:** keeping layout's answers over a rebuild. The stand-in repairs itself there, because each node of a rebuilt tree is noted as new. A unit test of `pkg/view` catches it: after a rebuild, the view must have no answer, mark or scroll offset from the old tree.
 
+### A whole page
+
+`run-page-races.mjs` goes further: a random React app and a random user share one page, with its layout, texts, fields and clock. The app adds, moves, removes and changes nodes, styles, texts and fields. It measures, suspends, throws, uses timers and animation frames, and loses some of its commits. The user points, drags, scrolls, types, composes, copies and pastes. The window changes its size and scale, or closes in the middle. Checked are:
+
+- after each turn, the boxes, glyphs, scene, fields, hovered nodes and focus, against those that the same tree gives without a past,
+- what is typed into a field that the app leaves alone, letter by letter, and what is selected there, against a small model,
+- that the input method hears of each composition that the page ends,
+- when both sides are done, that the tree is the one of React, that each measure is where the scene has the box, and that nothing wakes or draws any more,
+- after closing, that the lane holds nothing.
+
+3,000 runs passed in a row: 2,695,253 comparisons, 848,918 frames, 1,098,055 inputs. 250 runs with the address sanitizer and 250 with the thread sanitizer gave no report.
+
+We broke the code in 16 ways, with 300 runs each, and 15 were found. In the rarest two, only 2 and 4 of the 300 runs failed. **One was not:** keeping hovered nodes that are gone. The lane refuses an event to a node that is not there, so nothing needed the line that forgot them, and it is gone.
+
+The app uses the React renderer of the tests, and not `packages/core`. The letters are those of a simple font. After a lost commit, the focus and scroll offsets are gone.
+
 ## Steps
 
 | | Step | Check |

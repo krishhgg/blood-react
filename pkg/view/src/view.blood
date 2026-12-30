@@ -191,7 +191,7 @@ priv fn View.scroll_field(mut view: View, item: Option<u64>, by: (i32, i32), pha
     let has_moved = view.shown.fields.all[i].field.scroll_by(by.0.to_i64(), by.1.to_i64())
     if has_moved { view.needs_draw = true }
     if begins && has_moved { view.user.scrolling = .Some(node) }
-    has_moved || !begins
+    has_moved
 }
 
 /// The answers to events that came with an accepted commit. Call `go_on` after it.
