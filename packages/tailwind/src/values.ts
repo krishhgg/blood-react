@@ -223,8 +223,9 @@ const isNumeric = (node: ComponentValue): boolean =>
 const forCalc = (text: string): string => tokenize({ css: text }).map(token => {
   if (!isTokenNumber(token) && !isTokenPercentage(token) && !isTokenDimension(token)) return token[1];
   const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit;
-  if (unit.toLowerCase() === 'rem') return `${intoFinite(token[4].value * ROOT_FONT_SIZE_PX)}px`;
-  return Number.isFinite(token[4].value) ? token[1] : `${intoFinite(token[4].value)}${unit}`;
+  // The comment keeps the number apart from one before it: in -1+1rem the sign belongs to the second.
+  if (unit.toLowerCase() === 'rem') return `/**/${intoFinite(token[4].value * ROOT_FONT_SIZE_PX)}px`;
+  return Number.isFinite(token[4].value) ? token[1] : `/**/${intoFinite(token[4].value)}${unit}`;
 }).join('');
 
 /** Reads `4px`, or `calc(infinity * 1px)`, which has no shorter form. */

@@ -84,8 +84,9 @@ function flexParts(parts: readonly string[], text: string): readonly [string, st
   const [first = ''] = parts;
   if (parts.length === 1 && isWideKeyword(first)) return [first, first, first];
   if (parts.length === 1 && first.toLowerCase() === 'none') return ['0', '0', 'auto'];
-  // The basis comes before or after the numbers. A 0 without a unit is only the basis after two of them.
-  const isBasis = parts.map((part, i) => !isNumber(part) || (i === 2 && Number(part) === 0));
+  // The basis comes before or after the numbers. A 0 without a unit is only the basis as the third part, when no other is.
+  const isBasis = parts.map(part => !isNumber(part));
+  if (parts.length === 3 && !isBasis.includes(true) && Number(parts[2]) === 0) isBasis[2] = true;
   const at = isBasis.indexOf(true);
   const [grow = '1', shrink = '1', ...rest] = parts.filter((_, i) => i !== at);
   const isBetween = at === 1 && parts.length === 3;

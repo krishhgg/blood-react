@@ -23,7 +23,9 @@ The theme is CSS for Tailwind: `@theme`, and also `@utility` and `@custom-varian
 
 Tailwind 4.3.5 reads the class names and the theme and gives its CSS as a tree. The version is pinned, because the function that does this, `__unstable__loadDesignSystem`, can change in any release. This package then translates the selectors, media queries and declarations.
 
-A number that is written out is rounded by its digits, without floating point. The result of a calculation is a double, of which 14 digits count.
+A length or percentage that is written out is rounded by its digits, without floating point. The result of a calculation is a double, of which 14 digits count. For a channel of a color 13 do.
+
+Colors can differ from Chromium 159 by 1 of 255 in a channel, and by more in these cases: `color(rec2020 ...)`, components outside of their range such as `hsl(0 105% 50%)`, and `color-mix()` by hue, as in `oklch`, with a color that is nearly gray.
 
 For the values it uses four packages of [CSSTools](https://github.com/csstools/postcss-plugins): `css-tokenizer`, `css-parser-algorithms`, `css-calc` and `css-color-parser`. With `color-helpers`, which they need, they take 364 KB. They are under the MIT and MIT-0 licenses. They follow the CSS specifications and also compute `calc()` and convert colors. The alternatives were:
 

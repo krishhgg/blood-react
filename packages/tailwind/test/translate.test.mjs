@@ -77,6 +77,9 @@ test('shorthands', () => {
   assert.deepEqual(values('flex-[2_3_0]'), flex(2, 3, px(0)));
   assert.deepEqual(values('flex-[20px_2]'), flex(2, 1, px(20)));
   assert.deepEqual(values('flex-[20px_2_3]'), flex(2, 3, px(20)));
+  assert.deepEqual(values('flex-[10px_1_0]'), flex(1, 0, px(10)));
+  assert.deepEqual(values('flex-[auto_2_0]'), flex(2, 0, ['enum', 1]));
+  assert.deepEqual(values('flex-[0_0_0]'), flex(0, 0, px(0)));
   assert.deepEqual(values('line-clamp-3'), { 'overflow-x': ['enum', 2], 'overflow-y': ['enum', 2], 'max-lines': ['int32', 3] });
   assert.deepEqual(values('line-clamp-none'), { 'overflow-x': ['enum', 1], 'overflow-y': ['enum', 1], 'max-lines': ['enum', 1001] });
   assert.deepEqual(Object.values(values('border-none')), [px(0), px(0), px(0), px(0)]);

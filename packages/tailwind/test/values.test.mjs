@@ -79,7 +79,7 @@ test('every value is accepted by the contract', () => {
 test('values without a form give a reason', () => {
   const cases = [
     ['width', ''], ['width', '1px 2px'], ['width', 'calc(0)'], ['width', '-1px'], ['width', 'fit-content(3px)'], ['width', 'constructor'],
-    ['width', '-0.0001px'], ['width', '-0.0001%'], ['flex-grow', '-0.1'], ['width', 'calc(1px+-2px)'], ['z-index', 'sign(1fr)'], ['z-index', 'sign(1px-2)'],
+    ['width', '-0.0001px'], ['width', '-0.0001%'], ['flex-grow', '-0.1'], ['width', 'calc(1px+-2px)'], ['z-index', 'sign(1fr)'], ['z-index', 'sign(1px-2)'], ['left', 'round(-1+1rem, 1px)'], ['left', 'calc(1rem 1rem)'],
     ['font-weight', '400.5'], ['font-weight', 'calc(400.5)'], ['z-index', '1.5'], ['z-index', '1.0'], ['z-index', '1e0'], ['font-weight', '1001'], ['font-weight', 'bolder'], ['color', 'canvas'], ['color', 'light-dark(red, blue)'],
     ['font-family', 'sans-serif foo'], ['font-family', 'a,,b'], ['font-family', String.raw`"a\"b'"`], ['grid-template-rows', 'repeat(10001, minmax(0, 1fr))'],
   ];
