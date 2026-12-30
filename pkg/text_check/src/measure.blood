@@ -1,5 +1,5 @@
 /// Times what a layout asks of a text, on native and on Wasm. Every letter has the same advance, so shaping
-/// costs next to nothing. The experiment in spikes/text-shaping does the same with HarfBuzz.
+/// costs next to nothing.
 namespace breact.text_check
 
 const SAMPLES: u64 = 1_000

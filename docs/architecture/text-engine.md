@@ -180,7 +180,7 @@ Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 m
 
 The small build is made with `--opt z --lto full`, the other with `--release` alone. Native has 1,000 samples in each run. Chromium has 31 batches, because its clock is coarse, and the small build had only one run, at twice the load. Node 22 has an older V8 and takes up to 30% longer than Chromium.
 
-**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes.
+**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes. They are from before the last changes to `pkg/core`, which add about 26,000 bytes to each module of the normal build.
 
 | Module | `--release` | gzip | Brotli | `--opt z --lto full` | gzip | Brotli |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -193,14 +193,14 @@ Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 134 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 136 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. Offsets with `line-height: normal` and the lines of selections were added later, and agree in 2,700 more texts with 159 and 1,800 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`. The record keeps a hash of what the page asks, so a page that asks something else needs a new record.
 
 **What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
 
 | Left out | Why |
 | --- | --- |
 | texts where up to 6/64 px more or less space gives Chromium's answer (23 of the 18,000) | a line or a tab exactly fits, and Chromium rounds each part |
-| the smallest width, if a hyphen starts a span or a part in another direction | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
+| the smallest width, if a hyphen starts a span, or if a text from right to left has one anywhere | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
 | offsets within 0.7 px of the next one | Chromium seems to round the ends of parts to whole px |
 | offsets in texts with spans, or with letters higher than the line | letters reach into other lines, and Chromium takes the one drawn last |
 | `break-spaces`, right to left, more than one line: offsets, selections, ellipses | the side of the last space seems to depend on what comes next. We keep its direction, as Firefox does |
@@ -209,6 +209,9 @@ Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20
 | soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
 | ellipses that are not inside of a part with one span, direction and script | a cut between two parts cannot be seen in the page |
 | the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
+| `pre-wrap`: tabs in centered lines and in lines to the right, which the random texts do not have | Chromium moves a line whose white space with a tab sticks out. Firefox and the draft do not |
+| offsets inside of a Devanagari syllable | Chromium can put a caret there, and for UAX 29 it is one character |
+| an ellipsis that fits after the whole line | nothing is cut then, so the page cannot see it |
 | the ideographic space where it has no room | in Chromium it does not hang |
 | the font of a hyphen, if it is another one than the first | no recorded text has one. A page of its own showed that it changes no height |
 
