@@ -1,6 +1,6 @@
 # Text on the Mac
 
-**Status: shaping and drawing of glyphs work.** [`pkg/coretext`](../../pkg/coretext/src/shaper.blood) is the `Shaper` of the [text engine](text-engine.md) and the `GlyphSource` of the painter for macOS. No program uses them yet but the checks.
+**Status: shaping and drawing of glyphs work.** [`pkg/coretext`](../../pkg/coretext/src/shaper.blood) is the `Shaper` of the [text engine](text-engine.md) and the `GlyphSource` of the painter for macOS. The program in `pkg/app` uses both.
 
 ## How it works
 
@@ -42,7 +42,7 @@ No channel of any px was off by more than 2.0 of 255, or by more than 2.4 where 
 
 ## Compared with Chrome
 
-Two scripts compare us with the Chrome of the same Mac. What differs is recorded in `scripts/known-differences/`, with the versions of macOS and Chrome. They end with 1 if something else differs, or if something known differs in another way.
+Three scripts compare us with the Chrome of the same Mac. What differs is recorded in `scripts/known-differences/`, with the versions of macOS and Chrome. They end with 1 if something else differs, or if something known differs in another way.
 
 `scripts/compare-coretext.mjs`, macOS 26.2 and Chrome 159. A text counts only if its height is the same and its width is within 0.02 px for each word.
 
@@ -107,6 +107,33 @@ Known differences, with how many of the 55 fields at 2x they explain:
 - **Japanese** is wider (2), and **a selection in Arabic** is one row of device px higher or lower (2).
 - **The thicker line** of the chosen part of a composition can't be compared, because the debugging protocol has no such part.
 - **A selection made with Shift and an arrow key** scrolls only as far as it has to. In Chrome it goes to the middle.
+
+## The first app compared with Chrome
+
+`scripts/compare-app-text.mjs` runs `demos/first-app` with `pkg/app` in a hidden window, clicks and types in it, and reads the pixels of the window at 1x and at 2x. Chrome shows the same app in the same size, and gets the same input. The script compares the box of each text, and what is beside them.
+
+A text counts only if not one px is off by more than 2 of 255. The text field is one of the 9 texts, or of the 18 at the end.
+
+| Step | At 1x | At 2x |
+| --- | --- | --- |
+| the first picture | 8 of 9 | 9 of 9 |
+| counted to 3 | 8 of 9 | 9 of 9 |
+| counted below 0 | 8 of 9 | 9 of 9 |
+| the caret in the empty field | 8 of 9 | 9 of 9 |
+| typed `Café déjà vu, gypsy` | 8 of 9 | 9 of 9 |
+| typed with a composition | 7 of 9 | 8 of 9 |
+| selected | 8 of 9 | 9 of 9 |
+| typed emoji | 8 of 9 | 9 of 9 |
+| typed Japanese | 7 of 9 | 8 of 9 |
+| typed Arabic | 7 of 9 | 9 of 9 |
+| typed more than fits | 7 of 9 | 8 of 9 |
+| five entries added | 16 of 18 | 16 of 18 |
+
+What differs at 2x: the ends of the line below the composition (2 px, by at most 23 of 255), the Japanese font in the field and in the list, the letters of a scrolled text a quarter of a px further left or right, and one letter of the long entry in the same way. At 1x, one letter of `Nothing here yet.` is a quarter of a px away in each step, one px of the Arabic text is off by 3 of 255, and the caret after the composition is 1 px further left.
+
+Beside the texts, only px at round corners differ. At 2x these are 224 to 397 px, by at most 8 of 255, or 38 at the blue border of the focused field. At 1x they are 361 to 390 px, by at most 20 or 96. That is the painter's.
+
+The debugging protocol of Chrome puts yellow behind a composition, which no input method does. The script compares only red in that step, since that yellow has as much of it as white.
 
 ## Speed and memory
 

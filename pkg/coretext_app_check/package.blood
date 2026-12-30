@@ -1,0 +1,16 @@
+Package {
+    name: "breact.coretext_app_check"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.coretext_app_check.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "breact.app", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] }
+        Dep { name: "breact.coretext", allow_ffi: true }
+        Dep { name: "breact.host", allow_ffi: true, caps: [.Env, .Stdio, .Scheduler] }
+        Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
+        Dep { name: "breact.paint" }
+        Dep { name: "breact.text" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

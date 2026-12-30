@@ -13,6 +13,7 @@ Workspace {
         "pkg/render_check",
         "pkg/coretext",
         "pkg/coretext_check",
+        "pkg/coretext_app_check",
         "pkg/host_ime_check",
         "pkg/web_text_probe",
         "pkg/text",
