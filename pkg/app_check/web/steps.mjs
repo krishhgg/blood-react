@@ -50,7 +50,7 @@ const TAB_AT_TOP = 'Tab begins at the top of the page, and not where the button 
 
 /**
  * `record` is the file for what Chromium shows, and `pictures` are the files for its pixels after some steps.
- * `not_yet` is the first step that the host cannot do yet. `findings` are known mistakes of the host: what is wrong
+ * `findings` are known mistakes of the host: what is wrong
  * after a step, and how each difference looks. A step without its mistake fails too, so that none stays here.
  */
 export const APPS = [

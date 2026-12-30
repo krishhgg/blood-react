@@ -85,8 +85,14 @@ function compareNodes(lines, nodes) {
 
 /** Pixels may differ this much in a channel, of 255. */
 const TOLERANCE_OF_PIXELS = 1;
-/** Where a curve goes through a px, renderers count its part differently: by this much of the contrast around it. */
-const TOLERANCE_OF_CURVES = 0.2;
+/**
+ * Renderers give each px on a curve another part of a thin border. So there the mean of 2 x 2 px counts, as a part of
+ * the contrast near it. In `started.png` Chromium is up to 0.16 away from us, and at least 0.21 with a radius that is
+ * 1 px larger or smaller.
+ */
+const TOLERANCE_OF_CURVES = 0.18;
+/** How many px around a curve have its contrast. */
+const NEAR = 7;
 
 /** The pixels that differ, all in one line. Those of texts are left out. */
 function comparePictures(line, file, nodes) {
@@ -101,32 +107,44 @@ function comparePictures(line, file, nodes) {
     const [left, top, right, bottom] = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]].map((each, i) => (i < 2 ? Math.floor(each / 1000) - 1 : Math.ceil(each / 1000) + 1));
     for (let y = Math.max(top, 0); y < Math.min(bottom, expected.height); y++) isText.fill(1, y * expected.width + Math.max(left, 0), y * expected.width + Math.min(right, expected.width));
   }
-  const at = (x, y, channel) => expected.rgb[(Math.min(Math.max(y, 0), expected.height - 1) * expected.width + Math.min(Math.max(x, 0), expected.width - 1)) * 3 + channel];
+  const differenceAt = (i, channel) => found[i * 4 + channel] - expected.rgb[i * 3 + channel];
   const contrastAt = (x, y, channel) => {
-    const around = [-1, 0, 1].flatMap((down) => [-1, 0, 1].map((across) => at(x + across, y + down, channel)));
-    return Math.max(...around) - Math.min(...around);
+    let [least, most] = [255, 0];
+    for (let row = Math.max(y - NEAR, 0); row <= Math.min(y + NEAR, expected.height - 1); row++) {
+      for (let column = Math.max(x - NEAR, 0); column <= Math.min(x + NEAR, expected.width - 1); column++) {
+        const i = row * expected.width + column;
+        if (isText[i]) continue;
+        least = Math.min(least, expected.rgb[i * 3 + channel]);
+        most = Math.max(most, expected.rgb[i * 3 + channel]);
+      }
+    }
+    return most - least;
   };
+  /** The mean difference of the 2 x 2 px from here, or 0 if texts are among them. */
+  const meanAt = (i, channel) => {
+    const square = [i, i + 1, i + expected.width, i + expected.width + 1];
+    return square.some((each) => each >= isText.length || isText[each]) ? 0 : Math.abs(square.reduce((sum, each) => sum + differenceAt(each, channel), 0)) / 4;
+  };
+  const isCurved = (i) => found[i * 4 + 3] === 1;
   const wrong = [];
   let curved = 0;
   let worst = 0;
   isText.forEach((isLeftOut, i) => {
     if (isLeftOut) return;
     const [x, y] = [i % expected.width, Math.floor(i / expected.width)];
-    const isCurved = found[i * 4 + 3] === 1;
-    curved += found[i * 4 + 3];
+    if (isCurved(i)) curved++;
     for (let channel = 0; channel < 3; channel++) {
-      const difference = Math.abs(found[i * 4 + channel] - expected.rgb[i * 3 + channel]);
-      if (difference <= TOLERANCE_OF_PIXELS) continue;
-      const share = difference / contrastAt(x, y, channel);
-      if (isCurved) worst = Math.max(worst, share);
-      if (!isCurved || share > TOLERANCE_OF_CURVES) {
-        wrong.push([x, y, difference]);
+      const mean = isCurved(i) ? meanAt(i, channel) : 0;
+      const share = mean > TOLERANCE_OF_PIXELS ? mean / contrastAt(x, y, channel) : 0;
+      worst = Math.max(worst, share);
+      if (share > TOLERANCE_OF_CURVES || (!isCurved(i) && Math.abs(differenceAt(i, channel)) > TOLERANCE_OF_PIXELS)) {
+        wrong.push([x, y, Math.abs(differenceAt(i, channel))]);
         break;
       }
     }
   });
   const leftOut = isText.reduce((sum, each) => sum + each, 0);
-  console.log(`${file}: ${isText.length - leftOut} px compared, ${curved} of them on curves, and ${leftOut} left out under texts; curves differ by ${worst.toFixed(2)} of the contrast at most`);
+  console.log(`${file}: ${isText.length - leftOut} px compared, ${curved} of them on curves, and ${leftOut} left out under texts; on curves the mean of 2 x 2 px differs by ${worst.toFixed(2)} of the contrast at most`);
   if (wrong.length === 0) return [];
   const [xs, ys] = [wrong.map(([x]) => x), wrong.map(([, y]) => y)];
   return [`${wrong.length} px are not as in ${file}, by ${Math.max(...wrong.map(([, , by]) => by))} of 255 at most, between ${Math.min(...xs)},${Math.min(...ys)} and ${Math.max(...xs)},${Math.max(...ys)}`];
@@ -146,9 +164,8 @@ function addSurroundings(nodes) {
 }
 
 /** Whether every step is as in Chromium, but for the known mistakes, which must be there. */
-function compareApp(program, { entry, record: file, pictures, not_yet: notYet, findings }, dir) {
-  const { browser, size, steps: all } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
-  const steps = notYet ? all.slice(0, all.findIndex(({ name }) => name === notYet.step)) : all;
+function compareApp(program, { entry, record: file, pictures, findings }, dir) {
+  const { browser, size, steps } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
   const app = path.join(dir, `${file}.js`);
   execFileSync(process.execPath, [path.join(REPO_ROOT, 'packages/cli/dist/packages/cli/src/main.js'), 'build', path.join(REPO_ROOT, entry), '--out', app], { stdio: 'inherit' });
   const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ name, actions }) => [...actions.map((action) => action.flat().join(' ')), ...(pictures[name] ? ['draw'] : []), 'look'])].join('\n'));
@@ -173,7 +190,6 @@ function compareApp(program, { entry, record: file, pictures, not_yet: notYet, f
   });
   if (failed > 0) console.error(`${entry}: ${failed} of ${steps.length} steps differ`);
   else console.log(`ok: ${entry}: ${steps.length - Object.keys(findings).length} steps with ${count} nodes are as in ${browser}`);
-  if (notYet) console.log(`not compared: ${all.length - steps.length} steps from "${notYet.step}" on, because of ${notYet.why}`);
   return failed === 0;
 }
 
