@@ -116,6 +116,16 @@ const withoutSpaces = (text: string): string => splitAtSpaces(text).join(' ');
 /** For comparing the value with a keyword. */
 export const keywordOf = (text: string): string => lowerCase(withoutSpaces(text));
 
+/** Takes `!important` off. Tailwind only does so when it is written in just this way. */
+export function readImportant(text: string): { value: string; important: boolean } {
+  if (!text.includes('!')) return { value: text, important: false };
+  const tokens = tokensOf(text);
+  const [word, mark] = tokens.filter(token => !isTokenWhitespace(token) && !isTokenComment(token) && !isTokenEOF(token)).slice(-2).reverse();
+  const important = word !== undefined && isTokenIdent(word) && lowerCase(word[4].value) === 'important' &&
+    mark !== undefined && isTokenDelim(mark) && mark[4].value === '!';
+  return important ? { value: tokens.slice(0, tokens.indexOf(mark)).map(token => token[1]).join(''), important } : { value: text, important };
+}
+
 export const isWideKeyword = (text: string): boolean => WIDE_KEYWORD.test(text);
 
 export function translateValue(property: StyleProperty, text: string): StyleValue {

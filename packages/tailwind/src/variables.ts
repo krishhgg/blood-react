@@ -66,7 +66,16 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   function textOf(name: string, scope: Scope): string | undefined {
     const source = sourceOf(name, scope);
     try {
-      return source && resolveText(source.value, source);
+      if (!source) return undefined;
+      const text = resolveText(source.value, source);
+      // A keyword counts here also when it comes from another variable.
+      const keyword = keywordOf(withoutEscapes(text));
+      if (!isWideKeyword(keyword)) return text;
+      // The root element has nothing to inherit, so there `unset` leaves the variable without a value.
+      if (source.own === NONE) return undefined;
+      // `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent.
+      if (keyword === 'initial') return variables.registered.get(name);
+      throw new Unsupported(`V1 has no CSS variables, and ${name} is ${keyword}`);
     } catch (error) {
       if (error instanceof NoValue) return undefined;
       throw error;
@@ -87,21 +96,11 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
       if (value === undefined) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
       // Tailwind only writes the variables of the theme that it finds in the CSS.
       if (!found.has(name)) throw new Unsupported(`Tailwind does not see that the class uses ${name}`);
-      // The root element has nothing to inherit, so there `unset` leaves the variable without a value.
-      if (isWideKeyword(keywordOf(withoutEscapes(value)))) return undefined;
       // On the root element a variable is another one, even if the name is the same.
       return { value, own: NONE, open: own === NONE ? [...open, name] : [name] };
     }
-    const value = ownValue(name, own.get(name));
+    const value = own.has(name) ? own.get(name) : variables.registered.get(name);
     return value === undefined ? undefined : { value, own, open: [...open, name] };
-  }
-
-  /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
-  function ownValue(name: string, value: string | undefined): string | undefined {
-    const keyword = value && keywordOf(withoutEscapes(value));
-    if (keyword === undefined || keyword === 'initial') return variables.registered.get(name);
-    if (isWideKeyword(keyword)) throw new Unsupported(`V1 has no CSS variables, and ${name} is ${value}`);
-    return value;
   }
 
   return { text: withoutEscapes(resolveText(text, { own: variables.own, open: [] })), reads };

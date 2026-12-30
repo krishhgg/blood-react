@@ -326,7 +326,7 @@ test('variables of the theme that Tailwind writes', async () => {
 
 test('utilities of the app', async () => {
   const own = await loadTranslator(`
-    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --from-page: var(--tw-leading, 4px); --x: unset; --y: INHERIT; --z: r\\65vert; --of-x: var(--x); }
+    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --from-page: var(--tw-leading, 4px); --x: unset; --y: INHERIT; --z: r\\65vert; --of-x: var(--x); --empty: var(--x, initial); --loud: 3px !IMPORTANT; }
     @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }
     @utility upright { display: grid; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     @utility uncut { display: block; -webkit-line-clamp: unset; }
@@ -335,6 +335,7 @@ test('utilities of the app', async () => {
     @utility local { --number: 5px; width: var(--number); }
     @utility escaped { --b\\61se: 5px; w\\69 DTH: var(--bas\\65); Height: 1Fr; width x: 6px; }
     @utility own-style { --tw-border-style: 37px; --tw-mine: solid; border-style: solid; width: 5px; }
+    @utility like-border { --tw-border-style: solid; border-style: solid; }
     @utility preset { --tw-border-style: initial; display: var(--tw-border-style, grid); }
     @utility escaped-words { --number: \\69nitial; w\\69 dth: var(--number, 7px); display: fl\\65 x; opacity: s\\69n(1); border-style: n\\6fne; border-top-width: 2px; }
     @utility kelvin { bac\u212aground-color: red; display: bloc\u212a; }
@@ -344,6 +345,9 @@ test('utilities of the app', async () => {
     @utility spaced { z-index: var( --number ); }
     @utility hidden-first { border-style: none; border-width: 2px; border-top-style: solid; }
     @utility strong { --number: 6px !important; --number: 7px; width: var(--number); }
+    @utility loud { --number: 6px ! Important; --number: 7px; width: var(--number); height: var(--loud); opacity: 1!IMPORTANT; }
+    @utility chain { --number: var(--x, initial); width: var(--empty, 20px); height: var(--number, 8px); }
+    @utility chain-up { --number: var(--x, inherit); width: var(--number, 8px); }
     @utility unset { --number: initial; width: var(--number, 8px); height: var(--number); }
     @utility parent { --number: inherit; width: var(--number, 8px); }
     @utility aside { --tw-aside: 2px !important; height: 5px; }
@@ -364,12 +368,15 @@ test('utilities of the app', async () => {
   assert.deepEqual(reasons('line-clamp-3!'), Array(4).fill('V1 has no !important'));
   assert.deepEqual(reasons('leading-6!'), Array(2).fill('V1 has no !important'));
   assert.deepEqual([width('aside'), reasons('aside', own)], [[['height', 5000]], ['V1 has no !important']]);
-  // Children inherit it, unlike the ones that Tailwind registers.
-  // Children inherit both, as nothing registers them here.
+  // Children inherit both, unlike the ones that Tailwind registers. Only its own border-solid needs no gap.
   assert.deepEqual([width('own-style'), reasons('own-style', own)], [[['width', 5000]], ['V1 has no CSS variables', 'V1 has no CSS variables']]);
+  assert.deepEqual([reasons('like-border', own), reasons('border-solid', own)], [['V1 has no CSS variables'], []]);
   assert.deepEqual([width('beside'), reasons('beside', own)], [[['height', 5000]], ['V1 has no CSS variables']]);
   assert.deepEqual(reasons('leading-6'), []);
   assert.deepEqual(width('local'), [['width', 5000]]);
+  assert.deepEqual([width('loud'), reasons('loud', own)], [[['width', 6000], ['height', 3000]], ['V1 has no !important', 'V1 has no CSS variables', 'V1 has no !important']]);
+  assert.deepEqual(width('chain'), [['width', 20000], ['height', 8000]]);
+  assert.deepEqual(reasons('chain-up', own), ['V1 has no CSS variables', 'V1 has no CSS variables, and --number is inherit']);
   // `border` on any element makes `solid` of `initial`.
   assert.deepEqual(reasons('preset', own), ['V1 has no CSS variables', 'V1 has no CSS variables, and other classes of the page can change --tw-border-style']);
   assert.deepEqual(width('escaped'), [['width', 5000]]);

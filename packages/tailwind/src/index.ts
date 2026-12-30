@@ -6,7 +6,7 @@
 import { placeRules, type Splits } from './order.js';
 import { translateNodes, type TranslatedClass } from './rules.js';
 import { loadDesign, themeVariables } from './tailwind.js';
-import { Unsupported } from './values.js';
+import { Unsupported, readImportant } from './values.js';
 
 export { conditionText, type ConditionName, type StyleCondition } from './conditions.js';
 export type { StyleEntry, StyleGap, StyleRule, TranslatedClass } from './rules.js';
@@ -22,8 +22,9 @@ export async function loadTranslator(theme?: string): Promise<Translator> {
   const design = await loadDesign(theme);
   const variables = themeVariables(design);
   const themeVariable = (name: string) => {
-    if (variables.has(name) && variables.get(name) === undefined) throw new Unsupported(`V1 has no CSS variables, and the theme only refers to ${name}`);
-    return variables.get(name);
+    const value = variables.get(name);
+    if (variables.has(name) && value === undefined) throw new Unsupported(`V1 has no CSS variables, and the theme only refers to ${name}`);
+    return value && readImportant(value).value;
   };
 
   const splits: Splits = new Map();
