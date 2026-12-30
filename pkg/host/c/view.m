@@ -814,6 +814,17 @@ void breact_host_drive_insert(uint64_t handle, const uint8_t *text, uint64_t len
     }
 }
 
+// The same after some time and from inside of the event loop, as the picker for emoji does it.
+void breact_host_drive_insert_later(uint64_t handle, const uint8_t *text, uint64_t length, uint32_t milliseconds) {
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(milliseconds * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [view insertText:string replacementRange:NSMakeRange(NSNotFound, 0)];
+        });
+    }
+}
+
 // What an input method sees: start and end of its text or -1, start and end of the selection, and the place of the
 // caret in the window in CSS px.
 void breact_host_drive_text_state(uint64_t handle, int32_t *out, uint64_t length) {

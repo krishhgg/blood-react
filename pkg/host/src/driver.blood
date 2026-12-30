@@ -13,6 +13,7 @@ pub extern service NativeDriver {
     fn press(view: u64, kind: u32, code: u32, flags: u64, is_repeat: u32) -> u32 = "breact_host_drive_press"
     fn is_us(view: u64) -> u32 = "breact_host_drive_is_us"
     fn insert(view: u64, text: [u8], from: i32, to: i32) = "breact_host_drive_insert"
+    fn insert_later(view: u64, text: [u8], milliseconds: u32) = "breact_host_drive_insert_later"
     fn text_state(view: u64, mut out: [i32]) = "breact_host_drive_text_state"
     fn close(view: u64) = "breact_host_drive_close"
     fn resize(view: u64, width: u32, height: u32, width2: u32, height2: u32) = "breact_host_drive_resize"
@@ -85,6 +86,11 @@ pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.vi
         .Some(part) => NativeDriver.insert(window.view, bytes.view_of(), part.from.to_i32(), part.to.to_i32())
         .None => NativeDriver.insert(window.view, bytes.view_of(), -1, -1)
     }
+}
+
+/// The same after some time, while the window waits, and without an event of the window.
+pub fn Window.drive_insert_later(window: Window, text: str, milliseconds: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.insert_later(window.view, std.bytes.of_str(text).view_of(), milliseconds) }
 }
 
 /// Moves the window to a display with this scale, in thousandths, as far as the window and Blood can tell. `size`

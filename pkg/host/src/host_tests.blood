@@ -274,18 +274,19 @@ test "text that comes without an event of the system ends the wait" {
         let window = hidden()
         defer window.close()
         window.set_text_target(field(0))
-        for step in 0..3 {
+        for step in 0..4 {
             // Nothing from before may end the wait.
             let _ = window.wakes()
             match step {
                 0 => window.drive_preedit("に", 1, 1)
                 1 => window.drive_unmark()
-                _ => window.drive_insert("H")
+                2 => window.drive_insert("H")
+                _ => window.drive_insert_later("H", 100)
             }
             let start = std.perf.now_ns()
             window.wait(2000)
             let waited = (std.perf.now_ns() - start) / 1_000_000
-            std.test.assert_msg(waited < 1000, "step $step waited $waited ms")
+            std.test.assert_msg(waited < 1000 && (step < 3 || waited >= 95), "step $step waited $waited ms")
             assert window.next() is .Some(_)
         }
     }
