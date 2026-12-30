@@ -220,7 +220,7 @@ The first demo is gone, with its frames in Blood's format, its bands, its fences
 
 | Part | |
 | --- | --- |
-| `window.blood` | opening, closing, size, title, waiting, frames, waking from another thread |
+| `window.blood` | opening, closing, size, waiting, frames, waking from another thread |
 | `view.blood`, `view.m` | the input, the cursor and the clipboard |
 | `renderer.blood`, `renderer.m` | drawing a frame of `pkg/paint` |
 | `driver.blood` | does what a user would do, for tests |
@@ -232,6 +232,7 @@ The first demo is gone, with its frames in Blood's format, its bands, its fences
 
 What the input lacks:
 
+- A click doesn't wait until React has answered the one before. Two clicks in the same instant on a button that removes its row remove one row, and two in Chrome (measured), which lays out in between. The fix would hold the second click back until the commit of the first has come, with a time limit.
 - The system can't read the text around the caret, which some input methods use for better choices.
 - There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
 - The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
@@ -242,7 +243,7 @@ What the input lacks:
 **The program** is [`pkg/app`](../../pkg/app/src/app.blood): one window, one runtime and one page, in the loop of section 4. It does not do **live resize** as section 4 wants it. While the user drags an edge, the old frame stays unscaled at the top left, and the app gets its size when the drag ends.
 
 - **The reason:** during the drag macOS runs a loop of its own and only calls a C function of ours. Such a function gets its state from a box of `std.hot`, and these boxes refuse linear types. `breact.js.Runtime` is linear.
-- **The fix:** `pkg/js` gives a second, copyable handle for the calls of the page. Then the page and the painter go into such a box, and the callback does one `App.turn`.
+- **The fix:** `pkg/js` gives a second, copyable handle for the calls of the page. Then the page and the painter go into such a box, and the callback, given to Blood's `poll_live`, does one `App.turn`.
 
 **The renderer** has the interface that the Vulkan spike proposes. Metal, D3D12 and WebGPU can implement it:
 

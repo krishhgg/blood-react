@@ -49,6 +49,25 @@ test "an app that throws while it loads ends with 1 and a stack" {
     }
 }
 
+test "an app whose window can't be drawn says so, and ends if nobody has seen a frame" {
+    if !is_mac() { return }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        for has_drawn in [false, true] {
+            let app = opened("")?
+            defer app.close()
+            if has_drawn { assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None }
+            // The renderer refuses a closed window.
+            app.window.close()
+            app.is_due = true
+            for _ in 0..3 {
+                let end = app.turn(0)
+                assert if has_drawn { end is .None } else { end == .Some(1u8) }
+            }
+            assert texts(app.take_lines(), true) == "the window can't be drawn: RenderError.Unavailable"
+        }
+    }
+}
+
 test "the root has the size of the window, also after it changed" {
     if !is_mac() { return }
     provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {

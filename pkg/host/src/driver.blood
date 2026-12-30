@@ -29,7 +29,6 @@ pub const FLAGS_CHANGED: u32 = 12
 
 /// Modifiers of `NSEvent`, with the bit for the left key.
 pub const SHIFT: u64 = 0x20002
-pub const CONTROL: u64 = 0x40001
 pub const OPTION: u64 = 0x80020
 pub const COMMAND: u64 = 0x100008
 

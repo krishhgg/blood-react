@@ -14,6 +14,9 @@ pub linear struct App {
     /// Whether the window has yet to draw the scene of the page.
     priv is_due: bool = true
     priv is_shown: bool = false
+    priv has_drawn: bool = false
+    /// Why the last frame could not be drawn.
+    priv draw_error: Option<breact.host.RenderError> = .None
     priv lines: Vec<Line> = []
 }
 
@@ -94,7 +97,7 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
         app.lines.push(Line { is_error: true, text: "there is no memory for JavaScript" })
         return .Some(1)
     }
-    if app.is_due { app.draw() }
+    if app.is_due && !app.draw() { return .Some(1) }
     // An app that shows nothing gets a window too, so that the user can close it.
     if app.is_loaded && !app.is_shown && !app.options.is_hidden && !app.is_due {
         app.is_shown = true
@@ -155,10 +158,20 @@ priv fn App.read_logs(mut app: App) -> bool {
     has_failed
 }
 
-priv fn App.draw(mut app: App) needs { ui.WindowHost, breact.host.NativeRenderer, breact.host.NativeView, breact.paint.GlyphSource } {
+/// `false` if not even the first frame can be drawn. A later one is tried again.
+priv fn App.draw(mut app: App) -> bool needs { ui.WindowHost, breact.host.NativeRenderer, breact.host.NativeView, breact.paint.GlyphSource } {
     app.painter.paint(app.page.scene(), app.size.scale, app.size.device_width, app.size.device_height)
     let shown = app.window.draw(mut app.painter, breact.host.PresentOptions { offscreen: app.options.is_hidden })
     app.is_due = !(shown is .Ok(.Drawn))
+    let error: Option<breact.host.RenderError> = match shown {
+        .Ok(_) => .None
+        .Err(error) => .Some(error)
+    }
+    // Not again for each try.
+    if error is .Some(why) && error != app.draw_error { app.lines.push(Line { is_error: true, text: "the window can't be drawn: $why" }) }
+    app.draw_error = error
+    if !app.is_due { app.has_drawn = true }
+    app.has_drawn || error is .None
 }
 
 priv fn wire_size(size: breact.host.Size) -> breact.wire.Size {

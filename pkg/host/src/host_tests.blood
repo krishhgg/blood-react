@@ -276,7 +276,6 @@ test "a window has the size of its content, a title bar, and closes when the use
         let size = window.size()
         assert size.width == 300_000 && size.height == 200_000
         assert size.device_width == 300 * size.scale / 1000 && size.device_height == 200 * size.scale / 1000
-        assert window.set_title("another")
         window.set_size(320, 240)
         let _ = window.inputs()
         assert window.size().width == 320_000 && window.size().height == 240_000
@@ -674,37 +673,17 @@ test "no text of an input method is lost, cut or late" {
     }
 }
 
-/// The sizes that a drag of an edge went through.
-priv struct Sizes { host: u64, seen: Vec<(i32, i32)> }
-
-priv extern service TestLive {
-    @c_symbol("breact_host_test_live")
-    fn callback() -> std.ffi.CFn<ui.LiveEventCAbi>
-}
-
-@c_fn("breact_host_test_live")
-pub fn on_test_live(host: u64, event: ui.engine.HostEvent, context: u64) -> u64 {
-    let sizes: Sizes = std.hot.box_take<Sizes>(context)
-    if event.kind == ui.engine.EV_RESIZE && host == sizes.host { sizes.seen.push((event.a / 16, event.b / 16)) }
-    std.hot.box_put<Sizes>(context, move sizes)
-    1
-}
-
-test "each size is drawn while the user drags an edge" {
+test "a window has its last size after the user dragged an edge" {
     if !is_mac() { return }
-    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, TestLive } {
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
         let window = hidden()
         defer window.close()
-        let sizes = std.hot.box_new<Sizes>(Sizes { host: window.inner.host_handle(), seen: [] })
         window.drive_resize(310, 210, 340, 220)
-        window.wait(100, TestLive.callback(), sizes)
-        let got = std.hot.box_into_inner<Sizes>(sizes)
-        assert got.seen == [(310, 210), (340, 220)]
-        assert window.size().width == 340_000
+        window.wait(100)
+        assert window.size().width == 340_000 && window.size().height == 220_000
     }
 }
 
-/// How often `wait` returns in 300 ms. The system sends a few events of its own, but not one for each frame.
 priv fn Window.wakes(mut window: Window) -> u64 needs { ui.WindowHost, NativeView } {
     let end = std.perf.now_ns() + 300_000_000
     let count = 0u64

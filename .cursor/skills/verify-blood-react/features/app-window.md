@@ -4,7 +4,7 @@ The program `breact.app.main` runs the file of an app in a window of macOS. The 
 
 ## Sub-features
 
-- `app-window-start` opens the window with the first picture, and ends with 1 if the file can't be read or throws while it loads.
+- `app-window-start` opens the window with the first picture, and ends with 1 if the file can't be read, throws while it loads, or if the first picture can't be drawn.
 - `app-window-clicks` counts in the first app, with the colors for hover and press.
 - `app-window-entries` types entries, adds them with the button and with Enter, scrolls the list, and removes entries. The text can come from an input method, and from the clipboard with ⌘A, ⌘X and ⌘V.
 - `app-window-output` writes what the app gives to `console`, and errors that come later, without ending.
@@ -34,7 +34,7 @@ Preconditions:
 ## Gotchas
 
 - Without `BREACT_FIRST_APP` the tests of the first app end at once and count as passed. The one that takes the pictures for Chromium also needs `BREACT_FULL_LIST` and `BREACT_PICTURES`.
-- Two clicks on Remove in the same instant hit the same entry: the window moves the rows once React has answered.
+- Known limit: a click goes to what is on the screen when its turn comes, and doesn't wait for React to answer the click before. Two clicks on Remove in the same instant remove one entry here. In Chrome 159 they removed two in 5 of 5 tries, as Chrome lays the list out again before the second click. A user can only see this while JavaScript is busy.
 - A color for selections that the user changes in the settings of the system shows after the next start of the app.
 - Known limit: while the user drags an edge, the old picture stays at the top left, not stretched. The app gets its new size when the drag ends. [`native-bridge.md`](../../../../docs/architecture/native-bridge.md#8-what-stays-of-pkghost-and-the-renderer) has the reason and the fix.
 - Other systems than macOS have no window yet. The program says so and ends with 1.
