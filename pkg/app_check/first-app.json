@@ -2,7 +2,7 @@
   "browser": "Google Chrome for Testing 161.0.8219.4",
   "size": [800,600],
   "steps": [
-    {"name": "the app has started", "actions": [], "nodes": [
+    {"name": "the app has started", "actions": [], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -21,14 +21,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "the pointer is over a button", "actions": [["point",[731,153]]], "nodes": [
+    {"name": "the pointer is over a button", "actions": [["point",731,153]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -47,14 +47,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "the button is pressed", "actions": [["press"]], "nodes": [
+    {"name": "the button is pressed", "actions": [["press"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -73,14 +73,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "the button has counted", "actions": [["release"]], "nodes": [
+    {"name": "the button has counted", "actions": [["release"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -99,14 +99,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "the pointer has left", "actions": [["point",[1,1]]], "nodes": [
+    {"name": "the pointer has left", "actions": [["point",1,1]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -125,14 +125,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "counted down below 0", "actions": [["point",[595,153]],["press"],["release"],["point",[595,153]],["press"],["release"]], "nodes": [
+    {"name": "counted down below 0", "actions": [["point",595,153],["press"],["release"],["point",595,153],["press"],["release"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -151,14 +151,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "the field has the focus", "actions": [["point",[362,251]],["press"],["release"]], "nodes": [
+    {"name": "the field has the focus", "actions": [["point",362,251],["press"],["release"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -177,14 +177,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "typed a text", "actions": [["type","Buy milk"]], "nodes": [
+    {"name": "typed a text", "actions": [["type","Buy milk"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -203,14 +203,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"Buy milk","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"Buy milk","selection":[8,8],"placeholder":"What is next?","text_rect":[62000,232000,64000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[21,93,252,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "deleted a letter", "actions": [["backspace"]], "nodes": [
+    {"name": "deleted a letter", "actions": [["key","Backspace","Backspace",0,"delete","Back"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -229,14 +229,14 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"Buy mil","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"Buy mil","selection":[7,7],"placeholder":"What is next?","text_rect":[62000,232000,56000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[21,93,252,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
       {"kind":"div","rect":[49000,287000,702000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[98,116,142,255]},
       {"text":"Nothing here yet.","rect":[331984,321000,136016,20000],"color":[98,116,142,255],"size":16,"weight":400}
     ]},
-    {"name": "added with the button", "actions": [["point",[719,251]],["press"],["release"]], "nodes": [
+    {"name": "added with the button", "actions": [["point",719,251],["press"],["release"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -255,7 +255,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
@@ -265,7 +265,7 @@
       {"kind":"button","rect":[685000,295000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,300000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "added a long text with Enter", "actions": [["point",[362,251]],["press"],["release"],["type","Call the dentist about the appointment that was moved to next week, and ask whether they have anything earlier"],["enter"]], "nodes": [
+    {"name": "added a long text with Enter", "actions": [["point",362,251],["press"],["release"],["type","Call the dentist about the appointment that was moved to next week, and ask whether they have anything earlier"],["key","Enter","Enter",0,"line"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -284,7 +284,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
@@ -299,7 +299,7 @@
       {"kind":"button","rect":[685000,340000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,345000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "more entries than fit", "actions": [["type","Entry 1"],["enter"],["type","Entry 2"],["enter"],["type","Entry 3"],["enter"],["type","Entry 4"],["enter"],["type","Entry 5"],["enter"],["type","Entry 6"],["enter"],["type","Entry 7"],["enter"],["type","Entry 8"],["enter"],["type","Entry 9"],["enter"],["type","Entry 10"],["enter"]], "nodes": [
+    {"name": "more entries than fit", "actions": [["type","Entry 1"],["key","Enter","Enter",0,"line"],["type","Entry 2"],["key","Enter","Enter",0,"line"],["type","Entry 3"],["key","Enter","Enter",0,"line"],["type","Entry 4"],["key","Enter","Enter",0,"line"],["type","Entry 5"],["key","Enter","Enter",0,"line"],["type","Entry 6"],["key","Enter","Enter",0,"line"],["type","Entry 7"],["key","Enter","Enter",0,"line"],["type","Entry 8"],["key","Enter","Enter",0,"line"],["type","Entry 9"],["key","Enter","Enter",0,"line"],["type","Entry 10"],["key","Enter","Enter",0,"line"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -318,7 +318,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
@@ -383,7 +383,7 @@
       {"kind":"button","rect":[685000,790000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,795000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "scrolled the list", "actions": [["point",[400,419]],["wheel",130]], "nodes": [
+    {"name": "scrolled the list", "actions": [["point",400,419],["wheel",130]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -402,7 +402,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true,"scrolled":130},
@@ -467,7 +467,7 @@
       {"kind":"button","rect":[685000,660000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,665000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "scrolled to the end", "actions": [["wheel",5000]], "nodes": [
+    {"name": "scrolled to the end", "actions": [["wheel",5000]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -486,7 +486,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","placeholder":"What is next?","has_focus":true},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000],"has_focus":true},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true,"scrolled":276},
@@ -551,7 +551,7 @@
       {"kind":"button","rect":[685000,514000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,519000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "removed an entry", "actions": [["point",[718,483]],["press"],["release"]], "nodes": [
+    {"name": "removed an entry", "actions": [["point",718,483],["press"],["release"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -570,7 +570,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true,"scrolled":231},
@@ -630,7 +630,7 @@
       {"kind":"button","rect":[685000,514000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,519000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "scrolled back", "actions": [["wheel",-5000]], "nodes": [
+    {"name": "scrolled back", "actions": [["wheel",-5000]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -649,7 +649,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true},
@@ -709,7 +709,7 @@
       {"kind":"button","rect":[685000,745000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,750000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "the key Tab gives the focus to a button", "actions": [["tab"]], "nodes": [
+    {"name": "the key Tab gives the focus to a button", "actions": [["key","Tab","Tab",0,"nothing"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -728,7 +728,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true,"scrolled":231},
@@ -788,7 +788,7 @@
       {"kind":"button","rect":[685000,514000,66000,28000],"fill":[255,226,226,255],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255],"has_focus":true},
       {"text":"Remove","rect":[697000,519000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "Enter clicks it", "actions": [["enter"]], "nodes": [
+    {"name": "Enter clicks it", "actions": [["key","Enter","Enter",0,"line"]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,736000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -807,7 +807,7 @@
       {"text":"+","rect":[726000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,736000,354000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,702000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,625984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[686984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[706984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,702000,264000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true,"scrolled":186},
@@ -862,7 +862,7 @@
       {"kind":"button","rect":[685000,514000,66000,28000],"fill":[0,0,0,0],"radius":6,"border":[0,0,0,0],"border_color":[193,0,7,255]},
       {"text":"Remove","rect":[697000,519000,42000,18000],"color":[193,0,7,255],"size":14,"weight":400}
     ]},
-    {"name": "a narrow window", "actions": [["resize",[420,500]]], "nodes": [
+    {"name": "a narrow window", "actions": [["resize",420,500]], "written": [],  "nodes": [
       {"kind":"div","rect":[0,0,420000,500000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,420000,500000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
       {"kind":"div","rect":[32000,32000,356000,60000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
@@ -881,7 +881,7 @@
       {"text":"+","rect":[346000,140000,10000,25000],"color":[15,23,43,255],"size":20,"weight":500},
       {"kind":"div","rect":[32000,214000,356000,254000],"fill":[255,255,255,255],"radius":12,"border":[1,1,1,1],"border_color":[226,232,240,255]},
       {"kind":"div","rect":[49000,231000,322000,40000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255]},
-      {"kind":"input","rect":[49000,231000,245984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","placeholder":"What is next?"},
+      {"kind":"input","rect":[49000,231000,245984,40000],"fill":[255,255,255,255],"radius":8,"border":[1,1,1,1],"border_color":[202,213,226,255],"value":"","selection":[0,0],"placeholder":"What is next?","text_rect":[62000,232000,104000,38000]},
       {"kind":"button","rect":[306984,231000,64016,40000],"fill":[202,213,226,255],"radius":8,"border":[0,0,0,0],"border_color":[255,255,255,255]},
       {"text":"Add","rect":[326984,241000,24016,20000],"color":[255,255,255,255],"size":16,"weight":500},
       {"kind":"div","rect":[49000,287000,322000,164000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[15,23,43,255],"scrolls":true,"scrolled":231},

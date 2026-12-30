@@ -221,12 +221,25 @@ jobs:
           BREACT_PICTURES: ${{ runner.temp }}
         run: |
           demos/first-app/build.sh
-          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 -k "the first app" pkg/app
+          node packages/cli/dist/packages/cli/src/main.js build demos/first-app/test/full-list.tsx --out demos/first-app/dist/full-list.js
+          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 -k "the first app" pkg/app
+
+      - name: The pictures of the first app against Chromium
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        run: node scripts/compare-window.mjs --save "$RUNNER_TEMP" "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "$RUNNER_TEMP"/{1-start,2-pressed,3-typed,4-scrolled,5-narrow}{,@2x}.png
 
       - name: The start command on the Mac
         if: runner.os == 'macOS' && !cancelled()
         timeout-minutes: 6
         run: node packages/cli/test/start-on-mac.mjs
+
+      # Temporary, see the file.
+      - name: What the GPU of this Mac keeps of frames that are gone
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          clang -fobjc-arc -O1 scripts/gpu-memory-probe.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/gpu-memory-probe"
+          "$RUNNER_TEMP/gpu-memory-probe" | tee "$RUNNER_TEMP/gpu-memory.txt"
 
       - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()

@@ -4,7 +4,7 @@ The program `breact.app.main` runs the file of an app in a window of macOS. The 
 
 ## Sub-features
 
-- `app-window-start` opens the window with the first picture, and ends with 1 if the file can't be read or throws while it loads.
+- `app-window-start` opens the window with the first picture, and ends with 1 if the file can't be read, throws while it loads, or if the first picture can't be drawn.
 - `app-window-clicks` counts in the first app, with the colors for hover and press.
 - `app-window-entries` types entries, adds them with the button and with Enter, scrolls the list, and removes entries. The text can come from an input method, and from the clipboard with ⌘A, ⌘X and ⌘V.
 - `app-window-output` writes what the app gives to `console`, and errors that come later, without ending.
@@ -23,17 +23,19 @@ Preconditions:
 
 - `EVIDENCE_DIR` is exported for the current `RUN_ID`.
 - The machine is a Mac whose user is logged in.
-- `demos/first-app/build.sh` has run.
+- `demos/first-app/build.sh` has run, and then `node packages/cli/dist/packages/cli/src/main.js build demos/first-app/test/full-list.tsx --out demos/first-app/dist/full-list.js`.
 
 - **The program without the first app.** Run `mkdir -p "$EVIDENCE_DIR/app" && BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/app > "$EVIDENCE_DIR/app/tests.txt"`. The last line has `failed=0` and `refused=0`.
-- **The first app.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_PICTURES="$EVIDENCE_DIR/app" blood test --timeout 60 -k "the first app" pkg/app > "$EVIDENCE_DIR/app/first-app.txt"`. The last line has `passed=1`. `1-start.png` shows the title, the counter at 0 and an empty list, and in `2-pressed.png` the button `+` is darker. `3-typed.png` has "Eggs" in the field and "Milk" in the list, `4-added.png` has three entries, `5-scrolled.png` ends with entry 20, and in `6-removed.png` "Milk" is gone. The clipboard of the user stays as it is. The window stays hidden. With `BREACT_RUN_VISIBLE_TESTS=1` it is on the screen for some seconds.
+- **The first app.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" BREACT_PICTURES="$EVIDENCE_DIR/app" blood test --timeout 60 -k "the first app" pkg/app > "$EVIDENCE_DIR/app/first-app.txt"`. The last line has `passed=2`. `list-added.png` has three entries, `list-end.png` ends with entry 20, and in `list-removed.png` "Milk" is gone. The clipboard of the user stays as it is. The window stays hidden. With `BREACT_RUN_VISIBLE_TESTS=1` it is on the screen for some seconds.
+- **The same as Chromium.** After that, run `node scripts/compare-window.mjs CHROMIUM "$EVIDENCE_DIR"/app/[1-5]-*.png` with the path of Chrome or Chromium. It compares ten pictures, at 1x and 2x: the start, a pressed button, a typed text, a scrolled list and a narrow window. The last line starts with `ok: 10 pictures`. The px under texts don't count.
 - **The command.** Run `node packages/cli/test/start-on-mac.mjs`. It shows a window for a moment, so CI runs it. The last line starts with `ok`.
 - **Exit codes.** Run the program without an argument, with a file that is not there, and with a file that has only `throw new Error('no')`. Each ends with 1 and a message on standard error. The last message has the name of the file and the line.
 
 ## Gotchas
 
-- Without `BREACT_FIRST_APP` the test of the first app ends at once and counts as passed.
-- Two clicks on Remove in the same instant hit the same entry: the window moves the rows once React has answered.
+- Without `BREACT_FIRST_APP` the tests of the first app end at once and count as passed. The one that takes the pictures for Chromium also needs `BREACT_FULL_LIST` and `BREACT_PICTURES`.
+- Known limit: a click goes to what is on the screen when its turn comes, and doesn't wait for React to answer the click before. Two clicks on Remove in the same instant remove one entry here. In Chrome 159 they removed two in 5 of 5 tries, as Chrome lays the list out again before the second click. A user can only see this while JavaScript is busy.
+- While nobody can see the window, because it is minimized or covered or the screen is locked, it draws nothing and `requestAnimationFrame` waits. Timers and React go on. So a program started behind a locked screen draws one frame, and the rest once the screen is unlocked.
 - A color for selections that the user changes in the settings of the system shows after the next start of the app.
 - Known limit: while the user drags an edge, the old picture stays at the top left, not stretched. The app gets its new size when the drag ends. [`native-bridge.md`](../../../../docs/architecture/native-bridge.md#8-what-stays-of-pkghost-and-the-renderer) has the reason and the fix.
 - Other systems than macOS have no window yet. The program says so and ends with 1.

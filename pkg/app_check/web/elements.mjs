@@ -3,34 +3,59 @@
 import createReconciler from 'react-reconciler';
 import { DefaultEventPriority, NoEventPriority } from 'react-reconciler/constants.js';
 
-export const [View, Text, Button, TextInput, ScrollView] = ['view', 'text', 'button', 'input', 'scroll'];
+export const [View, Text, Button, TextInput, TextArea, ScrollView] = ['view', 'text', 'button', 'input', 'area', 'scroll'];
 export { clsx } from '../../../packages/core/src/clsx.ts';
 
 const events = { onClick: 'click', onKeyDown: 'keydown', onFocus: 'focusin', onBlur: 'focusout', onChange: 'input' };
+
+const isField = element => element.localName === 'input' || element.localName === 'textarea';
+
+/** React's own renderer keeps the last value that it knows, so that `onChange` only runs for another one. */
+function setValue(field, value) {
+  if (field.value !== value) field.value = value;
+  field.known = value;
+}
 
 function update(element, props) {
   element.props = props;
   element.className = `${element.own} ${props.className ?? ''}`;
   if (props['aria-label']) element.setAttribute('aria-label', props['aria-label']);
-  if (element.localName === 'input') {
+  if (props.id) element.id = props.id;
+  if (isField(element)) {
     element.placeholder = props.placeholder ?? '';
-    if (props.value !== undefined && element.value !== props.value) element.value = props.value;
+    if (props.value !== undefined) setValue(element, props.value);
   }
   if ('disabled' in element) element.disabled = props.disabled === true;
 }
 
 function create(type, props, isInText) {
-  const element = document.createElement(isInText ? 'span' : { button: 'button', input: 'input' }[type] ?? 'div');
+  const element = document.createElement(isInText ? 'span' : { button: 'button', input: 'input', area: 'textarea' }[type] ?? 'div');
   element.own = type === 'scroll' ? 'overflow-y-auto' : '';
-  for (const [handler, name] of Object.entries(events)) {
-    element.addEventListener(name, event => {
-      reconciler.flushSyncFromReconciler(() => element.props[handler]?.(event));
-      // As React's own renderer does after an edit that the app did not take.
-      if (name === 'input' && element.props.value !== undefined && element.value !== element.props.value) element.value = element.props.value;
-    });
+  if (props.defaultValue !== undefined) {
+    element.defaultValue = props.defaultValue;
+    element.known = props.defaultValue;
   }
   update(element, props);
   return element;
+}
+
+/** As React's own renderer does: all handlers run before React renders, and then text that the app did not take goes back. */
+function dispatch(handler, native) {
+  const { target } = native;
+  if (handler === 'onChange') {
+    if (target.value === target.known) return;
+    target.known = target.value;
+  }
+  const { key, code, shiftKey, ctrlKey, altKey, metaKey, repeat, isComposing, clientX, clientY } = native;
+  let isStopped = false;
+  const event = {
+    type: handler.slice(2).toLowerCase(), target, key, code, shiftKey, ctrlKey, altKey, metaKey, repeat, isComposing, clientX, clientY,
+    preventDefault() { native.preventDefault(); }, stopPropagation() { isStopped = true; },
+  };
+  reconciler.flushSyncFromReconciler(() => {
+    for (let at = target; at?.props && !isStopped; at = at.parentElement) at.props[handler]?.(event);
+  });
+  if (handler === 'onChange' && target.props.value !== undefined) setValue(target, target.props.value);
 }
 
 const place = (parent, child, before = null) => { parent.insertBefore(child, before); };
@@ -56,7 +81,9 @@ const reconciler = createReconciler({
 const fail = error => { document.title = `failed: ${error.stack}`; };
 
 export function render(app) {
-  const root = reconciler.createContainer(document.getElementById('root'), 1, null, false, null, '', fail, fail, fail, nothing);
+  const container = document.getElementById('root');
+  for (const [handler, name] of Object.entries(events)) container.addEventListener(name, event => { dispatch(handler, event); });
+  const root = reconciler.createContainer(container, 1, null, false, null, '', fail, fail, fail, nothing);
   reconciler.updateContainerSync(app, root, null, null);
   reconciler.flushSyncWork();
   return { setDark: nothing };

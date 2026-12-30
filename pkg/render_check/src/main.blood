@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
                 let off = stage.compare(scene)
                 flat[off.flat.to_u64()] += 1
                 curved[off.curved.to_u64()] += 1
-                if off.flat > 3.0 || off.curved > std.num.max(worst.curved, worst.flat) {
+                if off.flat > FLAT_LIMIT || off.curved > std.num.max(worst.curved, worst.flat) {
                     worst = off
                     worst_seed = seed
                 }
