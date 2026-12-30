@@ -29,6 +29,7 @@ import {
 } from './wire-v1-codec.mjs';
 import { laneTraces } from './lane-traces.mjs';
 import { schedulerFixtureSource } from './scheduler-fixture.mjs';
+import { traceSize } from './trace-player.mjs';
 import { treeFixtureSource } from './tree-fixture.mjs';
 
 const VECTORS_DIR = path.join(REPO_ROOT, 'wire', 'v1', 'vectors');
@@ -2723,9 +2724,9 @@ export function buildAllArtifacts() {
           present('1', { ...suppressed, then: null, resize_epochs: ['2'] }, { resize_epoch: '2' }),
           measured('161', '1', { resize_epoch: '2' }),
           accept('2', create(2), { then: null }),
-          settled('2', '2', { then: 'resized', resize_epochs: ['3'], settle_required: true }),
+          settled('2', '2', { size: traceSize(900000), then: 'resized', resize_epochs: ['3'], settle_required: true }),
           readResize('3', 700000),
-          settled('2', '3', { then: null }),
+          settled('2', '3', { size: traceSize(700000), then: null }),
           nothingToRead,
         ],
       },

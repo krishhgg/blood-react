@@ -109,7 +109,7 @@ priv fn commit_and_present(mut root: breact.core.Root, payload: [u8], op_count: 
     let asked_at = std.perf.now_ns()
     let presented = root.present(request)
     let shown_at = std.perf.now_ns()
-    assert presented is .Authorized
+    assert presented is .Authorized(_)
     (bound_at - start, applied_at - sent_at, shown_at - asked_at)
 }
 

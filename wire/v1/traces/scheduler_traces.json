@@ -6992,6 +6992,11 @@
           "commit_seq": "2",
           "expect": {
             "status": "authorized",
+            "size": {
+              "width_milli": 900000,
+              "height_milli": 800000,
+              "dpi_scale_milli": 2000
+            },
             "then": "resized",
             "resize_epochs": [
               "3"
@@ -7018,6 +7023,11 @@
           "commit_seq": "2",
           "expect": {
             "status": "authorized",
+            "size": {
+              "width_milli": 700000,
+              "height_milli": 800000,
+              "dpi_scale_milli": 2000
+            },
             "then": null
           },
           "ctrl_flags": 1

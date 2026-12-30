@@ -7,6 +7,7 @@ namespace breact.js_check
 /// each follow, and for races the first seed. To measure, it is the length of the options that follow.
 const RACES: u32 = 1
 const MEASURE: u32 = 2
+const MEASURE_FRAMES: u32 = 3
 
 /// What the script of a scenario asks for. c/channel.h has the same numbers.
 const RUN: i32 = 1
@@ -41,10 +42,12 @@ fails { std.sys.IoError, breact.js.StartError, breact.js.CompileError } {
         for seed in first..first + count { std.sys.Stdio.write_out("${run_race(seed, script)?}\n")? }
         return
     }
-    if std.bytes.load_u32_le(input, 0) == MEASURE {
+    let kind = std.bytes.load_u32_le(input, 0)
+    if kind == MEASURE || kind == MEASURE_FRAMES {
         let start = 8 + count.to_u64()
         let script = breact.js.compile("measure.js", input.view_of()[start..])?
-        run_measure(std.text.from_utf8_lossy(input.view_of()[8..start]), script)?
+        let options = std.text.from_utf8_lossy(input.view_of()[8..start])
+        if kind == MEASURE { run_measure(options, script)? } else { run_measure_frames(options, script)? }
         return
     }
     // No number in a script may depend on the locale.

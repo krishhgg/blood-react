@@ -1,0 +1,92 @@
+/// The display list of the proof: one box for each node that the window shows, in the order of painting,
+/// with its text. It is made from nothing for each frame. It has no clips, colors or glyphs.
+namespace breact.js_check
+
+@derive(Copy, Eq, Show)
+priv struct Box {
+    node_id: breact.wire.NodeId
+    y: i32
+    height: i32
+    text_start: u32
+    text_len: u32
+}
+
+@derive(Eq, Show)
+priv struct List {
+    width: i32 = 0
+    height: i32 = 0
+    boxes: Vec<Box> = []
+    texts: Vec<u8> = []
+}
+
+/// Follows links instead of recursing. What is outside of the window is skipped with all that is in it.
+priv fn draw_list<N: Nodes>(mut list: List, rows: Rows, nodes: N, height: i32) {
+    list.width = rows.width
+    list.height = height
+    list.boxes.clear()
+    list.texts.clear()
+    if nodes.count() == 0 { return }
+    let y: i32 = 0
+    let at = nodes.first_child(breact.core.ROOT)
+    while at != breact.core.NONE && at != breact.core.ROOT && y < height {
+        let own = rows.heights[at.to_u64()]
+        let is_shown = !nodes.is_hidden(at) && own > 0
+        if is_shown {
+            push_box(mut list, nodes.id(at), y, own, nodes.text(at))
+            y += lines_height(nodes.text(at).len(), rows.width)
+            if nodes.first_child(at) != breact.core.NONE {
+                at = nodes.first_child(at)
+                continue
+            }
+        }
+        at = after(nodes, at)
+    }
+}
+
+/// The next node that is not below `at`, or the container after the last one.
+priv fn after<N: Nodes>(nodes: N, at: u32) -> u32 {
+    let last = at
+    while last != breact.core.ROOT && nodes.next(last) == breact.core.NONE { last = nodes.parent(last) }
+    if last == breact.core.ROOT { last } else { nodes.next(last) }
+}
+
+priv fn push_box(mut list: List, node_id: breact.wire.NodeId, y: i32, height: i32, text: str) {
+    let text_start = list.texts.len().to_u32()
+    list.texts.push_bytes(std.bytes.of_str(text))
+    list.boxes.push(Box { node_id, y, height, text_start, text_len: text.len().to_u32() })
+}
+
+/// The same list made another way, from the functions that take IDs and without anything that is kept.
+priv fn expected_list(tree: breact.core.Tree, width: i32, height: i32) -> List {
+    let list = List { width, height }
+    // The boxes around the next node.
+    let around: Vec<u64> = []
+    let y: i32 = 0
+    let next = tree.first_child(breact.wire.NULL_NODE_ID)
+    loop {
+        if next is .Some(id) {
+            let is_hidden = if tree.position(id) is .Some(at) { tree.is_hidden_at(at) } else { true }
+            if is_hidden {
+                next = tree.next_sibling(id)
+                continue
+            }
+            around.push(list.boxes.len())
+            let text = tree.text(id) ?? ""
+            push_box(mut list, id, y, 0, text)
+            y += lines_height(text.len(), width)
+            next = tree.first_child(id)
+        } else {
+            let .Some(last) = around.try_pop() else { break }
+            list.boxes[last].height = y - list.boxes[last].y
+            next = tree.next_sibling(list.boxes[last].node_id)
+        }
+    }
+    let all = std.mem.replace(mut list.boxes, [])
+    let texts = std.mem.replace(mut list.texts, [])
+    for each in all {
+        if each.y >= height || each.height == 0 { continue }
+        let end = each.text_start + each.text_len
+        push_box(mut list, each.node_id, each.y, each.height, std.text.from_utf8_lossy(texts.view_of()[each.text_start.to_u64()..end.to_u64()]))
+    }
+    list
+}

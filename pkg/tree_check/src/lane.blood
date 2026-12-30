@@ -169,7 +169,7 @@ priv fn step(mut lane: breact.core.Lane) -> str {
         .Answered => "answered",
         .Commit { result, .. } => commit_outcome(result),
         .Present { result, .. } => match result {
-            .Authorized => "authorized",
+            .Authorized(size) => "authorized ${describe_size(size)}",
             .Refused(code) => "refused $code",
         },
         .Resync { result, .. } => match result {

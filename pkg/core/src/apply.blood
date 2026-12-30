@@ -68,6 +68,7 @@ priv fn make_room(mut commit: Commit, op: breact.wire.Op, left: u32) {
 
 /// Frees what the commit deleted. Only now can nothing bring it back.
 priv fn finish(mut tree: Tree, mut commit: Commit) {
+    for entry in commit.journal { note_undone(mut tree, entry) }
     for entry in commit.journal {
         if entry is .Deleted { at } { free_subtree(mut tree, at) }
     }
@@ -160,7 +161,7 @@ priv fn create(mut tree: Tree, mut commit: Commit, id: breact.wire.NodeId, kind:
     let at = match tree.positions.get_cloned(id.index) {
         .None => {
             if id.gen != 1 { fail Refused { code: breact.wire.ERR_GENERATION_MISMATCH } }
-            commit.journal.push(.Added)
+            commit.journal.push(.Added { at: tree.slots.len().to_u32() })
             add_slot(mut tree, id, breact.wire.SLOT_STATE_LIVE)
         }
         .Some(at) => {
