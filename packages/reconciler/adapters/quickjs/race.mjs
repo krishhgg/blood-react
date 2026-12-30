@@ -199,7 +199,7 @@ function checkContent({ bridge, state: { items, value, width } }, host_width) {
   const children = [];
   for (let child = bridge.record.root.first; child; child = child.next) children.push(child);
   const prop = (node, name) => node.fields.props.get(name)?.value;
-  const [input, ...rest] = children;
+  const [input, , ...rest] = children; // The second has the width as a text, which the frames are checked for.
   must(width === host_width && prop(input, 'width') === width, `the window is ${host_width} wide, and the application has ${width}`);
   must(input.input.text === value, `the input has the text ${input.input.text}, and the application ${value}`);
   const found = JSON.stringify(rest.slice(0, items.length).map(node => prop(node, 'label')));
