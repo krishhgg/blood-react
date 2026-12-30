@@ -222,7 +222,10 @@ jobs:
         run: |
           demos/first-app/build.sh
           node packages/cli/dist/packages/cli/src/main.js build demos/first-app/test/full-list.tsx --out demos/first-app/dist/full-list.js
-          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 -k "the first app" pkg/app
+          export BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js"
+          # Not in one run, which would open both at the same time. Only one program has the focus.
+          blood test --timeout 60 "breact.app.the first app"
+          blood test --timeout 60 "breact.app.pictures of the first app"
 
       - name: The pictures of the first app against Chromium
         if: runner.os == 'macOS' && !cancelled()

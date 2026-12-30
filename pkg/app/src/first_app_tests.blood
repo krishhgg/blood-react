@@ -87,6 +87,7 @@ test "the first app" {
         let letters = Letters.new()
         app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
 
+        app.expect_focus(is_hidden)
         // The counter, with the colors for hover and press.
         let (less, more) = (app.text_at(letters, "−"), app.text_at(letters, "+"))
         app.expect_color(more, SLATE_200)
@@ -193,6 +194,7 @@ test "pictures of the first app" {
             app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
             assert !is_hidden || app.size.scale == scale
             app.take_picture(pictures, "1-start", 300)
+            app.expect_focus(is_hidden)
             let more = app.text_at(letters, "+")
             app.window.drive_mouse(breact.host.MOUSE_MOVED, more.x, more.y)
             app.window.drive_mouse(breact.host.MOUSE_DOWN, more.x, more.y)
@@ -208,6 +210,7 @@ test "pictures of the first app" {
             defer list.close()
             if is_hidden { list.window.drive_scale(scale) }
             assert list.run_until({ app => app.is_loaded() && !app.is_due && app.scene().items.len() > 5 }) is .None
+            list.expect_focus(is_hidden)
             let known = Letters.new()
             let first = list.text_at(known, "Entry0")
             list.window.drive_mouse(breact.host.MOUSE_MOVED, 400.0, 400.0)
@@ -231,6 +234,14 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
     assert !app.is_due && !app.page.wants_frames(app.runtime)
     let scale = if app.size.scale == 1000 { "" } else { "@${app.size.scale / 1000}x" }
     assert app.window.screenshot("$folder/$name$scale.png")
+}
+
+/// The system gives a visible window the focus some time after it was shown. Before that, a click would only do that.
+priv fn App.expect_focus(mut app: App, is_hidden: bool)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let end = std.perf.now_ns() + 10_000_000_000
+    while !is_hidden && !app.window.drive_is_key() && std.perf.now_ns() < end { assert app.turn(100) is .None }
+    std.test.assert_msg(is_hidden || app.window.drive_is_key(), "the window has no focus")
 }
 
 /// Waits for texts on the screen, with bars between them.
