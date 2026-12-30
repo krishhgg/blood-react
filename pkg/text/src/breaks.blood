@@ -92,6 +92,7 @@ priv fn can_break(before: Before, text: str, end: u64, next: Unit) -> bool {
     let last = before.last
     if last.class == NOTHING || next.class == LINE_SP { return false }
     if last.class == LINE_SP { return true }
+    if is_separator(last.char) { return true }
     if is_line_end(last.class) || is_line_end(next.class) || next.class == LINE_ZW { return false }
     if last.class == LINE_ZW { return true }
     if before.is_joiner { return false }
@@ -107,6 +108,9 @@ priv fn can_break(before: Before, text: str, end: u64, next: Unit) -> bool {
     !(joins_words(last, next) || joins_number(before, text, end, next) || joins_syllable(last, next)
         || joins_aksara(before, text, end, next) || joins_pictograph(before, next))
 }
+
+/// Characters of Unicode that end a line or a paragraph. In CSS they end none, but a line may end after them.
+priv fn is_separator(char: u32) -> bool { char == 0x85 || char == 0x2028 || char == 0x2029 }
 
 priv fn is_ascii(char: u32) -> bool { char > 32 && char < 127 }
 
