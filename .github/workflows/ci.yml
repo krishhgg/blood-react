@@ -314,7 +314,9 @@ jobs:
           for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
           (cd packages/tailwind && corepack pnpm build)
           (cd packages/cli && corepack pnpm test:native)
+          demos/first-app/build.sh
           (cd demos/first-app && corepack pnpm test:native)
+          node scripts/compare-app.mjs
 
       - name: No-webview audit self-test
         shell: bash

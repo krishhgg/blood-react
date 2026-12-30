@@ -23,6 +23,12 @@ function App() {
 render(<App />);
 ```
 
+On a Mac, `start` in place of `build` opens the app in a window. It builds the same file and the program with the window, and ends with the exit code of that program: 0 when the window closes, 1 when the app throws while it loads. It needs `blood` on `PATH`.
+
+```sh
+node packages/cli/dist/packages/cli/src/main.js start src/main.tsx
+```
+
 `--development` keeps React's warnings, and `--minify` makes the file smaller. Neither changes what the app does.
 
 ## Class lists
