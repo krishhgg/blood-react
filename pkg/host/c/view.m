@@ -522,6 +522,8 @@ void breact_host_view_focus(uint64_t handle) { [viewOf(handle).window makeFirstR
 void breact_host_view_close(uint64_t handle) {
     @autoreleasepool {
         BreactView *view = viewOf(handle);
+        const char *kept = getenv("BREACT_KEEP");
+        if (kept && !strcmp(kept, "view")) CFBridgingRetain(view);
         [NSNotificationCenter.defaultCenter removeObserver:view];
         [view->link invalidate];
         view->link = nil;

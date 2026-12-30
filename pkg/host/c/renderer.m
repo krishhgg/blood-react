@@ -339,6 +339,8 @@ uint64_t breact_host_renderer_open(uint64_t host) {
 // After this returns, no pass runs. What the GPU still draws keeps its resources.
 void breact_host_renderer_close(uint64_t renderer, uint64_t host) {
     blood_mac_set_post_pass(host, NULL, NULL);
+    const char *kept = getenv("BREACT_KEEP");
+    if (kept && !strcmp(kept, "renderer")) return;
     CFRelease((void *)renderer);
 }
 

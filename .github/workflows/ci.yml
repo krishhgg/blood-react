@@ -248,6 +248,10 @@ jobs:
             BREACT_HOW=$how blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
           done
           BREACT_SHARE=1 BREACT_HOW=draw blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
+          for kept in nothing nothing nothing nothing nothing view view view renderer renderer renderer; do
+            echo "keeping: $kept"
+            BREACT_KEEP=$kept blood test --timeout 60 --show-output -k "takes no more memory" pkg/app || true
+          done
           blood test --timeout 60 --show-output -k "clicks on a window without" pkg/host || true
           export BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js"
           for i in 1 2 3; do

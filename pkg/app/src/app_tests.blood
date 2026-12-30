@@ -155,13 +155,16 @@ test "opening and closing an app many times takes no more memory" {
     provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         // The first ones fill the caches of the system. The other 30 leave about 20 KiB, and 110 if only the view stays.
         let first = (0u64, 0u64)
+        let line = "KEEP, heap and GPU KiB:"
         for i in 0..40 {
             let app = opened("console.log('up')")?
             assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None
             app.close()
+            if i % 5 == 4 { line = "$line ${breact.host.NativeDriver.memory(0) / 1024}+${breact.host.NativeDriver.memory(1) / 1024}" }
             if i == 9 { first = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024) }
         }
         let (heap, gpu) = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024)
+        provide { std.sys.Host } { std.sys.Stdio.eprintln(line) }
         std.test.assert_msg(first.0 > 1_000 && heap + gpu < first.0 + first.1 + 70, "heap ${first.0} KiB, and then $heap, and GPU ${first.1} KiB, and then $gpu")
     }
 }
