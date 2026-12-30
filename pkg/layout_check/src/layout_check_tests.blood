@@ -32,6 +32,9 @@ test "what layout cannot do yet is refused" {
         "justify-content:left", "width:10em", "aspect-ratio:1", "border-top-width:10%",
         "display:flex;flex-direction:column;flex-wrap:wrap;height:10px",
         "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;max-height:5px",
+        "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;min-height:min-content",
+        "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;min-width:max-content",
+        "display:flex\n2 display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px",
     ] {
         assert is_refused("1 $css\n")
     }
@@ -122,6 +125,63 @@ test "pending text ends a run, and the next one asks for its lines" {
     assert boxes_of(page, layout) == "0,0,60000,40000 0,0,60000,40000 0,40000,50000,20000 0,0,50000,20000"
     // The smallest width, the largest one and the lines, but each only if it matters.
     assert page.nodes[2].measured == 1 && page.nodes[4].measured == 3
+}
+
+/// The number of runs with delayed text.
+priv fn runs_of(text: str) -> u32 fails { Refused } {
+    let page = read_page(text)?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    lay_out(mut page, mut layout)
+}
+
+test "a run also asks for text beside other pending text" {
+    let runs: Vec<u32> = []
+    for (name, text, _) in recorded_pages() {
+        if name.starts_with("pending:") { runs.push(runs_of(text)?) }
+    }
+    assert runs == [3, 3, 3, 3, 2]
+}
+
+/// The most runs that a page in this third of the recorded ones needs with delayed text.
+priv fn most_runs(third: u64) -> u32 fails { Refused } {
+    let most: u32 = 0
+    let pages = recorded_pages()
+    let at = third
+    while at < pages.len() {
+        most = std.num.max(most, runs_of(pages[at].1)?)
+        at += 3
+    }
+    most
+}
+
+test "recorded pages need few runs, part 1" { assert most_runs(0)? <= 5 }
+test "recorded pages need few runs, part 2" { assert most_runs(1)? <= 5 }
+test "recorded pages need few runs, part 3" { assert most_runs(2)? <= 5 }
+
+test "no percentage is too large" {
+    let largest = breact.layout.LARGEST
+    assert boxes_in("1 display:flex;width:1000000%\n2 width:1000000%\n")? == "0,0,$largest,0 0,0,$largest,0"
+    let all = "width:2000000%;height:2000000%;min-width:2000000%;margin-left:2000000%;margin-top:-2000000%;padding-left:2000000%;row-gap:2000000%;column-gap:2000000%"
+    for display in ["block", "flex", "flex;flex-wrap:wrap", "flex;flex-direction:column", "grid", "grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))"] {
+        let page = ""
+        for depth in 1..6 { page.push("$depth display:$display;$all\n$depth flex-basis:2000000%;$all\n") }
+        assert !boxes_in(page)?.is_empty()
+    }
+}
+
+test "no number of tracks is too large" {
+    let tracks = "repeat(4000000000,minmax(0,1fr))"
+    assert boxes_in("1 display:grid;grid-template-columns:$tracks;grid-template-rows:$tracks;column-gap:2000000px;row-gap:2000000px;justify-content:space-around\n2 height:2000000px\n")?
+        == "0,0,400000,2147483647 0,0,0,2000000000"
+}
+
+// Chromium and Firefox handle these keywords in other ways, each in its own. See layout-engine.md.
+test "content keywords as limits of a height mean the height of the content" {
+    assert boxes_in("1 height:100px;min-height:min-content\n2 height:50%\n3 height:150px\n2 height:30px\n")?
+        == "0,0,400000,180000 0,0,400000,90000 0,0,400000,150000 0,90000,400000,30000"
+    assert boxes_in("1 display:flex;height:200px;max-height:max-content\n2 \ttext\n")? == "0,0,400000,20000 0,0,40000,20000"
+    assert boxes_in("1 min-height:10px;max-height:fit-content\n2 height:40px\n")? == "0,0,400000,40000 0,0,400000,40000"
 }
 
 test "text in nested containers is measured at most three times" {
