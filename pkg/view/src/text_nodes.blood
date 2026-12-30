@@ -320,7 +320,12 @@ priv fn make_text(mut texts: Texts, tree: breact.core.Tree, styles: Styles, run:
         let at = run.nodes[i]
         let style = styles.text(at)
         spans.push(breact.text.Span { parent: run.parents[i], line_height: style.line_height, ..span_in(mut texts, styles, style) })
-        if i > 0 && tree.kind_at(at) == breact.wire.NODE_KIND_TEXT { strings.push((i.to_u32(), tree.text_at(at).to_owned())) }
+        if tree.kind_at(at) == breact.wire.NODE_KIND_TEXT {
+            strings.push((i.to_u32(), tree.text_at(at).to_owned()))
+        } else if i > 0 && tree.first_child_at(at) == breact.core.NONE {
+            // An empty span makes its line higher too.
+            strings.push((i.to_u32(), ""))
+        }
     }
     let content = breact.text.Content.new(around.white_space, strings)
     let paragraph = breact.text.Paragraph.shape(mut texts.words, move content, move spans)
@@ -375,7 +380,7 @@ priv fn break_lines(mut texts: Texts, at: u32, width: i64) {
 
 /// Adds the glyphs of a text to a scene. `x` and `y` are where its content starts in the group, and `width` is the
 /// one that layout gave it. Each item has one node, one font and one color.
-pub fn Texts.draw(mut texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32, x: i64, y: i64, width: i64, group: u32, mut scene: breact.scene.Scene) needs { breact.text.Shaper } {
+pub fn Texts.draw(mut texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32, x: i64, y: i64, width: i64, group: u32, mut scene: breact.scene.Scene) {
     break_lines(mut texts, at, width)
     let .Some(text) = texts.kept.get_view(at) else { return }
     let .Some(lines) = text.lines else { return }
@@ -384,7 +389,7 @@ pub fn Texts.draw(mut texts: Texts, tree: breact.core.Tree, styles: Styles, at: 
     let overflow = if around.has_ellipsis && around.overflow_x != .Visible { breact.text.Overflow.Ellipsis } else { breact.text.Overflow.Clip }
     let (span, face) = (breact.core.NONE, 0u32)
     let is_visible = false
-    for glyph in text.paragraph.glyphs(lines, text.align, overflow, mut texts.words) {
+    for glyph in text.paragraph.glyphs(lines, text.align, overflow) {
         if glyph.span != span || glyph.face != face {
             span = glyph.span
             face = glyph.face

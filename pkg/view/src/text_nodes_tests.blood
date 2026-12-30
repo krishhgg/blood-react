@@ -129,7 +129,7 @@ priv fn Texted.boxes(mut page: Texted, index: u32) -> Vec<i64> {
 }
 
 /// Each item as "node:letters@x,y" with the place of its first letter in px.
-priv fn Texted.drawn(mut page: Texted, index: u32, width: i64) -> str needs { breact.text.Shaper } {
+priv fn Texted.drawn(mut page: Texted, index: u32, width: i64) -> str {
     let scene = breact.scene.Scene.new(0, 0)
     page.texts.draw(page.tree, page.styles, page.at(index), 0, 0, width, 0, mut scene)
     let shown: Vec<str> = []
@@ -284,6 +284,48 @@ test "a text that changed while it was hidden is the new one when it is shown" {
     }
 }
 
+test "a text in a hidden span is the new one when the span is shown" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, SPAN, "")
+        ops.add(2, 3, TEXT, "ab")
+        ops.add(1, 4, TEXT, "cd")
+        page.commit(ops)
+        let hidden = Edits {}
+        hidden.hide(2, true)
+        page.commit(hidden)
+        let other = Edits {}
+        other.text(3, "xyz")
+        page.commit(other)
+        let shown = Edits {}
+        shown.hide(2, false)
+        page.commit(shown)
+        assert page.drawn(2, 100_000) == "3:xyz@0,16 4:cd@24,16"
+    }
+}
+
+test "a span counts for the lines of the spans that are in it now" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, SPAN, "")
+        ops.add(2, 3, TEXT, "ab ")
+        ops.add(1, 4, SPAN, "")
+        ops.add(4, 5, TEXT, "cd")
+        ops.style(2, breact.wire.STYLE_PROP_LINE_HEIGHT, .Some(.MilliPx(50_000)))
+        ops.style(4, breact.wire.STYLE_PROP_LINE_HEIGHT, .Some(.MilliPx(20_000)))
+        page.commit(ops)
+        assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 70_000, .. }
+        let moved = Edits {}
+        moved.place(breact.wire.OP_MOVE_BEFORE, 2, 4, 0)
+        page.commit(moved)
+        assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 100_000, .. }
+    }
+}
+
 test "each span has its own font and color, and what is not visible is not drawn" {
     provide { breact.text.Shaper.Fixed } {
         let page = three_parts()
@@ -401,7 +443,7 @@ test "a field has the size of its font, whatever it is given" {
 }
 
 /// Everything that layout and drawing see of the texts.
-priv fn Texted.shown(mut page: Texted, count: u32) -> str needs { breact.text.Shaper } {
+priv fn Texted.shown(mut page: Texted, count: u32) -> str {
     let all = ""
     for index in 0..=count {
         let at = page.tree.position(if index == 0 { breact.wire.NULL_NODE_ID } else { breact.wire.NodeId { index, gen: 1 } }) ?? breact.core.NONE
