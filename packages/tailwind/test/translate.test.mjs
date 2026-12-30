@@ -260,7 +260,8 @@ test('variables that another element or stylesheet sets', async () => {
   assert.deepEqual(values('[width:var(--tw-leading,5px)]'), { width: ['milli_px', 5000] });
   // The theme sets it on the root element, and `leading-6` keeps that from every element.
   for (const [theme, start] of [['@theme { --tw-border-style: flex; --tw-leading: 3px; }', ''], ['@theme prefix(tw) { --border-style: flex; --leading: 3px; }', 'tw:']]) {
-    const own = await loadTranslator(theme);
+    const own = await loadTranslator(`${theme} @utility tight { --tw-leading: 5px; width: var(--tw-leading); }`);
+    assert.deepEqual(translate(`${start}tight`, own).rules[0].entries.map(({ value }) => value), [5000]);
     assert.deepEqual(reasons(`${start}[display:var(--tw-border-style,grid)]`, own), others('--tw-border-style'));
     assert.deepEqual(reasons(`${start}text-sm`, own), others('--tw-leading'));
     assert.deepEqual(reasons(`${start}leading-6`, own), []);
@@ -286,7 +287,7 @@ test('variables of the theme that Tailwind writes', async () => {
 
 test('utilities of the app', async () => {
   const own = await loadTranslator(`
-    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --from-page: var(--tw-leading, 4px); }
+    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --from-page: var(--tw-leading, 4px); --x: unset; --y: INHERIT; --z: r\\65vert; --of-x: var(--x); }
     @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }
     @utility upright { display: grid; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     @utility uncut { display: block; -webkit-line-clamp: unset; }
@@ -337,6 +338,7 @@ test('utilities of the app', async () => {
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);
   assert.deepEqual(width('root-too'), [['width', 3000]]);
+  for (const name of ['x', 'y', 'z', 'of-x']) assert.deepEqual(values(`w-[var(--${name},9px)]`, own), { width: ['milli_px', 9000] });
   assert.deepEqual(width('root-later'), [['width', 3000]]);
   // A class of that element can set the other one.
   assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and other classes of the page can change --tw-leading']);

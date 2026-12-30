@@ -33,6 +33,8 @@ interface Scope {
 
 const NONE: ReadonlyMap<string, string> = new Map();
 
+class NoValue extends Unsupported {}
+
 export function resolveVariables(text: string, variables: Variables): Resolved {
   const reads: string[] = [];
 
@@ -52,9 +54,26 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   }
 
   function resolveVar(argument: readonly ComponentValue[], scope: Scope): string {
-    const { own, open } = scope;
     const { name, fallback } = readVar(argument);
-    if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
+    if (scope.open.includes(name)) throw new Unsupported(`${name} refers to itself`);
+    const text = textOf(name, scope);
+    if (text !== undefined) return text;
+    if (fallback === undefined) throw new NoValue(`${name} has no value`);
+    return resolveNodes(fallback, scope);
+  }
+
+  /** The value of a variable. It has none when a variable in it has none. */
+  function textOf(name: string, scope: Scope): string | undefined {
+    const source = sourceOf(name, scope);
+    try {
+      return source && resolveText(source.value, source);
+    } catch (error) {
+      if (error instanceof NoValue) return undefined;
+      throw error;
+    }
+  }
+
+  function sourceOf(name: string, { own, open, found }: Scope): Omit<Scope, 'found'> & { value: string } | undefined {
     if (own !== NONE && variables.elsewhere.has(name)) throw new Unsupported(`another rule of the class sets ${name}`);
     if (EMPTY_VARIABLES.has(name) || OTHER_VARIABLES.has(name)) {
       // The initial value of any other one depends on the page. A theme can have all these names too,
@@ -67,14 +86,14 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
       const value = variables.theme(name);
       if (value === undefined) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
       // Tailwind only writes the variables of the theme that it finds in the CSS.
-      if (!scope.found.has(name)) throw new Unsupported(`Tailwind does not see that the class uses ${name}`);
+      if (!found.has(name)) throw new Unsupported(`Tailwind does not see that the class uses ${name}`);
+      // The root element has nothing to inherit, so there `unset` leaves the variable without a value.
+      if (isWideKeyword(withoutEscapes(value).trim())) return undefined;
       // On the root element a variable is another one, even if the name is the same.
-      return resolveText(value, { own: NONE, open: own === NONE ? [...open, name] : [name] });
+      return { value, own: NONE, open: own === NONE ? [...open, name] : [name] };
     }
     const value = ownValue(name, own.get(name)?.trim());
-    if (value !== undefined) return resolveText(value, { own, open: [...open, name] });
-    if (fallback === undefined) throw new Unsupported(`${name} has no value`);
-    return resolveNodes(fallback, scope);
+    return value === undefined ? undefined : { value, own, open: [...open, name] };
   }
 
   /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
