@@ -9,6 +9,7 @@ Workspace {
         "pkg/view",
         "pkg/view_check",
         "pkg/page",
+        "pkg/page_check",
         "pkg/layout",
         "pkg/layout_check",
         "pkg/host",

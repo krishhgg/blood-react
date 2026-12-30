@@ -1,9 +1,10 @@
 /// A React root in a window. This is all that the loop of a window calls:
 ///
-/// 1. `input` for each thing that happened to the window, and `resize` for a new size.
+/// 1. `input` for each thing that happened to the window, `resize` for a new size, and `frame` for each frame of
+///    the display if `wants_frames` asked for them.
 /// 2. `turn`, whenever JavaScript may have done something or `next_turn` says so.
-/// 3. If `take_frame` is true, draw `scene`. Set the cursor and the text field of the window.
-/// 4. Wait for the window, for JavaScript, or until `next_turn`.
+/// 3. If `take_frame` is true, draw `scene`. Set the cursor and the text field of the window. Take the logs.
+/// 4. Sleep until something happens to the window, `Config.wake` is called, or `next_turn`.
 ///
 /// It handles everything that JavaScript puts into the lane, so a runtime has one page.
 namespace breact.page
@@ -12,6 +13,8 @@ pub struct Page {
     priv mount: breact.wire.Mount
     priv view: breact.view.View
     priv has_frame: bool = false
+    /// JavaScript brought something while the last call ended.
+    priv has_more: bool = false
     priv is_open: bool = true
 }
 
@@ -66,9 +69,34 @@ pub fn Page.turn(mut page: Page, runtime: breact.js.Runtime) needs { breact.text
     finish(mut page, runtime)
 }
 
-/// When to call `turn` even if nothing happens, on the clock of `std.sys.Clock` in microseconds. 0 is the next
-/// frame of the display, and `.None` is never.
-pub fn Page.next_turn(page: Page) -> Option<u64> { page.view.next_change() }
+/// When to call `turn` even if nothing happens, on the clock of `std.sys.Clock` in microseconds. A time that is
+/// over means at once, and `.None` never.
+pub fn Page.next_turn(page: Page) -> Option<u64> {
+    if page.has_more { return .Some(0) }
+    let next = page.view.next_change()
+    if next == .Some(EACH_FRAME) { .None } else { next }
+}
+
+/// What `View.next_change` says while something fades.
+const EACH_FRAME: u64 = 0
+
+/// Whether to call `frame` at the next frame of the display. Ask after the last other call.
+pub fn Page.wants_frames(page: Page, runtime: breact.js.Runtime) -> bool {
+    page.is_open && (page.view.next_change() == .Some(EACH_FRAME) || runtime.wants_frame())
+}
+
+/// The display begins a frame. Runs the callbacks of `requestAnimationFrame`, whose changes come to a later `turn`.
+pub fn Page.frame(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
+    if runtime.wants_frame() { runtime.frame() }
+    page.turn(runtime)
+}
+
+/// The user closes the window. JavaScript hears of it, if the runtime runs on.
+pub fn Page.close(mut page: Page, runtime: breact.js.Runtime) {
+    let mount = page.mount
+    let _ = runtime.call { mut lane => lane.close_root(mount, breact.wire.CLOSE_REASON_USER) }
+    page.is_open = false
+}
 
 priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000 }
 
@@ -85,16 +113,19 @@ priv fn handle(mut page: Page, runtime: breact.js.Runtime, move step: breact.cor
     }
 }
 
-/// Sends what the view has for JavaScript, and draws again if that needs no JavaScript.
+/// Draws again if that needs no JavaScript, and sends what the view has for it. The last thing in each call.
 priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
-    go_on(mut page, runtime)
-    if !page.view.needs_draw { return }
     let mount = page.mount
-    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else {
-        page.is_open = false
-        return
+    if page.view.needs_draw {
+        match (runtime.call { mut lane => state_of(lane, mount) }) {
+            .Some(state) => if can_redraw(state) { draw(mut page, runtime, state.size) },
+            .None => page.is_open = false,
+        }
     }
-    if can_redraw(state) { draw(mut page, runtime, state.size) }
+    page.has_more = runtime.rest { mut lane =>
+        page.view.go_on(mut lane)
+        page.view.is_waiting()
+    }
 }
 
 priv fn go_on(mut page: Page, runtime: breact.js.Runtime) {
