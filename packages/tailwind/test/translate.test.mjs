@@ -305,6 +305,7 @@ test('utilities of the app', async () => {
     @utility escaped { --b\\61se: 5px; w\\69 DTH: var(--bas\\65); Height: 1Fr; width x: 6px; }
     @utility preset { --tw-border-style: initial; display: var(--tw-border-style, grid); }
     @utility escaped-words { --number: \\69nitial; w\\69 dth: var(--number, 7px); display: fl\\65 x; opacity: s\\69n(1); border-style: n\\6fne; border-top-width: 2px; }
+    @utility kelvin { bac\u212aground-color: red; display: bloc\u212a; }
     @utility root { --base: 5px; width: var(--same); }
     @utility root-later { width: var(--same); @media (width >= 40rem) { --base: 9px; } }
     @utility root-too { --base: var(--same); width: var(--base); }
@@ -341,6 +342,7 @@ test('utilities of the app', async () => {
   assert.deepEqual(width('escaped-words'), [
     ['width', 7000], ['display', 2], ['border-top-width', 0], ['border-right-width', 0], ['border-bottom-width', 0], ['border-left-width', 0],
   ]);
+  assert.deepEqual([translate('kelvin', own).rules, reasons('kelvin', own).length], [[], 2]);
   assert.deepEqual(reasons('escaped-words', own), ['V1 has no CSS variables', 'V1 cannot calculate with sin()']);
   assert.deepEqual(translate('escaped', own).gaps.map(({ css }) => css), [String.raw`--b\61se: 5px`, 'Height: 1Fr', 'width x: 6px']);
   // The theme stands on the root element and doesn't see the other value.

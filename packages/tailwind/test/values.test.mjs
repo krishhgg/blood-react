@@ -93,6 +93,9 @@ test('values without a form give a reason', () => {
     ['font-weight', '400.5'], ['font-weight', 'calc(400.5)'], ['z-index', '1.5'], ['z-index', '1.0'], ['z-index', '1e0'], ['font-weight', '1001'], ['font-weight', 'bolder'], ['color', 'canvas'], ['color', 'light-dark(red, blue)'],
     ['font-family', 'sans-serif foo'], ['font-family', 'a,,b'], ['font-family', String.raw`"a\"b'"`], ['grid-template-rows', 'repeat(10001, minmax(0, 1fr))'],
   ];
+  // JavaScript makes the Kelvin sign a k and takes the no-break space off. In CSS both are part of a name.
+  cases.push(['display', 'bloc\u212a'], ['color', 'blac\u212a'], ['color', 'o\u212alab(1 0 0)'], ['color', 'color-mix(in o\u212alab, red, blue)'],
+    ['display', 'block\u00a0'], ['color', 'red\u00a0'], ['width', '5px\u00a0'], ['width', '\ufeffauto']);
   for (const [css, text] of cases) assert.throws(() => translateValue(css, text), Unsupported, `${css}: ${text}`);
 });
 

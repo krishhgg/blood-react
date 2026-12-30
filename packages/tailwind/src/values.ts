@@ -59,6 +59,9 @@ const PX: Readonly<Record<string, readonly [bigint, bigint]>> = {
 /** Keywords that every property takes, but only as its whole value. */
 const WIDE_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i;
 
+/** Only for ASCII, as in CSS. JavaScript also turns the Kelvin sign into a k. */
+export const lowerCase = (text: string): string => text.replace(/[A-Z]+/g, letters => letters.toLowerCase());
+
 export function parseList(text: string): ComponentValue[] {
   // Such as an open bracket, which also takes the CSS after the value.
   const onParseError = () => { throw new Unsupported(`${text} is not valid CSS`); };
@@ -95,11 +98,17 @@ export function splitAtSpaces(text: string): string[] {
   return parts;
 }
 
+/** With one space between the parts. `trim` also takes spaces that are part of a name in CSS. */
+const withoutSpaces = (text: string): string => splitAtSpaces(text).join(' ');
+
+/** For comparing the value with a keyword. */
+export const keywordOf = (text: string): string => lowerCase(withoutSpaces(text));
+
 export const isWideKeyword = (text: string): boolean => WIDE_KEYWORD.test(text);
 
 export function translateValue(property: StyleProperty, text: string): StyleValue {
   const accepts: Accepts = STYLE_PROPERTIES[property].accepts;
-  const keyword = splitAtSpaces(text).join(' ').toLowerCase();
+  const keyword = keywordOf(text);
   if (keyword === 'unset') return wideKeyword(STYLE_PROPERTIES[property].inherits ? 'inherit' : 'initial');
   if (keyword === 'inherit' || keyword === 'initial') return wideKeyword(keyword);
   const number = accepts.enum && Object.hasOwn(accepts.enum, keyword) ? accepts.enum[keyword] : undefined;
@@ -215,7 +224,7 @@ function evaluate(text: string): Quantity {
 
 function writtenNumber({ value: token }: TokenNode): Quantity {
   if (!isNumericToken(token)) throw new Error('not a number');
-  const written = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit.toLowerCase();
+  const written = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : lowerCase(token[4].unit);
   const isLength = Object.hasOwn(PX, written);
   const factor = isLength ? PX[written]! : PX['px']!;
   const [decimal] = /^[+-]?[\d.]+(?:e[+-]?\d+)?/i.exec(token[1])!;
@@ -239,7 +248,7 @@ function checkMath(tokens: readonly CSSToken[], units: readonly string[]): void 
   });
 }
 
-const unitOf = (token: CSSToken): string | undefined => isTokenDimension(token) ? token[4].unit.toLowerCase() : undefined;
+const unitOf = (token: CSSToken): string | undefined => isTokenDimension(token) ? lowerCase(token[4].unit) : undefined;
 
 const isNumericToken = (token: CSSToken) => isTokenNumber(token) || isTokenPercentage(token) || isTokenDimension(token);
 const isNumeric = (node: ComponentValue): boolean => isTokenNode(node) && isNumericToken(node.value);
@@ -251,8 +260,8 @@ const isNumeric = (node: ComponentValue): boolean => isTokenNode(node) && isNume
 const forCalc = (text: string): string => tokenize({ css: text }).map(token => {
   if (!isNumericToken(token)) return token[1];
   const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit;
-  const isLength = Object.hasOwn(PX, unit.toLowerCase());
-  const [px, parts] = isLength ? PX[unit.toLowerCase()]!.map(Number) as [number, number] : [1, 1];
+  const isLength = Object.hasOwn(PX, lowerCase(unit));
+  const [px, parts] = isLength ? PX[lowerCase(unit)]!.map(Number) as [number, number] : [1, 1];
   const value = token[4].value * px / parts;
   if (!Number.isFinite(value)) throw new Unsupported(`V1 cannot calculate with ${token[1]}`);
   // The comment keeps the number apart from one before it: in -1+1rem the sign belongs to the second.
@@ -271,17 +280,17 @@ function readResult(result: string, text: string): { value: number; unit: string
     const token = node.value;
     if (isTokenNumber(token)) return { value: token[4].value, unit: '' };
     if (isTokenPercentage(token)) return { value: token[4].value, unit: '%' };
-    if (isTokenDimension(token)) return { value: token[4].value, unit: token[4].unit.toLowerCase() };
+    if (isTokenDimension(token)) return { value: token[4].value, unit: lowerCase(token[4].unit) };
   }
   const units = new Set(tokenize({ css: result }).flatMap(token =>
-    isTokenDimension(token) ? [token[4].unit.toLowerCase()] : isTokenPercentage(token) ? ['%'] : []));
+    isTokenDimension(token) ? [lowerCase(token[4].unit)] : isTokenPercentage(token) ? ['%'] : []));
   if (units.size > 1) throw new Unsupported(`V1 cannot mix the units ${[...units].join(' and ')}`);
   throw noForm(text);
 }
 
 function translateColor(text: string): Rgba {
   const tokens = tokenize({ css: text });
-  const css = forCalc(text.trim());
+  const css = forCalc(withoutSpaces(text));
   checkMath(tokens, UNITS);
   const own = parseColor(css);
   // The relative color brings every other color space to sRGB and leaves the channels unclamped.
@@ -298,6 +307,8 @@ function translateColor(text: string): Rgba {
 const IN_SRGB = new Set([ColorNotation.HEX, ColorNotation.RGB, ColorNotation.sRGB]);
 
 function parseColor(css: string): ColorData | undefined {
+  // The Kelvin sign, which `color` takes for a k. No color has one.
+  if (css.includes('\u212a')) return undefined;
   const node = parseComponentValue(tokenize({ css }));
   return node && color(node) || undefined;
 }

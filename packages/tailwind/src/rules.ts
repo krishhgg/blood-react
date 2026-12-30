@@ -4,7 +4,7 @@ import { STYLE_PROPERTIES } from '../../../style/v1/constants.js';
 import { readConditions, type StyleCondition } from './conditions.js';
 import { borderSides, checkProperty, hidesBorder, translateDeclaration } from './declarations.js';
 import type { CssNode } from './tailwind.js';
-import { Unsupported, identOf, type StyleProperty, type StyleValue } from './values.js';
+import { Unsupported, identOf, keywordOf, lowerCase, type StyleProperty, type StyleValue } from './values.js';
 import { resolveVariables, type Variables } from './variables.js';
 
 export type StyleEntry = StyleValue & {
@@ -93,7 +93,7 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
       if (!block) blocks.push(block = { selector, at, declarations: [] });
       const name = identOf(node.property);
       block.declarations.push({
-        property: name.startsWith('--') ? name : name.toLowerCase(), value: node.value, important: node.important,
+        property: name.startsWith('--') ? name : lowerCase(name), value: node.value, important: node.important,
         css: `${node.property}: ${node.value}${node.important ? ' !important' : ''}`,
       });
       continue;
@@ -188,7 +188,7 @@ function sharesBorder({ property }: Declaration, own: readonly Declaration[], ot
   const sides = bordersOf(property);
   const isHere = (side: StyleProperty) => sides.some(name => name === side);
   return others.some(other => bordersOf(other.property).some(isHere)) &&
-    [...own, ...others].some(other => borderSides(other.property).some(isHere) && other.value.trim().toLowerCase() !== 'solid');
+    [...own, ...others].some(other => borderSides(other.property).some(isHere) && keywordOf(other.value) !== 'solid');
 }
 
 function ownVariables(declarations: readonly Declaration[]): Map<string, string> {

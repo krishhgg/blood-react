@@ -2,7 +2,7 @@
 
 import contract from '../../../style/v1/contract.json' with { type: 'json' };
 import { STYLE_ALIASES, STYLE_PROPERTIES } from '../../../style/v1/constants.js';
-import { Unsupported, isWideKeyword, splitAtSpaces, translateValue, type StyleProperty, type StyleValue } from './values.js';
+import { Unsupported, isWideKeyword, keywordOf, lowerCase, splitAtSpaces, translateValue, type StyleProperty, type StyleValue } from './values.js';
 
 export type Translated = readonly (readonly [StyleProperty, StyleValue])[];
 
@@ -19,7 +19,7 @@ export function borderSides(property: string): readonly BorderWidth[] {
   return BORDER_WIDTHS.filter(name => name === width);
 }
 
-export const hidesBorder = (style: string): boolean => /^(?:none|hidden)$/i.test(style.trim());
+export const hidesBorder = (style: string): boolean => ['none', 'hidden'].includes(keywordOf(style));
 
 /** Throws `Unsupported` when V1 has no place for the property, whatever the value is. */
 export function checkProperty(property: string): void {
@@ -38,7 +38,7 @@ export function translateDeclaration(property: string, text: string): Translated
   const sides = borderSides(property);
   if (sides.length > 0) return translateBorderStyle(text);
   if (property === 'box-sizing') {
-    if (text.trim().toLowerCase() === 'border-box') return [];
+    if (keywordOf(text) === 'border-box') return [];
     throw new Unsupported('every box of V1 is border-box');
   }
   if (property === 'flex') return translateFlex(text);
@@ -48,7 +48,7 @@ export function translateDeclaration(property: string, text: string): Translated
 
 /** V1 has no border style. `hidesBorder` says which ones make the width 0. */
 function translateBorderStyle(text: string): Translated {
-  if (hidesBorder(text) || text.trim().toLowerCase() === 'solid') return [];
+  if (hidesBorder(text) || keywordOf(text) === 'solid') return [];
   throw new Unsupported('V1 only has solid borders');
 }
 
@@ -83,7 +83,7 @@ function translateFlex(text: string): Translated {
 function flexParts(parts: readonly string[], text: string): readonly [string, string, string] {
   const [first = ''] = parts;
   if (parts.length === 1 && isWideKeyword(first)) return [first, first, first];
-  if (parts.length === 1 && first.toLowerCase() === 'none') return ['0', '0', 'auto'];
+  if (parts.length === 1 && lowerCase(first) === 'none') return ['0', '0', 'auto'];
   // The basis comes before or after the numbers. A 0 without a unit is only the basis as the third part, when no other is.
   const isBasis = parts.map(part => !isNumber(part));
   if (parts.length === 3 && !isBasis.includes(true) && Number(parts[2]) === 0) isBasis[2] = true;

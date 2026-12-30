@@ -27,7 +27,7 @@ export function conditionText({ name, attribute, value, group }: StyleCondition)
   return name.replace('*', '') + test + (group === undefined ? '' : `/${group}`);
 }
 
-const CLASS = String.raw`\.(?:\\[0-9a-fA-F]{1,6}\s?|\\.|[\w-]|[^\0-\x7f])+`;
+const CLASS = String.raw`\.(?:\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\.|[\w-]|[^\0-\x7f])+`;
 const LEADING_CLASS = new RegExp(`^${CLASS}`);
 const GROUP = new RegExp(String.raw`^:where\((${CLASS})\)`);
 const STATE = /^:(hover|focus-visible|focus|active|disabled|checked)(?![\w(-])/;

@@ -3,7 +3,7 @@
 import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
 import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
 import { EMPTY_VARIABLES, OTHER_VARIABLES } from './tailwind.js';
-import { Unsupported, identOf, isSpace, isWideKeyword, parseList, withoutEscapes } from './values.js';
+import { Unsupported, identOf, isSpace, isWideKeyword, keywordOf, lowerCase, parseList, withoutEscapes } from './values.js';
 
 export interface Variables {
   /** The value of a theme variable, by its name in the CSS. */
@@ -88,17 +88,17 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
       // Tailwind only writes the variables of the theme that it finds in the CSS.
       if (!found.has(name)) throw new Unsupported(`Tailwind does not see that the class uses ${name}`);
       // The root element has nothing to inherit, so there `unset` leaves the variable without a value.
-      if (isWideKeyword(withoutEscapes(value).trim())) return undefined;
+      if (isWideKeyword(keywordOf(withoutEscapes(value)))) return undefined;
       // On the root element a variable is another one, even if the name is the same.
       return { value, own: NONE, open: own === NONE ? [...open, name] : [name] };
     }
-    const value = ownValue(name, own.get(name)?.trim());
+    const value = ownValue(name, own.get(name));
     return value === undefined ? undefined : { value, own, open: [...open, name] };
   }
 
   /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
   function ownValue(name: string, value: string | undefined): string | undefined {
-    const keyword = value && withoutEscapes(value).toLowerCase();
+    const keyword = value && keywordOf(withoutEscapes(value));
     if (keyword === undefined || keyword === 'initial') return variables.registered.get(name);
     if (isWideKeyword(keyword)) throw new Unsupported(`V1 has no CSS variables, and ${name} is ${value}`);
     return value;
@@ -107,7 +107,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   return { text: withoutEscapes(resolveText(text, { own: variables.own, open: [] })), reads };
 }
 
-const isVar = (node: FunctionNode) => node.getName().toLowerCase() === 'var';
+const isVar = (node: FunctionNode) => lowerCase(node.getName()) === 'var';
 
 /** Splits what stands in `var()`. */
 function readVar(argument: readonly ComponentValue[]): { name: string; fallback?: readonly ComponentValue[] } {
