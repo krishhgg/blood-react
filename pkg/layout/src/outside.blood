@@ -39,8 +39,10 @@ priv struct Extra {
     /// The last sweep that came by, and whether it took all boxes.
     sweep: u32 = 0
     swept_all: bool = false
-    /// Whether the node is between a box and its containing block.
+    /// Whether the node is between a box and its containing block. During a run it can be a node that no longer is.
     is_between: bool = false
+    /// Whether nodes are between this box and its containing block.
+    passes_nodes: bool = false
     /// Hidden, or not in the tree, while a box below it was due.
     hides: bool = false
 
@@ -106,6 +108,8 @@ priv fn drop_extra(mut layout: Layout, at: u32) {
     let box = layout.extras[i].first
     // All boxes below can have another containing block now.
     if box != NONE || layout.extras[i].is_between || layout.extras[i].hides { layout.all_are_due = true }
+    // The nodes above it could be between the same box and its containing block.
+    if layout.extras[i].is_between { layout.has_old_marks = true }
     while box != NONE {
         let next = layout.extras[box.to_u64()].after
         unlink(mut layout, box.to_u64())
@@ -134,6 +138,7 @@ priv fn unlink(mut layout: Layout, box: u64) {
     if holder == NONE { return }
     if before == NONE { layout.extras[holder.to_u64()].first = after } else { layout.extras[before.to_u64()].after = after }
     if after != NONE { layout.extras[after.to_u64()].before = before }
+    if layout.extras[box].passes_nodes { layout.has_old_marks = true }
     layout.extras[box].holder = NONE
     layout.extras[box].before = NONE
     layout.extras[box].after = NONE
@@ -198,6 +203,7 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
     layout.extras[box].outer = outer
     let held_by = extra_of(mut layout, holder)
     link(mut layout, box, held_by)
+    layout.extras[box].passes_nodes = source.parent(at) != holder
     // An outer box can't depend on this change.
     if level <= layout.level { return }
     for _ in layout.due.len()..level + 1 { layout.due.push([]) }
@@ -215,6 +221,24 @@ priv fn hide<S: Source>(mut layout: Layout, source: S, at: u32, top: u32) {
     }
     let extra = extra_of(mut layout, top)
     layout.extras[extra].hides = true
+}
+
+/// Marks only the nodes that are still between a box and its containing block.
+priv fn renew_marks<S: Source>(mut layout: Layout, source: S) {
+    if !layout.has_old_marks { return }
+    layout.has_old_marks = false
+    for extra in mut layout.extras { extra.is_between = false }
+    for box in 0..layout.extras.len() {
+        if layout.extras[box].holder == NONE || !layout.extras[box].passes_nodes { continue }
+        let holder = layout.extras[layout.extras[box].holder.to_u64()].at
+        let above = source.parent(layout.extras[box].at)
+        // Both can have left the tree together.
+        while above != holder && above != NONE {
+            let between = extra_of(mut layout, above)
+            layout.extras[between].is_between = true
+            above = source.parent(above)
+        }
+    }
 }
 
 /// Stores a border box. Boxes outside of the flow can depend on it.

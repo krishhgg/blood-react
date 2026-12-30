@@ -138,7 +138,7 @@ The layer that resolves styles calls `mark_style`, not the undo journal of a com
 Two functions answer from what is stored, so the display list needs no second walk:
 
 - `scroll_area(at)` is where one can scroll to in a box, from its padding edge. The scroll offsets of a group go from `area.x` to `area.x + area.width` minus the width of the padding box, and the same down.
-- `reach(at)` is all that is drawn in a box, from its border edge. If that is outside of the clip, the walk skips the node with everything below it. It is `.None` if a box below stands in a containing block above, because then it can be anywhere, or if something sticks out of a sticky box below, because that moves with it. After an edit it can stay `.None` although that box is gone.
+- `reach(at)` is all that is drawn in a box, from its border edge. If that is outside of the clip, the walk skips the node with everything below it. It is `.None` if a box below stands in a containing block above, because then it can be anywhere, or if something sticks out of a sticky box below, because that moves with it.
 
 Shadows, outlines and transforms are not part of either. Whoever draws them has to add them.
 
