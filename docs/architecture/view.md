@@ -55,7 +55,9 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 - **Styles** come only from `OP_SET_STYLE`. Style tables, `hover` and other conditions are missing.
 - **Inline spans** have no background, border or padding of their own, and no boxes or pictures between their letters.
 - **A box in a group with an opacity,** whose containing block is outside of it, is cut off by a scroller between the two. In CSS it is not. `compare-scene.mjs` leaves such pages out.
-- **Round corners are circles.** A percentage of a box that is not square takes the shorter side.
+- **Round corners are circles.** A percentage of a box that is not square takes the shorter side. If only one axis clips, the clip has no round corners.
 - **Images** are empty boxes.
+- **`order`** for flex items is not in the wire format.
+- **A box that is entirely left of the page** still counts for how far one can scroll down.
 - **The shift of a `sticky` box** is not in the answer to a measure.
 - **Fonts** need a `Shaper` of the system, which no system has yet. The tests have one with letters of one width.
