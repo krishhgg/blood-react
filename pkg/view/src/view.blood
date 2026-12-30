@@ -15,6 +15,8 @@ pub struct View {
     pub scene: breact.scene.Scene
     /// The structural epoch of the scene, or 0 before the first one.
     priv shown_epoch: u64 = 0
+    /// The structural epoch of the nodes that `user` and the fields name.
+    priv known_epoch: u64 = 0
     /// The scene is no longer what it should be, although JavaScript changed nothing.
     pub needs_draw: bool = false
     /// One of `breact.style.CURSOR_*`.
@@ -27,7 +29,7 @@ pub fn View.new(mount: breact.wire.Mount) -> View {
 
 /// Makes the scene of the tree. Afterwards other things can be under the pointer, so call `go_on` too.
 pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time: u64) needs { breact.text.Shaper } {
-    view.user.keep(tree)
+    view.keep(tree, frame.structural_epoch)
     fade_bars(mut view.user, time)
     view.boxes.swap_tree(mut tree)
     view.shown.fields.note(view.boxes.nodes.tree)
@@ -49,6 +51,7 @@ pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time:
 /// The border box of a node in the window, or an empty one if it has none.
 pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
     let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    view.keep(tree, frame.structural_epoch)
     view.boxes.swap_tree(mut tree)
     view.shown.fields.note(view.boxes.nodes.tree)
     let _ = view.boxes.update(frame)
@@ -79,6 +82,18 @@ priv fn View.offsets_around(view: View, at: u32) -> Vec<(u32, (i32, i32))> {
     found
 }
 
+/// Lets go of the nodes that are gone.
+priv fn View.keep(mut view: View, tree: breact.core.Tree, epoch: u64) {
+    if epoch != view.known_epoch {
+        view.user.forget()
+        view.shown.fields.forget()
+        view.known_epoch = epoch
+    }
+    let focus = view.user.focus
+    view.user.keep(tree)
+    if view.user.focus != focus { view.shown.fields.leave(focus) }
+}
+
 priv fn View.epoch(view: View) -> breact.wire.Epoch { breact.wire.Epoch { mount: view.mount, structural_epoch: view.shown_epoch } }
 
 priv fn tree_of(lane: breact.core.Lane, at: u64) -> view breact.core.Tree { lane.thread().roots()[at].root.tree() }
@@ -87,7 +102,7 @@ priv fn tree_of(lane: breact.core.Lane, at: u64) -> view breact.core.Tree { lane
 pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time: u64) {
     let .Some(at) = find_open(lane, view.mount) else { return }
     let tree = tree_of(lane, at)
-    view.user.keep(tree)
+    view.keep(tree, lane.thread().roots()[at].root.state().structural_epoch)
     let target = breact.wire.NULL_NODE_ID
     match input {
         .PointerMove { x, y, .. } | .PointerDown { x, y, .. } | .PointerUp { x, y, .. } => {
@@ -154,6 +169,7 @@ pub fn View.take_answers(mut view: View, answers: [breact.core.EventDisposition]
 
 /// Sends what waits to JavaScript, as far as there is room.
 pub fn View.go_on(mut view: View, mut lane: breact.core.Lane) {
+    if find_open(lane, view.mount) is .Some(at) { view.keep(tree_of(lane, at), lane.thread().roots()[at].root.state().structural_epoch) }
     let nodes: view Nodes = view.boxes.nodes
     let count = view.known()
     view.user.go_on(mut lane, mut view.shown.fields, { at => at.to_u64() < count && nodes.styles.layout(at).display != .None })
@@ -208,7 +224,7 @@ pub fn View.tick(mut view: View, time: u64) {
 pub fn View.focus(view: View) -> breact.wire.NodeId { view.user.focus }
 
 /// The node that the window shows at a point, or the null node. A string or an inline span is found by its letters.
-priv fn View.target_at(view: View, tree: breact.core.Tree, x: i32, y: i32) -> breact.wire.NodeId {
+pub fn View.target_at(view: View, tree: breact.core.Tree, x: i32, y: i32) -> breact.wire.NodeId {
     let .Some(item) = view.scene.hit(x, y) else { return breact.wire.NULL_NODE_ID }
     let .Box(box) = view.scene.items[item] else { return breact.wire.NULL_NODE_ID }
     let .Some(at) = tree.position(box.node) else { return box.node }

@@ -85,6 +85,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
         }
         .PointerUp { x, y, button, mods } => {
             let pointer = Pointer { x, y, mods }
+            user.pointer = .Some(pointer)
             // The node that saw the press hears of the end too, if it only listens for that.
             send(mut user, epoch, target, user.held ?? target, pointer_event(breact.wire.POINTER_PHASE_UP, button, pointer), time)
             if (mods & BUTTONS) == 0 { user.held = .None }
@@ -223,6 +224,18 @@ pub fn Interaction.keep(mut user: Interaction, tree: breact.core.Tree) {
     user.hovered.retain { node => tree.position(node).is_some() }
     if user.held is .Some(node) { if tree.position(node).is_none() { user.held = .Some(breact.wire.NULL_NODE_ID) } }
     user.scrolls.retain(tree)
+}
+
+/// The nodes of a new epoch are other ones, also if their IDs are the same. What waits is refused by its old epoch.
+pub fn Interaction.forget(mut user: Interaction) {
+    user.focus = breact.wire.NULL_NODE_ID
+    user.hovered.clear()
+    if user.held.is_some() { user.held = .Some(breact.wire.NULL_NODE_ID) }
+    user.is_selecting = false
+    user.scrolling = .None
+    user.bars = .None
+    user.scrolls = Scrolls.new()
+    user.steps.retain { step => !(step is .Focus { .. } | .Type { to: .Some(_), .. }) }
 }
 
 /// The answers to events that a commit brought.
@@ -383,6 +396,8 @@ priv fn next_focus(tree: breact.core.Tree, from: breact.wire.NodeId, is_back: bo
     let last = breact.wire.NULL_NODE_ID
     let after = breact.wire.NULL_NODE_ID
     let is_past = false
+    // Keys can come before the first commit.
+    if tree.position_count() == 0 { return first }
     let at = tree.first_child_at(breact.core.ROOT)
     while at != breact.core.NONE {
         let shows = is_shown(at)

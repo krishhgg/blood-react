@@ -72,6 +72,15 @@ pub fn Fields.new() -> Fields { Fields { places: Map.new() } }
 
 pub fn Fields.find(fields: Fields, node: breact.wire.NodeId) -> Option<u64> { fields.places.get_cloned(node) }
 
+/// The nodes of a new epoch are other ones, also if their IDs are the same.
+pub fn Fields.forget(mut fields: Fields) {
+    if (fields.all.any { entry => entry.editor.marked.is_some() }) { fields.ends_preedit = true }
+    fields.all.clear()
+    fields.places.clear()
+    fields.noted.clear()
+    fields.blinks = .None
+}
+
 /// Notes new fields. Call it before `Boxes.update`, which forgets what changed.
 pub fn Fields.note(mut fields: Fields, tree: breact.core.Tree) {
     for at in tree.changed_positions() {
@@ -84,6 +93,7 @@ pub fn Fields.note(mut fields: Fields, tree: breact.core.Tree) {
 pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.NodeId, time: u64) needs { breact.text.Shaper } {
     let tree: view breact.core.Tree = boxes.nodes.tree
     if (fields.all.any { entry => tree.position(entry.node).is_none() }) {
+        if (fields.all.any { entry => entry.editor.marked.is_some() && tree.position(entry.node).is_none() }) { fields.ends_preedit = true }
         fields.all.retain { entry => tree.position(entry.node).is_some() }
         fields.places.clear()
         for i in 0..fields.all.len() { let _ = fields.places.put(fields.all[i].node, i) }
@@ -136,7 +146,7 @@ priv fn is_displayed(nodes: Nodes, at: u32) -> bool {
 }
 
 /// How a field looks, and the size of its content box.
-priv fn Fields.look(fields: Fields, boxes: Boxes, at: u32, focus: breact.wire.NodeId) -> (FieldLook, i64, i64) {
+pub fn Fields.look(fields: Fields, boxes: Boxes, at: u32, focus: breact.wire.NodeId) -> (FieldLook, i64, i64) {
     let nodes: view Nodes = boxes.nodes
     let text = nodes.styles.text(at)
     let border = nodes.styles.layout(at).border
