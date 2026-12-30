@@ -126,6 +126,8 @@ test "any text and any size has an answer" {
         let nothing = breact.text.Shaper.font(request("system-ui", 0))
         assert width(shape(nothing, "ab", false)) == 0 && shape(nothing, "ab", false).clusters.len() == 2
         assert shape(nothing, "ab", false).glyphs.is_empty() && breact.text.Shaper.span(nothing).ascent == 0
+        let spaced = breact.text.Shaper.font(breact.text.FontRequest { families: "system-ui", size: 0, letter_spacing: 1_000 })
+        assert width(shape(spaced, "ab", false)) == 0
         for size in [-5i32, 1, 16_000, std.i32.MAX] {
             let font = breact.text.Shaper.font(breact.text.FontRequest { families: "x\0y", size, weight: 5_000, letter_spacing: std.i32.MIN })
             for text in ["", "\0", "\u{AD}", "\u{200B}\u{FEFF}", "\u{301}", "\u{10FFFF}\u{FFFF}", "\u{202E}abc\u{202C}", "क्षि", "\u{200D}👨\u{200D}", "\r\n\t"] {

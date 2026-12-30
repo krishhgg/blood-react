@@ -270,6 +270,7 @@ uint32_t breact_coretext_font(uint64_t handle, const uint8_t *families, size_t l
     Store *store = (Store *)(uintptr_t)handle;
     size = size < 0 ? 0 : size > MOST_SIZE ? MOST_SIZE : size;
     weight = weight < 1 ? 1 : weight > 1000 ? 1000 : weight;
+    if (size == 0) letter_spacing = 0;
     int32_t numbers[] = {size, (int32_t)weight, letter_spacing};
     CFMutableDataRef request = CFDataCreateMutable(0, 0);
     CFDataAppendBytes(request, (const uint8_t *)numbers, sizeof numbers);

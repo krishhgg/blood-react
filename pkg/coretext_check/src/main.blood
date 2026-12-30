@@ -7,7 +7,7 @@ namespace breact.coretext_check
 ///
 /// If a line also has the scale in thousandths, the colors of the text and of the ground, 1 for plain glyphs, and a
 /// width and a height in device px, the answer is a picture: B, G, R, A for each px. The text starts 10 CSS px from the left.
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, breact.text.Refused } {
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
     provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks } {
         let words = breact.text.Words.new()
@@ -28,36 +28,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
                 std.sys.Stdio.write_out(picture.pixels)?
                 continue
             }
-            let (width, height) = measure(mut words, font, fields[4])?
+            let (width, height) = measure(mut words, font, fields[4])
             std.sys.Stdio.write_out("$width $height\n")?
         }
     }
     0
 }
 
-priv fn measure(mut words: breact.text.Words, font: u32, text: str) -> (i64, i64) needs { breact.text.Shaper } fails { breact.text.Refused } {
-    let content = breact.text.Content.new(.Pre, [(0, text.clone())])
-    let spans = [breact.text.Shaper.span(font)]
-    let clusters = try {
-        words.clusters(content, spans)?
-    } catch {
-        breact.text.Missing { words: missing } => {
-            for word in missing {
-                let (found, glyphs): (Vec<breact.text.Cluster>, Vec<breact.text.ShapedGlyph>) = ([], [])
-                breact.text.Shaper.shape(word.font, word.text, word.is_right_to_left, mut found, mut glyphs)
-                words.add(word.clone(), move found)
-            }
-            words.clusters(content, spans) ?? []
-        }
-    }
-    // Each fallback font has its metrics at the place in the list that a cluster names.
-    let metrics: Vec<breact.text.Metrics> = []
-    for i in 0..clusters.len() {
-        if clusters[i].metrics == 0 { continue }
-        metrics.push(breact.text.Shaper.metrics(clusters[i].metrics))
-        clusters[i].metrics = metrics.len().to_u32()
-    }
-    let paragraph = breact.text.Paragraph.new(move content, spans.to_vec(), move metrics, clusters)?
+priv fn measure(mut words: breact.text.Words, font: u32, text: str) -> (i64, i64) needs { breact.text.Shaper } {
+    let paragraph = breact.text.Paragraph.shape(mut words, breact.text.Content.new(.Pre, [(0, text.clone())]), [breact.text.Shaper.span(font)])
     let (_, width) = paragraph.widths()
     (width, paragraph.lines(width, .None).height)
 }
