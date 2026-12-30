@@ -67,7 +67,7 @@ See [docs/architecture/phase0-feasibility.md](docs/architecture/phase0-feasibili
 blood check
 blood lint
 blood test
-blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/
+blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/scene/
 node scripts/gen-wire-constants.mjs --check
 node scripts/gen-style-contract.mjs --check
 node --test scripts/style-contract.test.mjs
@@ -76,6 +76,7 @@ node scripts/verify-wire-vectors.mjs --blood
 node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
 node scripts/compare-lane.mjs
+node scripts/compare-paint.mjs
 node scripts/check-wasm.mjs
 ```
 
