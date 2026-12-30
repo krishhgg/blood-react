@@ -68,10 +68,99 @@ priv fn present(runtime: breact.js.Runtime, mount: breact.wire.Mount, resize_epo
     assert runtime.call { mut lane => lane.present(request) }
 }
 
+/// JavaScript reads all that it got. Returns the last new size.
+priv fn read_size(runtime: breact.js.Runtime, mount: breact.wire.Mount) -> Option<breact.wire.Size> {
+    runtime.call { mut lane =>
+        let size = Option<breact.wire.Size>.None
+        while lane.read(mount) is .Some(message) {
+            if message is .Event(.Resize(event)) { size = .Some(event.size) }
+        }
+        size
+    }
+}
+
+priv fn wide(width: i32) -> breact.wire.Size { breact.wire.Size { width_milli: width * 1_000, height_milli: 100_000, dpi_scale_milli: 1_000 } }
+
+test "each new size is drawn at once, also if JavaScript has not read the one before" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame() && page.scene().width == 200_000
+        page.resize(runtime, wide(250))
+        assert page.take_frame() && page.scene().width == 250_000
+        page.resize(runtime, wide(300))
+        assert page.take_frame() && page.scene().width == 300_000
+        // JavaScript hears of the last one only.
+        assert read_size(runtime, mount) == .Some(wide(300))
+        present(runtime, mount, 2, 1)
+        page.frame(runtime)
+        assert page.take_frame() && page.scene().width == 300_000
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+test "a root that measures shows each new size once JavaScript has measured for it" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        let node_id = breact.wire.NodeId { index: 1, gen: 1 }
+        let epoch = breact.wire.Epoch { mount, structural_epoch: 1 }
+        assert runtime.call { mut lane => lane.measure(breact.wire.MeasureRequest { epoch, resize_epoch: 1, commit_seq: 1, request_id: 1, node_id }) }
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame() && page.scene().width == 200_000
+        page.resize(runtime, wide(250))
+        page.resize(runtime, wide(300))
+        assert !page.take_frame() && page.scene().width == 200_000
+        assert read_size(runtime, mount) == .Some(wide(300))
+        present(runtime, mount, 2, 1)
+        page.frame(runtime)
+        assert page.take_frame() && page.scene().width == 300_000
+        // JavaScript measures for 350 while the next size comes. Its frame is for 350, and the lane then lets 400 in.
+        page.resize(runtime, wide(350))
+        assert read_size(runtime, mount) == .Some(wide(350))
+        page.resize(runtime, wide(400))
+        present(runtime, mount, 3, 1)
+        page.frame(runtime)
+        assert page.take_frame() && page.scene().width == 350_000
+        assert read_size(runtime, mount) == .Some(wide(400))
+        present(runtime, mount, 4, 1)
+        page.frame(runtime)
+        assert page.take_frame() && page.scene().width == 400_000
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+test "a frame that waits for the display is drawn with a size that came meanwhile" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        present(runtime, mount, 1, 1)
+        // The last frame was just now, however slow this runs.
+        page.last_frame = .Some(0xffff_ffff_ffff_ffff)
+        page.turn(runtime)
+        assert !page.take_frame() && page.wants_frames(runtime)
+        page.resize(runtime, wide(250))
+        assert page.take_frame() && page.scene().width == 250_000
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
 test "what the user did before a commit is not drawn until JavaScript asks for a frame of that commit" {
     provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
         let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
-        let page = Page.open(runtime, 1, breact.wire.Size { width_milli: 200_000, height_milli: 100_000, dpi_scale_milli: 1_000 })
+        let page = Page.open(runtime, 1, wide(200))
         let mount = page.mount
         commit(runtime, mount, 1)
         present(runtime, mount, 1, 1)
@@ -96,21 +185,20 @@ test "what the user did before a commit is not drawn until JavaScript asks for a
 test "what the user does after a commit is not drawn until JavaScript asks for a frame of that commit" {
     provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
         let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
-        let page = Page.open(runtime, 1, breact.wire.Size { width_milli: 200_000, height_milli: 100_000, dpi_scale_milli: 1_000 })
+        let page = Page.open(runtime, 1, wide(200))
         let mount = page.mount
         commit(runtime, mount, 1)
         present(runtime, mount, 1, 1)
         page.turn(runtime)
         assert page.take_frame()
         // A new size is drawn at once, without JavaScript, if it may be.
-        page.resize(runtime, breact.wire.Size { width_milli: 250_000, height_milli: 100_000, dpi_scale_milli: 1_000 })
+        page.resize(runtime, wide(250))
         assert page.take_frame()
-        // JavaScript reads all that it got, also the new size.
-        runtime.call { mut lane => while lane.read(mount).is_some() {} }
+        assert read_size(runtime, mount) == .Some(wide(250))
         commit(runtime, mount, 2)
         page.turn(runtime)
         assert !page.take_frame()
-        page.resize(runtime, breact.wire.Size { width_milli: 300_000, height_milli: 100_000, dpi_scale_milli: 1_000 })
+        page.resize(runtime, wide(300))
         assert !page.take_frame() && page.view.needs_draw
         present(runtime, mount, 3, 2)
         page.frame(runtime)
