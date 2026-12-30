@@ -429,3 +429,72 @@ test "a field that goes takes its focus, its caret and its composition with it" 
         assert value_of(on, 3) == "threex"
     }
 }
+
+test "the input method hears that no field takes its text" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(preedit("a"))
+        assert on.view.take_end_preedit()
+        let ops = Ops {}
+        op_true(mut ops, 1, "readOnly")
+        on.commit(ops)
+        on.draw()
+        on.input(press(5, 5))
+        on.input(preedit("a"))
+        assert on.view.take_end_preedit() && value_of(on, 1) == "one two"
+        // It is over already.
+        on.input(preedit(""))
+        assert !on.view.take_end_preedit()
+    }
+}
+
+test "what waits of a composition does not begin another one in the next field" {
+    provide { breact.text.Shaper.Fixed } {
+        // JavaScript has not read the first event yet, so the rest waits.
+        let on = form(1)
+        on.input(press(75, 5))
+        let _ = on.read()
+        on.input(preedit("a"))
+        on.input(preedit("ab"))
+        on.input(press(75, 65))
+        on.input(preedit("abc"))
+        assert !on.view.take_end_preedit() && on.view.is_waiting()
+        for _ in 0..4 {
+            let _ = on.read()
+            on.go_on()
+        }
+        assert on.view.take_end_preedit() && !on.view.is_waiting()
+        assert on.view.focus().index == 3 && !on.view.shown.fields.is_composing(on.view.focus())
+        assert value_of(on, 1) == "one twoab" && value_of(on, 3) == "three"
+    }
+}
+
+test "after a text from React ended a composition, what waits of it does not begin it again" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(1)
+        on.input(press(75, 5))
+        let _ = on.read()
+        on.input(preedit("a"))
+        on.input(preedit("ab"))
+        let ops = Ops {}
+        op_value(mut ops, 1, 9, "new", 3)
+        on.commit(ops)
+        let _ = on.read()
+        on.go_on()
+        assert on.view.take_end_preedit() && !on.view.shown.fields.is_composing(on.view.focus())
+        assert value_of(on, 1) == "new"
+    }
+}
+
+test "the fields of a rebuilt tree are other ones" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.input(preedit("ni"))
+        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, 9)
+        let _ = on.lane.return_tree(mount_one(), move tree)
+        assert on.view.take_end_preedit() && on.view.text_target().is_none()
+        assert !(on.view.shown.fields.all.any { entry => entry.editor.marked.is_some() })
+    }
+}

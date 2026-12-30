@@ -1,0 +1,23 @@
+/// A page without JavaScript in it: the tests put into the lane what JavaScript would.
+namespace breact.page
+
+test "a page that closed still answers, and lets go of what was sent before" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, breact.wire.Size { width_milli: 200_000, height_milli: 100_000, dpi_scale_milli: 1_000 })
+        let request = breact.wire.MeasureRequest {
+            epoch: breact.wire.Epoch { mount: page.mount, structural_epoch: 1 },
+            resize_epoch: 1,
+            commit_seq: 0,
+            request_id: 1,
+            node_id: breact.wire.NodeId { index: 1, gen: 1 },
+        }
+        assert runtime.call { mut lane => lane.measure(request) }
+        page.close(runtime)
+        page.turn(runtime)
+        assert runtime.call { mut lane => lane.entries().is_empty() }
+        assert runtime.call { mut lane => lane.take_measure_reply().is_some() }
+        assert !page.is_open() && page.next_turn().is_none() && !page.wants_frames(runtime)
+        runtime.close()
+    }
+}

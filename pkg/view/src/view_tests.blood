@@ -654,3 +654,63 @@ test "tab does not scroll the page to what is fixed in the window, and shows the
         assert on.view.scene.origin(page.group).1 + page.rect.y.to_i64() == 40_000
     }
 }
+
+test "the nodes after a rebuild are other ones, although they have the same numbers" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        on.input(press(5, 5))
+        on.input(release(5, 5))
+        assert on.view.focus().index == 2 && on.view.user.hovered.len() == 2
+        // Until there is a new scene, nothing is under the pointer, and nothing scrolls.
+        on.view.known_epoch = 2
+        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+        assert on.view.target_at(tree, 5_000, 5_000) == breact.wire.NULL_NODE_ID
+        on.view.known_epoch = 1
+        assert on.view.target_at(tree, 5_000, 5_000).index == 2
+        on.view.user.scrolls.set(breact.wire.NodeId { index: 1, gen: 1 }, Scroll { y: 5_000, ..Scroll {} })
+        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, 9)
+        assert on.view.focus() == breact.wire.NULL_NODE_ID
+        assert on.view.user.scrolls.get(breact.wire.NodeId { index: 1, gen: 1 }) == Scroll {}
+        // The new nodes hear that the pointer came, after what the old ones heard.
+        let entered = [event.epoch.structural_epoch for step in on.view.user.steps if step is .Send { event, .. }]
+        assert entered == [2u64, 2]
+        let _ = on.lane.return_tree(mount_one(), move tree)
+    }
+}
+
+test "the pointer is where the button went up" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        on.input(press(5, 5))
+        on.input(release(5, 25))
+        let _ = on.read()
+        on.draw()
+        assert on.read() == "" && on.view.user.hovered == [breact.wire.NodeId { index: 1, gen: 1 }, breact.wire.NodeId { index: 3, gen: 1 }]
+    }
+}
+
+test "a box that no longer scrolls is measured where it shows" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 40, false)
+        add_box(mut ops, 1, 2, 100, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_AUTO)))
+        on.commit(ops)
+        on.draw()
+        on.input(wheel(5, 30))
+        assert top_of(mut on, 2) == -30_000
+        let other = Ops {}
+        op_style(mut other, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .None)
+        on.commit(other)
+        on.draw()
+        assert top_of(mut on, 2) == 0
+    }
+}
+
+priv fn top_of(mut on: Stand, index: u32) -> i32 needs { breact.text.Shaper } {
+    let .Some(tree) = on.lane.lend_tree(mount_one()) else { return -1 }
+    let rect = on.view.measure(mut tree, FRAME, breact.wire.NodeId { index, gen: 1 })
+    let _ = on.lane.return_tree(mount_one(), move tree)
+    rect.y_milli
+}
