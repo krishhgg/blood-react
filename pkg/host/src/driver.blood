@@ -4,6 +4,11 @@ namespace breact.host
 pub extern service NativeDriver {
     fn scale(view: u64, scale: u32) = "breact_host_drive_scale"
     fn memory(is_gpu: u32) -> u64 = "breact_host_drive_memory"
+    fn is_virtual_gpu() -> u32 = "breact_host_drive_is_virtual_gpu"
+    fn live_views() -> u32 = "breact_host_drive_live_views"
+    fn live_renderers() -> u32 = "breact_host_drive_live_renderers"
+    fn live_windows() -> u32 = "breact_host_drive_live_windows"
+    fn keep(object: u64, is_kept: u32) = "breact_host_drive_keep"
     fn shader_sets() -> u32 = "breact_host_drive_shader_sets"
     fn is_key(view: u64) -> u32 = "breact_host_drive_is_key"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
@@ -35,6 +40,24 @@ pub const FLAGS_CHANGED: u32 = 12
 pub const SHIFT: u64 = 0x20002
 pub const OPTION: u64 = 0x80020
 pub const COMMAND: u64 = 0x100008
+
+/// How many views, renderers and windows of ours there are in the program, open or kept by something.
+@derive(Copy, Eq, Show)
+pub struct Live {
+    pub views: u32
+    pub renderers: u32
+    pub windows: u32
+}
+
+/// Counts them. It waits up to 2 s until there are as many as `expected`, as the GPU may still end a frame.
+pub fn drive_live(expected: Live) -> Live needs { NativeDriver, std.sys.Clock } {
+    let end = std.perf.now_ns() + 2_000_000_000
+    loop {
+        let live = Live { views: NativeDriver.live_views(), renderers: NativeDriver.live_renderers(), windows: NativeDriver.live_windows() }
+        if live == expected || std.perf.now_ns() >= end { return live }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
 
 /// Copies and pastes with a clipboard of its own from now on, not with that of the user.
 pub fn Window.drive_clipboard(window: Window) needs { NativeDriver } {

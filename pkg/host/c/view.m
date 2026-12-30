@@ -206,10 +206,28 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 @end
 
+// How many there are, for tests. The end of an object is counted in its `dealloc`, so one that anything keeps stays.
+static _Atomic uint32_t liveViews, liveWindows;
+
+// Goes away with the window that it is tied to, which is of a class of Blood.
+@interface BreactWindowMark : NSObject
+@end
+@implementation BreactWindowMark
+- (instancetype)init {
+    self = [super init];
+    liveWindows++;
+    return self;
+}
+- (void)dealloc { liveWindows--; }
+@end
+
 @implementation BreactView
+
+- (void)dealloc { liveViews--; }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
+    liveViews++;
     queue = [NSMutableArray new];
     insertAt = -1;
     cursor = NSCursor.arrowCursor;
@@ -494,6 +512,8 @@ uint64_t breact_host_view_open(uint64_t host) {
         BreactView *view = [[BreactView alloc] initWithFrame:window.contentView.bounds];
         [window.contentView addSubview:view];
         [window makeFirstResponder:view];
+        static char MARK;
+        objc_setAssociatedObject(window, &MARK, [BreactWindowMark new], OBJC_ASSOCIATION_RETAIN);
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:view selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:window];
         [center addObserver:view selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:window];
@@ -905,6 +925,15 @@ void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
 
 uint32_t breact_host_drive_is_key(uint64_t handle) { return viewOf(handle).window.isKeyWindow; }
 
+uint32_t breact_host_drive_live_views(void) { return liveViews; }
+uint32_t breact_host_drive_live_windows(void) { return liveWindows; }
+
+// Keeps a view or a renderer alive, or lets it go again, as a mistake would.
+void breact_host_drive_keep(uint64_t object, uint32_t isKept) {
+    if (isKept) CFRetain((void *)object);
+    else CFRelease((void *)object);
+}
+
 // The bytes that the process has on its heap and on the GPU. What the system counts against the process goes up and
 // down by tens of MiB, as it takes memory back late.
 uint64_t breact_host_drive_memory(uint32_t isGpu) {
@@ -914,4 +943,9 @@ uint64_t breact_host_drive_memory(uint32_t isGpu) {
         malloc_zone_statistics(NULL, &heap);
         return heap.size_in_use;
     }
+}
+
+// Whether the Mac is a virtual one, by the name of its GPU ("Apple Paravirtual device").
+uint32_t breact_host_drive_is_virtual_gpu(void) {
+    @autoreleasepool { return [MTLCreateSystemDefaultDevice().name containsString:@"Paravirtual"]; }
 }
