@@ -4,8 +4,8 @@
  *
  *   node adapters/quickjs/run-page-races.mjs [--first SEED] [--seeds N] [--react react18 | react19] [--asan | --tsan]
  *
- * A seed fixes what each side tries. Every fourth one repeats exactly. In the others the threads also meet as they
- * like, so repeat a failure a few times. Without `--react` both versions take turns.
+ * A seed fixes what each side tries, but not how the threads meet and when timers end. So a failure can need many
+ * tries, also in every fourth seed, where the two sides take turns. Without `--react` both versions take turns.
  * Build the package and install both adapters first. The `blood` toolchain must be on PATH.
  */
 import { join } from 'node:path';

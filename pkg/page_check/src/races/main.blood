@@ -5,8 +5,8 @@
 /// breact.page and breact.view), and what was typed with a small model of a text field. Now and then both sides come
 /// to rest. Then the tree must be the one that React committed, and nothing may happen any more.
 ///
-/// A seed fixes what each side tries. In every fourth one the two sides take turns, so all of it is the same again.
-/// In the others JavaScript goes on while the page works, and the threads meet as they like.
+/// A seed fixes what each side tries. In every fourth one the two sides take turns, so nearly all of it is the same
+/// again. In the others JavaScript goes on while the page works, and the threads meet as they like.
 namespace breact.page_check.races
 
 /// Any wait that takes this long missed its wake.

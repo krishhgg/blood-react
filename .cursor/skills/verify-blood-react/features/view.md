@@ -30,7 +30,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. Add `--asan` for the address sanitizer.
 - **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
 
-- **A random app and user:** Run `node adapters/quickjs/run-page-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1` and how often each thing happened. Use `--seeds` for more, and `--asan` or `--tsan` for a sanitizer, with 40 seeds. A failure names the last inputs and the command that repeats it. In three of four seeds the threads meet as they like, so repeat it some times, for example with `for i in $(seq 40)`.
+- **A random app and user:** Run `node adapters/quickjs/run-page-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1` and how often each thing happened. Use `--seeds` for more, and `--asan` or `--tsan` for a sanitizer, with 40 seeds. A failure names the last inputs and the command that repeats it. The threads meet as they like, so the same seed can need many tries, for example with `for i in $(seq 40)`.
 
 ## Gotchas
 
