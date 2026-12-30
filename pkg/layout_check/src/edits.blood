@@ -5,7 +5,7 @@ namespace breact.layout_check
 const STEPS: u32 = 24
 
 /// How many kinds of edits there are. New ones come last, so that a seed keeps its edits with a smaller number.
-const KINDS: u64 = 29
+const KINDS: u64 = 30
 
 @derive(Copy)
 priv struct Random {
@@ -27,8 +27,11 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
     for step in 0..STEPS {
         for _ in 0..1 + random.below(4) { edits.push(edit(mut page, mut layout, mut random, kinds)) }
         if random.below(4) == 0 {
-            page.width = (random.below(3) * 100_000 + 200_000).to_i32()
-            edits.push(" window")
+            let width = (random.below(3) * 100_000 + 200_000).to_i32()
+            // As with a kind, a seed keeps its edits with a smaller number.
+            let height = if kinds > 29 { (random.below(3) * 100_000 + 200_000).to_i32() } else { page.window.height() }
+            resize(mut page, mut layout, width, height)
+            edits.push(" window $width $height")
         }
         if delays && random.below(3) == 0 {
             // The next changes arrive before the text does.
@@ -40,6 +43,7 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
         let _ = lay_out(mut page, mut layout)
         if page.asked_hidden { return "step $step ($edits): hidden text was measured" }
         page.delays = false
+        if !has_fitting_lengths(page) { return "step $step ($edits): a length is for another window" }
         let fresh = breact.layout.Layout.new()
         let _ = lay_out(mut page, mut fresh)
         page.delays = delays
@@ -81,6 +85,15 @@ priv fn check_no_climb(mut page: Page, mut layout: breact.layout.Layout, at: u32
     if answers <= allowed { "" } else { "marking $at took $answers answers" }
 }
 
+/// Whether the styles have the px of this window for all of their lengths in `vw` and `vh`.
+priv fn has_fitting_lengths(page: Page) -> bool {
+    for i in 0..page.window.len() {
+        let style = page.nodes[page.window.node(i).to_u64()].style.clone()
+        if page.window.fit(i, mut style) { return false }
+    }
+    true
+}
+
 /// Makes one change, tells layout what it is told in an app, and says what it was.
 priv fn edit(mut page: Page, mut layout: breact.layout.Layout, mut random: Random, kinds: u64) -> str {
     let at = random.pick(page)
@@ -106,9 +119,32 @@ priv fn edit(mut page: Page, mut layout: breact.layout.Layout, mut random: Rando
         return " remove $at"
     }
     if kind == 4 { return use_again(mut page, mut layout, mut random, at) }
+    if kind == 29 {
+        let lengths: Vec<breact.layout.WindowLength> = []
+        for _ in 0..random.below(4) {
+            let length = random_length(mut random)
+            drop_length(mut lengths, length.property)
+            lengths.push(length)
+        }
+        page.window.set(at, mut page.nodes[i].style, move lengths)
+        layout.mark_style(at)
+        return " window lengths of $at"
+    }
+    // These set a length to something else. Then all of the node stay as they are.
+    if kind is 5 | 6 | 8 | 10 | 24 { page.window.set(at, mut page.nodes[i].style, []) }
     change_style(mut page.nodes[i].style, kind, mut random)
     layout.mark_style(at)
     " style $kind of $at"
+}
+
+priv fn random_length(mut random: Random) -> breact.layout.WindowLength {
+    let side = random.below(4).to_u8()
+    let property = [
+        breact.layout.Property.Width, .Height, .MinWidth, .MinHeight, .MaxWidth, .MaxHeight, .Basis, .RowGap, .ColumnGap,
+        .Inset(side), .Margin(side), .Padding(side),
+    ][random.below(12)]
+    let unit = [breact.layout.WindowUnit.Vw, .Vh][random.below(2)]
+    breact.layout.WindowLength { property, unit, amount: (random.below(12) * 10_000).to_i32() }
 }
 
 priv fn change_style(mut style: breact.layout.Style, kind: u64, mut random: Random) {
@@ -176,6 +212,7 @@ priv fn use_again(mut page: Page, mut layout: breact.layout.Layout, mut random: 
         take_out(mut page, page.nodes[at.to_u64()].first_child)
     }
     page.nodes[at.to_u64()].style = breact.layout.Style {}
+    page.window.set(at, mut page.nodes[at.to_u64()].style, [])
     page.nodes[at.to_u64()].text = if random.below(2) == 0 { .Some("new words") } else { .None }
     page.nodes[at.to_u64()].image = .None
     page.asked.clear()

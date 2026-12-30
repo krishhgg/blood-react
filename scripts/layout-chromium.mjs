@@ -102,9 +102,11 @@ export function askChromium(executable, pages) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-chromium-'));
   try {
     const file = path.join(dir, 'page.html');
+    // The pages stand in a frame, because `vw` and `vh` are parts of the window. `overflow` keeps it free of scrollbars.
     // In the style contract every box is border-box and every border solid. Layout gives scrollbars no space.
-    fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>
+    const frame = `<!doctype html><meta charset="utf-8"><style>
 @font-face { font-family: Test; src: url(data:font/ttf;base64,${testFont().toString('base64')}) }
+html { overflow: hidden }
 body { margin: 0 }
 #host { width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px }
 #host { display: flow-root; font-size: 0; line-height: 0; translate: 0px }
@@ -112,10 +114,12 @@ body { margin: 0 }
 #host .in-place { position: relative !important; inset: auto !important }
 </style><body><div id="host"></div><script>
 ${ask}
-const answer = (value) => { document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(value)) + ':end'; };
+const answer = (value) => { parent.document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(value)) + ':end'; };
 document.fonts.load('20px Test').then(([font]) => answer(font ? ask(${JSON.stringify(pages.map((page) => htmlOf(page)))}, ${JSON.stringify(STEPS)}) : 'no font'))
   .catch((error) => answer(String(error)));
-</script>`);
+</script>`;
+    fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><body><iframe width="${VIEWPORT.width}" height="${VIEWPORT.height}" style="border:0"
+ srcdoc="${frame.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"></iframe>`);
     const html = execFileSync(executable, [
       '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', `--user-data-dir=${path.join(dir, 'profile')}`,
       '--virtual-time-budget=10000', '--dump-dom', pathToFileURL(file).href,

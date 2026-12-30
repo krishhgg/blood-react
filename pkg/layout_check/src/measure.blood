@@ -55,7 +55,7 @@ priv fn sample(nodes: u64, step: Step, samples: u32) -> (Vec<u64>, u64) {
         spread = spread * 48_271 % 2_147_483_647
         match step {
             .FromNothing => { layout = breact.layout.Layout.new() }
-            .OtherWidth => { page.width = if i % 2 == 0 { 390_000 } else { 400_000 } }
+            .OtherWidth => { resize(mut page, mut layout, if i % 2 == 0 { 390_000 } else { 400_000 }, page.window.height()) }
             _ => { change_text(mut page, mut layout, spread, step is .OtherHeight) }
         }
         let start = std.perf.now_ns()

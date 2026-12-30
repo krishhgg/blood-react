@@ -148,7 +148,7 @@ test "a box that goes away while it is pending leaves its place once" {
         let _ = lay_out(mut page, mut layout)
     }
     assert layout.rect(2).x == 2_000 && layout.rect(3).x == 3_000
-    page.width = 300_000
+    resize(mut page, mut layout, 300_000, page.window.height())
     let (_, boxes) = work_of(mut page, mut layout)
     assert boxes == 2
 }
@@ -245,8 +245,7 @@ test "boxes in the window follow its size" {
     let page = read_page("1 position:fixed;right:0px;bottom:0px;width:10px;height:10px\n")?
     let layout = breact.layout.Layout.new()
     let _ = lay_out(mut page, mut layout)
-    page.width = 500_000
-    page.height = 200_000
+    resize(mut page, mut layout, 500_000, 200_000)
     let _ = lay_out(mut page, mut layout)
     assert layout.rect(1) == breact.layout.Rect { x: 490_000, y: 190_000, width: 10_000, height: 10_000 }
 }

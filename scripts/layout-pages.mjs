@@ -160,11 +160,15 @@ export const LEFT_OUT = {
   'a `sticky` box in a `sticky` box that is in another one': (declaration, box) => declaration === 'position:sticky' && box.stickyAround > 1,
 };
 
+/** `vw` and `vh`, and the ones for windows with bars that come and go. */
+const WINDOW_LENGTHS = ['2.5vw', '5vw', '10vw', '25vw', '33.3vw', '50vw', '100vw', '3vh', '10vh', '12.5vh', '40vh', '100vh', '20svw', '15lvh', '30dvh'];
+
 const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
 
 /**
  * A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. Only odd seeds have a `position`. Half of
- * these have all values of `overflow`, and the others `sticky` boxes in things that scroll.
+ * these have all values of `overflow`, and the others `sticky` boxes in things that scroll. Every fifth seed has lengths in
+ * `vw` and `vh` where px would be.
  */
 export function randomPage(seed) {
   const random = randomFrom(seed);
@@ -172,6 +176,9 @@ export function randomPage(seed) {
   const placing = randomFrom(seed + 1_000_000_007);
   const clipping = randomFrom(seed + 2_000_000_011);
   const sticking = randomFrom(seed + 3_000_000_019);
+  const resizing = randomFrom(seed + 4_000_000_037);
+  const inWindow = (declaration) => (seed % 5 === 0 && !declaration.startsWith('border') && resizing.chance(0.3)
+    ? declaration.replace(/[1-9]\d*px/, () => resizing.pick(WINDOW_LENGTHS)) : declaration);
   const px = () => `${random.pick(PX)}px`;
   const percent = () => `${random.pick([10, 25, 30, 50, 75, 100, 120])}%`;
   let left = 4 + random.below(22);
@@ -232,7 +239,7 @@ export function randomPage(seed) {
         count = kept.length;
         kept = kept.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent)));
       }
-      return kept.join(';');
+      return kept.map(inWindow).join(';');
     };
     const add = (declaration) => declarations.push(declaration);
     const isHidden = random.chance(0.04);
