@@ -140,6 +140,52 @@ test "a caret between two wrapped lines is on the one that it came from" {
     }
 }
 
+test "a text area cuts words that are too long for a line, where Chromium 159 does" {
+    provide { Shaper.Fixed } {
+        let wrong = ""
+        for expected in [
+            "abc|def|gh", "ab |cde|fgh|ij |kl", "ab  |cde|fg", "abc|-|def|gh", "ab\u{AD}|cde|fg", "abc|def\n|gh", "a\t|bcd|efg|h", "(ab|cde|f)",
+            "\u{5D0}\u{5D1}\u{5D2}|\u{5D3}\u{5D4}", "ab |\u{5D0}\u{5D1}\u{5D2}|\u{5D3}\u{5D4} |cd", "a\u{A0}b|cde|f", "abc |def|g", "\t|abc|def", "ab    |cd", "a b   |c", "abc|d    |e",
+            // Twice as wide letters. The first one had room after the soft hyphen.
+            "a\u{AD}|\u{FB4A}|\u{FB4A}",
+        ] {
+            let desk = desk_of(expected.replace("|", ""), true)
+            desk.width = 28_000
+            let found = lines_of(desk.layout(), desk.editor.text)
+            if found != expected { wrong.push("expected $expected, found $found\n") }
+        }
+        assert wrong == ""
+        // A line has at least one letter, and an `Input` has one line.
+        let narrow = desk_of("ab", true)
+        narrow.width = 4_000
+        assert lines_of(narrow.layout(), "ab") == "a|b"
+        let input = desk_of("abcdefgh", false)
+        input.width = 28_000
+        assert lines_of(input.layout(), "abcdefgh") == "abcdefgh"
+    }
+}
+
+/// The text with a `|` where a line ends.
+priv fn lines_of(layout: FieldLayout, text: str) -> str {
+    let shown: Vec<str> = []
+    for line in layout.lines.lines {
+        let (from, to) = layout.paragraph.line_range(line)
+        shown.push(text[from..std.num.min(to, text.len())].clone())
+    }
+    std.text.join(shown, "|")
+}
+
+test "the caret of a text area stays inside of its lines" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("abc     |d", true)
+        desk.width = 24_000
+        desk.editor.caret = Caret { at: 8, side: .Before }
+        let layout = desk.layout()
+        assert layout.caret_box(desk.editor.caret) == CaretBox { x: 23_000, y: 0, height: 20_000 }
+        assert layout.scrolled(desk.editor.caret, 0, 0, 24_000, 20_000) == (0, 0)
+    }
+}
+
 test "in an empty text and after the last line end there is a line" {
     provide { Shaper.Fixed } {
         let desk = desk_of("|", true)

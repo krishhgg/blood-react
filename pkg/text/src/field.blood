@@ -35,6 +35,7 @@ pub struct FieldLayout {
     pub align: Align
     /// Of the text itself.
     length: u64
+    is_multiline: bool
 }
 
 /// The line of a caret, from its top to its bottom.
@@ -48,14 +49,16 @@ pub struct CaretBox {
 /// The width of a caret, which has to be visible too.
 pub const CARET_WIDTH: i64 = 1_000
 
-/// Lays out the text of an `Editor` in one font. An `Input` has one line, however long it is.
+/// Lays out the text of an `Editor` in one font. An `Input` has one line, however long it is. In a `TextArea` a word
+/// that is too long for a line is cut, as in browsers.
 pub fn FieldLayout.new(mut words: Words, text: str, span: Span, align: Align, is_multiline: bool, width: i64) -> FieldLayout needs { Shaper } {
     // A caret can stand in an empty text and after a last line end, where a paragraph has no line.
     let shown = if text.is_empty() || text.ends_with("\n") { "$text\u{200B}" } else { text.clone() }
     let content = Content.new(if is_multiline { .PreWrap } else { .Pre }, [(0u32, shown)])
     let paragraph = Paragraph.shape(mut words, move content, [span])
+    if is_multiline { cut_long_words(mut paragraph, width) }
     let lines = paragraph.lines(width, .None)
-    FieldLayout { paragraph, lines, align, length: text.len() }
+    FieldLayout { paragraph, lines, align, length: text.len(), is_multiline }
 }
 
 /// What to draw.
@@ -68,11 +71,13 @@ pub fn FieldLayout.parts(layout: FieldLayout, from: u64, to: u64) -> Vec<Selecte
     layout.paragraph.selection(layout.lines, layout.align, from, to)
 }
 
+/// White space sticks out of a line of a `TextArea`, but the caret after it stays inside, as in browsers.
 pub fn FieldLayout.caret_box(layout: FieldLayout, caret: Caret) -> CaretBox {
     let place = place_of(layout, caret)
     if layout.lines.lines.is_empty() { return CaretBox { x: 0, y: 0, height: 0 } }
     let line = layout.lines.lines[place.line]
-    CaretBox { x: place.x, y: line.top, height: line.height }
+    let x = if layout.is_multiline { std.num.max(std.num.min(place.x, layout.lines.width - CARET_WIDTH), 0) } else { place.x }
+    CaretBox { x, y: line.top, height: line.height }
 }
 
 priv fn place_of(layout: FieldLayout, caret: Caret) -> Place { layout.paragraph.place(layout.lines, layout.align, caret) }
