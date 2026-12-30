@@ -14,7 +14,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one.
 - `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer.
-- `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens.
+- `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
 
 ## How to get to it (user POV)
 
@@ -28,6 +28,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It is a table of cases without a window.
 - **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. Add `--asan` for the address sanitizer.
 - **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
+- **Random runs of a whole page:** Run `node adapters/quickjs/run-page-races.mjs` there. An app with fields, scrollers, spans, components that measure and Suspense changes at random, while a user points, types, composes, scrolls and uses Tab. Expect `ok: 400 seeds from 1` and how often each thing happened. None may be 0. It takes about a minute. The threads meet as they like, so repeat a failure a few times with the command that it prints. Known until layout is fixed, in about 1 of 450 seeds: a string in a span that keeps an old rectangle (`the box … is at`), and a group for something out of sight (`the scene has … groups`). That is why CI does not run it yet.
 
 ## Gotchas
 
