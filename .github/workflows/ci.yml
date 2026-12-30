@@ -222,7 +222,10 @@ jobs:
         run: |
           demos/first-app/build.sh
           node packages/cli/dist/packages/cli/src/main.js build demos/first-app/test/full-list.tsx --out demos/first-app/dist/full-list.js
-          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 -k "the first app" pkg/app
+          export BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js"
+          # Not in one run, which would open both at the same time. Only one program has the focus.
+          blood test --timeout 60 "breact.app.the first app"
+          blood test --timeout 60 "breact.app.pictures of the first app"
 
       - name: The pictures of the first app against Chromium
         if: runner.os == 'macOS' && !cancelled()
@@ -233,33 +236,6 @@ jobs:
         if: runner.os == 'macOS' && !cancelled()
         timeout-minutes: 6
         run: node packages/cli/test/start-on-mac.mjs
-
-      # Temporary.
-      - name: What windows leave on the Mac, and how AppKit hands on the mouse
-        if: runner.os == 'macOS' && !cancelled()
-        env:
-          BREACT_LOG_MOUSE: "1"
-          BLOOD_NO_VERDICT_CACHE: "1"
-          BREACT_RUN_VISIBLE_TESTS: "1"
-          BREACT_PICTURES: ${{ runner.temp }}/again
-        run: |
-          mkdir -p "$BREACT_PICTURES"
-          for how in bare blood draw metal0 metal1 metal2 metal3 metal4; do
-            BREACT_HOW=$how blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
-          done
-          BREACT_SHARE=1 BREACT_HOW=draw blood test --timeout 120 --show-output -k "what windows leave" pkg/host || true
-          for kept in nothing nothing nothing nothing nothing view view view renderer renderer renderer; do
-            echo "keeping: $kept"
-            BREACT_KEEP=$kept blood test --timeout 60 --show-output -k "takes no more memory" pkg/app || true
-          done
-          blood test --timeout 60 --show-output -k "clicks on a window without" pkg/host || true
-          export BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js"
-          for i in 1 2 3; do
-            echo "without waiting for the focus"
-            BREACT_NO_WAIT=1 blood test --timeout 60 --show-output -k "the first app" pkg/app || true
-            echo "waiting for it"
-            blood test --timeout 60 --show-output -k "the first app" pkg/app || true
-          done
 
       - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
@@ -359,7 +335,7 @@ jobs:
   react-in-quickjs:
     name: React in QuickJS on the native lane
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

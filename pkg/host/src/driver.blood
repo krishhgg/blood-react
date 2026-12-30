@@ -4,8 +4,8 @@ namespace breact.host
 pub extern service NativeDriver {
     fn scale(view: u64, scale: u32) = "breact_host_drive_scale"
     fn memory(is_gpu: u32) -> u64 = "breact_host_drive_memory"
+    fn shader_sets() -> u32 = "breact_host_drive_shader_sets"
     fn is_key(view: u64) -> u32 = "breact_host_drive_is_key"
-    fn metal(kind: u32) = "breact_host_drive_metal"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
     fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"

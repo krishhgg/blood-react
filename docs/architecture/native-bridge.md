@@ -65,7 +65,7 @@ Applying 10,000 new nodes takes 24% longer in the check program than before this
 
 The tree notes each position that a commit or a typed text changed, once, from the undo journal of the commit. A commit that is rolled back notes nothing. The host reads the list during the loan and clears it.
 
-| Note | Layout (`p2/flexbox`) | Styles (`p2/style-tables`) |
+| Note | Layout (`pkg/layout`) | Styles (`pkg/style`) |
 | --- | --- | --- |
 | `CHANGED_NODE`, a new node, or `CHANGED_PLACE`, one that was moved | `forget(at)` | a new block, inheritance, `first` and `last` |
 | `CHANGED_CHILDREN`, noted at the old and at the new parent | `mark_content(at)` | rules for children |

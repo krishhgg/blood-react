@@ -206,16 +206,6 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 @end
 
-// Temporary.
-static void note(const char *what, NSEvent *event, int buttons) {
-    if (!getenv("BREACT_LOG_MOUSE")) return;
-    // Who made the event: 0 is the system.
-    long source = event.CGEvent ? (long)CGEventGetIntegerValueField(event.CGEvent, kCGEventSourceUnixProcessID) : -1;
-    fprintf(stderr, "MOUSE %s at %.6f (now %.6f) %.1f,%.1f buttons %x, system %lx, event %ld, window %ld, from %ld (we are %d)\n", what, event.timestamp,
-        NSProcessInfo.processInfo.systemUptime, event.locationInWindow.x, event.locationInWindow.y, buttons, (long)NSEvent.pressedMouseButtons,
-        event ? (long)event.eventNumber : -1, (long)event.windowNumber, source, getpid());
-}
-
 @implementation BreactView
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -275,7 +265,6 @@ static void note(const char *what, NSEvent *event, int buttons) {
 }
 
 - (void)down:(NSEvent *)event button:(int)button {
-    note("down", event, buttons);
     if (button > BUTTON_AUX2) return;
     if (button <= BUTTON_MIDDLE) buttons |= MOD_BUTTON_LEFT << (button - 1);
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
@@ -284,7 +273,6 @@ static void note(const char *what, NSEvent *event, int buttons) {
 }
 
 - (void)up:(NSEvent *)event button:(int)button {
-    note("up", event, buttons);
     if (button > BUTTON_AUX2) return;
     if (button <= BUTTON_MIDDLE) buttons &= ~(MOD_BUTTON_LEFT << (button - 1));
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
@@ -294,7 +282,6 @@ static void note(const char *what, NSEvent *event, int buttons) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
-    note("moved", event, buttons);
     // No button is down, so the system kept a release for itself.
     if (buttons) {
         buttons = 0;
@@ -302,14 +289,14 @@ static void note(const char *what, NSEvent *event, int buttons) {
     }
     [self move:event];
 }
-- (void)mouseEntered:(NSEvent *)event { note("entered", event, buttons); [self move:event]; }
-- (void)mouseExited:(NSEvent *)event { note("exited", event, buttons); (void)event; [self leave]; }
+- (void)mouseEntered:(NSEvent *)event { [self move:event]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; [self leave]; }
 - (void)leave {
     if (buttons || !isInside) return;
     isInside = false;
     PUSH_PLAIN(LEAVE);
 }
-- (void)mouseDragged:(NSEvent *)event { note("dragged", event, buttons); [self move:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self move:event]; }
 - (void)rightMouseDragged:(NSEvent *)event { [self move:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self move:event]; }
 - (void)mouseDown:(NSEvent *)event { [self down:event button:BUTTON_LEFT]; }
@@ -465,13 +452,13 @@ static void note(const char *what, NSEvent *event, int buttons) {
 
 // Window
 
-- (void)becameKey:(NSNotification *)n {
-    (void)n; note("became key", NULL, buttons);
+- (void)becameKey:(NSNotification *)note {
+    (void)note;
     flags = NSEvent.modifierFlags;
     PUSH(FOCUS, 1);
 }
-- (void)resignedKey:(NSNotification *)n {
-    (void)n; note("resigned key", NULL, buttons);
+- (void)resignedKey:(NSNotification *)note {
+    (void)note;
     [self leave];
     flags = 0;
     PUSH(FOCUS, 0);
@@ -522,8 +509,6 @@ void breact_host_view_focus(uint64_t handle) { [viewOf(handle).window makeFirstR
 void breact_host_view_close(uint64_t handle) {
     @autoreleasepool {
         BreactView *view = viewOf(handle);
-        const char *kept = getenv("BREACT_KEEP");
-        if (kept && !strcmp(kept, "view")) CFBridgingRetain(view);
         [NSNotificationCenter.defaultCenter removeObserver:view];
         [view->link invalidate];
         view->link = nil;
@@ -729,10 +714,6 @@ static void drive(NSEvent *event) {
     static id monitor;
     if (!monitor) monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *each) {
         NSWindow *window = each.window;
-        if (each.type <= NSEventTypeMouseMoved && getenv("BREACT_LOG_MOUSE")) {
-            fprintf(stderr, "MOUSE event of type %ld at %.6f for window %ld: visible %d, key %d, program active %d\n", (long)each.type, each.timestamp,
-                (long)each.windowNumber, window.isVisible, window.isKeyWindow, NSApp.isActive);
-        }
         if (each.type == NSEventTypeScrollWheel && !window) {
             NSWindow *meant = [NSApp windowWithWindowNumber:CGEventGetIntegerValueField(each.CGEvent, kCGEventSourceUserData)];
             if (![meant.firstResponder isKindOfClass:BreactView.class]) return each;
@@ -922,7 +903,7 @@ void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
     }
 }
 
-uint32_t breact_host_drive_is_key(uint64_t handle) { return getenv("BREACT_NO_WAIT") || viewOf(handle).window.isKeyWindow; }
+uint32_t breact_host_drive_is_key(uint64_t handle) { return viewOf(handle).window.isKeyWindow; }
 
 // The bytes that the process has on its heap and on the GPU. What the system counts against the process goes up and
 // down by tens of MiB, as it takes memory back late.
