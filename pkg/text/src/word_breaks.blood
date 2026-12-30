@@ -62,10 +62,16 @@ priv fn word_start_before(text: str, at: u64, counts_symbols: bool) -> u64 {
     0
 }
 
-/// The symbols of ASCII, which are no punctuation.
+/// Symbols such as the ones for money, arrows and mathematics, and emoji, as first and last. Punctuation is none.
+const SYMBOLS: [(u32, u32); 17] = [
+    (0x24, 0x24), (0x2B, 0x2B), (0x3C, 0x3E), (0x5E, 0x60), (0x7C, 0x7C), (0x7E, 0x7E), (0xA2, 0xA6), (0xA8, 0xA9), (0xAC, 0xAC), (0xAE, 0xB1),
+    (0xB4, 0xB4), (0xB8, 0xB8), (0xD7, 0xD7), (0xF7, 0xF7), (0x20A0, 0x20CF), (0x2100, 0x2BFF), (0x1F000, 0x1FAFF),
+]
+
 priv fn is_symbol(text: str, at: u64) -> bool {
-    let byte = text.byte(at)
-    byte == 36 || byte == 43 || (byte >= 60 && byte <= 62) || byte == 94 || byte == 96 || byte == 124 || byte == 126
+    let code: u32 = std.text.decode_char(text, at).c
+    for (first, last) in SYMBOLS { if code >= first && code <= last { return true } }
+    false
 }
 
 /// Whether there is a letter, a digit or an ideograph in a segment, and not only spaces or punctuation.

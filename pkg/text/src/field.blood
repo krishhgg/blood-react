@@ -129,7 +129,7 @@ priv fn target_of(layout: FieldLayout, text: str, caret: Caret, motion: Motion, 
         .Up => if place.line == 0 { caret_after(0) } else { layout.on_line(place.line - 1, goal) },
         .Down => if place.line + 1 >= layout.lines.lines.len() { caret_after(text.len()) } else { layout.on_line(place.line + 1, goal) },
         .LineLeft | .LineStart => caret_after(layout.line_ends(place.line).0),
-        .LineRight | .LineEnd => Caret { at: layout.line_ends(place.line).1, side: .Before },
+        .LineRight | .LineEnd => caret_before(text, layout.line_ends(place.line).1),
         .ParagraphStart => caret_after(paragraph_around(text, caret.at).0),
         .ParagraphEnd => caret_after(paragraph_around(text, caret.at).1),
         .ParagraphBack => {
@@ -185,11 +185,7 @@ priv fn FieldLayout.beside(layout: FieldLayout, caret: Caret, place: Place, goes
             if advance == 0 { continue }
             let is_passed = if goes_left { left < place.x && place.x <= left + advance } else { left <= place.x && place.x < left + advance }
             if !is_passed { continue }
-            if extends {
-                // The side of the letter that is passed, so that the next step goes on from there.
-                let is_after = is_odd(piece.level) == goes_left
-                return Caret { at: offset_of(layout.paragraph, if is_after { stop + 1 } else { stop }), side: if is_after { .Before } else { .After } }
-            }
+            if extends { return caret_after(offset_of(layout.paragraph, if is_odd(piece.level) == goes_left { stop + 1 } else { stop })) }
             return layout.caret_at(if goes_left { left } else { left + advance }, line.top)
         }
     }

@@ -79,6 +79,7 @@ node scripts/compare-lane.mjs
 node scripts/compare-layout.mjs
 node --test scripts/layout-pages.test.mjs
 node scripts/compare-text.mjs
+node scripts/compare-field.mjs
 node scripts/check-wasm.mjs
 ```
 

@@ -5,9 +5,9 @@
  *   node scripts/compare-field.mjs [--all]
  *
  * `scripts/field-cases.mjs` writes the cases, and `scripts/field-mac.m` records on a Mac what its field does after
- * each command. The system has two halves for text, TextKit 1 and 2, which differ in some cases. Ours has to be as one of
- * them in all of a case. The comparison needs no Mac. The differences in `ON_PURPOSE`
- * have to be there. --all shows all others, and not only 40. It needs `blood` on PATH.
+ * each command. The comparison needs no Mac. The system has two halves for text, TextKit 1 and 2, which differ in some
+ * cases. Ours has to be as one of them in all of a case, or the case is named in `ON_PURPOSE`. --all shows all other
+ * differences, and not only 40. It needs `blood` on PATH.
  */
 
 import fs from 'node:fs';
@@ -19,8 +19,20 @@ import { buildProgram, execute } from './tree-check.mjs';
 
 const RECORD_PATH = 'text/v1/field-mac.json';
 
-/** Differences that we want, each with its reason, as [reason, (case, command, expected, found) => boolean]. */
-const ON_PURPOSE = [];
+/** Differences that we want, as reasons with the names of the cases. */
+const ON_PURPOSE = [
+  ['Chinese and Japanese words need a dictionary', ['Chinese and Japanese']],
+  ['a selection goes on letter by letter where the direction of the text changes', ['right to left, a selection']],
+  ['a motion ends a composition, because the input method gets the keys that move in it', ['moving in a composition']],
+  ['undo gives back the caret as it was before a character was deleted forward', ['undo deleting forward', 'undo deleting in both directions']],
+  ['an emoji is deleted alone in both directions', ['symbols a 👋 b, deleteWordBackward:']],
+  ['the TextKits differ in paragraphs, and ours takes no line end and stops where the selection started', [
+    'a selection to the left, moveParagraphForwardAndModifySelection:', 'paragraphs Forward, ab\nc|d\n\nef[ gh\nij',
+  ]],
+  ['the TextKits differ in the side or the column of a caret where a line wraps', [
+    'wrapped, line ends, extending', 'random 152', 'random 296', 'random 308', 'random 352',
+  ]],
+];
 
 const MOTIONS = {
   Left: 'Left', Right: 'Right', Backward: 'Back', Forward: 'Forward', Up: 'Up', Down: 'Down', WordLeft: 'WordLeft', WordRight: 'WordRight',
@@ -77,7 +89,8 @@ function main() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const wanted = ON_PURPOSE.map(() => 0);
+  const wanted = new Map(ON_PURPOSE.flatMap(([reason, names]) => names.map((name) => [name, reason])));
+  const count = wanted.size;
   const failures = [];
   let steps = 0;
   for (const [i, test] of cases.entries()) {
@@ -88,20 +101,17 @@ function main() {
     const at = firstDifference(older, expected, found) < 0 ? -1 : firstDifference(expected, older, found);
     steps += at < 0 ? expected.length : at;
     if (at < 0) continue;
-    const reason = ON_PURPOSE.findIndex(([, matches]) => matches(test, test.commands[at], expected[at], found[at]));
-    if (reason >= 0) wanted[reason] += 1;
-    else failures.push(`${test.name}, ${test.columns} columns, command ${at + 1}, ${JSON.stringify(test.commands[at])}\n  before: ${at === 0 ? JSON.stringify(test.text) : show(expected[at - 1])}\n  Mac:    ${show(expected[at])}\n  ours:   ${show(found[at])}`);
+    if (!wanted.delete(test.name)) failures.push(`${test.name}, ${test.columns} columns, command ${at + 1}, ${JSON.stringify(test.commands[at])}\n  before: ${at === 0 ? JSON.stringify(test.text) : show(expected[at - 1])}\n  Mac:    ${show(expected[at])}\n  ours:   ${show(found[at])}`);
   }
-  for (const [i, [reason]] of ON_PURPOSE.entries()) console.log(`on purpose, ${wanted[i]} cases: ${reason}`);
-  const unused = ON_PURPOSE.filter((_, i) => wanted[i] === 0);
-  if (unused.length > 0) failures.push(...unused.map(([reason]) => `no case has this any more: ${reason}`));
+  for (const [reason, names] of ON_PURPOSE) console.log(`on purpose, ${names.length} cases: ${reason}`);
+  for (const [name, reason] of wanted) failures.push(`${name} does not differ any more: ${reason}`);
   if (failures.length > 0) {
     console.log((process.argv.includes('--all') ? failures : failures.slice(0, 40)).join('\n'));
     console.log(`${failures.length} differences from ${system}`);
     process.exitCode = 1;
     return;
   }
-  console.log(`ok: ${cases.length} cases with ${steps} commands are as on ${system}, but for ${wanted.reduce((sum, each) => sum + each, 0)} on purpose`);
+  console.log(`ok: ${cases.length} cases with ${steps} commands are as on ${system}, but for ${count} on purpose`);
 }
 
 main();

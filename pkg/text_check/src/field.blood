@@ -16,6 +16,8 @@ priv fn steps_of(text: str) -> str fails { Wrong } {
     let start = unescaped(head[3])
     let editor = breact.text.Editor.new(start, true)
     editor.select(breact.text.utf8_offset(start, number(head[1])?.to_u64()), breact.text.utf8_offset(start, number(head[2])?.to_u64()))
+    // As where the Mac puts a caret that a program sets where a line wraps.
+    if editor.caret.at == editor.selection().0 && editor.caret.at > 0 && start.byte(editor.caret.at - 1) != 10 { editor.caret.side = .Before }
     // Letters are 8 px wide. Half of one more, so that no rounding decides where a line ends.
     let width = number(head[0])? * 8_000 + 4_000
     let words = breact.text.Words.new()

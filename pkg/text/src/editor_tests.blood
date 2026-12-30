@@ -143,6 +143,25 @@ test "a caret between two wrapped lines is on the one that it came from" {
         desk.go(.Right, false)
         desk.go(.LineLeft, false)
         assert desk.shown() == "ab |cd" && desk.layout().caret_box(desk.editor.caret) == CaretBox { x: 0, y: 20_000, height: 20_000 }
+        // After typing it stays beside the new letter, but not above a line end.
+        desk.editor.insert(" ", .None)
+        assert desk.shown() == "ab  |cd" && desk.layout().caret_box(desk.editor.caret).y == 0
+        desk.editor.insert("\n", .None)
+        assert desk.shown() == "ab  \n|cd" && desk.editor.caret.side == .After
+        // A selection that ends where a line wraps ends on the line before.
+        let selected = desk_of("ab[ |cd", true)
+        selected.width = 30_000
+        selected.go(.LineRight, true)
+        assert selected.shown() == "ab[ |cd"
+        selected.go(.LineLeft, true)
+        assert selected.shown() == "|ab [cd"
+        // One that shrinks to nothing leaves the caret on the line of its start.
+        let shrunk = desk_of("ab |cd", true)
+        shrunk.width = 30_000
+        shrunk.go(.Left, true)
+        shrunk.go(.LineRight, true)
+        shrunk.go(.LineRight, false)
+        assert shrunk.shown() == "ab cd|"
     }
 }
 
@@ -239,6 +258,12 @@ test "in text from the right, words go as in the text, and clicks and letters as
         let text = "\u{5D0}\u{5D1} \u{5D2}\u{5D3}"
         assert moved("|$text", .WordRight, false) == "\u{5D0}\u{5D1}| \u{5D2}\u{5D3}"
         assert moved("$text|", .WordLeft, false) == "\u{5D0}\u{5D1} |\u{5D2}\u{5D3}"
+        // Each step takes the letter that it passes.
+        let desk = desk_of("a|b\u{5D0}\u{5D1} c", true)
+        desk.go(.Right, true)
+        assert desk.shown() == "a[b|\u{5D0}\u{5D1} c"
+        desk.go(.Right, true)
+        assert desk.shown() == "a[b\u{5D0}|\u{5D1} c"
         // The caret is between the space and the last letter on the screen, and the letter is what is selected.
         assert moved("a \u{5D0}\u{5D1}|\u{5D2} b", .Left, true) == "a \u{5D0}\u{5D1}[\u{5D2}| b"
         assert moved("a \u{5D0}|\u{5D1}\u{5D2} b", .Right, true) == "a |\u{5D0}[\u{5D1}\u{5D2} b"
@@ -267,6 +292,7 @@ test "deleting goes as far as the motion, and at the end of a line it joins two"
         assert deleted("a\u{1F1E9}\u{1F1EA}|", .Back) == "a|"
         // A symbol is a word here, but not for a motion.
         assert deleted("ab = |", .WordBack) == "ab |" && deleted("| = ab", .WordForward) == "| ab"
+        assert deleted("a € |", .WordBack) == "a |" && deleted("a 👋 |", .WordBack) == "a |" && deleted("a, |", .WordBack) == "|" && deleted("a $ |", .WordBack) == "a |"
         assert moved("ab = |", .WordLeft, false) == "|ab = " && moved("| = ab", .WordRight, false) == " = ab|"
     }
 }
@@ -306,9 +332,8 @@ test "only the last 1,000 steps can be undone" {
     let desk = desk_of("|", true)
     for _ in 0..1_100 {
         desk.editor.insert("\n", .None)
-        // What comes next is a step of its own.
-        desk.editor.stop_composing()
-        desk.editor.select(desk.editor.caret.at, desk.editor.caret.at)
+        // At another place it is a step of its own.
+        desk.editor.select(0, 0)
     }
     let count: u64 = 0
     while desk.editor.undo() { count += 1 }
@@ -390,6 +415,30 @@ test "typing is undone as a whole, up to where something else happened" {
         lines.delete(.Forward)
         lines.delete(.Forward)
         for step in ["a\nb|yz", "a\nb|xyz", "|xyz"] { assert lines.editor.undo() && lines.shown() == step }
+        // What is typed after deleting belongs to it, and what is typed over a selection does not belong to what is selected.
+        let mixed = desk_of("xyz|", true)
+        mixed.delete(.Back)
+        mixed.delete(.Back)
+        mixed.editor.insert("a", .None)
+        mixed.editor.insert("b", .None)
+        mixed.go(.Left, true)
+        mixed.editor.insert("c", .None)
+        for step in ["xa|b[", "xyz|"] { assert mixed.editor.undo() && mixed.shown() == step }
+        // After one that is deleted forward, typing is a step. A mark is typed, but its letter was there.
+        let forward = desk_of("|bc", true)
+        forward.delete(.Forward)
+        forward.editor.insert("a", .None)
+        assert forward.editor.undo() && forward.shown() == "|c"
+        // Neither does what was there before the letter.
+        let before = desk_of("a|", true)
+        before.editor.insert("x", .None)
+        before.go(.Left, false)
+        before.delete(.Back)
+        assert before.shown() == "|x" && before.editor.undo() && before.shown() == "a|x" && before.editor.undo() && before.shown() == "a|"
+        let mark = desk_of("e|", true)
+        mark.editor.insert("\u{301}", .None)
+        mark.delete(.Back)
+        assert mark.shown() == "|" && mark.editor.undo() && mark.shown() == "e\u{301}|" && mark.editor.undo() && mark.shown() == "e|"
         // Words that are deleted are a step each, and so is a letter that the system puts elsewhere.
         let words = desk_of("ab cd ef|", true)
         words.delete(.WordBack)
@@ -413,17 +462,25 @@ test "what is composed takes the place of the selection and is one step to undo"
     desk.editor.insert("日", .None)
     assert desk.shown() == "a日|d" && desk.editor.marked is .None
     desk.editor.insert("x", .None)
-    assert desk.editor.undo() && desk.shown() == "a日|d"
+    // What is typed next belongs to it.
     assert desk.editor.undo() && desk.shown() == "a[bc|d"
-    assert desk.editor.redo() && desk.shown() == "a日|d"
-    // One that ends with nothing is a step of its own if there was a selection.
+    assert desk.editor.redo() && desk.shown() == "a日x|d"
+    // What is composed over typed letters is another step.
+    let over = desk_of("|", false)
+    over.editor.insert("a", .None)
+    over.editor.insert("b", .None)
+    over.editor.select(1, 2)
+    over.editor.compose("k", 1, 1, .None)
+    over.editor.insert("k", .None)
+    assert over.shown() == "ak|" && over.editor.undo() && over.shown() == "a[b|"
+    // One after another that ended with nothing belongs to it.
     let other = desk_of("a[bc|d", false)
     other.editor.compose("n", 1, 1, .None)
     other.editor.insert("", .None)
     other.editor.compose("k", 1, 1, .None)
     other.editor.insert("k", .None)
     assert other.shown() == "ak|d"
-    assert other.editor.undo() && other.shown() == "a|d" && other.editor.undo() && other.shown() == "a[bc|d"
+    assert other.editor.undo() && other.shown() == "a[bc|d"
 }
 
 test "a composition that is given up leaves nothing, and one that ends stays" {
