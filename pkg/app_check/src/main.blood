@@ -1,17 +1,24 @@
 /// Runs an app without a window. `scripts/compare-app.mjs` sends it a line for each thing that a user does, an empty
-/// line, and the file of the app. After `look` it prints what is where.
+/// line, and the file of the app. Lengths are in px.
 ///
-///     size WIDTH HEIGHT        the first line, in px. Later the window gets this size
-///     look
+///     size WIDTH HEIGHT        the first line
+///     point X Y                the pointer moves there
+///     press, release           of the left button
+///     wheel DOWN
+///     type TEXT
+///     enter, tab, backspace
+///     resize WIDTH HEIGHT
+///     look                     prints what is where, and then `done`
+///     draw                     prints the picture
 namespace breact.app_check
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock }
 fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, breact.js.CompileError } {
-    provide { breact.js.Engine, TestFont } { run()? }
+    provide { breact.js.Engine, TestFont, TestGlyphs } { run()? }
     0
 }
 
-priv fn run() needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.text.Shaper }
+priv fn run() needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.text.Shaper, breact.paint.GlyphSource }
 fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, breact.js.CompileError } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
     let length = std.bytes.load_u32_le(input, 0).to_u64()
@@ -19,26 +26,23 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, brea
     let script = breact.js.compile("app.js", input.view_of()[4 + length..])?
     let runtime = breact.js.Runtime.start(breact.js.Config {})?
     defer runtime.close()
-    let session = new_session()
-    let is_mounted = false
-    for step in steps {
-        let words = step.split(" ")
-        if words[0] == "size" {
-            let size = breact.wire.Size { width_milli: std.num.parse_i32(words[1])? * 1_000, height_milli: std.num.parse_i32(words[2])? * 1_000, dpi_scale_milli: 1_000 }
-            if is_mounted {
-                let _ = runtime.call { mut lane => lane.resize(MOUNT, size, 0) }
-            } else {
-                assert runtime.call { mut lane => lane.mount(breact.core.Root.new(MOUNT, size)) }
-                runtime.run_bytecode(script.clone())
-                is_mounted = true
+    let session = Session { page: breact.page.Page.open(runtime, MOUNT.root_id, size_of(steps[0].split(" "))?) }
+    runtime.run_bytecode(move script)
+    session.settle(runtime)
+    for step in steps.view_of()[1..] {
+        match step {
+            "look" => {
+                let lines = runtime.with_tree(MOUNT) { mut tree => describe(session.page.scene(), tree) } ?? "note the root is closed"
+                std.sys.Stdio.write_out("$lines\n")?
+                for note in session.notes { std.sys.Stdio.write_out("note $note\n")? }
+                session.notes.clear()
+                std.sys.Stdio.write_out("done\n")?
             }
-        } else {
-            assert words[0] == "look"
-            let page = runtime.with_tree(MOUNT) { mut tree => describe(mut session, mut tree) } ?? "the root is closed"
-            std.sys.Stdio.write_out("$page\n")?
+            "draw" => std.sys.Stdio.write_out("${picture_of(session.page.scene())}\n")?,
+            _ => {
+                session.act(runtime, step)?
+                session.settle(runtime)
+            }
         }
-        session.settle(runtime)
-        for note in session.notes { std.sys.Stdio.write_out("note $note\n")? }
-        session.notes.clear()
     }
 }

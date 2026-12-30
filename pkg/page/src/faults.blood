@@ -8,6 +8,8 @@ pub fn Page.find_fault(mut page: Page, runtime: breact.js.Runtime) -> str needs 
     let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return "" }
     // Until JavaScript has asked for a frame, the window shows the last one.
     if !can_redraw(state) { return "" }
+    // The display has not begun its next frame.
+    if page.waits_for_tick { return "" }
     if page.view.needs_draw { return if page.has_more { "" } else { "the scene is old and nobody makes a new one" } }
     let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return "" }
     let fault = page.view.find_fault(mut tree)

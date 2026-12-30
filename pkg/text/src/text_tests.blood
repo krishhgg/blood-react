@@ -159,6 +159,21 @@ test "a line is as high as its spans" {
     assert lines.lines[1].baseline == 20_000 + 23_000
 }
 
+test "half of what a line height adds is rounded down to device px" {
+    // 11 px are left over around the letters, and 7 px are missing.
+    let cases: [(i32, i64, i64); 4] = [(1_000, 13_000, 4_000), (500, 13_500, 4_500), (333, 8_000 + 16 * 333, 8_000 - 11 * 333), (0, 13_500, 4_500)]
+    for (device_px, above, below) in cases {
+        for (height, baseline) in [(21_000i32, above), (3_000, below)] {
+            let span = Span { device_px, line_height: .Px(height), ..test_span() }
+            let lines = paragraph_of(.Normal, [span], [(0, "a")]).lines(90_000, .None)
+            assert lines.height == height.to_i64() && lines.lines[0].baseline == baseline
+        }
+    }
+    // A fallback font has the device px of the span.
+    let normal = Span { device_px: 500, line_height: .Normal, ..test_span() }
+    assert paragraph_of(.Normal, [normal], [(0, "中")]).lines(90_000, .None).lines[0].baseline == 12_500
+}
+
 /// The heights of the lines in px.
 priv fn heights(white_space: WhiteSpace, texts: Vec<(u32, str)>, width: i64) -> Vec<i64> {
     let large = Span { line_height: .Px(41_000), ..test_span() }

@@ -1,0 +1,58 @@
+/// Scrolls to what gets the focus by Tab, as Chromium does: to the middle of the window of a scroller if nothing of it
+/// shows, else no further than it has to.
+namespace breact.view
+
+/// What a box has to do so that one sees something in it.
+@derive(Copy)
+priv struct Reveal {
+    at: u32
+    old: (i32, i32)
+    new: (i32, i32)
+    /// The size of its padding box.
+    window: (i32, i32)
+}
+
+/// Across, this much is enough.
+const SEEN_ACROSS: i64 = 32_000
+
+/// The scrollers around a node that have to move, from the inside out. The boxes have to be up to date. The shift of
+/// `sticky` boxes does not count.
+priv fn find_reveals(mut boxes: Boxes, at: u32, scrolls: Scrolls) -> Vec<Reveal> {
+    let found: Vec<Reveal> = []
+    if !is_shown(boxes.nodes, at) { return found }
+    let (below, x, y, width, height) = own_rect(mut boxes, at)
+    while below != breact.core.ROOT {
+        let rect = boxes.layout.rect(below)
+        x += rect.x.to_i64()
+        y += rect.y.to_i64()
+        let position = boxes.nodes.style(below).position
+        let holder = box_around(boxes, below)
+        below = holder
+        if holder == breact.core.ROOT && position == .Fixed { return found }
+        let style = boxes.nodes.style(holder)
+        if holder != breact.core.ROOT && !is_scrolling(style) { continue }
+        let window = padding_box(style, boxes.layout.rect(holder), 0, 0)
+        let (least, most) = scroll_limits(boxes.nodes, boxes.layout, holder)
+        let asked = scrolls.get(boxes.nodes.tree.id_at(holder))
+        let old = (std.num.clamp(asked.x, least.0, most.0), std.num.clamp(asked.y, least.1, most.1))
+        let (from_x, from_y) = (x - window.x.to_i64() - old.0.to_i64(), y - window.y.to_i64() - old.1.to_i64())
+        let across = way_to(from_x, width.to_i64(), window.width.to_i64(), SEEN_ACROSS)
+        let down = way_to(from_y, height.to_i64(), window.height.to_i64(), height.to_i64())
+        let new = (std.num.clamp(stored(old.0.to_i64() + across), least.0, most.0), std.num.clamp(stored(old.1.to_i64() + down), least.1, most.1))
+        if new != old { found.push(Reveal { at: holder, old, new, window: (window.width, window.height) }) }
+        x -= new.0.to_i64()
+        y -= new.1.to_i64()
+    }
+    found
+}
+
+/// How far to scroll on one axis. `from` is where the thing begins in the window of the scroller, and `enough` is how
+/// much of it has to show.
+priv fn way_to(from: i64, length: i64, window: i64, enough: i64) -> i64 {
+    let end = from + length
+    let seen = std.num.min(end, window) - std.num.max(from, 0)
+    if seen >= std.num.min(std.num.min(length, enough), window) { return 0 }
+    if seen <= 0 { return from + (length - window) / 2 }
+    // A part of it shows. One of its ends goes to that of the window, whichever is nearer.
+    if from < 0 { std.num.max(from, end - window) } else { std.num.min(from, end - window) }
+}

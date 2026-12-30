@@ -19,6 +19,7 @@ Workspace {
         "pkg/text_check",
         "pkg/coretext",
         "pkg/coretext_check",
+        "pkg/coretext_app_check",
         "pkg/host_ime_check",
         "pkg/app",
         "pkg/js",

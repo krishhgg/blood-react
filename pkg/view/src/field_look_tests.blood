@@ -169,11 +169,14 @@ test "a selection over lines is as high as they are, and shows the line ends" {
         shown.editor.select(0, 2)
         shown.update()
         assert shown.says()[0] == "box 0 0 16 24 80bcff99" && shown.says()[1].starts_with("text")
-        // A space of 8.3 px goes up to the next half px.
+        // A space of 8.3 px goes up to the next device px.
         shown.look.span.space = 8_300
         shown.editor.select(0, 3)
-        shown.update()
-        assert [box.rect.width for item in shown.scene().items if item is .Box(box)] == [16_000, 8_500]
+        for (device_px, width) in [(1_000i32, 9_000i32), (500, 8_500)] {
+            shown.look.span.device_px = device_px
+            shown.update()
+            assert [box.rect.width for item in shown.scene().items if item is .Box(box)] == [16_000, width]
+        }
     }
 }
 
@@ -189,6 +192,35 @@ test "what is composed has a line below it, which is thicker for the chosen part
         shown.editor.insert("c", .None)
         shown.update()
         assert shown.says() == ["text 0 26 abc 102030ff", "box 24 10 1 20 102030ff"]
+    }
+}
+
+test "the caret is around the start of a letter, at a whole device px" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("abcd", false, 201_000, 40_000)
+        // Letters of 8.3 px.
+        let font = breact.text.Shaper.font(breact.text.FontRequest { families: "", size: 16_000, letter_spacing: 300 })
+        for (device_px, places) in [(1_000i32, [0i32, 8_000, 16_000, 24_000, 33_000]), (250, [0, 7_750, 16_000, 24_500, 32_750]), (500, [0, 8_000, 16_000, 24_500, 32_500])] {
+            shown.look.span = breact.text.Span { device_px, line_height: .Px(24_000), ..breact.text.Shaper.span(font) }
+            for i in 0u64..5 {
+                shown.editor.select(i, i)
+                shown.update()
+                assert shown.field.caret_rect(shown.editor, shown.rect()).x == 30_000 + places[i]
+            }
+        }
+        // The line of a composition ends one device px before its letters do.
+        shown.editor.compose("x", 1, 1, .None)
+        shown.update()
+        let line = [box.rect for item in shown.scene().items if item is .Box(box)][0]
+        assert (line.x, line.width) == (33_700, 7_300)
+        // Without a text there is no letter to be around.
+        let empty = show("", false, 201_000, 40_000)
+        empty.look.align = .Center
+        for (device_px, place) in [(1_000i32, 100_000i32), (500, 100_500)] {
+            empty.look.span.device_px = device_px
+            empty.update()
+            assert empty.field.caret_rect(empty.editor, empty.rect()).x == 30_000 + place
+        }
     }
 }
 

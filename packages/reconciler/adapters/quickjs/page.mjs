@@ -1,5 +1,5 @@
-// The app of `pkg/page_check`: a button that counts clicks, animation frames that a key starts, and a width that
-// it measures.
+// The app of `pkg/page_check`: a button that counts clicks and keeps the focus when somebody presses Tab,
+// animation frames that a key starts, and a width that it measures.
 import * as packages from 'react-of-this-bundle';
 import * as wire from '../../../../wire/v1/constants.js';
 import { openBridgeRoot } from './bridge-root.mjs';
@@ -9,15 +9,21 @@ const { React, bridge, renderSync, flushSync } = openBridgeRoot(packages, {
   fieldsOf: ({ style, events }) => ({ style: new Map(style), events }),
   onEvent(event) {
     if (event.kind === 'pointer' && event.phase === wire.POINTER_PHASE_UP) flushSync(onClick);
-    if (event.kind === 'key') onKey(event.key);
+    if (event.kind === 'key') {
+      const { structural_epoch, target_node: node_id, event_seq } = event;
+      bridge.acknowledgeEvent(buttonRef.current, { structural_epoch, node_id, event_seq, event_bit: wire.EVENT_MASK_KEY_DOWN, prevented: event.key === 'Tab' });
+      if (event.key === 'f') onKey();
+    }
   },
   onClose: () => console.log('closed'),
 });
 const h = React.createElement;
+const buttonRef = React.createRef();
 const px = value => ({ kind: 'MilliPx', value: value * 1000 });
 const button = {
+  ref: buttonRef,
   focusable: true,
-  events: { bubble_mask: wire.EVENT_MASK_POINTER_UP | wire.EVENT_MASK_KEY_DOWN },
+  events: { bubble_mask: wire.EVENT_MASK_POINTER_UP | wire.EVENT_MASK_KEY_DOWN, prevent_default_mask: wire.EVENT_MASK_KEY_DOWN },
   style: [[wire.STYLE_PROP_WIDTH, px(80)], [wire.STYLE_PROP_HEIGHT, px(20)]],
 };
 
@@ -36,7 +42,7 @@ function App() {
     const next = () => { setFrames(count => count + 1); if (--left > 0) requestAnimationFrame(next); };
     requestAnimationFrame(next);
   };
-  return h('view', { ref }, h('view', button), h('view', null, `clicks:${clicks},frames:${frames},width:${width}`));
+  return h('view', { ref }, h('view', button), h('view', { focusable: true }, `clicks:${clicks},frames:${frames},width:${width}`));
 }
 
 renderSync(h(App));
