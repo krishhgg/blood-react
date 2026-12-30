@@ -1,10 +1,11 @@
 /// Runs an app in its real window, which stays hidden, and gives the pixels of the window. The standard input is the
 /// length of the steps in 4 bytes, the steps, and the file of the app. `scripts/compare-app-text.mjs` sends a line for each:
 ///
-///     size WIDTH HEIGHT        the first line, in px
+///     size WIDTH HEIGHT SCALE  the first line, in CSS px, and the device px of each
 ///     click X Y                in px of the window
 ///     type TEXT                as an input method gives it
 ///     compose CARET TEXT       the same, not final yet, with the caret after so many units of UTF-16
+///     press CODE FLAGS TEXT    a key of the Mac, with the modifiers and what it gives
 ///     look                     writes the width and the height in 4 bytes each, and then B, G, R, A for each px
 namespace breact.coretext_app_check
 
@@ -28,6 +29,7 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.app.OpenError } {
     let options = breact.app.Options { width: std.num.parse_i32(size[1])?.to_f32(), height: std.num.parse_i32(size[2])?.to_f32(), is_hidden: true }
     let app = breact.app.App.open("app.js", input.view_of()[4 + length..].to_vec(), options)?
     defer app.close()
+    app.window.drive_scale(std.num.parse_i32(size[3])?.to_u32() * 1_000)
     settle(mut app)
     for step in steps[1..] {
         let words = step.split(" ")
@@ -40,6 +42,10 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.app.OpenError } {
             "compose" => {
                 let caret = std.num.parse_i32(words[1])?.to_u32()
                 app.window.drive_preedit(std.text.join(words[2..].to_vec(), " "), caret, caret)
+            }
+            "press" => {
+                let (code, flags) = (std.num.parse_i32(words[1])?.to_u32(), std.num.parse_i32(words[2])?.to_u64())
+                for kind in [breact.host.KEY_DOWN, breact.host.KEY_UP] { app.window.drive_key(kind, code, words[3].replace("↵", "\r"), flags) }
             }
             _ => {
                 let size = app.window.size()
@@ -57,6 +63,8 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.app.OpenError } {
 
 priv fn settle(mut app: breact.app.App)
 needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper } {
+    // Text that is there already doesn't end a wait.
+    assert app.turn(0) is .None
     loop {
         let start = std.sys.Clock.now()
         assert app.turn(QUIET_MS) is .None

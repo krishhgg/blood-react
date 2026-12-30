@@ -62,7 +62,7 @@ An item without a baseline of its own can't share one if its height has a percen
 
 ### Text with room
 
-`align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift.
+`align-content` moves the lines of a text that is lower than its box, and its baselines, as it moves the children of a block. The measured answer stays the same, so the parent adds the shift. The box does not say where the lines are: whoever paints them has to add the padding and this shift. There is no public call for that yet.
 
 ### Images
 
@@ -81,7 +81,7 @@ Four containers ask a child twice. A row that aligns baselines needs them before
 - If the height of the child does not depend on its container, one more answer is all. 60 rows with baselines inside each other stay linear.
 - If each one hands its height on, for example with `height: 100%`, the work can double with each such container inside another. A review measured this on the version with one kept answer: 14 wrapping columns and 14 rows with baselines, inside each other, took 26,100 places for 30 nodes and 9 ms.
 
-Browsers have the same growth there. In the same review, Chromium 159 took 45 ms for those 30 nodes. `check_counts` in [`pkg/layout_check`](../../pkg/layout_check/src/main.blood) computes the limit for each test page with these rules, so one needless pass in an ordinary page fails a test.
+Browsers have the same growth there. In the same review, Chromium 159 took 45 ms for those 30 nodes. `check_counts` in [`pkg/layout_check`](../../pkg/layout_check/src/main.blood) computes the limit for each test page with these rules. A test shows that it notices one needless pass in a small page. Where nodes are hidden, or an answer was given up, the limit is looser.
 
 One loop is not covered: finding flexible lengths (Flexbox 9.7) takes one round for each group of items that hits a limit. That can be as many rounds as a line has items, as in browsers. The same holds for rows of a grid that grow to their limits.
 
@@ -93,8 +93,9 @@ CSS needs fractions in few places:
 
 - **Flex factors** are rounded to 1/2^20 and are at most 2^22. This happens once, where a style is resolved. A factor of 0.001 is therefore off by up to 0.05%, and one below 0.0000005 counts as 0.
 - **Shares of free space** come from running totals: item *n* gets `space * sum(1..n) / total` minus what came before. The shares differ by at most one thousandth and add up to the space exactly, so a row of `flex-1` items never leaves a gap.
-- **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a px of the space for each item.
-- **Percentages** are cut toward zero, as the contract says.
+- **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a millionth of the space for each item.
+- **Precision of shares:** Sums of factors or weights are cut to 31 bits before the division. So a share is off by at most two thousandths of a px, plus a billionth of the space that is shared. Only the second part can be seen, and only if items are far too large: 1,000 items of 99,999px in 100,000px are 100,000,000px too wide, so each gets its 100px to within 0.1px.
+- **Percentages** are cut toward zero, as the contract says. A result that is larger than the largest length becomes that one.
 
 Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal. In random pages many of them can add up. In the window of the tests, 400×300 px, that is less than 0.1 px in all pages we compared. In windows of odd sizes with many lengths in `vw` it can be more. [`compare-layout.mjs`](../../scripts/compare-layout.mjs) names each recorded page above 0.02 px with the reason.
 
@@ -186,11 +187,11 @@ A change that reaches the root would try every level on the way, and each try ca
 
 `measure` returns `Ready` with a size and the baselines of the first and the last line, or `Pending`. In a browser JavaScript measures text, and the answer comes later.
 
-A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. So one run asks for all the text it can, and the host can send the questions together. The run returns `Pending`. When the answers are there, the owner calls `run` again without marking anything.
+A node whose text is pending has no answer in this run. The nodes that wait for it don't either, but their other children are still asked. From the first pending text on, nodes also ask what they would ask only later or not at all, such as the widths in an item with a fixed width. So one run asks for most of the text, and the host can send the questions together. This adds about 11% more questions, and none if all text is ready. The run returns `Pending`. When the answers are there, the owner calls `run` again without marking anything.
 
-From nothing this takes at most three runs in common pages: for the widths, for the lines, and one that finishes. Items whose heights decide widths, as in columns with several lines, can add runs.
+From nothing, most pages take at most three runs: one for the widths, one for the lines, and one that finishes. Of 100,000 random pages, 71% take at most three, 28% take four or five, 1,084 take six, 106 take seven, 7 take eight and one takes nine. A run is added where text was not asked for early: a box of fixed width inside another box does not ask for the widths of its content if no text was pending before. A box with `absolute` or `fixed` asks for its widths early too, but it waits for its lines until the box that it is placed in has its size. There is no proof of a largest number, so the limit below is needed.
 
-Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`) and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes. The text stays dirty, as the wire asks. When its real size comes, the owner calls `mark_content`, as for any other change.
+Wire V1 allows six rounds of questions (`MAX_TEXT_MEASURE_ROUNDS`), which is seven runs, and asks for a fallback after that. The engine needs nothing special for it: after the sixth round, `measure` returns `Ready` with an estimate instead of `Pending`, and the run finishes. The text stays dirty, as the wire asks. When its real size comes, the owner calls `mark_content`, as for any other change.
 
 Until a run returns `Done`, the boxes are a mix of old and new. The owner keeps painting the last frame.
 
@@ -209,7 +210,7 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 | Lengths in `vw` and `vh`: 32 bytes for a node with some and 8 for each length, and 4 bytes for each position up to the last such node | Nodes with such lengths | In `Window.set` |
 | Nodes to do again | Changed nodes and those above them | When a node is marked, and in `run` |
 
-All but the last stay allocated between runs. If the host must not fail in the middle of a run, it can only reserve cells before it. The other lists have no useful bound that is smaller than the number of nodes.
+All but the last stay allocated between runs. The host cannot reserve cells before a run: there is no public call for it yet. The other lists have no useful bound that is smaller than the number of nodes.
 
 ## Where browsers differ from the drafts
 
@@ -221,6 +222,7 @@ Where Chromium and Firefox agree with each other but not with the drafts, we do 
 
 The exception was found by asking Chromium 159 and 161 for about 41,000 combinations of sizes, limits and flex properties. The rule gives the same width for all of them. Firefox ignores the basis there in some cases. Where the two differ, we follow the draft, or Chromium if the draft leaves a choice. They also differ here:
 
+- **Content keywords in `min-height` and `max-height`:** Here `min-content`, `max-content` and `fit-content` mean the height that the content gives at this width, before any limit. Firefox 162 ignores them. Chromium finds the height in another way in some cases. With `height:100px; min-height:min-content`, a child of 30px and one of `height:50%` with 150px inside, we get 180px, because the percentage has no height to refer to, and Chromium gets 100px. A flex container with `height:200px; max-height:max-content` around one line of text becomes 20px high here and 200px in Chromium.
 - **A line with both `baseline` and `last baseline` items in a container with `wrap-reverse`:** As the first baseline of the container, Chromium takes the one of the `last baseline` items, and Firefox the one of the others. The draft does not say which.
 - **An `inline-block` that ends with a flex container whose first baseline lies outside of the `inline-block`:** The two give the row another height. We do what Chromium does.
 - **A grid as a flex item with a smallest size:** Chromium starts to share the space from that size, as if it were the content. Firefox and the draft start from the content, and so do we. This is mostly about grids without tracks on the main axis.
@@ -276,7 +278,7 @@ And for how far one can scroll:
   - `absolute` or `fixed` with a `safe` alignment, unless all four insets are set.
   - An `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set.
   - A `sticky` box in a `sticky` box that is in another one.
-- For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change must not climb.
+- For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change may cost at most four answers, or none if it is not displayed.
 - To see what these random edits are worth, we broke the rules for relayout, for asking and for naming doubtful grids in 43 ways, one at a time, such as leaving out one comparison or not telling the parent of a new node. The tests notice each of them. Some need rare edits, so the tests also change four pages made for this: one whose containers are laid out in two ways, one with rows of inline boxes, one with images and one with grids. Of 1,200 seeds for each, the tests keep the ones that notice the rarest mistakes.
 - For boxes outside of the flow we broke 42 more rules, such as the order of the lists or one side of an alignment. The tests or the recorded pages notice each of them.
 - For what overflows we broke 83 more rules, with the same result.
@@ -384,7 +386,7 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 - **What makes a box due:** a change in it, a containing block of another size, another spot, or another style above it. A box that uses its spot also moves with all nodes between it and its containing block. Those are marked, so a rect that changes says which lists to go over.
 - **Order:** Outer boxes come first, because they can contain others.
 - **Changes stop at the box.** One inside it climbs no higher. In a canvas with 2,000 such boxes, one that moves takes two answers, for the box and its text, and none for the others or the flow.
-- **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While the flow waits for text, the boxes that are known already ask for their widths.
+- **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While something waits for text, the boxes in it already ask for their widths.
 - **Hidden boxes** are due when the hidden part appears. Until then nothing in them is measured.
 
 Only nodes that take part in this have the data for it: such a box, its containing block and what is between them. All others have an index that says that there is none.
@@ -429,4 +431,4 @@ In this order. Until then the test driver refuses each by its name.
 - **`PercentPadding`:** An item of a `none` column has a percentage as padding, and its width follows the height of the row. The column is not sized a second time.
 - **`BaselineInLimit`:** The height of an item depends on its row, its limits make it another one than its content, and it shares its baseline. The baseline is the one that it has without the limits.
 
-**Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. They stay refused by name.
+**Not planned: columns that wrap and take their width or height from their content.** Their width depends on where they wrap, so `Widths` would need a layout. The engine lays them out as if they had one line for that. It does not say so: only the test driver refuses them. It takes a wrapping column only if its width and height are in px, and neither a limit nor an automatic minimum can replace them with a size from the content.

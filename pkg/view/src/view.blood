@@ -44,6 +44,7 @@ pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time:
     view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
     view.shown.fields.update(mut view.boxes, view.user.focus, time)
+    view.reveal(frame.structural_epoch, time)
     view.shown.time = time
     std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
     view.scene = view.maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
@@ -57,9 +58,21 @@ pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time:
     view.set_cursor(tree, target)
 }
 
+/// Scrolls to what got the focus by Tab.
+priv fn View.reveal(mut view: View, structural_epoch: u64, time: u64) {
+    let .Some(node) = view.user.reveals.take() else { return }
+    let .Some(at) = view.boxes.nodes.tree.position(node) else { return }
+    let epoch = breact.wire.Epoch { mount: view.mount, structural_epoch }
+    for Reveal { at: box, old, new, window } in find_reveals(mut view.boxes, at, view.user.scrolls) {
+        has_scrolled(mut view.user, epoch, view.boxes.nodes.tree.id_at(box), old, new, window, breact.wire.SCROLL_PHASE_NONE, time)
+    }
+}
+
 /// The border box of a node in the window, or an empty one if it has none.
 pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
     let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    // `update` forgets what changed.
+    view.user.keep(tree)
     view.boxes.swap_tree(mut tree)
     view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)

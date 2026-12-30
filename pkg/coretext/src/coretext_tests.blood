@@ -129,8 +129,8 @@ test "fallback fonts and emoji are named" {
 test "emoji have the room of their size in device px" {
     provide { CoreText, Fonts.Opened, Shaper } {
         let faces: Vec<u32> = []
-        // At 16 px the emoji are 21 px wide, and at 32 px as wide as that.
-        for (scale, advance, height) in [(1_000u32, 21_000i32, (20_000i32, 6_000i32)), (2_000, 16_000, (16_000, 5_000))] {
+        // As in Chrome: at 16 px an emoji is 20 px wide, and at 32 px as wide as that.
+        for (scale, advance, height) in [(1_000u32, 20_000i32, (20_000i32, 6_000i32)), (2_000, 16_000, (16_000, 5_000))] {
             let font = breact.text.Shaper.font(breact.text.FontRequest { scale, ..request("system-ui", 16_000) })
             for is_right_to_left in [false, true] {
                 let shaped = shape(font, "😀👨‍👩‍👧b", is_right_to_left)
@@ -144,6 +144,8 @@ test "emoji have the room of their size in device px" {
         }
         // It is the same picture.
         assert faces == Vec.filled(4, faces[0])
+        // The picture is 17.5 px wide, and the room is in whole device px.
+        assert shape(breact.text.Shaper.font(request("system-ui", 14_000)), "😀", false).clusters[0].advance == 18_000
     }
 }
 
