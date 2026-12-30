@@ -124,13 +124,19 @@ priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layo
     at
 }
 
+/// The only place that calls `Layout.run`, as in an app. The compiler divides the engine in other ways if there are more.
+priv fn run(mut page: Page, mut layout: breact.layout.Layout) -> breact.layout.Progress {
+    let (width, height) = (page.width, page.height)
+    layout.run(mut page, width, height)
+}
+
 /// Runs layout until no text is pending. Returns the number of runs.
 priv fn lay_out(mut page: Page, mut layout: breact.layout.Layout) -> u32 {
     let runs: u32 = 0
     while true {
         runs += 1
         page.run += 1
-        if layout.run(mut page, page.width, page.height) == .Done { return runs }
+        if run(mut page, mut layout) == .Done { return runs }
         assert page.delays && runs < 1_000
     }
     runs

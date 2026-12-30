@@ -52,7 +52,7 @@ test "hidden text is not measured and nobody waits for it" {
     text_changed(mut page, mut layout, 3, "longer")
     let asked = page.asked.len()
     page.run += 1
-    assert layout.run(mut page, page.width, page.height) == .Done
+    assert run(mut page, mut layout) == .Done
     assert page.asked.len() == asked
     assert is_as_from_nothing(mut page, layout)
 }

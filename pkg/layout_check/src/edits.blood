@@ -33,7 +33,7 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
         if delays && random.below(3) == 0 {
             // The next changes arrive before the text does.
             page.run += 1
-            let _ = layout.run(mut page, page.width, page.height)
+            let _ = run(mut page, mut layout)
             edits.push(" run")
             continue
         }

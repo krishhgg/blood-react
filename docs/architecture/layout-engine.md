@@ -312,6 +312,8 @@ Without `--lto=full` boxes outside of the flow made all pages 11% slower, becaus
 
 **`sticky`** costs the canvas 2% to 5%. At first it also cost the lists 4% to 7%. The engine was not to blame: in a program that never calls `sticky(at)`, the same engine was as fast as before. As soon as a program calls it, the compiler no longer puts `answer` into its only caller. One `@inline(always)` there repaired that.
 
+**Where `run` is called** matters as well. The test program called `Layout.run` at four places. With one function that does it for all, as in an app, the lists take 2% to 9% less, the canvas between 3% less and 2% more, and the tree of 100,000 levels about 1% less, with the same number of answers: best minimum of seven runs of each version in turn. The machine was not quiet: its load was between 4 and 13, with 16 cores. The largest function of the engine went from 40,068 to 7,412 bytes, because the compiler puts other parts of it together. The tables on this page are older than that.
+
 The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
 
 ### What each feature costs a page without it
@@ -328,7 +330,7 @@ The lists from above, with 1,000 and with 10,000 nodes. Each line is a version o
 | boxes outside of the flow | −2%, −1% | 0%, 0% | +14%, +15% | +2%, +1% |
 | what overflows | +9%, +8% | +7%, +8% | +12%, +9% | +7%, +8% |
 | `sticky` | −1%, −1% | 0%, 0% | −2%, 0% | +1%, 0% |
-| all of it now | 407 µs, 4,115 µs | 307 µs, 3,101 µs | 30.2 µs, 298 µs | 0.88 µs, 0.89 µs |
+| all of it | 407 µs, 4,115 µs | 307 µs, 3,101 µs | 30.2 µs, 298 µs | 0.88 µs, 0.89 µs |
 
 Differences of 1% or 2% say nothing. From nothing, everything after relayout costs 23% to 26% together, and 48% to 50% where the height of a row changes, because the rows below it move and each of these features looks at them again.
 
