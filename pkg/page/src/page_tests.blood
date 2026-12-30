@@ -15,3 +15,34 @@ test "a page that closed still takes what JavaScript sent before it heard of tha
         runtime.close()
     }
 }
+
+test "a change after the scene was drawn asks for another turn, but only if that can draw it" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+        // JavaScript asked for a frame of the empty tree before, so it may be drawn again.
+        let state = breact.core.RootState { mount, size: breact.wire.Size { width_milli: 200_000, height_milli: 100_000, dpi_scale_milli: 1_000 } }
+        state.presented.structural_epoch = state.structural_epoch
+        let waiting = Option.Some(move state)
+        assert runtime.call { mut lane => if waiting.take() is .Some(taken) { lane.mount(breact.core.Root.restore(move taken)) } else { false } }
+        let page = Page { mount, view: breact.view.View.new(mount) }
+        end_call(mut page, runtime)
+        assert page.next_turn().is_none()
+        // As a step does that waited until JavaScript made room.
+        page.view.needs_draw = true
+        end_call(mut page, runtime)
+        assert page.next_turn() == .Some(0)
+        page.waits_for_tick = true
+        end_call(mut page, runtime)
+        assert page.next_turn().is_none() && page.wants_frames(runtime)
+        page.waits_for_tick = false
+        page.set_hidden(true)
+        end_call(mut page, runtime)
+        assert page.next_turn().is_none()
+        page.set_hidden(false)
+        page.turn(runtime)
+        assert page.take_frame() && page.next_turn().is_none()
+        page.close(runtime)
+        runtime.close()
+    }
+}

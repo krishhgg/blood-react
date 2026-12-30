@@ -162,6 +162,12 @@ priv fn handle(mut page: Page, runtime: breact.js.Runtime, move step: breact.cor
 priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
     go_on(mut page, runtime)
     show(mut page, runtime, false)
+    end_call(mut page, runtime)
+    page.view.lay_out_fields(now())
+}
+
+/// JavaScript may have made room only now, for something that the user did. So this can change what was just drawn.
+priv fn end_call(mut page: Page, runtime: breact.js.Runtime) {
     let mount = page.mount
     let can_draw = false
     let has_step = runtime.rest { mut lane =>
@@ -169,10 +175,7 @@ priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.S
         if state_of(lane, mount) is .Some(state) { can_draw = can_redraw(state) && !page.is_hidden && !page.waits_for_tick }
         page.view.is_waiting()
     }
-    // JavaScript may have made room only now, for something that the user did. And a step can come after the scene that
-    // it changes was drawn.
     page.has_more = has_step || (page.is_open && (page.view.has_stale_fields() || (page.view.needs_draw && can_draw)))
-    page.view.lay_out_fields(now())
 }
 
 /// Draws if there is something new and it is time for it.
