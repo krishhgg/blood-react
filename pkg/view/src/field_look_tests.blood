@@ -1,0 +1,312 @@
+/// Fields in a font of 16 px, whose letters are 8 px wide, 16 px high and go 4 px below their line.
+namespace breact.view
+
+const FIELD: breact.wire.NodeId = breact.wire.NodeId { index: 7, gen: 1 }
+const INK: u32 = 0x1020_30FF
+
+priv fn look_of(line_height: i32) -> FieldLook needs { breact.text.Shaper } {
+    let font = breact.text.Shaper.font(breact.text.FontRequest { families: "", size: 16_000 })
+    FieldLook { span: breact.text.Span { line_height: .Px(line_height), ..breact.text.Shaper.span(font) }, color: INK, is_focused: true, placeholder: "Next?" }
+}
+
+priv struct Shown {
+    words: breact.text.Words
+    editor: breact.text.Editor
+    look: FieldLook
+    field: Field
+    width: i64
+    height: i64
+    now: i64 = 0
+}
+
+priv fn show(text: str, is_multiline: bool, width: i64, height: i64) -> Shown needs { breact.text.Shaper } {
+    let (words, editor, look) = (breact.text.Words.new(), breact.text.Editor.new(text, is_multiline), look_of(24_000))
+    let field = Field.new(mut words, editor, look, width, height, 0)
+    Shown { words, editor, look, field, width, height }
+}
+
+priv fn Shown.update(mut shown: Shown) needs { breact.text.Shaper } {
+    shown.field.update(mut shown.words, shown.editor, shown.look, shown.width, shown.height, shown.now)
+}
+
+/// The content box, 30 px from the left and 50 px from the top.
+priv fn Shown.rect(shown: Shown) -> breact.scene.Rect { breact.scene.Rect { x: 30_000, y: 50_000, width: shown.width.to_i32(), height: shown.height.to_i32() } }
+
+priv fn Shown.scene(shown: Shown) -> breact.scene.Scene {
+    let scene = breact.scene.Scene.new(800_000, 600_000)
+    scene.groups.push(breact.scene.Group { x: 5_000, y: 5_000 })
+    let rect = shown.rect()
+    shown.field.draw(FIELD, shown.editor, shown.look, ContentPlace { group: 1, rect, visible: rect }, shown.now, mut scene)
+    scene
+}
+
+/// What is painted from the back to the front, in px from the left and the top of the content box:
+/// `box x y width height color`, or `text x y letters color` with the pen of the first glyph.
+priv fn Shown.says(shown: Shown) -> Vec<str> {
+    let scene = shown.scene()
+    let found: Vec<str> = []
+    for item in scene.items {
+        match item {
+            .Box(box) => {
+                let group = scene.groups[box.group.to_u64()]
+                assert !box.is_hit && box.node == FIELD && group.parent == 1
+                found.push("box ${px(group.x + box.rect.x - 30_000)} ${px(group.y + box.rect.y - 50_000)} ${px(box.rect.width)} ${px(box.rect.height)} ${hex(box.fill)}")
+            }
+            .Text(text) => {
+                let group = scene.groups[text.group.to_u64()]
+                assert text.node == FIELD && group.parent == 1
+                let letters = ""
+                for i in text.from..text.to { letters.push_char(std.text.Char(scene.glyphs[i.to_u64()].id)) }
+                let first = scene.glyphs[text.from.to_u64()]
+                found.push("text ${px(group.x + first.x - 30_000)} ${px(group.y + first.y - 50_000)} $letters ${hex(text.color)}")
+            }
+        }
+    }
+    found
+}
+
+priv fn hex(color: u32) -> str {
+    let bytes: Vec<u8> = []
+    for shift in [24u32, 16, 8, 0] { bytes.push_byte(((color >> shift) & 255).to_u8()) }
+    std.text.to_hex(bytes)
+}
+
+priv fn px(length: i32) -> str { if length % 1_000 == 0 { "${length / 1_000}" } else { "$length/1000" } }
+
+test "a field shows its text in the middle and a caret as high as the font" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("abc", false, 200_000, 40_000)
+        // The line is 20 px high, because there is more room than the 24 px of the style.
+        assert shown.says() == ["text 0 26 abc 102030ff", "box 24 10 1 20 102030ff"]
+        // The style counts here, and the text is in the middle again.
+        let low = show("abc", false, 200_000, 24_000)
+        assert low.says() == ["text 0 18 abc 102030ff", "box 24 2 1 20 102030ff"]
+        // Too high for the box, it sticks out on both sides.
+        let flat = show("abc", false, 200_000, 14_000)
+        assert flat.says() == ["text 0 13 abc 102030ff", "box 24 -3 1 20 102030ff"]
+    }
+}
+
+test "the caret comes and goes twice in a second, and is there after each change" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("abc", false, 200_000, 40_000)
+        for (now, expected, next) in [(0i64, true, 500i64), (499, true, 500), (500, false, 1_000), (999, false, 1_000), (1_000, true, 1_500), (3_700, false, 4_000)] {
+            shown.now = now
+            assert (shown.says().len() == 2) == expected
+            assert shown.field.next_change(shown.editor, shown.look, now) == .Some(next)
+        }
+        // Nothing changed, so it goes on as it was.
+        shown.update()
+        assert shown.says().len() == 1
+        shown.editor.insert("d", .None)
+        shown.update()
+        assert shown.says() == ["text 0 26 abcd 102030ff", "box 32 10 1 20 102030ff"]
+        assert shown.field.next_change(shown.editor, shown.look, 3_700) == .Some(4_200)
+        shown.now = 4_300
+        assert shown.says().len() == 1
+        shown.editor.select(1, 1)
+        shown.update()
+        assert shown.says().len() == 2
+    }
+}
+
+test "without the focus, or with a selection, there is no caret and nothing changes by itself" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("abc", false, 200_000, 40_000)
+        for (is_focused, is_window_focused, to) in [(false, true, 1u64), (true, false, 1), (true, true, 2)] {
+            shown.look.is_focused = is_focused
+            shown.look.is_window_focused = is_window_focused
+            shown.editor.select(1, to)
+            shown.update()
+            for says in shown.says() { assert !says.contains(" 1 20 ") }
+            assert shown.field.next_change(shown.editor, shown.look, 0) is .None
+        }
+        shown.look.is_visible = false
+        assert shown.says().is_empty()
+    }
+}
+
+test "the selection is behind the text, and gray in a window without the focus" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("abcdef", false, 200_000, 40_000)
+        shown.editor.select(4, 1)
+        shown.update()
+        assert shown.says() == ["box 8 10 24 20 80bcff99", "text 0 26 abcdef 102030ff"]
+        shown.look.is_window_focused = false
+        shown.update()
+        assert shown.says() == ["box 8 10 24 20 c4c4c499", "text 0 26 abcdef 102030ff"]
+        shown.look.is_focused = false
+        shown.update()
+        assert shown.says() == ["text 0 26 abcdef 102030ff"]
+    }
+}
+
+test "a color of the system becomes see-through and looks the same on white" {
+    for color in [0xB3D7_FFFFu32, 0xDCDC_DCFF, 0x0000_00FF, 0xFFFF_FFFF, 0x6040_80FF, 0x3300_FFFF] {
+        let made = translucent(color)
+        let alpha = (made & 255).to_i64()
+        assert alpha >= 153 && alpha <= 204
+        for shift in [24u32, 16, 8] {
+            let (shown, asked) = (((made >> shift) & 255).to_i64() * alpha / 255 + 255 - alpha, ((color >> shift) & 255).to_i64())
+            // With the highest alpha, a dark channel still lets a fifth of the white through.
+            assert (shown - asked).abs() <= 1 || (alpha == 204 && asked < 51 && shown == 51)
+        }
+    }
+    // Chrome shows 179 215 254 of it on white, and 92 152 246 on 37 99 235.
+    assert translucent(0xB3D7_FFFF) == 0x80BC_FF99
+    assert translucent(0x1122_3344) == 0x1122_3344
+}
+
+test "a selection over lines is as high as they are, and shows the line ends" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("ab\n\ncd", true, 200_000, 90_000)
+        shown.editor.select(1, 5)
+        shown.update()
+        let boxes = [says.clone() for says in shown.says() if says.starts_with("box")]
+        boxes.sort()
+        assert boxes == ["box 0 24 8 24 80bcff99", "box 0 48 8 24 80bcff99", "box 16 0 8 24 80bcff99", "box 8 0 8 24 80bcff99"]
+        // Up to a line end, but not over it.
+        shown.editor.select(0, 2)
+        shown.update()
+        assert shown.says()[0] == "box 0 0 16 24 80bcff99" && shown.says()[1].starts_with("text")
+    }
+}
+
+test "what is composed has a line below it, which is thicker for the chosen part" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("ab", false, 200_000, 40_000)
+        shown.editor.compose("xyz", 3, 3, .None)
+        shown.update()
+        assert shown.says() == ["text 0 26 abxyz 102030ff", "box 17 29 22 1 102030ff", "box 40 10 1 20 102030ff"]
+        shown.editor.compose("vwxyz", 1, 3, .None)
+        shown.update()
+        assert shown.says() == ["box 24 10 16 20 80bcff99", "text 0 26 abvwxyz 102030ff", "box 17 29 6 1 102030ff", "box 25 28 14 2 102030ff", "box 41 29 14 1 102030ff"]
+        shown.editor.insert("c", .None)
+        shown.update()
+        assert shown.says() == ["text 0 26 abc 102030ff", "box 24 10 1 20 102030ff"]
+    }
+}
+
+test "an empty field shows its placeholder at half the alpha" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("", false, 200_000, 40_000)
+        assert shown.says() == ["text 0 26 Next? 1020307f", "box 0 10 1 20 102030ff"]
+        shown.editor.insert("a", .None)
+        shown.update()
+        assert shown.says() == ["text 0 26 a 102030ff", "box 8 10 1 20 102030ff"]
+        let _ = shown.editor.set_text("")
+        shown.look.placeholder = "Then?"
+        shown.look.is_focused = false
+        shown.update()
+        assert shown.says() == ["text 0 26 Then? 1020307f"]
+        shown.look.placeholder = ""
+        shown.update()
+        assert shown.says().is_empty()
+    }
+}
+
+test "a line that is too long scrolls so that the caret is visible" {
+    provide { breact.text.Shaper.Fixed } {
+        // 20 letters are 160 px, and 10 of them fit.
+        let shown = show("abcdefghijklmnopqrst", false, 80_000, 40_000)
+        assert shown.field.scroll == (80_000, 0)
+        // The caret has the last px of the box.
+        assert shown.says() == ["text -80 26 abcdefghijklmnopqrst 102030ff", "box 79 10 1 20 102030ff"]
+        // It is still visible at the left edge, and the text stays.
+        shown.editor.select(10, 10)
+        shown.update()
+        assert shown.field.scroll == (80_000, 0)
+        // Outside, it goes to the middle.
+        shown.editor.select(9, 9)
+        shown.update()
+        assert shown.field.scroll == (32_000, 0)
+        shown.editor.select(0, 0)
+        shown.update()
+        assert shown.field.scroll == (0, 0)
+        // A selection moves the text only as far as it has to.
+        shown.editor.select(0, 11)
+        shown.update()
+        assert shown.field.scroll == (9_000, 0)
+        shown.editor.select_all()
+        shown.update()
+        assert shown.field.scroll == (9_000, 0)
+        // Less text than before.
+        let _ = shown.editor.set_text("abcdefghijk")
+        shown.update()
+        assert shown.field.scroll == (8_000, 0)
+        shown.look.is_focused = false
+        shown.update()
+        assert shown.field.scroll == (0, 0)
+    }
+}
+
+test "the caret stays in the box at the right and in the middle" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("ab", false, 200_000, 40_000)
+        shown.look.align = .Right
+        shown.update()
+        assert shown.says() == ["text 184 26 ab 102030ff", "box 199 10 1 20 102030ff"]
+        shown.look.align = .Center
+        shown.update()
+        assert shown.says() == ["text 92 26 ab 102030ff", "box 108 10 1 20 102030ff"]
+    }
+}
+
+test "a field of lines follows the caret down and can be scrolled by hand" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("a\nb\nc\nd\ne\nf", true, 80_000, 48_000)
+        // The end of the last line, which is 24 px high.
+        assert shown.field.scroll == (0, 96_000)
+        assert !shown.field.scroll_by(0, 10_000)
+        assert shown.field.scroll_by(0, -50_000) && shown.field.scroll == (0, 46_000)
+        // Only a change brings the caret back.
+        shown.update()
+        assert shown.field.scroll == (0, 46_000)
+        assert shown.field.scroll_by(5_000, -90_000) && shown.field.scroll == (0, 0)
+        shown.editor.insert("g", .None)
+        shown.update()
+        assert shown.field.scroll == (0, 96_000)
+        // Cut off at the top by 2 px.
+        assert shown.field.scroll_by(0, -20_000)
+        shown.editor.select(6, 6)
+        shown.update()
+        assert shown.field.scroll == (0, 74_000)
+    }
+}
+
+test "the text is cut off at the sides of an input and at the border of a text area" {
+    provide { breact.text.Shaper.Fixed } {
+        for (is_multiline, expected) in [(false, breact.scene.Rect { x: 30_000, y: 49_000, width: 80_000, height: 44_000 }), (true, breact.scene.Rect { x: 26_000, y: 49_000, width: 86_000, height: 44_000 })] {
+            let shown = show("abc", is_multiline, 80_000, 40_000)
+            shown.look.padding = [1_000, 2_000, 3_000, 4_000]
+            let scene = shown.scene()
+            assert scene.groups.len() == 3
+            assert scene.groups[2].clip is .Some(clip) && clip.rect == expected
+        }
+    }
+}
+
+test "only the lines that can be seen have glyphs" {
+    provide { breact.text.Shaper.Fixed } {
+        let text = ""
+        for _ in 0..1_000 { text.push("ab\n") }
+        let shown = show(text, true, 80_000, 48_000)
+        assert shown.scene().glyphs.len() < 40
+        assert shown.field.scroll_by(0, -12_000_000)
+        let count = shown.scene().glyphs.len()
+        assert count >= 4 && count < 40
+    }
+}
+
+test "a point goes to the text, and the caret to the window" {
+    provide { breact.text.Shaper.Fixed } {
+        let shown = show("abcdefghijklmnopqrst", false, 80_000, 40_000)
+        // 33 px into the box are 113 px into the text.
+        let (x, y) = shown.field.to_text(shown.rect(), 63_000, 70_000)
+        assert x == 113_000 && y == 10_000
+        shown.editor.press(shown.field.layout, x, y, 1, false)
+        assert shown.editor.caret.at == 14
+        shown.update()
+        assert shown.field.caret_rect(shown.editor, shown.rect()) == breact.scene.Rect { x: 62_000, y: 60_000, width: 1_000, height: 20_000 }
+    }
+}
