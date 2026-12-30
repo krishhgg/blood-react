@@ -1,0 +1,113 @@
+/// The input of a window, with the C side in `c/view.m`.
+namespace breact.host
+
+/// `view` is never 0 here. Texts go over in UTF-8.
+pub extern service NativeView {
+    fn open(host: u64) -> u64 = "breact_host_view_open"
+    fn close(view: u64) = "breact_host_view_close"
+    fn focus(view: u64) = "breact_host_view_focus"
+    fn next(view: u64, mut out: [i32]) -> u32 = "breact_host_view_next"
+    fn text(view: u64, which: u32, mut out: [u8]) = "breact_host_view_text"
+    fn scale(view: u64) -> u32 = "breact_host_view_scale"
+    fn set_text(view: u64, takes_text: u32, from: u32, to: u32, x: i32, y: i32, height: i32) = "breact_host_view_set_text"
+    fn end_preedit(view: u64) = "breact_host_view_end_preedit"
+    fn set_cursor(view: u64, css: u32) = "breact_host_view_set_cursor"
+    fn set_frames(view: u64, is_on: u32) -> u32 = "breact_host_view_set_frames"
+    fn copy(view: u64, text: [u8]) -> u32 = "breact_host_view_copy"
+}
+
+/// The text field that has the focus, for the input method.
+@derive(Copy, Eq, Show)
+pub struct TextTarget {
+    pub selection: breact.view.Range16
+    /// The caret in the window, in thousandths of a CSS px. A list of words opens below it.
+    pub x: i32
+    pub y: i32
+    pub height: i32
+}
+
+/// The next thing that happened, or `None` until the next `wait`.
+///
+/// Give each to the view, and call `set_text_target` if that moved the focus or the caret, before you ask for
+/// the next: a key becomes text or a command at that time, for the field that has the focus then.
+pub fn Window.next(window: Window) -> Option<breact.view.Input> needs { NativeView } {
+    if window.view == 0 { return .None }
+    let v = [0i32; 8]
+    let kind = NativeView.next(window.view, mut v)
+    if kind == 0 { return .None }
+    let first = window.text(0, v[6])
+    let second = window.text(1, v[7])
+    .Some(match kind {
+        1 => .PointerMove { x: v[0], y: v[1], mods: v[2].to_u32() }
+        2 => .PointerDown { x: v[0], y: v[1], button: v[2].to_u8(), clicks: v[3].to_u32(), mods: v[4].to_u32() }
+        3 => .PointerUp { x: v[0], y: v[1], button: v[2].to_u8(), mods: v[3].to_u32() }
+        4 => .PointerLeave
+        5 => .PointerCancel
+        6 => .Wheel { x: v[0], y: v[1], delta_x: v[2], delta_y: v[3], phase: v[4].to_u8(), mods: v[5].to_u32() }
+        7 => .KeyDown { key: first, code: second, mods: v[0].to_u32(), is_repeat: v[1] != 0 }
+        8 => .KeyUp { key: first, code: second, mods: v[0].to_u32() }
+        9 => .Insert { text: first, replaces: part(v[0], v[1]) }
+        10 => .Preedit { text: first, selection: breact.view.Range16 { from: v[0].to_u32(), to: v[1].to_u32() }, replaces: part(v[2], v[3]) }
+        11 => .EndPreedit
+        12 => .Paste { text: first }
+        13 => .Edit(edit(v[0], MOTIONS[v[1].to_u64()]))
+        _ => .WindowFocus(v[0] != 0)
+    })
+}
+
+/// Says which text field has the focus, or that none has.
+pub fn Window.set_text_target(window: Window, target: Option<TextTarget>) needs { NativeView } {
+    if window.view == 0 { return }
+    match target {
+        .Some(t) => NativeView.set_text(window.view, 1, t.selection.from, std.num.max(t.selection.from, t.selection.to), t.x, t.y, t.height)
+        .None => NativeView.set_text(window.view, 0, 0, 0, 0, 0, 0)
+    }
+}
+
+/// Call this when the view ends a composition by itself, for example at a click elsewhere in the field.
+pub fn Window.end_preedit(window: Window) needs { NativeView } {
+    if window.view != 0 { NativeView.end_preedit(window.view) }
+}
+
+/// `cursor` is one of `breact.style.CURSOR_*`. Those that the system lacks become an arrow.
+pub fn Window.set_cursor(mut window: Window, cursor: u32) needs { NativeView } {
+    if window.view == 0 || window.cursor == cursor { return }
+    window.cursor = cursor
+    NativeView.set_cursor(window.view, cursor)
+}
+
+/// Puts a text into the clipboard.
+pub fn Window.set_clipboard(window: Window, text: str) -> bool needs { NativeView } {
+    window.view != 0 && NativeView.copy(window.view, std.bytes.of_str(text).view_of()) == 1
+}
+
+priv fn Window.text(window: Window, which: u32, length: i32) -> str needs { NativeView } {
+    if length <= 0 { return "" }
+    let bytes = Vec.filled(length.to_u64(), 0u8)
+    NativeView.text(window.view, which, mut bytes.items.slice_mut(0, length.to_u64()))
+    try { bytes.view_of().to_str()? } catch { std.Malformed { .. } => "\u{FFFD}" }
+}
+
+priv fn part(from: i32, to: i32) -> Option<breact.view.Range16> {
+    if from < 0 { .None } else { .Some(breact.view.Range16 { from: from.to_u32(), to: to.to_u32() }) }
+}
+
+priv fn edit(what: i32, by: breact.view.Motion) -> breact.view.Edit {
+    match what {
+        0 => .Move { by, extends: false }
+        1 => .Move { by, extends: true }
+        2 => .Delete(by)
+        3 => .SelectAll
+        4 => .NewLine
+        5 => .Copy
+        6 => .Cut
+        7 => .Undo
+        _ => .Redo
+    }
+}
+
+/// In the order of `c/view.m`.
+priv const MOTIONS: [breact.view.Motion; 18] = [
+    .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft, .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight,
+    .LineStart, .LineEnd, .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd,
+]

@@ -1,0 +1,215 @@
+/// What the comparison with a browser does not see: texts, fading groups, borders, scroll bars and what is left out.
+namespace breact.view_check
+
+/// A page of nodes with the depths that they are given with.
+priv fn page_of(move nodes: Vec<(u64, Node)>) -> Page {
+    let page = empty_page()
+    let last: Vec<u32> = [0]
+    for (depth, node) in move nodes { add(mut page, mut last, depth, move node) }
+    page
+}
+
+priv fn block(width: i64, height: i64) -> Node {
+    new_node(breact.layout.Style { display: .Block, shrink: 0, width: .Px(px(width)), height: .Px(px(height)) })
+}
+
+priv fn text(side: i32) -> Node { Node { text: side, ..new_node(breact.layout.Style {}) } }
+
+priv fn scroller(width: i64, height: i64) -> Node {
+    let node = block(width, height)
+    node.style.scrolls_x = true
+    node.style.scrolls_y = true
+    node.paint.overflow_x = .Auto
+    node.paint.overflow_y = .Auto
+    node
+}
+
+/// The maker too, because it knows what can scroll.
+priv fn made(mut page: Page) -> (breact.scene.Scene, breact.view.Maker) {
+    let layout = breact.layout.Layout.new()
+    let progress = layout.run(mut page, 400_000, 300_000)
+    assert progress == .Done
+    let maker = breact.view.Maker.new()
+    let scene = maker.scene(page, layout, 400_000, 300_000)
+    (move scene, move maker)
+}
+
+/// The nodes in paint order. A text has a `t`.
+priv fn painted(scene: breact.scene.Scene) -> str {
+    let names = ""
+    for item in scene.items {
+        names.push(match item { .Box(box) => " ${box.node.index}", .Text(text) => " t${text.node.index}" })
+    }
+    names
+}
+
+priv fn box_of(scene: breact.scene.Scene, index: u32) -> breact.scene.Box {
+    for item in scene.items { if item is .Box(box) { if box.node.index == index { return box.clone() } } }
+    assert false
+    breact.scene.Box { node: breact.wire.NULL_NODE_ID, rect: breact.scene.Rect {} }
+}
+
+test "a text is painted over the background of a later block, but not over a later item of a flex container" {
+    let nodes: Vec<(u64, Node)> = [(1, block(100, 20)), (2, text(50_000)), (1, block(100, 20))]
+    let page = page_of(nodes.clone())
+    assert painted(made(mut page).0) == " 1 2 3 t2"
+    let page = page_of(move nodes)
+    page.nodes[0].style.display = .Flex
+    assert painted(made(mut page).0) == " 1 2 t2 3"
+}
+
+test "the content of a text is inside of its border and padding" {
+    let node = text(50_000)
+    node.style.border = [1_000, 2_000, 3_000, 4_000]
+    node.style.padding = [.Px(10_000), .Px(20_000), .Px(30_000), .Px(40_000)]
+    let page = page_of([(1, block(100, 20)), (1, move node)])
+    let (scene, _maker) = made(mut page)
+    assert scene.glyphs == [breact.scene.Glyph { id: 2, x: 44_000, y: 31_000 }]
+    let box = box_of(scene, 2)
+    assert box.border == [1_000, 2_000, 3_000, 4_000]
+}
+
+test "an invisible box is not painted, but a visible one in it is" {
+    let nodes: Vec<(u64, Node)> = [(1, block(100, 20)), (2, block(50, 10)), (2, text(5_000))]
+    let page = page_of(move nodes)
+    page.nodes[1].paint.is_visible = false
+    page.nodes[3].paint.is_visible = false
+    assert painted(made(mut page).0) == " 2"
+}
+
+test "all that is in a box with an opacity is in one group, also what is fixed to the window" {
+    let page = page_of([(1, block(100, 100)), (2, block(50, 50)), (2, block(10, 10)), (1, block(20, 20))])
+    page.nodes[1].paint.opacity = 0.5
+    page.nodes[1].style.margin[0] = .Px(40_000)
+    page.nodes[3].style.position = .Fixed
+    page.nodes[3].style.inset = [.Px(7_000), .Auto, .Auto, .Px(9_000)]
+    let (scene, _maker) = made(mut page)
+    let group = box_of(scene, 1).group
+    assert group != 0
+    assert scene.groups[group.to_u64()].opacity == 0.5
+    assert box_of(scene, 2).group == group
+    assert box_of(scene, 3).group == group
+    assert box_of(scene, 4).group != group
+    let origin = scene.origin(group)
+    let rect = box_of(scene, 3).rect
+    assert (origin.0 + rect.x.to_i64(), origin.1 + rect.y.to_i64()) == (9_000i64, 7_000i64)
+}
+
+test "radii shrink until they fit, and a clip has the ones of the padding box" {
+    let page = page_of([(1, scroller(100, 40)), (2, block(200, 200)), (1, block(100, 40)), (1, block(60, 60))])
+    page.nodes[1].paint.radius = .Px(8_000)
+    page.nodes[1].style.border = [2_000, 2_000, 2_000, 2_000]
+    page.nodes[3].paint.radius = .Px(9_999_000)
+    page.nodes[4].paint.radius = .Percent(50_000)
+    let (scene, _maker) = made(mut page)
+    assert box_of(scene, 1).radius == [8_000, 8_000, 8_000, 8_000]
+    let .Some(clip) = scene.groups[box_of(scene, 2).group.to_u64()].clip else { assert false; return }
+    assert clip == breact.scene.Clip { rect: breact.scene.Rect { x: 2_000, y: 2_000, width: 96_000, height: 36_000 }, radius: [6_000, 6_000, 6_000, 6_000] }
+    assert box_of(scene, 3).radius == [20_000, 20_000, 20_000, 20_000]
+    assert box_of(scene, 4).radius == [30_000, 30_000, 30_000, 30_000]
+}
+
+test "of a long list only the rows that are near are in the scene" {
+    let nodes: Vec<(u64, Node)> = [(1, scroller(100, 200))]
+    for _ in 0..1000u64 {
+        nodes.push((2, block(100, 20)))
+        nodes.push((3, text(10_000)))
+    }
+    let page = page_of(move nodes)
+    page.nodes[1].scroll = breact.view.Scroll { y: 10_000_000 }
+    let (scene, maker) = made(mut page)
+    // The offset is 10000 px. 300 px more on both sides are 800 px, or 40 rows of a box, the box of its text
+    // and its glyphs. At each end one more may touch.
+    let items = scene.items.len() - 1
+    assert items >= 120 && items <= 126
+    assert maker.scrollers.len() == 1
+    assert maker.scrollers[0].most == (0, 19_800_000)
+    assert maker.scrollers[0].offset == (0, 10_000_000)
+}
+
+test "a page that fits has nothing that scrolls, and one box beside the window is left out" {
+    let page = page_of([(1, block(100, 20)), (2, block(10, 10))])
+    page.nodes[2].style.position = .Absolute
+    page.nodes[2].style.inset = [.Px(0), .Auto, .Auto, .Px(-50_000)]
+    let (scene, maker) = made(mut page)
+    assert maker.scrollers.is_empty()
+    assert painted(scene) == " 1"
+}
+
+test "scroll bars are over all else, move with the offset, and pointers go through them" {
+    let page = page_of([(1, scroller(100, 200)), (2, block(200, 800)), (1, block(100, 20))])
+    page.nodes[1].scroll = breact.view.Scroll { x: 0, y: 0, bars: 128 }
+    let (scene, maker) = made(mut page)
+    assert painted(scene) == " 1 2 3 1 1"
+    let .Box(across) = scene.items[3] else { assert false; return }
+    let .Box(down) = scene.items[4] else { assert false; return }
+    // The tracks are 100 - 4 - 9 = 87 and 200 - 4 - 9 = 187 px long, and one sees a half and a quarter.
+    assert across.rect == breact.scene.Rect { x: 2_000, y: 191_000, width: 43_500, height: 7_000 }
+    assert down.rect == breact.scene.Rect { x: 91_000, y: 2_000, width: 7_000, height: 46_750 }
+    assert down.fill == 128 && !down.is_hit && !across.is_hit
+    let scrollers = maker.scrollers.clone()
+    scrollers[0].move_to(mut scene, 999_000, 999_000)
+    let .Box(moved) = scene.items[4] else { assert false; return }
+    assert scrollers[0].offset == (100_000, 600_000)
+    assert moved.rect == breact.scene.Rect { x: 91_000, y: 142_250, width: 7_000, height: 46_750 }
+}
+
+test "a user can't scroll what is hidden, but its offset counts" {
+    let page = page_of([(1, scroller(100, 100)), (2, block(100, 800))])
+    page.nodes[1].paint.overflow_x = .Hidden
+    page.nodes[1].paint.overflow_y = .Hidden
+    page.nodes[1].scroll = breact.view.Scroll { y: 30_000 }
+    let (scene, maker) = made(mut page)
+    assert maker.scrollers.is_empty()
+    assert scene.groups[box_of(scene, 2).group.to_u64()].y == 0 - 30_000
+}
+
+test "a deep tree" {
+    let nodes: Vec<(u64, Node)> = []
+    for depth in 1..1001u64 {
+        let node = new_node(breact.layout.Style { display: .Block, position: .Relative })
+        if depth % 3 == 0 { node.paint.z_index = .Some(1) }
+        nodes.push((depth, move node))
+    }
+    nodes.push((1001, block(10, 10)))
+    let page = page_of(move nodes)
+    assert made(mut page).0.items.len() == 1001
+}
+
+/// Where the top of a box is in the window.
+priv fn top_of(scene: breact.scene.Scene, index: u32) -> i64 {
+    let box = box_of(scene, index)
+    scene.origin(box.group).1 + box.rect.y.to_i64()
+}
+
+priv fn placed(position: breact.layout.Position, top: i64, move node: Node) -> Node {
+    node.style.position = position
+    node.style.inset[0] = .Px(px(top))
+    node
+}
+
+test "a sticky box in a sticky box counts how far the outer one moved it" {
+    let page = page_of([(1, placed(.Sticky, 10, block(100, 100))), (2, placed(.Sticky, 20, block(50, 20))), (1, block(100, 900))])
+    page.nodes[0].scroll = breact.view.Scroll { y: 50_000 }
+    let (scene, _maker) = made(mut page)
+    assert top_of(scene, 1) == 10_000
+    assert top_of(scene, 2) == 20_000
+}
+
+test "a sticky box in a box that is fixed to the window does not see the page scroll" {
+    let page = page_of([(1, block(100, 900)), (1, placed(.Fixed, 140, block(100, 40))), (2, placed(.Sticky, 100, block(100, 10)))])
+    page.nodes[0].scroll = breact.view.Scroll { y: 60_000 }
+    let (scene, _maker) = made(mut page)
+    assert top_of(scene, 1) == 0 - 60_000
+    assert top_of(scene, 3) == 140_000
+}
+
+test "scroll bars are over the highest z-index in the box, but not over one that covers the box" {
+    let page = page_of([(1, scroller(100, 200)), (2, placed(.Relative, 0, block(100, 800))), (1, placed(.Absolute, 0, block(100, 100)))])
+    page.nodes[1].scroll = breact.view.Scroll { bars: 128 }
+    page.nodes[1].style.position = .Relative
+    page.nodes[1].paint.z_index = .Some(0)
+    page.nodes[2].paint.z_index = .Some(2_147_483_647)
+    let (scene, _maker) = made(mut page)
+    assert painted(scene) == " 1 2 1 3"
+}

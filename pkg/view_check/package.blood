@@ -1,0 +1,13 @@
+Package {
+    name: "breact.view_check"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.view_check.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "breact.layout" }
+        Dep { name: "breact.scene" }
+        Dep { name: "breact.view" }
+        Dep { name: "breact.wire" }
+    ]
+}

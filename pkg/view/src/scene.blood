@@ -1,0 +1,495 @@
+/// Makes the scene of a frame from a tree with resolved styles and finished layout.
+///
+/// The first walk goes over the tree and finds where each box is, what cuts it off and in which list it is
+/// painted. The second goes over the lists in the order of CSS 2, appendix E. Neither recurses.
+namespace breact.view
+
+/// What the scene needs of a node beside its style for layout and its place in the tree.
+pub trait Drawn {
+    fn id(page: Self, at: u32) -> breact.wire.NodeId
+    fn paint(page: Self, at: u32) -> Paint
+    fn scroll(page: Self, at: u32) -> Scroll
+    /// Adds the glyphs of a node that layout measures, or the picture of an image.
+    fn draw(page: Self, at: u32, place: ContentPlace, mut scene: breact.scene.Scene)
+}
+
+/// How far the content of a box is scrolled to the right and down.
+@derive(Copy, Eq, Show)
+pub struct Scroll {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    /// How dark the scroll bars are, from 0 to 255.
+    pub bars: u8 = 0
+}
+
+/// Where the content box of a node is.
+@derive(Copy, Eq, Show)
+pub struct ContentPlace {
+    pub group: u32
+    pub rect: breact.scene.Rect
+    /// What is outside of this in the group can be left out.
+    pub visible: breact.scene.Rect
+}
+
+/// How far around the visible part of a scroller the scene goes, so that it can be moved without a new one.
+pub const MARGIN: i32 = 300_000
+
+/// A box that can scroll, and what moves with it.
+@derive(Eq, Show)
+pub struct Scroller {
+    pub node: breact.wire.NodeId
+    pub at: u32
+    /// The group of its content.
+    pub group: u32
+    /// The origin of that group at an offset of 0.
+    pub x: i32
+    pub y: i32
+    /// The padding box, in the group around it.
+    pub window: breact.scene.Rect
+    /// The offset that the scene has, and between which ones the user can scroll.
+    pub offset: (i32, i32)
+    pub least: (i32, i32)
+    pub most: (i32, i32)
+    /// The places of the scroll bars in the items of the scene, if they are there: across and down.
+    pub bars: [Option<u32>; 2] = [.None, .None]
+}
+
+/// The initial values.
+pub fn Paint.new() -> Paint { Paint {} }
+
+/// Keeps its lists for the next scene.
+pub struct Maker {
+    /// In the order of the tree: a node follows its parent.
+    priv placed: Vec<Placed> = []
+    /// The nodes from the root down to the one that the walk is at.
+    priv path: Vec<u32> = []
+    priv atoms: Vec<Atom> = []
+    priv draws: Vec<Draw> = []
+    priv layers: Vec<Layer> = []
+    priv turns: Vec<Turn> = []
+    /// What of each group is in reach, in its coordinates.
+    priv bounds: Vec<Bounds> = []
+    /// How far each box is scrolled, also one that the user can't scroll.
+    priv offsets: Vec<(u32, (i32, i32))> = []
+    /// Those of the last scene, from the outside in.
+    pub scrollers: Vec<Scroller> = []
+}
+
+@derive(Copy)
+priv struct Placed {
+    at: u32
+    group: u32
+    /// The border box in this group.
+    x: i64
+    y: i64
+    /// Where its content is, and the origin of the border box there. That differs if it scrolls.
+    inner: u32
+    inner_x: i64
+    inner_y: i64
+    atom: u32
+    /// The atom that starts the stacking context.
+    context: u32
+    /// The innermost group with an opacity on the way to the root, or 0.
+    faded: u32
+    /// How far sticky boxes moved it in the box that scrolls it.
+    shift: (i32, i32)
+}
+
+/// Something that is painted as one: a stacking context, or what CSS paints like one, such as a flex item.
+@derive(Copy)
+priv struct Atom {
+    /// The box that it starts with.
+    placed: u32
+    blocks: Chain = Chain {}
+    front: Chain = Chain {}
+    /// Its part of `Maker.layers`, if it is a stacking context.
+    from: u64 = 0
+    to: u64 = 0
+}
+
+/// A part of `Maker.draws`.
+@derive(Copy)
+priv struct Chain {
+    first: u32 = 0xFFFF_FFFF
+    last: u32 = 0xFFFF_FFFF
+}
+
+@derive(Copy)
+priv struct Draw {
+    what: What
+    next: u32 = 0xFFFF_FFFF
+}
+
+@derive(Copy)
+priv enum What {
+    Box(u32)
+    Content(u32)
+    Atom(u32)
+}
+
+/// What a stacking context paints before or after all else.
+@derive(Copy)
+priv struct Layer {
+    context: u32
+    z: i64
+    what: OnLayer
+}
+
+@derive(Copy)
+priv enum OnLayer {
+    Atom(u32)
+    /// The scroll bars of a place in `Maker.scrollers`.
+    Bars(u32)
+}
+
+/// Above all that an app can have.
+const BARS: i64 = 4_294_967_296
+
+@derive(Copy)
+priv enum Phase { Own, Below, Blocks, Front, Above }
+
+@derive(Copy)
+priv struct Turn {
+    atom: u32
+    phase: Phase = .Own
+    layer: u64
+    draw: u32 = 0xFFFF_FFFF
+}
+
+@derive(Copy)
+priv struct Bounds {
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+}
+
+pub fn Maker.new() -> Maker { Maker {} }
+
+/// `layout` must be done with this page at this size.
+pub fn Maker.scene<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, width: i32, height: i32) -> breact.scene.Scene {
+    maker.placed.clear()
+    maker.path.clear()
+    maker.atoms.clear()
+    maker.draws.clear()
+    maker.layers.clear()
+    maker.bounds.clear()
+    maker.scrollers.clear()
+    maker.offsets.clear()
+    let scene = breact.scene.Scene.new(width, height)
+    maker.bounds.push(Bounds { left: 0, top: 0, right: width.to_i64(), bottom: height.to_i64() })
+    if page.count() == 0 { return scene }
+    place_window(mut maker, page, layout, mut scene)
+    walk(mut maker, page, layout, mut scene)
+    sort_layers(mut maker)
+    paint(mut maker, page, layout, mut scene)
+    scene
+}
+
+/// The page scrolls in the window, but boxes that are `fixed` to the window do not.
+priv fn place_window<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
+    maker.atoms.push(Atom { placed: 0 })
+    let window = breact.scene.Rect { width: scene.width, height: scene.height }
+    let clip = breact.scene.Clip { rect: window }
+    let group = open_scroller(mut maker, page, layout, mut scene, Opened { at: breact.layout.ROOT, group: 0, x: 0, y: 0, window, clip, scrolls: (true, true) })
+    maker.placed.push(Placed { at: breact.layout.ROOT, group: 0, x: 0, y: 0, inner: group, inner_x: 0, inner_y: 0, atom: 0, context: 0, faded: 0, shift: (0, 0) })
+    maker.path.push(0)
+    if !maker.scrollers.is_empty() { maker.layers.push(Layer { context: 0, z: BARS, what: .Bars(0) }) }
+}
+
+/// Goes over the tree in its order. Boxes that nobody can see are left out with all that is in them.
+priv fn walk<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
+    let at = page.first_child(breact.layout.ROOT)
+    loop {
+        if at == breact.layout.NONE {
+            // Up to the next node that has one after it.
+            let done = maker.path.pop() ?? return
+            if maker.path.is_empty() { return }
+            at = page.next(maker.placed[done.to_u64()].at)
+            continue
+        }
+        let goes_in = page.style(at).display != .None && place(mut maker, page, layout, mut scene, at)
+        at = if goes_in { page.first_child(at) } else { page.next(at) }
+    }
+}
+
+/// Returns whether the walk goes into the node. It is the last of the path then.
+priv fn place<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, at: u32) -> bool {
+    let parent = maker.path[maker.path.len() - 1]
+    let above = maker.placed[parent.to_u64()]
+    let style = page.style(at)
+    let look = page.paint(at)
+    let rect = layout.rect(at)
+
+    let is_out = style.position is .Absolute | .Fixed
+    let holder = if is_out { holder_of(maker, layout, at) } else { parent }
+    let is_on_window = holder == 0 && style.position is .Fixed
+    let (group, x, y) = if is_on_window { fixed_to_window(scene, above.faded) } else { inside(scene, maker.placed[holder.to_u64()], above.faded) }
+    x += rect.x.to_i64()
+    y += rect.y.to_i64()
+    let shift = if is_out { (0i32, 0i32) } else { above.shift }
+    if is_scrolling(page.style(above.at)) { shift = (0i32, 0i32) }
+    if layout.sticky(page, at) is .Some(sticky) {
+        shift = shift_around(maker, sticky)
+        // A box that is fixed to the window does not scroll with it, and so nothing in it does.
+        let offset = if sticky.scroller == breact.layout.ROOT && !is_in(scene, group, WINDOW) { (0i32, 0i32) } else { offset_of(maker, sticky.scroller) }
+        let own = (sticky.x.shift(offset.0.to_i64() - shift.0.to_i64()), sticky.y.shift(offset.1.to_i64() - shift.1.to_i64()))
+        x += own.0
+        y += own.1
+        shift = (stored(shift.0.to_i64() + own.0), stored(shift.1.to_i64() + own.1))
+    }
+
+    if layout.reach(page, at) is .Some(reach) && !is_near(maker.bounds[group.to_u64()], moved(reach, x, y)) { return false }
+    let faded = above.faded
+    if look.opacity < 1.0 {
+        group = open_fade(mut maker, mut scene, group, look.opacity)
+        faded = group
+    }
+
+    let around = page.style(above.at)
+    let index = maker.placed.len().to_u32()
+    let placed = Placed { at, group, x, y, inner: group, inner_x: x, inner_y: y, atom: above.atom, context: above.context, faded, shift }
+    let is_box = page.kind(at) is .Box
+    if starts_atom(style, look, around) {
+        placed.atom = maker.atoms.len().to_u32()
+        maker.atoms.push(Atom { placed: index })
+        if on_layer(style, look, around) is .Some(z) {
+            if starts_context(style, look, around) { placed.context = placed.atom }
+            maker.layers.push(Layer { context: above.context, z, what: .Atom(placed.atom) })
+        } else {
+            let front = maker.atoms[above.atom.to_u64()].front
+            add_draw(mut maker, mut front, .Atom(placed.atom))
+            maker.atoms[above.atom.to_u64()].front = front
+        }
+    } else if look.is_visible {
+        let blocks = maker.atoms[placed.atom.to_u64()].blocks
+        add_draw(mut maker, mut blocks, .Box(index))
+        maker.atoms[placed.atom.to_u64()].blocks = blocks
+    }
+    open_content(mut maker, page, layout, mut scene, mut placed, style, look, rect)
+    maker.placed.push(placed)
+    if is_box {
+        maker.path.push(index)
+        return true
+    }
+    if look.is_visible {
+        let front = maker.atoms[placed.atom.to_u64()].front
+        add_draw(mut maker, mut front, .Content(index))
+        maker.atoms[placed.atom.to_u64()].front = front
+    }
+    false
+}
+
+/// The group of all that scrolls with the page.
+const WINDOW: u32 = 1
+
+priv fn is_in(scene: breact.scene.Scene, group: u32, outer: u32) -> bool {
+    let at = group
+    while at > outer { at = scene.groups[at.to_u64()].parent }
+    at == outer
+}
+
+priv fn offset_of(maker: Maker, scroller: u32) -> (i32, i32) {
+    let i = maker.offsets.len()
+    while i > 0 {
+        i -= 1
+        if maker.offsets[i].0 == scroller { return maker.offsets[i].1 }
+    }
+    (0, 0)
+}
+
+/// The containing block of a box outside of the flow, which is one of the nodes above it.
+priv fn holder_of(maker: Maker, layout: breact.layout.Layout, at: u32) -> u32 {
+    let container = layout.container(at)
+    let i = maker.path.len() - 1
+    while i > 0 && maker.placed[maker.path[i].to_u64()].at != container { i -= 1 }
+    maker.path[i]
+}
+
+/// Where the content of `holder` is, for a box in it that fades with the group `faded`. An opacity holds all
+/// that is in it, also a box whose containing block is outside. If there is a scroller between the two, such a
+/// box is cut off by it, which it is not in CSS.
+priv fn inside(scene: breact.scene.Scene, holder: Placed, faded: u32) -> (u32, i64, i64) {
+    if faded == holder.faded || faded == 0 { return (holder.inner, holder.inner_x, holder.inner_y) }
+    let (from, to) = (scene.origin(holder.inner), scene.origin(faded))
+    (faded, holder.inner_x + from.0 - to.0, holder.inner_y + from.1 - to.1)
+}
+
+priv fn fixed_to_window(scene: breact.scene.Scene, faded: u32) -> (u32, i64, i64) {
+    let origin = scene.origin(faded)
+    (faded, 0 - origin.0, 0 - origin.1)
+}
+
+/// How far the sticky boxes around one moved it along.
+priv fn shift_around(maker: Maker, sticky: breact.layout.Sticky) -> (i32, i32) {
+    if sticky.above == breact.layout.NONE { return (0, 0) }
+    for index in maker.path {
+        let each = maker.placed[index.to_u64()]
+        if each.at == sticky.above { return each.shift }
+    }
+    (0, 0)
+}
+
+priv fn is_item(style: breact.layout.Style, parent: breact.layout.Style) -> bool {
+    parent.display is .Flex | .Grid | .InlineFlex | .InlineGrid && !(style.position is .Absolute | .Fixed)
+}
+
+priv fn starts_context(style: breact.layout.Style, look: Paint, parent: breact.layout.Style) -> bool {
+    look.opacity < 1.0 || style.position is .Fixed | .Sticky
+        || (look.z_index is .Some(_) && (!(style.position is .Static) || is_item(style, parent)))
+}
+
+/// The `z-index` of what the stacking context around it paints on its layers.
+priv fn on_layer(style: breact.layout.Style, look: Paint, parent: breact.layout.Style) -> Option<i64> {
+    if style.position is .Static && !is_item(style, parent) { return if look.opacity < 1.0 { .Some(0) } else { .None } }
+    if look.z_index is .Some(z) { return .Some(z.to_i64()) }
+    if style.position is .Static && look.opacity >= 1.0 { .None } else { .Some(0) }
+}
+
+priv fn starts_atom(style: breact.layout.Style, look: Paint, parent: breact.layout.Style) -> bool {
+    style.display is .InlineBlock | .InlineFlex | .InlineGrid || is_item(style, parent) || on_layer(style, look, parent) is .Some(_)
+}
+
+priv fn add_draw(mut maker: Maker, mut chain: Chain, what: What) {
+    let index = maker.draws.len().to_u32()
+    maker.draws.push(Draw { what })
+    if chain.last == breact.layout.NONE { chain.first = index } else { maker.draws[chain.last.to_u64()].next = index }
+    chain.last = index
+}
+
+priv fn open_fade(mut maker: Maker, mut scene: breact.scene.Scene, parent: u32, opacity: f64) -> u32 {
+    scene.groups.push(breact.scene.Group { parent, opacity: opacity.to_f32() })
+    maker.bounds.push(maker.bounds[parent.to_u64()])
+    (scene.groups.len() - 1).to_u32()
+}
+
+priv fn is_scrolling(style: breact.layout.Style) -> bool { style.scrolls_x || style.scrolls_y }
+
+/// A group for what is in the box, if the box cuts it off.
+priv fn open_content<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, mut placed: Placed, style: breact.layout.Style, look: Paint, rect: breact.layout.Rect) {
+    let (cuts_x, cuts_y) = (style.scrolls_x || style.clips_x, style.scrolls_y || style.clips_y)
+    if !cuts_x && !cuts_y { return }
+    let window = padding_box(style, rect, placed.x, placed.y)
+    let clip = breact.scene.Clip { rect: window }
+    if cuts_x && cuts_y { clip.radius = inner_radius(style, radius_of(look, rect)) }
+    // Far enough for all that a painter can show.
+    if !cuts_x { clip.rect = breact.scene.Rect { x: -FAR, width: 2 * FAR, ..window } }
+    if !cuts_y { clip.rect = breact.scene.Rect { y: -FAR, height: 2 * FAR, ..clip.rect } }
+    if is_scrolling(style) {
+        let scrolls = (look.overflow_x is .Scroll | .Auto, look.overflow_y is .Scroll | .Auto)
+        let before = maker.scrollers.len()
+        placed.inner = open_scroller(mut maker, page, layout, mut scene, Opened { at: placed.at, group: placed.group, x: placed.x, y: placed.y, window, clip, scrolls })
+        placed.inner_x = 0
+        placed.inner_y = 0
+        if maker.scrollers.len() > before { maker.layers.push(Layer { context: placed.context, z: BARS, what: .Bars(before.to_u32()) }) }
+        return
+    }
+    scene.groups.push(breact.scene.Group { parent: placed.group, clip: .Some(clip) })
+    maker.bounds.push(cut(maker.bounds[placed.group.to_u64()], clip.rect))
+    placed.inner = (scene.groups.len() - 1).to_u32()
+}
+
+const FAR: i32 = 1_000_000_000
+
+priv struct Opened {
+    at: u32
+    group: u32
+    x: i64
+    y: i64
+    window: breact.scene.Rect
+    clip: breact.scene.Clip
+    /// Whether the user can scroll it on each axis.
+    scrolls: (bool, bool)
+}
+
+/// The group of a content that is moved by an offset. Its origin is the one of the border box.
+priv fn open_scroller<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, opened: Opened) -> u32 {
+    let window = opened.window
+    let area = layout.scroll_area(page, opened.at)
+    let least = (std.num.min(area.x, 0), std.num.min(area.y, 0))
+    let most = (std.num.max(stored(end_of(area.x, area.width) - window.width.to_i64()), 0), std.num.max(stored(end_of(area.y, area.height) - window.height.to_i64()), 0))
+    let asked = page.scroll(opened.at)
+    let offset = (std.num.clamp(asked.x, least.0, most.0), std.num.clamp(asked.y, least.1, most.1))
+    maker.offsets.push((opened.at, offset))
+    let (x, y) = (stored(opened.x), stored(opened.y))
+    let group = scene.groups.len().to_u32()
+    let (group_x, group_y) = (stored(opened.x - offset.0.to_i64()), stored(opened.y - offset.1.to_i64()))
+    scene.groups.push(breact.scene.Group { parent: opened.group, x: group_x, y: group_y, clip: .Some(opened.clip) })
+
+    let bounds = cut(maker.bounds[opened.group.to_u64()], opened.clip.rect)
+    bounds = Bounds { left: bounds.left - group_x.to_i64(), top: bounds.top - group_y.to_i64(), right: bounds.right - group_x.to_i64(), bottom: bounds.bottom - group_y.to_i64() }
+    let (moves_x, moves_y) = (most.0 > least.0, most.1 > least.1)
+    if !is_nothing(bounds) {
+        if moves_x { bounds = Bounds { left: bounds.left - MARGIN.to_i64(), right: bounds.right + MARGIN.to_i64(), ..bounds } }
+        if moves_y { bounds = Bounds { top: bounds.top - MARGIN.to_i64(), bottom: bounds.bottom + MARGIN.to_i64(), ..bounds } }
+    }
+    maker.bounds.push(bounds)
+    if (moves_x && opened.scrolls.0) || (moves_y && opened.scrolls.1) {
+        if !opened.scrolls.0 {
+            least.0 = offset.0
+            most.0 = offset.0
+        }
+        if !opened.scrolls.1 {
+            least.1 = offset.1
+            most.1 = offset.1
+        }
+        maker.scrollers.push(Scroller { node: page.id(opened.at), at: opened.at, group, x, y, window, offset, least, most })
+    }
+    group
+}
+
+priv fn end_of(start: i32, length: i32) -> i64 { start.to_i64() + length.to_i64() }
+
+/// Limits a length to what the scene can store.
+priv fn stored(length: i64) -> i32 { std.num.clamp(length, 0 - breact.layout.LARGEST, breact.layout.LARGEST).to_i32() }
+
+priv fn padding_box(style: breact.layout.Style, rect: breact.layout.Rect, x: i64, y: i64) -> breact.scene.Rect {
+    let border = style.border
+    breact.scene.Rect {
+        x: stored(x + border[breact.layout.LEFT].to_i64()),
+        y: stored(y + border[breact.layout.TOP].to_i64()),
+        width: std.num.max(rect.width - border[breact.layout.LEFT] - border[breact.layout.RIGHT], 0),
+        height: std.num.max(rect.height - border[breact.layout.TOP] - border[breact.layout.BOTTOM], 0),
+    }
+}
+
+/// CSS makes all radii smaller by the same factor until they fit. With equal corners that is half of a side.
+/// The scene has circles only, so a percentage of a box that is not square takes the shorter side.
+priv fn radius_of(look: Paint, rect: breact.layout.Rect) -> i32 {
+    let side = std.num.max(std.num.min(rect.width, rect.height), 0)
+    match look.radius {
+        .Px(px) => std.num.min(px, side / 2),
+        .Percent(percent) => std.num.min(stored(percent.to_i64() * side.to_i64() / 100_000), side / 2),
+    }
+}
+
+/// The corners of the padding box. Between two borders of different widths, the wider one counts.
+priv fn inner_radius(style: breact.layout.Style, radius: i32) -> [i32; 4] {
+    let border = style.border
+    let inner = [0, 0, 0, 0]
+    for corner in 0..4u64 {
+        // The top left one is between the left and the top.
+        inner[corner] = std.num.max(radius - std.num.max(border[(corner + 3) % 4], border[corner]), 0)
+    }
+    inner
+}
+
+priv fn moved(rect: breact.layout.Rect, x: i64, y: i64) -> Bounds {
+    let (left, top) = (rect.x.to_i64() + x, rect.y.to_i64() + y)
+    Bounds { left, top, right: left + rect.width.to_i64(), bottom: top + rect.height.to_i64() }
+}
+
+priv fn is_nothing(bounds: Bounds) -> bool { bounds.left >= bounds.right || bounds.top >= bounds.bottom }
+
+priv fn is_near(bounds: Bounds, box: Bounds) -> bool {
+    !is_nothing(bounds) && box.left < bounds.right && bounds.left < box.right && box.top < bounds.bottom && bounds.top < box.bottom
+}
+
+priv fn cut(bounds: Bounds, rect: breact.scene.Rect) -> Bounds {
+    Bounds {
+        left: std.num.max(bounds.left, rect.x.to_i64()),
+        top: std.num.max(bounds.top, rect.y.to_i64()),
+        right: std.num.min(bounds.right, end_of(rect.x, rect.width)),
+        bottom: std.num.min(bounds.bottom, end_of(rect.y, rect.height)),
+    }
+}
