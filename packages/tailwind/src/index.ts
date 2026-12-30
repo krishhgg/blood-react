@@ -22,12 +22,13 @@ export interface Translator {
 /** `theme` is CSS for Tailwind, such as `@theme { --color-brand: #123456 }`. */
 export async function loadTranslator(theme?: string): Promise<Translator> {
   const design = await loadDesign(theme);
-  const prefix = design.theme.prefix ? `--${design.theme.prefix}-` : '--';
+  // Not `resolveThemeValue`, which takes the end of `--color-brand/1` for an opacity.
+  const variables = new Map(design.theme.entries());
   const themeVariable = (name: string) => {
-    if (!name.startsWith(prefix)) return undefined;
+    const variable = variables.get(name);
     // Tailwind doesn't write the variables of `@theme reference`. Another stylesheet has to.
-    if (design.theme.getOptions(name) & REFERENCE) throw new Unsupported(`V1 has no CSS variables, and the theme only refers to ${name}`);
-    return design.resolveThemeValue(`--${name.slice(prefix.length)}`);
+    if (variable && variable.options & REFERENCE) throw new Unsupported(`V1 has no CSS variables, and the theme only refers to ${name}`);
+    return variable?.value;
   };
 
   function translate(names: Iterable<string>): Map<string, TranslatedClass> {

@@ -272,14 +272,18 @@ test('variables that another element or stylesheet sets', async () => {
 
 test('variables of the theme that Tailwind writes', async () => {
   const own = await loadTranslator(String.raw`
-    @theme { --number: 12; --half\.5: 13; --hidden: calc(1*var(--number)); --shown: calc(1 * var(--number)); }
+    @theme { --number: 12; --half\.5: 13; --number\/1: 14; --number\/a\ b: 15; --back\\slash: 16; --back: 17; --hidden: calc(1*var(--number)); --shown: calc(1 * var(--number)); }
+    @utility with-space { z-index: var(--number\/a\ b); }
     @utility tight { z-index: calc(1*var(--number)); }
     @utility loose { z-index: calc(1* var(--number)); }
-    @utility lines { z-index: calc(1 *\r\n var(\r\n--number\r\n)); }`.replaceAll('\\r\\n', '\r\n').replaceAll('\\\\', '\\'));
+    @utility lines { z-index: calc(1 *\r\n var(\r\n--number\r\n)); }`.replaceAll('\\r\\n', '\r\n'));
   const written = ['[z-index:var(--number)]', '[z-index:var(--number/**/)]', '[z-index:var(/**/--number)]', '[z-index:var(/**/_--number_/**/,2)]',
     '[z-index:CALC(var(--number))]', '[z-index:calc(1*var(--number))]', '[z-index:var(--number,VAR(--number))]', '[z-index:var(--tw-leading,calc(VAR(--number)))]', 'z-(--shown)', 'loose', 'lines'];
   for (const name of written) assert.deepEqual(values(name, own), { 'z-index': ['int32', 12] }, name);
-  assert.deepEqual(values(String.raw`z-(--half\.5)`, own), { 'z-index': ['int32', 13] });
+  // Each name means exactly that variable, whatever characters it has.
+  const special = { '--half\\.5': 13, '--number\\/1': 14, '--numb\\65r\\/1': 14, '--back\\\\slash': 16 };
+  for (const [name, number] of Object.entries(special)) assert.deepEqual(values(`z-(${name})`, own), { 'z-index': ['int32', number] }, name);
+  assert.deepEqual(values('with-space', own), { 'z-index': ['int32', 15] });
   // The browser does not have these, as Tailwind reads `1*var` as the name of a function.
   const missing = ['[z-index:VAR(--number)]', String.raw`[z-index:v\61r(--number)]`, `[z-index:var(/*'*/--number/*'*/)]`, 'z-(--hidden)', 'tight', '[z-index:max(var(--tw-leading,1),VAR(--number))]'];
   for (const name of missing) assert.deepEqual(reasons(name, own), ['Tailwind does not see that the class uses --number'], name);
