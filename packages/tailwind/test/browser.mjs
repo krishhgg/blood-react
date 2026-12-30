@@ -8,7 +8,7 @@ import path from 'node:path';
 const PSEUDO_CLASSES = new Set(['hover', 'focus', 'focus-visible', 'active', 'disabled', 'checked']);
 
 /** Speaks the DevTools protocol over the pipes 3 and 4. */
-async function openPage(executable, profile) {
+export async function openPage(executable, profile) {
   const chromium = spawn(executable, [
     '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-pipe', `--user-data-dir=${profile}`,
     // A mouse, so that (hover: hover) holds on a machine without one.
