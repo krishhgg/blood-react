@@ -68,6 +68,7 @@ function look() {
       border: ['Top', 'Right', 'Bottom', 'Left'].map(side => parseFloat(style[`border${side}Width`])), border_color: colorOf(style.borderTopColor),
       ...(node.localName === 'input' ? { value: node.value, placeholder: node.placeholder } : {}),
       ...(node === document.activeElement ? { has_focus: true } : {}),
+      ...(style.overflowY === 'auto' ? { scrolls: true } : {}),
       ...(node.scrollTop > 0 ? { scrolled: node.scrollTop } : {}),
     });
     node.childNodes.forEach(visit);

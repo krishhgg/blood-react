@@ -3,25 +3,23 @@ namespace breact.app_check
 
 const MOUNT: breact.wire.Mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
 
-/// How often JavaScript says that it has nothing to do before the host believes it. React's own tasks take turns
-/// with the scripts that ask.
-const QUIET_ROUNDS: u32 = 8
+/// How often in a row JavaScript has to say that it has nothing to do, without a new frame. React's own tasks take
+/// turns with the scripts that ask.
+const QUIET_ROUNDS: u32 = 20
 
 /// Longer than anything takes on a loaded machine.
-const PATIENCE_NS: u64 = 60_000_000_000
+const PATIENCE_NS: u64 = 30_000_000_000
 
 const MARK: str = "breact.app_check: quiet"
 
 pub struct Session {
-    boxes: breact.view.Boxes
-    /// What the last authorized frame was for.
-    frame: Option<breact.view.Frame> = .None
-    frames: u32 = 0
+    page: breact.page.Page
+    /// Where the pointer is.
+    x: i32 = 0
+    y: i32 = 0
     /// What the app wrote to the console, and what went wrong.
     notes: Vec<str> = []
 }
-
-priv fn new_session() -> Session { Session { boxes: breact.view.Boxes.new() } }
 
 /// Lets JavaScript and the host finish everything.
 pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
@@ -33,10 +31,8 @@ pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { 
             session.notes.push("the app never came to rest")
             return
         }
-        if session.step(runtime) {
-            quiet = 0
-            continue
-        }
+        session.page.turn(runtime)
+        if session.page.take_frame() { quiet = 0 }
         if !is_asked {
             is_asked = true
             runtime.run_source("quiet.js", std.bytes.of_str("console.log('$MARK')"))
@@ -51,52 +47,44 @@ pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { 
             }
         }
     }
+    if !session.page.is_open() { session.notes.push("the root is closed") }
 }
 
-/// Handles one entry of the lane. Returns whether there was one.
-pub fn Session.step(mut session: Session, runtime: breact.js.Runtime) -> bool needs { breact.text.Shaper } {
-    match runtime.step() {
-        .Font(_) => {}
-        .Lane(.Idle) => return false,
-        .Lane(.Measure(request)) => {
-            let rect = session.measure(runtime, request)
-            let _ = runtime.call { mut lane => lane.finish_measure(request, rect) }
+/// Does what the words of a step say, as a window reports it.
+pub fn Session.act(mut session: Session, runtime: breact.js.Runtime, step: str) needs { std.sys.Clock, breact.text.Shaper } fails { std.Malformed, std.Overflow } {
+    let words = step.split(" ")
+    match words[0] {
+        "point" => {
+            session.x = px(words[1])?
+            session.y = px(words[2])?
+            session.send(runtime, .PointerMove { x: session.x, y: session.y, mods: 0 })
         }
-        .Lane(.Commit { result, .. }) => if !(result is .Accepted(_)) { session.notes.push("a commit was not accepted") },
-        .Lane(.Present { result: .Authorized { size }, .. }) => {
-            let frame = frame_of(runtime, size)
-            session.frame = .Some(frame)
-            session.frames += 1
-            let _ = runtime.with_tree(MOUNT) { mut tree => session.lay_out(mut tree, frame) }
-        }
-        .Lane(.Present { result: .Refused { code }, .. }) => if code != breact.wire.ERR_STALE_PRESENT_AUTH { session.notes.push("a frame was refused: $code") },
-        .Lane(_) => {}
+        "press" => session.send(runtime, .PointerDown { x: session.x, y: session.y, button: breact.wire.POINTER_BUTTON_LEFT, clicks: 1, mods: breact.wire.MOD_BUTTON_LEFT }),
+        "release" => session.send(runtime, .PointerUp { x: session.x, y: session.y, button: breact.wire.POINTER_BUTTON_LEFT, mods: 0 }),
+        "wheel" => session.send(runtime, .Wheel { x: session.x, y: session.y, delta_x: 0, delta_y: px(words[1])?, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 }),
+        "type" => session.send(runtime, .Insert { text: step[5..step.len()].clone(), replaces: .None }),
+        "enter" => session.key(runtime, "Enter", .Some(.NewLine)),
+        "tab" => session.key(runtime, "Tab", .None),
+        "backspace" => session.key(runtime, "Backspace", .Some(.Delete(.Back))),
+        "resize" => session.page.resize(runtime, size_of(words)?),
+        _ => session.notes.push("nobody knows the step $step"),
     }
-    true
 }
 
-priv fn frame_of(runtime: breact.js.Runtime, size: breact.wire.Size) -> breact.view.Frame {
-    let (structural_epoch, font_epoch) = runtime.call { mut lane =>
-        (lane.thread().roots()[0].root.state().structural_epoch, lane.thread().font_epoch())
-    }
-    breact.view.Frame { structural_epoch, font_epoch, scale: size.dpi_scale_milli, width: size.width_milli, height: size.height_milli }
+/// What the system makes of the key comes between its press and its release.
+pub fn Session.key(mut session: Session, runtime: breact.js.Runtime, name: str, edit: Option<breact.view.Edit>) needs { std.sys.Clock, breact.text.Shaper } {
+    session.send(runtime, .KeyDown { key: name.clone(), code: name.clone(), mods: 0, is_repeat: false })
+    if edit is .Some(meaning) { session.send(runtime, .Edit(meaning)) }
+    session.send(runtime, .KeyUp { key: name.clone(), code: name.clone(), mods: 0 })
 }
 
-pub fn Session.lay_out(mut session: Session, mut tree: breact.core.Tree, frame: breact.view.Frame) needs { breact.text.Shaper } {
-    session.boxes.swap_tree(mut tree)
-    let _ = session.boxes.update(frame)
-    session.boxes.swap_tree(mut tree)
+pub fn Session.send(mut session: Session, runtime: breact.js.Runtime, move input: breact.view.Input) needs { std.sys.Clock, breact.text.Shaper } {
+    session.page.input(runtime, move input)
 }
 
-pub fn Session.measure(mut session: Session, runtime: breact.js.Runtime, request: breact.wire.MeasureRequest) -> breact.wire.Rect needs { breact.text.Shaper } {
-    let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
-    let size = runtime.call { mut lane => lane.thread().roots()[0].root.state().size }
-    let frame = frame_of(runtime, size)
-    runtime.with_tree(MOUNT) { mut tree =>
-        session.boxes.swap_tree(mut tree)
-        let _ = session.boxes.update(frame)
-        let rect = if session.boxes.nodes.tree.position(request.node_id) is .Some(at) { session.boxes.rect_of(at, { _ => (0, 0) }) } else { nothing }
-        session.boxes.swap_tree(mut tree)
-        rect
-    } ?? nothing
+priv fn px(word: str) -> i32 fails { std.Malformed, std.Overflow } { std.num.parse_i32(word)? * 1_000 }
+
+/// Of `size WIDTH HEIGHT`.
+priv fn size_of(words: [str]) -> breact.wire.Size fails { std.Malformed, std.Overflow } {
+    breact.wire.Size { width_milli: px(words[1])?, height_milli: px(words[2])?, dpi_scale_milli: 1_000 }
 }

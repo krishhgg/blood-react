@@ -1,16 +1,17 @@
-/// What is where, one line for each node in the order of the tree. Lengths are in 1/1000 px, colors 0xRRGGBBAA.
+/// What the scene shows of each node, one line for each in the order of the tree. Lengths are in 1/1000 px of the
+/// window, colors 0xRRGGBBAA.
 namespace breact.app_check
 
-/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER BORDER_COLOR`, and strings `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`.
-priv fn describe(mut session: Session, mut tree: breact.core.Tree) -> str {
-    session.boxes.swap_tree(mut tree)
+/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR`, and strings
+/// `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`, with the text of the glyphs. `none` is a node that is not in the scene.
+priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
     let lines: Vec<str> = []
-    let at = session.boxes.nodes.tree.first_child_at(breact.core.ROOT)
+    let at = tree.first_child_at(breact.core.ROOT)
     while at != breact.core.NONE {
-        lines.push(session.line_of(at))
-        at = after(session.boxes.nodes.tree, at)
+        let is_text = tree.kind_at(at) == breact.wire.NODE_KIND_TEXT
+        lines.push(if is_text { text_of(scene, tree.id_at(at)) } else { box_of(scene, tree.id_at(at)) })
+        at = after(tree, at)
     }
-    session.boxes.swap_tree(mut tree)
     std.text.join(lines, "\n")
 }
 
@@ -26,14 +27,39 @@ priv fn after(tree: breact.core.Tree, from: u32) -> u32 {
     breact.core.NONE
 }
 
-pub fn Session.line_of(mut session: Session, at: u32) -> str {
-    let rect = session.boxes.rect_of(at, { _ => (0, 0) })
-    let place = "${rect.x_milli} ${rect.y_milli} ${rect.width_milli} ${rect.height_milli}"
-    if session.boxes.nodes.tree.kind_at(at) == breact.wire.NODE_KIND_TEXT {
-        let style = session.boxes.nodes.styles.text(at)
-        return "text $place ${style.color} ${style.size} ${style.weight} ${session.boxes.nodes.tree.text_at(at)}"
+/// Scroll bars are boxes of the node too, and always after its own.
+priv fn box_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+    for item in scene.items {
+        let .Box(box) = item else { continue }
+        if box.node != node { continue }
+        let (x, y) = scene.origin(box.group)
+        let rect = box.rect
+        let border = box.border
+        return "box ${x + rect.x.to_i64()} ${y + rect.y.to_i64()} ${rect.width} ${rect.height} ${box.fill} ${box.radius[0]} ${border[0]} ${border[1]} ${border[2]} ${border[3]} ${box.border_color}"
     }
-    let paint = session.boxes.nodes.styles.paint(at)
-    let radius = if paint.radius is .Px(px) { px } else { -1 }
-    "box $place ${paint.background} $radius ${session.boxes.nodes.styles.layout(at).border[0]} ${paint.border_color}"
+    "none"
+}
+
+/// The glyphs of the test font are numbered as their letters.
+priv fn text_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+    let letters = ""
+    let looks = ""
+    let (left, top, right, bottom) = (std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN)
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        if text.node != node { continue }
+        let (x, y) = scene.origin(text.group)
+        let (size, spacing) = parts_of(text.font)
+        for i in text.from.to_u64()..text.to.to_u64() {
+            let glyph = scene.glyphs[i]
+            letters.push(std.text.from_scalar(glyph.id))
+            left = std.num.min(left, x + glyph.x.to_i64())
+            right = std.num.max(right, x + (glyph.x + size / 2 + spacing).to_i64())
+            top = std.num.min(top, y + (glyph.y - size).to_i64())
+            bottom = std.num.max(bottom, y + (glyph.y + whole_px(size / 4)).to_i64())
+        }
+        looks = "${text.color} $size ${((text.font >> 16) & 15) * 100}"
+    }
+    if letters.is_empty() { return "none" }
+    "text $left $top ${right - left} ${bottom - top} $looks $letters"
 }
