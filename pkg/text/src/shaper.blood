@@ -1,0 +1,46 @@
+/// What the text engine asks of the system: fonts, and the glyphs of words.
+namespace breact.text
+
+/// It is a service and not a trait, because a trait in Blood cannot call native code. A layer implements it, and
+/// keeps what it opened between calls. All lengths are thousandths of a CSS px.
+///
+/// Everything is asked for before layout, which then only adds numbers. The same question always has the same
+/// answer, so answers can be kept.
+pub service Shaper {
+    /// The number of a font. The same request gives the same number. If no family of the list is there, it is
+    /// the default font of the system.
+    fn font(request: FontRequest) -> u32
+    /// What a span in this font gives to its lines. The caller sets `parent` and `line_height`.
+    fn span(font: u32) -> Span
+    /// The metrics of a fallback font. `Cluster.metrics` has its number, which is never 0.
+    fn metrics(number: u32) -> Metrics
+    /// Shapes a text of one direction, without white space, and adds what it finds to the two lists, which can
+    /// have something in them. Clusters come in the order of the text and the first one starts at 0. Glyphs come
+    /// in the order of the screen.
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<Cluster>, mut glyphs: Vec<ShapedGlyph>)
+}
+
+/// All that changes the shape or the size of letters.
+@derive(Eq, Hash, Show)
+pub struct FontRequest {
+    /// The value of `font-family`: names with commas between them.
+    pub families: str
+    pub size: i32
+    /// From 1 to 1000.
+    pub weight: u32 = 400
+    /// It is part of the advances. Clusters of joined letters get none.
+    pub letter_spacing: i32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct ShapedGlyph {
+    /// The `from` of its cluster.
+    pub from: u32
+    /// The font that draws it, with its size: the one asked for or a fallback. The painter gets this number.
+    pub face: u32
+    pub id: u32
+    /// The origin of the glyph, from the left end of the text on the baseline. `y` goes down. The left end of a
+    /// cluster is the sum of the advances that are left of it, so no other rounding may be in `x`.
+    pub x: i32
+    pub y: i32 = 0
+}
