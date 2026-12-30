@@ -191,7 +191,7 @@ priv fn height_of_fallbacks(paragraph: Paragraph, from: u32, to: u32, highest: (
     }
     for i in low..paragraph.fallbacks.len() {
         if paragraph.fallbacks[i].from >= to { break }
-        found = higher(found, normal_reach(paragraph.metrics[paragraph.fallbacks[i].metrics.to_u64() - 1]))
+        found = higher(found, normal_reach(paragraph.metrics[paragraph.fallbacks[i].metrics.to_u64() - 1], paragraph.spans[0].device_px))
     }
     found
 }
@@ -201,19 +201,20 @@ priv fn higher(a: (i64, i64), b: (i64, i64)) -> (i64, i64) { (std.num.max(a.0, b
 priv fn reach(span: Span) -> (i64, i64) {
     let metrics = Metrics { ascent: span.ascent, descent: span.descent, line_gap: span.line_gap }
     match span.line_height {
-        .Normal => normal_reach(metrics),
-        .Px(px) => reach_with(metrics, px.to_i64()),
+        .Normal => normal_reach(metrics, span.device_px),
+        .Px(px) => reach_with(metrics, px.to_i64(), span.device_px),
     }
 }
 
-priv fn normal_reach(metrics: Metrics) -> (i64, i64) {
-    reach_with(metrics, metrics.ascent.to_i64() + metrics.descent.to_i64() + metrics.line_gap.to_i64())
+priv fn normal_reach(metrics: Metrics, device_px: i32) -> (i64, i64) {
+    reach_with(metrics, metrics.ascent.to_i64() + metrics.descent.to_i64() + metrics.line_gap.to_i64(), device_px)
 }
 
-/// Half of what the line height adds goes above the letters, rounded down to whole px as in Chromium.
-priv fn reach_with(metrics: Metrics, height: i64) -> (i64, i64) {
+/// Half of what the line height adds goes above the letters, rounded down to whole device px as in Chromium.
+priv fn reach_with(metrics: Metrics, height: i64, device_px: i32) -> (i64, i64) {
     let half = height - metrics.ascent.to_i64() - metrics.descent.to_i64()
-    let over = (half - (half % 2_000 + 2_000) % 2_000) / 2
+    let step = 2 * std.num.max(device_px.to_i64(), 1)
+    let over = (half - (half % step + step) % step) / 2
     (metrics.ascent.to_i64() + over, height - metrics.ascent.to_i64() - over)
 }
 

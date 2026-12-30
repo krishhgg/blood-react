@@ -13,7 +13,9 @@ pub struct Span {
     pub parent: u32 = 0
     /// Names all that shapes a word: the fonts, the size, the weight, the `letter-spacing`. A color does not.
     pub font: u32 = 0
-    /// Of the first font, rounded to whole px as in browsers.
+    /// One device px in 1/1000 CSS px, which heights are rounded to. Less than 1 counts as 1.
+    pub device_px: i32 = 1_000
+    /// Of the first font, rounded to whole device px as in browsers.
     pub ascent: i32
     pub descent: i32
     pub line_gap: i32 = 0
@@ -37,7 +39,7 @@ pub struct Cluster {
     pub metrics: u32 = 0
 }
 
-/// How high a font is, rounded to whole px as in browsers.
+/// How high a font is, rounded to whole device px as in browsers.
 @derive(Copy, Eq, Show)
 pub struct Metrics {
     pub ascent: i32
