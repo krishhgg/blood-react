@@ -1,0 +1,45 @@
+/// The font of the test page, which web/font.mjs makes for browsers. Each letter is half as wide as the size.
+namespace breact.app_check
+
+const SPACING_ZERO: i32 = 32_768
+
+/// It keeps nothing: a number holds the request. Sizes are whole px below 1024.
+pub layer TestFont: breact.text.Shaper {
+    fn font(request: breact.text.FontRequest) -> u32 {
+        assert request.size % 1_000 == 0 && request.size < 1_024_000
+        let spacing = std.num.clamp(request.letter_spacing + SPACING_ZERO, 0, 65_535).to_u32()
+        ((request.size / 1_000).to_u32() << 20) | ((request.weight / 100) << 16) | spacing
+    }
+
+    fn span(font: u32) -> breact.text.Span {
+        let (size, spacing) = parts_of(font)
+        let letter = size / 2
+        breact.text.Span { font, ascent: size, descent: whole_px(size / 4), space: letter + spacing, least_tab: letter / 2, hyphen: letter, ellipsis: letter }
+    }
+
+    fn metrics(number: u32) -> breact.text.Metrics {
+        let (size, _) = parts_of(number)
+        breact.text.Metrics { ascent: size, descent: whole_px(size / 4) }
+    }
+
+    /// Only for texts from left to right.
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<breact.text.Cluster>, mut glyphs: Vec<breact.text.ShapedGlyph>) {
+        assert !is_right_to_left
+        let (size, spacing) = parts_of(font)
+        let advance = size / 2 + spacing
+        let x = 0i32
+        let at = 0u64
+        while at < text.len() {
+            let char = std.text.decode_char(text, at)
+            clusters.push(breact.text.Cluster { from: at.to_u32(), advance })
+            glyphs.push(breact.text.ShapedGlyph { from: at.to_u32(), face: font, id: char.c, x })
+            x += advance
+            at += char.len
+        }
+    }
+}
+
+/// The size and the `letter-spacing`.
+priv fn parts_of(font: u32) -> (i32, i32) { ((font >> 20).to_i32() * 1_000, (font & 65_535).to_i32() - SPACING_ZERO) }
+
+priv fn whole_px(length: i32) -> i32 { (length + 500) / 1_000 * 1_000 }

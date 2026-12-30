@@ -17,6 +17,7 @@ Workspace {
         "pkg/text_check",
         "pkg/js",
         "pkg/js_check",
+        "pkg/app_check",
         "pkg/js/spike",
         "spikes/text-shaping",
     ]
