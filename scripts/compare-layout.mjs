@@ -24,6 +24,9 @@ import { askChromium, loadRecord, recordedPages } from './layout-chromium.mjs';
 
 const FIXTURE_PATH = 'pkg/layout_check/src/pages_fixture.blood';
 
+/** For a build and for a run of the program, in ms. */
+const TIMEOUT = 300_000;
+
 /** Chromium counts in 1/64 px and layout in 1/1000 px. */
 const EXACT = 0.02;
 
@@ -43,14 +46,14 @@ const LIVE = 0.1;
 
 function buildProgram(dir, ...flags) {
   const out = path.join(dir, 'layout-check');
-  const built = spawnSync('blood', ['build', 'breact.layout_check.main', '-o', out, '--release', ...flags], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const built = spawnSync('blood', ['build', 'breact.layout_check.main', '-o', out, '--release', ...flags], { cwd: REPO_ROOT, encoding: 'utf8', timeout: TIMEOUT });
   if (built.status !== 0) throw new Error(`the build failed:\n${built.error ?? built.stdout + built.stderr}`);
   return out;
 }
 
 /** One line for each page, which is encoded. */
 function runProgram(program, pages) {
-  const run = spawnSync(program, [], { input: pages.join(''), encoding: 'utf8', maxBuffer: 1 << 28 });
+  const run = spawnSync(program, [], { input: pages.join(''), encoding: 'utf8', maxBuffer: 1 << 28, timeout: TIMEOUT });
   const lines = run.stdout.split('\n').slice(0, -1);
   if (run.status !== 0 || lines.length !== pages.length) {
     throw new Error(`the program ended with ${run.status ?? run.signal} on page ${lines.length}: ` +
@@ -171,6 +174,13 @@ function compareLive(program, chromium, first, seeds) {
   return true;
 }
 
+/** A whole number from the command line. */
+function numberOf(name, value, least) {
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < least) throw new Error(`--${name} needs a whole number from ${least} on, not ${value}`);
+  return number;
+}
+
 function main() {
   const { values } = parseArgs({ options: {
     write: { type: 'boolean', default: false },
@@ -179,6 +189,7 @@ function main() {
     first: { type: 'string', default: '1001' },
     seeds: { type: 'string', default: '2000' },
   } });
+  const [first, seeds] = [numberOf('first', values.first, 0), numberOf('seeds', values.seeds, 1)];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-check-'));
   try {
     if (values.measure) {
@@ -190,7 +201,7 @@ function main() {
     }
     const program = buildProgram(dir);
     const agrees = values.chromium === undefined ? compareRecorded(program, values.write)
-      : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
+      : compareLive(program, values.chromium, first, seeds);
     if (!agrees) process.exitCode = 1;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

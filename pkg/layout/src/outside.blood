@@ -338,6 +338,18 @@ priv fn is_ready(layout: Layout, box: u64) -> bool {
     outer == NONE || (is_box(layout, outer) && !layout.extras[layout.cells[outer.to_u64()].extra.to_u64()].is_due)
 }
 
+/// `at` does not wait for its children outside of the flow, but their text can be asked for now.
+priv fn ask_outside<S: Source>(mut layout: Layout, source: S, at: u32) {
+    if source.kind(at) != .Box { return }
+    let blocks = layout.blocks
+    let child = source.first_child(at)
+    while child != NONE {
+        if is_out(source.style(child)) && source.style(child).display != .None { let _ = ask_widths(mut layout, child, .None) }
+        child = source.next(child)
+    }
+    layout.blocks = blocks
+}
+
 /// The boxes wait for text in the flow, but can already ask for theirs.
 priv fn ask_all_ahead<S: Source>(mut layout: Layout, mut source: S) {
     for level in 0..layout.due.len() {
@@ -348,11 +360,7 @@ priv fn ask_all_ahead<S: Source>(mut layout: Layout, mut source: S) {
 priv fn ask_ahead<S: Source>(mut layout: Layout, mut source: S, box: u64) {
     let extra = layout.extras[box]
     if extra.at == NONE || extra.blocked_run == layout.run { return }
-    let style = source.style(extra.at)
-    let is_given = !(style.inset[LEFT] is .Auto) && !(style.inset[RIGHT] is .Auto) && source.kind(extra.at) != .Image
-    if needs_widths(style) || (style.width is .Auto && !is_given) {
-        let _ = solve(mut layout, mut source, Task { at: extra.at, question: .Widths(NO_HEIGHT) })
-    }
+    let _ = solve(mut layout, mut source, Task { at: extra.at, question: .Widths(NO_HEIGHT) })
 }
 
 @derive(Copy, Eq)

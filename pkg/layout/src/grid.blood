@@ -12,6 +12,11 @@ const ROW_AXES: Axes = Axes {
     cross_end: BOTTOM,
 }
 
+/// More tracks than any grid has, as in Chromium, so that sums of tracks and gaps fit.
+const MOST_TRACKS: u32 = 10_000_000
+
+priv fn tracks(count: u32) -> u64 { std.num.min(count, MOST_TRACKS).to_u64() }
+
 priv fn is_grid(style: Style) -> bool { style.display is .Grid | .InlineGrid }
 
 /// Where an image gets its width from the height of its row, browsers size columns and rows again (Grid 12.1). These
@@ -45,7 +50,7 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     measure_items(mut layout, source, grid, columns)
     if is_missing(layout) { return Placed {} }
 
-    let explicit = style.grid_rows.to_u64()
+    let explicit = tracks(style.grid_rows)
     find_rows(mut layout, columns.count)
     let content = content_rows(mut layout, grid, explicit)
     if given.height is .Unknown { return Placed { height: content + ends } }
@@ -132,7 +137,7 @@ priv fn follows_row<S: Source>(layout: Layout, source: S, at: u32, align_items: 
 /// the draft would size them again too, which matters if text breaks in another way then, or for percentages.
 priv fn columns_of<S: Source>(mut layout: Layout, source: S, style: Style, grid: Container, rows_are_known: bool) -> Columns {
     if style.grid_columns != 0 {
-        let count = style.grid_columns.to_u64()
+        let count = tracks(style.grid_columns)
         // Columns shrink to nothing, but their gaps don't.
         let width = std.num.max(grid.width, grid.main_gap * (count - 1).to_i64())
         let free = grid.width - width
@@ -239,7 +244,7 @@ priv fn measure_height<S: Source>(mut layout: Layout, source: S, mut item: Item,
         return
     }
     let is_given = style.height is .Px(_) && is_free(height_limits(style, .None)) && !has_percent_height(style)
-    if !is_given { item.content = ask_height(mut layout, source, item.at, item.across) ?? 0 }
+    if !is_given || layout.asks_all { item.content = ask_height(mut layout, source, item.at, item.across) ?? 0 }
     item.height = height_in_cell(item, style, area)
     item.cross = height_of(item.height, item.content)
     if !is_baseline(item.align) { return }
@@ -463,7 +468,7 @@ priv fn grid_widths<S: Source>(mut layout: Layout, source: S, at: u32, height: O
     }
     if row is .None && layout.follows_height { note(mut layout, .GridWidth) }
     if style.grid_columns == 0 { return (min, max) }
-    let count = style.grid_columns.to_i64()
+    let count = tracks(style.grid_columns).to_i64()
     let gaps = length_of(style.column_gap, 0) * (count - 1)
     (gaps, max * count + gaps)
 }
@@ -480,8 +485,8 @@ priv fn cell_height<S: Source>(mut layout: Layout, source: S, at: u32, style: St
         if style.grid_rows == 0 && source.kind(child) == .Image { highest = std.num.max(highest, least_of_image(mut layout, source, child)) }
         child = in_flow(source, source.next(child))
     }
-    let rows = style.grid_rows.to_i64()
-    let columns = std.num.max(style.grid_columns.to_i64(), 1)
+    let rows = tracks(style.grid_rows).to_i64()
+    let columns = std.num.max(tracks(style.grid_columns).to_i64(), 1)
     if rows == 0 { return if count <= columns && style.align_content == .Stretch { .Some(std.num.max(whole, highest)) } else { .None } }
     if count > rows * columns { return .None }
     .Some(std.num.max(whole - length_of(style.row_gap, whole) * (rows - 1), 0) / rows)

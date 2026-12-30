@@ -169,9 +169,9 @@ priv fn stored(length: i64) -> i32 {
     std.num.clamp(length, 0 - LARGEST, LARGEST).to_i32()
 }
 
-/// Cut toward zero, as the style contract asks. `whole` is a stored length, so nothing overflows.
+/// Cut toward zero, as the style contract asks, and limited like all lengths that a style gives.
 priv fn percent_of(percent: i32, whole: i64) -> i64 {
-    percent.to_i64() * stored(whole).to_i64() / 100_000
+    stored(percent.to_i64() * stored(whole).to_i64() / 100_000).to_i64()
 }
 
 priv fn length_of(length: Length, whole: i64) -> i64 {
