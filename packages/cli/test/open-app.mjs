@@ -23,7 +23,7 @@ export const build = (source, options, files) =>
 
 const imports = `
   import { useEffect, useRef, useState } from 'react';
-  import { Button, ScrollView, Text, TextInput, View, clsx, render } from '@blood-react/core';
+  import { Button, ScrollView, Text, TextArea, TextInput, View, clsx, render } from '@blood-react/core';
 `;
 
 let Host;

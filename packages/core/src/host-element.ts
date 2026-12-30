@@ -5,9 +5,9 @@ import type { NodeFields, PropValue } from '../../reconciler/src/node-fields.js'
 import type { RootBridge } from '../../reconciler/src/root-bridge.js';
 import type { HostNode } from '../../reconciler/src/tree-record.js';
 import { conditionBits, type ClassStyle, type ClassStyles } from './class-styles.js';
-import type { ElementHandle, ElementType, TextInputProps, ViewProps } from './elements.js';
+import type { ElementHandle, ElementType, FieldProps, ViewProps } from './elements.js';
 
-export type HostProps = Omit<ViewProps & TextInputProps, 'ref'>;
+export type HostProps = Omit<ViewProps & FieldProps, 'ref'>;
 
 /** What all elements of a window share. */
 export interface ElementWindow {
@@ -24,23 +24,27 @@ export type HostContext = 'box' | 'text';
 
 const common = ['children', 'className', 'id', 'aria-label', 'ref', 'onClick', 'onKeyDown', 'onFocus', 'onBlur'];
 const button = [...common, 'disabled'];
-const input = [...button, 'value', 'defaultValue', 'placeholder', 'readOnly', 'onChange'];
+const field = [...button, 'value', 'defaultValue', 'placeholder', 'readOnly', 'onChange'];
 const known: Readonly<Record<ElementType, ReadonlySet<string>>> = {
   root: new Set(common), view: new Set(common), text: new Set(common), scroll: new Set(common),
-  button: new Set(button), input: new Set(input),
+  button: new Set(button), input: new Set(field), area: new Set(field),
 };
 const names: Readonly<Record<ElementType, string>> = {
-  root: 'The root', view: 'View', text: 'Text', scroll: 'ScrollView', button: 'Button', input: 'TextInput',
+  root: 'The root', view: 'View', text: 'Text', scroll: 'ScrollView', button: 'Button', input: 'TextInput', area: 'TextArea',
 };
 
 const pressEvents = wire.EVENT_MASK_POINTER_DOWN | wire.EVENT_MASK_POINTER_UP | wire.EVENT_MASK_POINTER_CANCEL;
 const focusEvents = wire.EVENT_MASK_FOCUS | wire.EVENT_MASK_BLUR;
+const fieldEvents = focusEvents | wire.EVENT_MASK_TEXT_INPUT;
 /** What the element needs without any handler. Only these can have the focus. The root hears of every press, so none is left without its end. */
 const ownEvents: Readonly<Partial<Record<ElementType, number>>> = {
   root: pressEvents,
   button: pressEvents | focusEvents | wire.EVENT_MASK_KEY_DOWN | wire.EVENT_MASK_KEY_UP,
-  input: focusEvents | wire.EVENT_MASK_TEXT_INPUT,
+  input: fieldEvents,
+  area: fieldEvents,
 };
+
+export const isField = (type: ElementType): boolean => type === 'input' || type === 'area';
 
 /** What a span can have. Its paragraph has everything else. */
 const spanProperties: ReadonlySet<number> = new Set([
@@ -65,9 +69,9 @@ export class HostElement implements ElementHandle {
     this.media = window.media;
     if (context === 'text' && type !== 'text') throw new Error(`${names[type]} is inside of a Text, which can only hold text`);
     this.isSpan = context === 'text';
-    this.preventsKeys = type === 'input' && props.onKeyDown !== undefined;
+    this.preventsKeys = isField(type) && props.onKeyDown !== undefined;
     this.style = this.findStyle(props);
-    this.node = window.bridge.record.createNode(kindOf(type, context), this.fields(props), type === 'button' || type === 'input');
+    this.node = window.bridge.record.createNode(kindOf(type, context), this.fields(props), type === 'button' || isField(type));
   }
 
   get id(): string { return this.props.id ?? ''; }
@@ -138,9 +142,10 @@ export class HostElement implements ElementHandle {
       style: style.when(holds),
       props: propsOf(type, props),
       events: { bubble_mask: this.events, prevent_default_mask: this.preventsKeys ? wire.EVENT_MASK_KEY_DOWN : 0 },
-      a11y: type === 'button' || type === 'input' || label !== undefined && !isSpan ? {
-        role: type === 'button' ? wire.A11Y_ROLE_BUTTON : type === 'input' ? wire.A11Y_ROLE_TEXTBOX : wire.A11Y_ROLE_GROUP,
-        state_flags: (isDisabled ? wire.A11Y_STATE_DISABLED : 0) | (props.readOnly === true ? wire.A11Y_STATE_READONLY : 0),
+      a11y: type === 'button' || isField(type) || label !== undefined && !isSpan ? {
+        role: type === 'button' ? wire.A11Y_ROLE_BUTTON : isField(type) ? wire.A11Y_ROLE_TEXTBOX : wire.A11Y_ROLE_GROUP,
+        state_flags: (isDisabled ? wire.A11Y_STATE_DISABLED : 0) | (props.readOnly === true ? wire.A11Y_STATE_READONLY : 0)
+          | (type === 'area' ? wire.A11Y_STATE_MULTILINE : 0),
         label,
       } : undefined,
     };
@@ -150,6 +155,7 @@ export class HostElement implements ElementHandle {
 function kindOf(type: ElementType, context: HostContext): number {
   if (context === 'text') return wire.NODE_KIND_TEXT_SPAN;
   if (type === 'input') return wire.NODE_KIND_INPUT;
+  if (type === 'area') return wire.NODE_KIND_TEXT_AREA;
   return type === 'scroll' ? wire.NODE_KIND_SCROLL_VIEW : wire.NODE_KIND_VIEW;
 }
 
@@ -163,7 +169,7 @@ function eventsOf(type: ElementType, props: HostProps, { bits }: ClassStyle): nu
 const isTrue: PropValue = { kind: 'Bool', value: true };
 
 function propsOf(type: ElementType, { disabled, readOnly, placeholder }: HostProps): ReadonlyMap<string, PropValue> | undefined {
-  if (type !== 'button' && type !== 'input') return undefined;
+  if (type !== 'button' && !isField(type)) return undefined;
   const props = new Map<string, PropValue>();
   if (disabled) props.set('disabled', isTrue);
   if (readOnly) props.set('readOnly', isTrue);
