@@ -1,0 +1,36 @@
+/// The program that runs an app: `breact.app.main BUNDLE` opens a window and runs the bundle in it.
+///
+/// It ends with 0 when the user closes the window, and with 1 if the bundle can't be read or throws while it loads.
+/// Errors and warnings of the app go to standard error, with their stack, and other lines to standard output.
+namespace breact.app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: breact.app.main BUNDLE")
+            return 1
+        }
+        let bundle = std.sys.Fs.read(args[0]) catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read ${args[0]}")
+            return 1
+        } }
+        // The fonts that the texts and the glyphs number only live in this block.
+        provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks } {
+            let app = App.open(args[0], move bundle) catch {
+                OpenError { text } => {
+                    std.sys.Stdio.eprintln(text)
+                    return 1
+                }
+            }
+            defer app.close()
+            loop {
+                let end = app.turn(LONGEST_WAIT_MS)
+                for line in app.take_lines() {
+                    if line.is_error { std.sys.Stdio.eprintln(line.text) } else { let _ = try std.sys.Stdio.write_out("${line.text}\n") }
+                }
+                if end is .Some(code) { return code }
+            }
+        }
+    }
+}
