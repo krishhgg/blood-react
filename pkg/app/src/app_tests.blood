@@ -97,6 +97,7 @@ test "timers and animation frames wake the window, and nothing does at rest" {
     }
 }
 
+/// Not for AddressSanitizer, which keeps what is freed.
 test "opening and closing an app many times takes no more memory" {
     if !is_mac() { return }
     provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
