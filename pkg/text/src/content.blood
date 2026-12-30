@@ -30,6 +30,8 @@ priv struct Cut {
 pub struct Content {
     pub text: str = ""
     pub runs: Vec<Run> = []
+    /// Spans of which nothing is left, and where they were. They still make a line higher.
+    priv empty: Vec<Run> = []
     priv white_space: WhiteSpace
     priv cuts: Vec<Cut> = []
     priv source: u64 = 0
@@ -75,7 +77,8 @@ priv fn push(mut content: Content, span: u32, text: str) {
         content.after_space = false
     }
     content.source += text.len()
-    if content.text.len() > from { content.runs.push(Run { from: from.to_u32(), span }) }
+    let run = Run { from: from.to_u32(), span }
+    if content.text.len() > from { content.runs.push(run) } else { content.empty.push(run) }
 }
 
 /// A carriage return is white space, as in Chromium and Firefox.
