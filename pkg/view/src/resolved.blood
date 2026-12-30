@@ -1,0 +1,55 @@
+/// The style of a node with nothing left to look up, as `Styles` keeps it for each position of the tree:
+/// a `breact.layout.Style` for layout, and the two structs below for text and paint.
+///
+/// Lengths are thousandths of a CSS px. Colors are 0xRRGGBBAA in sRGB, not multiplied by their alpha.
+/// `currentcolor` is resolved.
+namespace breact.view
+
+/// What the text in a node looks like. All of it is inherited.
+@derive(Copy, Eq, Show)
+pub struct TextStyle {
+    /// The font family list, for `Styles.families`.
+    pub families: u32 = 0
+    pub size: i32 = 16_000
+    /// From 1 to 1000.
+    pub weight: u32 = 400
+    pub letter_spacing: i32 = 0
+    /// For the size of this node.
+    pub line_height: breact.text.LineHeight = .Normal
+    pub white_space: breact.text.WhiteSpace = .Normal
+    pub align: breact.text.Align = .Left
+    pub color: u32 = 0x0000_00FF
+    /// What a number as `line-height` was, because children apply it to their own size.
+    priv line_height_factor: Option<f64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Overflow { Visible, Hidden, Clip, Scroll, Auto }
+
+/// What drawing and the pointer need beside the box of a node. The widths of the border are in its layout style.
+@derive(Copy, Eq, Show)
+pub struct Paint {
+    pub background: u32 = 0
+    pub border_color: u32 = 0x0000_00FF
+    /// For all four corners. A percentage is of the width across and of the height down.
+    pub radius: breact.layout.Length = .Px(0)
+    /// From 0 to 1, for the node with everything in it.
+    pub opacity: f64 = 1.0
+    /// `visible` next to an axis that scrolls is `Auto` already.
+    pub overflow_x: Overflow = .Visible
+    pub overflow_y: Overflow = .Visible
+    /// `.None` is `auto`.
+    pub z_index: Option<i32> = .None
+    /// False for `visibility: hidden`. Children can be visible again.
+    pub is_visible: bool = true
+    /// False for `pointer-events: none`. Children can be hit again.
+    pub is_hit: bool = true
+    /// One of `breact.style.CURSOR_*`.
+    pub cursor: u32 = breact.style.CURSOR_AUTO
+    /// Whether a line of its text that is cut off ends in an ellipsis.
+    pub has_ellipsis: bool = false
+    pub max_lines: Option<u32> = .None
+    /// For children with `inherit`: `currentcolor` is then their own color.
+    priv is_current_background: bool = false
+    priv is_current_border: bool = true
+}

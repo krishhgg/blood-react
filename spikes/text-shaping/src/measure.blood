@@ -16,7 +16,7 @@ priv fn name_of(step: Step) -> str {
 const SAMPLES: u64 = 1_000
 
 /// Prints one line for each text and step, in nanoseconds.
-priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.sys.IoError, NoFont, breact.text.Refused } {
+priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.sys.IoError, NoFont } {
     let before = memory()
     let start = std.perf.now_ns()
     let shaper = open_all([paths[0].clone()], 16_000)?
@@ -25,7 +25,7 @@ priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.s
     std.sys.Stdio.write_out("text\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
     for (name, text, spans) in breact.text_check.timed_texts() {
         for step in [Step.FromNothing, .Kept, .OtherWidth, .Keystroke] {
-            let times = sample(shaper, text, spans, step)?
+            let times = sample(shaper, text, spans, step)
             times.sort()
             let last = times.len() - 1
             std.sys.Stdio.write_out("$name\t${name_of(step)}\t${times.len()}\t${times[0]}\t${times[last / 2]}\t${times[last * 99 / 100]}\t${times[last]}\n")?
@@ -42,10 +42,10 @@ priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.s
     }
 }
 
-priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> needs { Harfbuzz } fails { breact.text.Refused } {
+priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> needs { Harfbuzz } {
     let times: Vec<u64> = []
     let words = breact.text.Words.new()
-    let paragraph = paragraph_with(shaper, mut words, breact.text_check.cut(text, spans))?
+    let paragraph = paragraph_with(shaper, mut words, breact.text_check.cut(text, spans))
     for i in 0..SAMPLES {
         let width: i64 = if i % 2 == 0 { 300_000 } else { 400_000 }
         // Each keystroke makes a word that was not there before.
@@ -55,8 +55,8 @@ priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> ne
         let start = std.perf.now_ns()
         match step {
             .OtherWidth => {}
-            .Keystroke => { paragraph = paragraph_with(shaper, mut words, typed)? }
-            _ => { paragraph = paragraph_with(shaper, mut words, same)? }
+            .Keystroke => { paragraph = paragraph_with(shaper, mut words, typed) }
+            _ => { paragraph = paragraph_with(shaper, mut words, same) }
         }
         let height = paragraph.lines(width, .None).height
         times.push(std.perf.now_ns() - start)

@@ -65,15 +65,17 @@ priv struct StyleBinding {
     table_id: u32 = 0
 }
 
-priv struct StyleOverride {
-    prop_id: u16
-    value: StyleValue
+/// A value from `OP_SET_STYLE`. Nobody has checked whether the property takes it.
+pub struct StyleOverride {
+    pub prop_id: u16
+    pub value: StyleValue
 }
 
-priv enum StyleValue {
+pub enum StyleValue {
     MilliPx(i32)
     PercentMilli(i32)
     Enum(u32)
+    /// Red is in the lowest byte.
     ColorRgba8(u32)
     Float64(f64)
     Int32(i32)

@@ -1,0 +1,47 @@
+/// Where the content of a node is in its box, with paddings in percent of the containing block.
+namespace breact.layout_check
+
+priv fn content_of(page: Page, layout: breact.layout.Layout, at: u32) -> str {
+    let box = layout.content_box(page, at)
+    "${box.x},${box.y},${box.width},${box.height}"
+}
+
+test "the content box of a text has the padding that its lines were measured for" {
+    // 1 block, 2 text, 3 text outside of the flow, 4 text that is lower than its padding
+    let page = read_page("1 position:relative;width:200px\n2 padding-left:10%;padding-top:5px;border-left-width:2px\taaaa bbbb cccc dddd\n2 position:absolute;top:0px;left:0px;width:90px;padding-left:20%;padding-right:20%\ta b\n2 height:4px;padding-top:6px;width:10px;padding-left:30px\ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert content_of(page, layout, 1) == "0,0,200000,${layout.rect(1).height}"
+    assert content_of(page, layout, 2) == "22000,5000,178000,40000"
+    assert content_of(page, layout, 3) == "40000,0,10000,40000"
+    assert content_of(page, layout, 4) == "30000,6000,0,0"
+}
+
+test "it is the one for the final width where a container asks more than once" {
+    // A column that wraps asks each text at its own width and at the one of its line. A row with baselines asks again
+    // to place them, and its percentages follow the window.
+    let page = read_page("1 display:flex;flex-direction:column;flex-wrap:wrap;width:200px;height:100px\n2 padding-left:10%\taa bb\n2 padding-left:10%\ta\n1 display:flex;align-items:baseline;width:50%\n2 padding-left:10%\ta\n")?
+    let layout = breact.layout.Layout.new()
+    for width in [400_000i32, 300_000, 500_000, 400_000] {
+        page.window.resize(width, 300_000)
+        let _ = lay_out(mut page, mut layout)
+        for at in [2u32, 3] {
+            let box = layout.content_box(page, at)
+            assert box.x == 20_000
+            assert box.width == layout.rect(at).width - 20_000
+        }
+        assert layout.content_box(page, 5).x == width / 20
+    }
+}
+
+test "and also after an answer that is not the one in use was compared last" {
+    let page = read_page("1 display:flex;flex-direction:column;flex-wrap:wrap;width:200px;height:100px\n2 padding-left:10%\taa bb\n2 padding-left:10%\taaaa\n1 display:flex;align-items:baseline\n2 padding-left:10%\ta b\n2 padding-left:10%;width:min-content\ta b\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    for at in [2u32, 3, 5, 6] {
+        let before = content_of(page, layout, at)
+        text_changed(mut page, mut layout, at, if at == 2 { "bb aa" } else if at == 3 { "bbbb" } else { "b a" })
+        let _ = lay_out(mut page, mut layout)
+        assert content_of(page, layout, at) == before
+    }
+}
