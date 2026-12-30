@@ -9,6 +9,7 @@ Contributors can check that `pkg/coretext` shapes and draws text with the instal
 - `coretext-window` checks the pixels of a paragraph in an offscreen window that the Metal renderer drew, also with a round clip and with opacity.
 - `coretext-chrome` compares the widths and heights of 1,836 texts with Chrome: 12 font lists, 7 sizes, 8 weights and `letter-spacing` in Latin, and other scripts and emoji in three lists.
 - `coretext-pixels` compares the pixels of 362 words and emoji with Chrome, at 1x and at 2x.
+- `coretext-fields` compares the pixels of 146 text fields with Chrome, at 1x and at 2x: caret, selection, composition, placeholder, scrolling, text areas and other scripts. The rules of the look, such as when the caret blinks, are tests of `pkg/view`.
 
 ## How to get to it (user POV)
 
@@ -16,10 +17,11 @@ Run the checks from the checkout root on a Mac. [Text on the Mac](../../../../do
 
 ## Driving it with Blood, Node and Chrome
 
-Preconditions: Use macOS, Node 22 and Blood 0.0.23. A GPU is needed for `coretext-window`. No window is shown.
+Preconditions: Use macOS, Node 22 and Blood 0.0.23. A GPU is needed for `coretext-window` and `coretext-fields`. No window is shown.
 
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext/ pkg/coretext_check/`. Expect all tests to pass, with zero skips and refusals.
 - **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 10 seconds. It lists each text and each word that differs and exits with 1 if there are any. Compare the counts and the kinds of texts with the known differences.
+- **Text fields:** Run `node scripts/compare-fields.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`, and `blood test pkg/view` for the rules. The script lists each field that differs and exits with 1 if there are any. Compare the counts with the table of the known differences. With a directory as the second argument it writes each pair that differs as a picture, ours above.
 
 ## Gotchas
 
