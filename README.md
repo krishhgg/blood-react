@@ -77,6 +77,7 @@ node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
 node scripts/compare-lane.mjs
 node scripts/compare-text.mjs
+node scripts/compare-field.mjs
 node scripts/check-wasm.mjs
 ```
 

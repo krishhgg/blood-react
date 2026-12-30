@@ -136,17 +136,24 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 **Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
 
-The rules are meant to be those of the Mac. They were not compared with a real Mac field yet:
+The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 792 cases with 3,546 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 520 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 13 cases differ from both, and the script names them with a reason.
 
-- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge.
-- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. A click with shift moves the nearer end.
+- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge, but down goes on below the start of the selection.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
 - **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
-- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction.
-- **Deleting** to the edge of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. By words they follow the text.
+- **Deleting** to the end of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines. Deleting to the start then does nothing. Symbols such as `=` are words when they are deleted, but not when the caret moves.
 - **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
-- **Undo:** Letters that are typed one after the other are one step, and so are single characters that are deleted. A composition is one step with all that it showed. There are at most 1,000 steps and 16 MB of text.
+- **Undo:** What is typed at one place is one step: letters, line ends, what is composed, and what backspace takes back. A step ends when something is typed at another place, or when a word or a selection is deleted or replaced, or a text is pasted. Each character that is deleted forward is a step. There are at most 1,000 steps and 16 MB of text.
 
 **React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
+
+Different from the Mac on purpose:
+
+- Words of Chinese and Japanese are single ideographs, because their words need a dictionary.
+- Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps.
+- A motion ends a composition. The keys that move in it go to the input method.
+- Undo gives back the caret as it was before a character was deleted forward. The Mac puts it after the character.
 
 Not there yet:
 

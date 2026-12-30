@@ -205,6 +205,9 @@ jobs:
       - name: Lines of text against the recorded ones of Chromium
         run: node scripts/compare-text.mjs
 
+      - name: Text fields against the recorded ones of a Mac
+        run: node scripts/compare-field.mjs
+
       - name: Scheduler of one root against the reference model
         run: node scripts/compare-scheduler.mjs
 
