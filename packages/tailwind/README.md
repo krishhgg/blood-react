@@ -29,7 +29,7 @@ A length or percentage that is written out is rounded by its digits, without flo
 
 Colors can differ from Chromium 159 by 1 of 255 in a channel, and by more in these cases: `color(rec2020 ...)`, components outside of their range such as `hsl(0 105% 50%)`, and `color-mix()` by hue, as in `oklch`, with a color that is nearly gray.
 
-In browsers a font family of only `monospace` also turns the default font size of 16px into 13px. V1 leaves the size as it is.
+In browsers a font family of only `monospace` also turns the default font size of 16px into 13px. V1 leaves the size as it is. Chromium also stops at 10000px, and a size above 0 in percent or `em` is at least 6px.
 
 For the values it uses four packages of [CSSTools](https://github.com/csstools/postcss-plugins): `css-tokenizer`, `css-parser-algorithms`, `css-calc` and `css-color-parser`. With `color-helpers`, which they need, they take 364 KB. They are under the MIT and MIT-0 licenses. They follow the CSS specifications and also compute `calc()` and convert colors. The alternatives were:
 

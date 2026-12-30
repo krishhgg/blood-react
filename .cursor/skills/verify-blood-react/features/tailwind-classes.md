@@ -29,7 +29,7 @@ Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as described in the
 - `finalValues` can be wrong for the properties that `findConflicts` names, and where a class has a gap. Check all three.
 - `display` is not compared for `line-clamp-*`, because the contract drops the `display` that a browser needs there.
 - Computed values hide some mistakes: the parent has no classes, so `inherit`, `initial` and no value at all mostly look the same; border widths are cut to whole pixels, and `opacity` to 0 to 1. Only the other tests cover these.
-- Chromium keeps 32 bits of a number, which is about seven digits. For a value with more digits that is close to a step, the comparison can report a right translation. So it does for `w-[49.999999%]`, which is 50% there and 49.999% on the wire, and for `w-[842.6506rem]`, which is 13482.4096px. No case is like that.
+- Chromium keeps 32 bits of a number, which is about seven digits. For a value with more digits that is close to a step, the comparison can report a right translation, so that no wrong one passes. It does for `w-[49.999999%]`, which is 50% there and 49.999% on the wire, and for `w-[842.6506rem]`, which is 13482.4096px. No case is like that.
 - A new version of Tailwind can change the CSS, the list of classes and the function that this package calls. Update the version and the record together.
 - The states are forced through the DevTools protocol on plain `div` elements. The checks do not cover when an element is hovered or disabled.
 - CI starts no browser and compares with the recorded answers.

@@ -30,6 +30,7 @@ test('the comparison sees the smallest wrong values', () => {
     ['font-family', '"A, B"', 'string', '"A, B"', ['A, B']],
     ['font-family', 'serif, math', 'string', 'SERIF, Math', ['"SERIF", Math']],
     ['font-family', '"A\\"B", "C\\\\"', 'string', `'A"B', "C\\\\"`, [`"A'B", "C\\\\"`]],
+    ['font-family', '\u00a0Arial', 'string', '"\u00a0Arial"', ['Arial', '\u00a0 Arial']],
     ['font-family', 'Arial', 'string', '"Arial"', ['Arial, serif', 'Aria']],
     ['width', '12.5px', 'milli_px', 12500, [12499, 12501]],
     ['width', '0.0625px', 'milli_px', 63, [62, 64]],
@@ -43,6 +44,7 @@ test('the comparison sees the smallest wrong values', () => {
     ['font-size', '20.00016px', 'percent_milli', 125001, [125000, 125002]],
     // 0.123459em and 33.3339% of 16px.
     ['letter-spacing', '1.975344px', 'percent_milli', 12345, [12344, 12346]],
+    ['letter-spacing', '10%', 'percent_milli', 10000, [9999, 10001]],
     ['line-height', '5.333424px', 'percent_milli', 33333, [33332, 33334]],
     ['flex-grow', '11000003', 'float64', 11000003, [11000002, 11000004]],
     ['line-height', '1.25', 'float64', 1.25, [1.250001, 20]],

@@ -63,7 +63,7 @@ function compute(values, fontPx) {
   }
   for (const css of PROPERTIES.filter(name => /^border-.*-width$/.test(name))) {
     const { px } = values[css];
-    values[css] = { px: px > 0 && px < 1 ? 1 : Math.floor(px) };
+    if (px < LONGEST_PX) values[css] = { px: px > 0 && px < 1 ? 1 : Math.floor(px) };
   }
   const { 'overflow-x': x, 'overflow-y': y } = values;
   const scrolls = value => value !== 'visible' && value !== 'clip';
@@ -103,16 +103,17 @@ function isPercent(percent, found, stored) {
 
 /** `"serif"` is a font of that name, and `serif` is any serif font. */
 const GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math)$/i;
-const decode = text => text.replace(/\\(?:([\da-f]{1,6})\s?|([^]))/gi, (_, hex, character) => hex ? String.fromCodePoint(parseInt(hex, 16)) : character);
+const decode = text => text.replace(/\\(?:([\da-f]{1,6})[ \t\n]?|([^]))/gi, (_, hex, character) => hex ? String.fromCodePoint(parseInt(hex, 16)) : character);
 /** The names without escapes and in quotes, apart from the generic ones. Case does not count: Chromium can answer `Arial` for `ARIAL`. */
-const familyNames = text => [...text.matchAll(/\s*(?:"((?:[^"\\]|\\[^])*)"|'((?:[^'\\]|\\[^])*)'|([^,]*))\s*(?:,|$)/g)].map(([, double, single, bare]) =>
+const familyNames = text => [...text.matchAll(/ *(?:"((?:[^"\\]|\\[^])*)"|'((?:[^'\\]|\\[^])*)'|([^,]*))(?:,|$)/g)].map(([, double, single, bare]) =>
   GENERIC.test(bare) ? bare : JSON.stringify(decode(double ?? single ?? bare))).join().toLowerCase();
 
 function isSame(expected, found) {
   if (typeof expected === 'string' || typeof found === 'string') return expected === found;
   const { px, percent, wholePx, number } = expected;
   if (px !== undefined) return isLength(px, found.px);
-  if (wholePx !== undefined) return isPercent(percent, found.px, value => Math.fround(value / 100 * Math.fround(wholePx)));
+  // Chromium keeps a letter spacing in percent as it is, and one in em as a length.
+  if (wholePx !== undefined && found.percent === undefined) return isPercent(percent, found.px, value => Math.fround(value / 100 * Math.fround(wholePx)));
   if (percent !== undefined) return isPercent(percent, found.percent, Math.fround);
   if (expected.integer !== undefined) return expected.integer === found.integer;
   if (number !== undefined) return Math.fround(number) === Math.fround(found.number);
