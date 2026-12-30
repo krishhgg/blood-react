@@ -1,6 +1,6 @@
 # From a tree to a scene, and from the user to React
 
-[`pkg/view`](../../pkg/view/src) turns the tree that React's commits build into the [scene](scene-and-paint.md) of a frame. It resolves styles, finds the texts, runs layout, and puts boxes and glyphs in the order in which CSS paints them. It also takes what the user does, and sends events to JavaScript. No window calls it yet.
+[`pkg/view`](../../pkg/view/src) turns the tree that React's commits build into the [scene](scene-and-paint.md) of a frame. It resolves styles, finds the texts, runs layout, and puts boxes and glyphs in the order in which CSS paints them. It also takes what the user does, and sends events to JavaScript. The [native bridge](native-bridge.md) says when a page calls it.
 
 ```text
 Tree (pkg/core) ── changes ──▶ Styles ──▶ Texts ──▶ Layout (pkg/layout) ──▶ Maker ──▶ Scene (pkg/scene)
@@ -95,7 +95,7 @@ The caret, the selection and the line below a composition have the places and si
 - **`order`** for flex items is not in the wire format.
 - **A box that is entirely left of the page** still counts for how far one can scroll down.
 - **The shift of a `sticky` box** is not in the answer to a measure.
-- **Fonts** need a `Shaper` of the system, which no system has yet. The tests have one with letters of one width.
+- **Fonts** need a `Shaper` of the system. No system has one yet. The tests have one with letters of one width.
 - **Selecting:** only text in fields can be selected and copied.
 - **Compositions:** JavaScript gets their text as edits, and no events for their start and end.
 - **A key that JavaScript never answers,** although it could prevent it, holds all later input of the root. Meanwhile `text_target` says where the caret was before.

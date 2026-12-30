@@ -267,7 +267,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
           fi
-          blood test --asan pkg/core/ pkg/wire/ pkg/tree_check/
+          blood test --asan pkg/core/ pkg/wire/ pkg/tree_check/ pkg/scene/ pkg/view/ pkg/page/
           node scripts/compare-tree.mjs --asan
           node scripts/compare-scheduler.mjs --asan --seeds 200
           node scripts/compare-lane.mjs --asan --seeds 420
@@ -374,6 +374,7 @@ jobs:
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
+          node adapters/quickjs/run-page.mjs --asan
 
       - name: React apps with Tailwind classes in QuickJS on the native lane
         shell: bash
