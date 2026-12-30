@@ -34,6 +34,15 @@ test "a small factor of a large item counts" {
     assert items[1].main == 285
 }
 
+test "sizes far larger than the room shrink evenly" {
+    let items: Vec<Item> = []
+    for _ in 0..600 { items.push(item(2_000_000_000, 1.0)) }
+    flex_line(mut items, Line { from: 0, to: 600 }, 1_000_000)
+    assert total(items) == 1_000_000
+    // An equal part is 1666. What a share can be off is a billionth of the 1.2 billion px that are too much.
+    for each in items { assert each.main >= 1_666 - 1_200 && each.main <= 1_666 + 1_200 }
+}
+
 test "small factors add up" {
     let items: Vec<Item> = []
     for _ in 0..10_000 { items.push(item(0, 0.0001)) }
@@ -61,14 +70,14 @@ test "the largest sizes and factors do not overflow" {
     assert total(grown) == LARGEST
     flex_line(mut shrunk, line, 0)
     assert total(shrunk) == 0
-    assert part(LARGEST * 1_000_000, 1_999_999, 2_000_000) > 0
+    assert part(LARGEST * 1_000_000, 1_999_999, 2_000_000) == 2_147_482_573_258_176
 }
 
 test "percentages are cut toward zero" {
     assert percent_of(16_666, 100_000) == 16_666
     assert percent_of(33_333, 10) == 3
     assert percent_of(-33_333, 10) == -3
-    assert percent_of(2_147_483_647, LARGEST) > LARGEST
+    assert percent_of(2_147_483_647, LARGEST) == LARGEST && percent_of(-2_147_483_647, LARGEST) == 0 - LARGEST
 }
 
 test "a minimum wins over a maximum" {
