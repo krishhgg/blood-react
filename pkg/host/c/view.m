@@ -99,6 +99,26 @@ static NSString *codeOf(NSEvent *event) {
     return event.keyCode < 128 && CODES[event.keyCode] ? CODES[event.keyCode] : @"";
 }
 
+// Whether the key only starts an accent in this layout. This neither reads nor changes what a dead key before it left.
+static bool isDead(NSEvent *event) {
+    if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return false;
+    TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return false;
+    CFDataRef layout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    UInt32 state = 0;
+    UniChar text[4];
+    UniCharCount length = 0;
+    if (layout) {
+        UInt32 modifiers = (event.modifierFlags & NSEventModifierFlagShift ? shiftKey : 0) |
+                           (event.modifierFlags & NSEventModifierFlagOption ? optionKey : 0) |
+                           (event.modifierFlags & NSEventModifierFlagCapsLock ? alphaLock : 0);
+        UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(layout), event.keyCode, kUCKeyActionDown, modifiers >> 8,
+                       LMGetKbdType(), 0, &state, 4, &length, text);
+    }
+    CFRelease(source);
+    return state && !length;
+}
+
 // The `key` of the DOM.
 static NSString *keyOf(NSEvent *event) {
     NSString *code = codeOf(event);
@@ -115,6 +135,7 @@ static NSString *keyOf(NSEvent *event) {
             return code;
         default: if (event.keyCode >= 96 && event.keyCode < 128 && code.length) return code;
     }
+    if (isDead(event)) return @"Dead";
     // Control would turn letters into control characters. `event.characters` would fix the text of the key now, while a
     // dead key before it may still wait for the text system.
     // With Command, browsers leave out Shift.

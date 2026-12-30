@@ -237,7 +237,7 @@ What the input lacks:
 
 - The system can't read the text around the caret, which some input methods use for better choices.
 - There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
-- A dead key has the name of its accent, "´", and not "Dead" as in browsers.
+- The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
 - If the app is busy and a modifier goes down and up in that time, it can be missing. Keys and clicks still say which modifiers were down.
 - Not tried: a real Japanese or Chinese input method and its list, dictation, the emoji picker, and the menu with accents of a held key. The tests make the calls that these make.
 

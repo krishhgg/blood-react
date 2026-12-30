@@ -51,13 +51,11 @@ priv fn compare(found: Vec<u8>, text: Picture, ground: u32, scale: u32, is_clipp
     (whole, cut, ink)
 }
 
-priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.host.NativeRenderer, breact.text.Shaper, breact.paint.GlyphSource, std.test.Asserts } fails { std.NotFound } {
-    let window = breact.host.Window.open_headless(WIDTH.to_f32(), HEIGHT.to_f32(), "text", ui.tokens.Theme.Light, backing)
+priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.text.Shaper, breact.paint.GlyphSource, std.test.Asserts } {
+    let window = breact.host.Window.open_picture(WIDTH.to_f32(), HEIGHT.to_f32(), backing)
     defer window.close()
-    let size = window.pixel_size()
-    let scale = size.w * 1000 / WIDTH.to_u32()
-    let renderer = breact.host.Renderer.open(window).value()?
-    defer renderer.close()
+    let size = window.size()
+    let scale = size.scale
     let painter = breact.paint.Painter.new()
 
     let spans: Vec<breact.text.Span> = []
@@ -69,7 +67,7 @@ priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.hos
     let paragraph = breact.text.Paragraph.shape(mut words, move content, move spans)
     let lines = paragraph.lines(280_000, .None)
     assert lines.lines.len() >= 3 && lines.height <= HEIGHT.to_i64() * 1000
-    let glyphs = paragraph.glyphs(lines, .Left, .Clip, mut words)
+    let glyphs = paragraph.glyphs(lines, .Left, .Clip)
     assert glyphs.len() > 60
 
     // The colors have different shades. The second time, the glyphs come from the atlas.
@@ -80,7 +78,7 @@ priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.hos
             let clip: Option<breact.scene.Clip> = if is_clipped { Option<breact.scene.Clip>.Some(breact.scene.Clip { rect: CLIP, radius: [RADIUS, RADIUS, RADIUS, RADIUS] }) } else { Option<breact.scene.Clip>.None }
             scene.groups.push(breact.scene.Group { x: 10_250, y: 3_000, clip, opacity: opacity.to_f32() })
             // On nothing, so that it can fade as a whole.
-            let text = Picture { width: size.w.to_i32(), height: size.h.to_i32(), pixels: Vec.filled(size.w.to_u64() * size.h.to_u64() * 4, 0) }
+            let text = Picture { width: size.device_width.to_i32(), height: size.device_height.to_i32(), pixels: Vec.filled(size.device_width.to_u64() * size.device_height.to_u64() * 4, 0) }
             for glyph in glyphs {
                 let color = colors[glyph.span.to_u64()]
                 text.draw_glyph(glyph.face, glyph.id, color, false, scale, glyph.x + 10_250, 0, glyph.y + 3_000)
@@ -88,11 +86,10 @@ priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.hos
                 scene.glyphs.push(breact.scene.Glyph { id: glyph.id, x: glyph.x.to_i32(), y: glyph.y.to_i32() })
                 scene.items.push(.Text(breact.scene.Text { node: NODE, group: 1, font: glyph.face, color: color << 8 | 255, from, to: from + 1 }))
             }
-            painter.paint(scene, scale, size.w, size.h)
+            painter.paint(scene, scale, size.device_width, size.device_height)
             assert painter.frame.lost_glyphs == 0
-            assert renderer.show(mut window, mut painter, breact.host.PresentOptions { offscreen: true }) is .Ok(.Drawn)
-            let found: Vec<u8> = Vec.filled(text.pixels.len(), 0)
-            let _ = window.read_pixels(mut found.items.slice_mut(0, text.pixels.len()))
+            assert window.draw(mut painter, breact.host.PresentOptions { offscreen: true }) is .Ok(.Drawn)
+            let found = window.read_pixels()
             let (whole, cut, ink) = compare(found, text, ground, scale, is_clipped, opacity)
             std.test.assert_msg(ink > 4_000 && whole < WHOLE_LIMIT && cut < CUT_LIMIT, "scale $scale, clip $is_clipped, opacity $opacity: $ink px of ink, off by $whole, at the edge of the clip by $cut")
         }
@@ -101,10 +98,10 @@ priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.hos
 
 @target(os: "macos")
 test "a paragraph in a window has the pixels of its glyphs at 1x" {
-    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeRenderer } { check_window(ui.BackingScale.Scale1x)? }
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } { check_window(ui.BackingScale.Scale1x) }
 }
 
 @target(os: "macos")
 test "a paragraph in a window has the pixels of its glyphs at 2x" {
-    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeRenderer } { check_window(ui.BackingScale.Retina2x)? }
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } { check_window(ui.BackingScale.Retina2x) }
 }
