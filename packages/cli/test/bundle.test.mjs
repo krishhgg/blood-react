@@ -1,7 +1,11 @@
 // The file that the build makes: where its errors are, and its size.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
-import { build, open } from './open-app.mjs';
+import { runInThisContext } from 'node:vm';
+import { bundle } from '../dist/packages/cli/src/bundle.js';
+import { build, open, withFiles } from './open-app.mjs';
 import { brokenApp, brokenPlace } from './broken-app.mjs';
 
 test('one handler that throws does not stop the others, and the error has its place in the source', async () => {
@@ -22,6 +26,19 @@ test('one handler that throws does not stop the others, and the error has its pl
       for (const listener of listeners) process.on('uncaughtException', listener);
     }
   }
+});
+
+test('the places in errors are right for an app behind a link', async () => {
+  const code = await withFiles({ 'app.tsx': `throw new Error('at the start');` }, async dir => {
+    const link = `${dir}-link`;
+    fs.symlinkSync(dir, link);
+    try {
+      return (await bundle(join(link, 'app.tsx'))).code;
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+  assert.throws(() => runInThisContext(code, { filename: 'app.js' }), ({ stack }) => /\(app\.tsx:1:7\)|at app\.tsx:1:7/.test(stack));
 });
 
 test('the file is minified on demand, and does the same', async () => {
