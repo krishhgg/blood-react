@@ -1,0 +1,45 @@
+namespace breact.coretext_check
+
+extern service Reference {
+    fn line(font: [u8], size: f64, scale: f64, text: [u8], width: u32, baseline: u32, mut pixels: [u8]) = "breact_coretext_check_line"
+}
+
+/// How far two pictures are apart: the largest step, and the sum of steps for each 1000 of ink.
+priv fn difference(ours: Picture, theirs: Vec<u8>) -> (u32, u64) {
+    let (most, sum, ink) = (0u32, 0u64, 0u64)
+    for i in 0..theirs.len() {
+        // Theirs is black on nothing, or an emoji on nothing. Ours is on white.
+        let alpha = theirs[i - i % 4 + 3].to_u32()
+        let expected = std.num.min(theirs[i].to_u32() + 255 - alpha, 255)
+        let found = ours.pixels[i].to_u32()
+        let step = if found > expected { found - expected } else { expected - found }
+        most = std.num.max(most, step)
+        sum += step.to_u64()
+        ink += (255 - expected).to_u64()
+    }
+    assert ink > 100_000
+    (most, sum * 1000 / ink)
+}
+
+@target(os: "macos")
+test "single glyphs look like a line that CoreText draws in one piece" {
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, Reference } {
+        for (name, size, scale, text) in [
+            ("Helvetica", 16_000i32, 2_000u32, "Hamburgefonstiv, AVATAR & jumps"),
+            ("Menlo", 13_000, 1_000, "let mut x = [0x1F; 32]; // ok"),
+            ("Times New Roman", 29_500, 1_500, "Quick (brown) fox à la 1:30"),
+            ("Apple Color Emoji", 32_000, 2_000, "🎉👋🏽❤️"),
+        ] {
+            let ours = Picture.new(900, 160, 0xFFFFFF)
+            let font = breact.text.Shaper.font(breact.text.FontRequest { families: name.clone(), size })
+            ours.draw(font, text, 0, true, scale, 0, 110)
+            let theirs = Vec.filled(ours.pixels.len(), 0u8)
+            Reference.line(std.bytes.of_str(name), size.to_f64() / 1000.0, scale.to_f64() / 1000.0, std.bytes.of_str(text), 900, 110, mut theirs)
+            let (most, share) = difference(ours, theirs)
+            // The painter puts a glyph on a quarter of a px, so it is off by an eighth at most.
+            assert most <= 32 && share <= 90
+            // An emoji is a picture, which is put on a whole px.
+            if name == "Apple Color Emoji" { assert most == 0 }
+        }
+    }
+}
