@@ -1,0 +1,181 @@
+/// Sends keys and what input methods call to a real but hidden window of Blood.
+namespace breact.coretext_ime_check
+
+extern service Keys {
+    fn is_us() -> i32 = "breact_coretext_ime_check_is_us"
+    fn press(key_code: u32, is_option: i32) -> i32 = "breact_coretext_ime_check_press"
+    fn mark(text: [u8], from: i32, length: i32) -> i32 = "breact_coretext_ime_check_mark"
+    fn commit(text: [u8], replaced_from: i32, replaced_length: i32) -> i32 = "breact_coretext_ime_check_commit"
+    fn unmark() -> i32 = "breact_coretext_ime_check_unmark"
+    fn ask(mut out: [i32]) -> i32 = "breact_coretext_ime_check_ask"
+}
+
+priv fn open() -> breact.host.Window needs { ui.WindowHost } {
+    breact.host.Window.open(300.0, 200.0, "input method", ui.tokens.Theme.Dark, .Standard { start_hidden: true })
+}
+
+priv fn caret(from: u32, to: u32) -> Option<breact.coretext_ime.Caret> {
+    .Some(breact.coretext_ime.Caret { x: 20_500, y: 40_000, width: 1_000, height: 24_000, selection: breact.view.Range16 { from, to } })
+}
+
+/// What the window tells us since the last time.
+priv fn events(window: breact.host.Window) -> Vec<ui.engine.HostEvent> needs { ui.WindowHost } {
+    let found: Vec<ui.engine.HostEvent> = []
+    let some: Vec<ui.engine.HostEvent> = Vec.filled(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    for _ in 0..4 {
+        let count = window.poll(0, mut some)
+        for i in 0..count { found.push(some[i]) }
+    }
+    found
+}
+
+/// What reaches the view of it.
+priv fn inputs(window: breact.host.Window) -> Vec<breact.view.Input> needs { ui.WindowHost } { inputs_of(window, events(window)) }
+
+priv fn inputs_of(window: breact.host.Window, events: Vec<ui.engine.HostEvent>) -> Vec<breact.view.Input> needs { ui.WindowHost } {
+    let found: Vec<breact.view.Input> = []
+    for i in 0..events.len() {
+        let next = if i + 1 < events.len() { Option<ui.engine.HostEvent>.Some(events[i + 1]) } else { Option<ui.engine.HostEvent>.None }
+        if breact.coretext_ime.input_of(window, events[i], next) is .Some(input) { found.push(input) }
+    }
+    found
+}
+
+priv fn preedit(text: str, from: u32, to: u32) -> breact.view.Input {
+    .Preedit { text: text.clone(), selection: breact.view.Range16 { from, to }, replaces: .None }
+}
+
+priv fn insert(text: str) -> breact.view.Input { .Insert { text: text.clone(), replaces: .None } }
+
+// Where the keys are, whatever the layout says they mean.
+const KEY_E: u32 = 14
+const KEY_J: u32 = 38
+const KEY_BACKSPACE: u32 = 51
+
+priv fn press(key_code: u32) needs { Keys } { assert Keys.press(key_code, 0) == 1 }
+
+priv fn press_option(key_code: u32) needs { Keys } { assert Keys.press(key_code, 1) == 1 }
+
+priv fn mark(text: str, from: i32, length: i32) needs { Keys } { assert Keys.mark(std.bytes.of_str(text), from, length) == 1 }
+
+priv fn repeated(text: str, times: u64) -> str {
+    let all = ""
+    for _ in 0..times { all = "$all$text" }
+    all
+}
+
+priv fn commit(text: str) needs { Keys } { assert Keys.commit(std.bytes.of_str(text), -1, 0) == 1 }
+
+@target(os: "macos")
+test "typed keys and the dead key of Option+E reach the view" {
+    provide { ui.WindowHost, Keys } {
+        let window = open()
+        defer window.close()
+        let method = breact.coretext_ime.InputMethod.new()
+        method.place(mut window, caret(0, 0))
+        let _ = inputs(window)
+        // This needs the layout of the user, which we do not change.
+        assert Keys.is_us() == 1
+        press(KEY_J)
+        assert inputs(window) == [insert("j")]
+        press_option(KEY_E)
+        assert inputs(window) == [preedit("´", 1, 1)]
+        press(KEY_E)
+        assert inputs(window) == [insert("é")]
+        press_option(KEY_E)
+        press(KEY_J)
+        // There is no j with an accent, so it is a j and U+0301.
+        assert inputs(window) == [insert("j\u{301}")]
+        // Backspace makes the accent final and then comes itself, so that the field deletes it.
+        press_option(KEY_E)
+        press(KEY_BACKSPACE)
+        let after = events(window)
+        assert inputs_of(window, after) == [insert("´")]
+        let last = after[after.len() - 1]
+        assert last.kind == ui.engine.EV_KEY && last.a == ui.tokens.KEY_BACKSPACE.to_i32()
+        press(KEY_J)
+        assert inputs(window) == [insert("j")]
+    }
+}
+
+@target(os: "macos")
+test "a composition with candidates reaches the view" {
+    provide { ui.WindowHost, Keys } {
+        let window = open()
+        defer window.close()
+        let method = breact.coretext_ime.InputMethod.new()
+        method.place(mut window, caret(3, 3))
+        let _ = inputs(window)
+        mark("に", 1, 0)
+        assert inputs(window) == [preedit("に", 1, 1)]
+        // UTF-16 on both sides: 𠮷 has two units.
+        mark("𠮷日本", 2, 1)
+        assert inputs(window) == [preedit("𠮷日本", 2, 3)]
+        let answers: Vec<i32> = Vec.filled(8, 0)
+        assert Keys.ask(mut answers) == 1
+        assert answers == [5, 1, 3, 4, 20_500, 40_000, 1_000, 24_000]
+        commit("𠮷日本")
+        assert inputs(window) == [insert("𠮷日本")]
+        // Several in one go keep their order.
+        mark("か", 1, 0)
+        commit("か")
+        commit("🎉")
+        mark("k", 1, 0)
+        assert inputs(window) == [insert("か"), insert("🎉"), preedit("k", 1, 1)]
+        mark("", 0, 0)
+        assert inputs(window) == [preedit("", 0, 0)]
+        // Without a composition the selection is the one of the field.
+        method.place(mut window, caret(2, 7))
+        assert Keys.ask(mut answers) == 1 && answers[0] == 2 && answers[1] == 5 && answers[2] == -1
+    }
+}
+
+@target(os: "macos")
+test "leaving a field drops its composition" {
+    provide { ui.WindowHost, Keys } {
+        let window = open()
+        defer window.close()
+        let method = breact.coretext_ime.InputMethod.new()
+        method.place(mut window, caret(0, 0))
+        let _ = inputs(window)
+        let answers: Vec<i32> = Vec.filled(8, 0)
+        mark("ka", 2, 0)
+        method.stop(mut window)
+        // Also the event that was on its way.
+        assert inputs(window) == []
+        assert Keys.ask(mut answers) == 1 && answers[0] == 0 && answers[2] == -1
+        mark("ki", 2, 0)
+        assert inputs(window) == [preedit("ki", 2, 2)]
+        method.place(mut window, .None)
+        assert Keys.ask(mut answers) == 1 && answers[0] == -1 && answers[2] == -1
+        // No field, no dead key.
+        press_option(KEY_E)
+        assert inputs(window) == []
+    }
+}
+
+// Not how it should be. If one of these fails after an update of Blood, `input_of` can say more than before.
+@target(os: "macos")
+test "what the window of Blood keeps from us" {
+    provide { ui.WindowHost, Keys } {
+        let window = open()
+        defer window.close()
+        let method = breact.coretext_ime.InputMethod.new()
+        method.place(mut window, caret(4, 4))
+        let _ = inputs(window)
+        // The accent menu of a held key replaces the letter before the caret. The range is lost.
+        assert Keys.commit(std.bytes.of_str("é"), 3, 1) == 1
+        assert inputs(window) == [insert("é")]
+        // This keeps the text, and looks like a composition that was deleted.
+        mark("ka", 2, 0)
+        let _ = inputs(window)
+        assert Keys.unmark() == 1
+        assert inputs(window) == [preedit("", 0, 0)]
+        // 1,200 bytes. The end is lost, but no half character arrives.
+        commit(repeated("日", 400))
+        assert inputs(window) == [insert(repeated("日", 341))]
+        // 20 texts before the next look at the events.
+        for _ in 0..20 { commit("x") }
+        assert inputs(window).len() == 16
+    }
+}
