@@ -7,6 +7,7 @@ Workspace {
         "pkg/scene",
         "pkg/paint",
         "pkg/view",
+        "pkg/view_check",
         "pkg/layout",
         "pkg/layout_check",
         "pkg/host",

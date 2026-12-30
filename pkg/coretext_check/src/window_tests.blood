@@ -68,7 +68,7 @@ priv fn check_window(backing: ui.BackingScale) needs { ui.WindowHost, breact.hos
     let paragraph = breact.text.Paragraph.shape(mut words, move content, move spans)
     let lines = paragraph.lines(280_000, .None)
     assert lines.lines.len() >= 3 && lines.height <= HEIGHT.to_i64() * 1000
-    let glyphs = paragraph.glyphs(lines, .Left, .Clip, mut words)
+    let glyphs = paragraph.glyphs(lines, .Left, .Clip)
     assert glyphs.len() > 60
 
     // The colors have different shades. The second time, the glyphs come from the atlas.
