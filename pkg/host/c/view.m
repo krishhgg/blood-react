@@ -195,7 +195,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
     bool takesText;
     NSRange selected, marked;
-    // The frames of the display that the link gave, for tests.
+    // The frames of the display that the link gave.
     uint32_t ticks;
     NSRect caret;
 }
@@ -647,6 +647,8 @@ uint32_t breact_host_view_set_frames(uint64_t handle, uint32_t isOn) {
     return 0;
 }
 
+uint32_t breact_host_view_frames(uint64_t handle) { return viewOf(handle)->ticks; }
+
 uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t length) {
     @autoreleasepool {
         NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
@@ -703,8 +705,6 @@ static void drive(NSEvent *event) {
     }];
     [NSApp postEvent:event atStart:NO];
 }
-
-uint32_t breact_host_drive_ticks(uint64_t handle) { return viewOf(handle)->ticks; }
 
 // The clipboard of the user stays as it is.
 void breact_host_drive_clipboard(uint64_t handle) {

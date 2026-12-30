@@ -38,18 +38,16 @@ pub struct Line {
     pub text: str
 }
 
-/// JavaScript can't wake the window yet, so it looks for news this often.
-const LONGEST_WAIT_MS: u64 = 8
-
 /// The script after the app throws this. Then the app has run, and nothing that it does to `console` can hide that.
 const LOADED: str = "blood-react: the app is loaded"
 
 /// Opens the window, and starts the bundle in it. `name` is the one that the bundle has in stacks.
 pub fn App.open(name: str, move bundle: Vec<u8>, options: Options = Options {}) -> App
-needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } fails { OpenError } {
+needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake } fails { OpenError } {
     let window = breact.host.Window.open(options.width, options.height, "Blood React")
     if !window.is_open() { fail OpenError { text: "this system has no window for the app" } }
-    let runtime = breact.js.Runtime.start(breact.js.Config {}) catch {
+    let waker = window.waker()
+    let runtime = breact.js.Runtime.start(breact.js.Config { wake: waker.function, wake_arg: waker.argument }) catch {
         breact.js.StartError { text } => {
             window.close()
             fail OpenError { text }
@@ -64,7 +62,8 @@ needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView
 
 /// Stops JavaScript wherever it is.
 pub fn App.close(move app: App) needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } {
-    let App { window, runtime, .. } = move app
+    let App { window, runtime, page, .. } = move app
+    page.close(runtime)
     runtime.close()
     window.close()
 }
@@ -73,10 +72,13 @@ pub fn App.close(move app: App) needs { ui.WindowHost, breact.host.NativeView, b
 /// that the program should end with, once it should.
 pub fn App.turn(mut app: App, most_ms: u64) -> Option<u8>
 needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock } {
+    // Also if the window had no room for the last frame, or the renderer starts anew.
+    app.window.set_frames(app.is_due || app.page.wants_frames(app.runtime))
     app.window.wait(std.num.min(most_ms, app.sleep_ms()))
     if app.window.is_closing { return .Some(0) }
     while app.window.next() is .Some(input) { app.page.input(app.runtime, move input) }
     app.fit()
+    if app.window.take_frame() { app.page.frame(app.runtime) }
     app.page.turn(app.runtime)
     if app.page.take_frame() { app.is_due = true }
     app.window.set_cursor(app.page.cursor())
@@ -138,14 +140,8 @@ priv fn App.read_logs(mut app: App) -> bool {
 
 priv fn App.draw(mut app: App) needs { ui.WindowHost, breact.host.NativeRenderer, breact.host.NativeView, breact.paint.GlyphSource } {
     app.painter.paint(app.page.scene(), app.size.scale, app.size.device_width, app.size.device_height)
-    match app.window.draw(mut app.painter, breact.host.PresentOptions { offscreen: app.options.is_hidden }) {
-        .Ok(.Drawn) => {
-            app.is_due = false
-            app.window.set_frames(false)
-        }
-        // The next frame of the display has room for it, or the renderer starts anew.
-        _ => app.window.set_frames(true)
-    }
+    let shown = app.window.draw(mut app.painter, breact.host.PresentOptions { offscreen: app.options.is_hidden })
+    app.is_due = !(shown is .Ok(.Drawn))
 }
 
 priv fn wire_size(size: breact.host.Size) -> breact.wire.Size {

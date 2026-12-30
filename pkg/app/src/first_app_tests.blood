@@ -68,7 +68,7 @@ test "the first app" {
     let (path, pictures) = provide { std.sys.SystemEnv } { (std.sys.Env.var("BREACT_FIRST_APP").unwrap_or(""), std.sys.Env.var("BREACT_PICTURES").unwrap_or("")) }
     if !is_mac() || path == "" { return }
     let bundle = provide { std.sys.Host } { std.sys.Fs.read(path)? }
-    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         let app = App.open("app.js", move bundle, Options { is_hidden: true })?
         defer app.close()
         app.window.drive_clipboard()
@@ -108,7 +108,7 @@ priv fn App.shown(app: App, letters: Letters) -> str { std.text.join([seen.text.
 priv fn App.expect_color(mut app: App, beside: Seen, expected: (u8, u8, u8))
 needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
     let end = std.perf.now_ns() + 10_000_000_000
-    while app.color_beside(beside) != expected && std.perf.now_ns() < end { assert app.turn(LONGEST_WAIT_MS) is .None }
+    while app.color_beside(beside) != expected && std.perf.now_ns() < end { assert app.turn(1_000) is .None }
     let found = app.color_beside(beside)
     std.test.assert_msg(found == expected, "beside ${beside.text}: $found, but not $expected")
 }

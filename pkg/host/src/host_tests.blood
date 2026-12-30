@@ -513,12 +513,12 @@ test "a visible window gets the focus, each input once, and the frames of the di
         window.set_frames(true)
         let has_link = window.has_link
         // What the display gives if nobody draws.
-        let before = NativeDriver.ticks(window.view)
+        let before = NativeView.frames(window.view)
         let start = std.perf.now_ns()
         while std.perf.now_ns() - start < 500_000_000 { window.wait(100) }
-        let without = NativeDriver.ticks(window.view) - before
+        let without = NativeView.frames(window.view) - before
         let (drawn, longest) = (0u32, 0u64)
-        let before = NativeDriver.ticks(window.view)
+        let before = NativeView.frames(window.view)
         let start = std.perf.now_ns()
         while std.perf.now_ns() - start < 500_000_000 {
             window.wait(100)
@@ -528,7 +528,7 @@ test "a visible window gets the focus, each input once, and the frames of the di
             if window.draw(mut painter) is .Ok(.Drawn) { drawn += 1 }
             longest = std.num.max(longest, std.perf.now_ns() - from)
         }
-        let ticks = NativeDriver.ticks(window.view) - before
+        let ticks = NativeView.frames(window.view) - before
         window.set_frames(false)
         let idle = window.wakes()
         let _ = window.inputs()
@@ -688,6 +688,13 @@ test "a hidden window that wants frames gets them from the clock, and none after
         window.set_frames(true)
         let frames = window.wakes()
         std.test.assert_msg(frames >= 10 && frames <= 30, "$frames frames")
+        let (start, taken) = (std.perf.now_ns(), 0u32)
+        while std.perf.now_ns() - start < 300_000_000 {
+            window.wait(5)
+            if window.take_frame() { taken += 1 }
+            assert !window.take_frame()
+        }
+        std.test.assert_msg(taken >= 8 && taken <= 19, "$taken frames taken")
         window.set_frames(false)
         let idle = window.wakes()
         std.test.assert_msg(idle <= 5, "$idle times without frames")

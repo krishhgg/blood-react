@@ -17,6 +17,10 @@ pub struct Window {
     priv has_frames: bool = false
     /// Whether the display wakes us at each frame. If not, `wait` counts the time.
     priv has_link: bool = false
+    /// The number of the last frame if the display counts, or else its time.
+    priv last_frame: u64 = 0
+    /// Whether it began since `take_frame`.
+    priv is_new_frame: bool = false
     /// The user wants to close the window or end the app.
     pub is_closing: bool = false
 }
@@ -111,8 +115,9 @@ pub fn Window.size(window: Window) -> Size needs { ui.WindowHost, NativeView } {
 /// new size, and that has to draw before it returns, or the old picture stays.
 pub fn Window.wait(mut window: Window, wait_ms: u64, on_live: std.ffi.CFn<ui.LiveEventCAbi> = std.ffi.CFn.null<ui.LiveEventCAbi>(), context: u64 = 0) needs { ui.WindowHost, NativeView } {
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
-    let longest = if window.has_frames && !window.has_link { std.num.min(wait_ms, FRAME_MS) } else { wait_ms }
+    let longest = if window.has_frames && !window.has_link { std.num.min(wait_ms, window.next_frame_ms()) } else { wait_ms }
     let count = window.inner.poll_live(longest, mut events, on_live, context)
+    window.count_frame()
     for event in events[0..count] {
         if event.kind == ui.engine.EV_QUIT { window.is_closing = true }
         if event.kind == ui.engine.EV_MODS && window.view != 0 {
@@ -123,14 +128,38 @@ pub fn Window.wait(mut window: Window, wait_ms: u64, on_live: std.ffi.CFn<ui.Liv
     }
 }
 
-priv const FRAME_MS: u64 = 16
+priv const FRAME_NS: u64 = 16_000_000
 
 /// Lets `wait` return at each frame of the display, for animations, and after `Shown.Skipped`.
 pub fn Window.set_frames(mut window: Window, is_on: bool) needs { NativeView } {
     if window.has_frames == is_on { return }
     window.has_frames = is_on
+    window.is_new_frame = false
     // A display doesn't count frames for a window that it doesn't show.
     window.has_link = window.view != 0 && NativeView.set_frames(window.view, if is_on && window.is_shown { 1 } else { 0 }) == 1 && window.is_shown
+    window.last_frame = if window.has_link { NativeView.frames(window.view).to_u64() } else { std.perf.now_ns() }
+}
+
+/// Whether a frame of the display began since the last call. Always false without `set_frames`.
+pub fn Window.take_frame(mut window: Window) -> bool { std.mem.replace(mut window.is_new_frame, false) }
+
+priv fn Window.count_frame(mut window: Window) needs { NativeView } {
+    if !window.has_frames { return }
+    if window.has_link {
+        let count = NativeView.frames(window.view).to_u64()
+        if count == window.last_frame { return }
+        window.last_frame = count
+    } else {
+        if window.next_frame_ms() > 0 { return }
+        window.last_frame = std.perf.now_ns()
+    }
+    window.is_new_frame = true
+}
+
+/// How long the next frame takes if no display counts them.
+priv fn Window.next_frame_ms(window: Window) -> u64 {
+    let passed = std.perf.now_ns() - window.last_frame
+    if passed >= FRAME_NS { 0 } else { (FRAME_NS - passed + 999_999) / 1_000_000 }
 }
 
 /// Lets `wait` return, from any thread. It works until the window closes, and does nothing after that.
