@@ -55,7 +55,7 @@ Keep internal implementation details out of the map. Name only user entry points
 - [Tailwind classes](./tailwind-classes.md) covers class names, themes, variants and what V1 cannot carry.
 - [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Text](./text.md) covers white space, line breaks, sizes, alignment, directions, carets and selections of shaped text, compared with Chromium, and the kept words.
-- [Text on the Mac](./coretext.md) covers the fonts, widths and heights of text shaped with CoreText, compared with Chrome.
+- [Text on the Mac](./coretext.md) covers the fonts, widths, heights and pixels of text shaped and drawn with CoreText, compared with Chrome.
 - [Painting](./painting.md) covers how a scene of boxes, borders, clips, faded groups and glyphs becomes pixels with Metal, compared with a slow painter on the CPU.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.

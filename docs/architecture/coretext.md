@@ -1,10 +1,10 @@
 # Text on the Mac
 
-**Status: shaping works.** [`pkg/coretext`](../../pkg/coretext/src/shaper.blood) is the `Shaper` of the [text engine](text-engine.md) for macOS. Nothing calls it but tests.
+**Status: shaping and drawing of glyphs work.** [`pkg/coretext`](../../pkg/coretext/src/shaper.blood) is the `Shaper` of the [text engine](text-engine.md) and the `GlyphSource` of the painter for macOS. No app uses them yet.
 
 ## How it works
 
-- `Fonts.Opened` keeps the opened fonts until its `provide` block ends. `Shaper` needs it, and so will the masks of glyphs. Only one thread at a time may use them.
+- `Fonts.Opened` keeps the opened fonts until its `provide` block ends. `Shaper` and `Masks` need it, and must get the same one. Only one thread at a time may use them.
 - A **font** is what was asked for: families, size, weight and `letter-spacing`. A **face** is a font of the system in one size. The painter only gets faces.
 - Each word is one line of CoreText with a forced direction. CoreText finds the fallback fonts: first in the list of the families, then its own.
 - A cluster starts only where no glyph before it belongs to later text, and never inside of a character with its marks. Invisible characters are clusters without glyphs and width.
@@ -21,6 +21,19 @@ The weight of a family is the nearest one by the rules of CSS Fonts. The font of
 
 Heights are rounded to whole px. Times, Helvetica and Courier get 15% more ascent, as in browsers on the Mac.
 
+## Drawing glyphs
+
+`Masks` draws one glyph at a time, at one of four places within a device px. The painter keeps the pixels in its atlas. A glyph that is wider or higher than 2048 device px is not drawn.
+
+Chrome's smoothing on the Mac depends on the color of the text, but not on what is behind it. We measured it with 240 colors:
+
+- The first two bits of each channel give a lightness with four steps, `shade` 1 to 4.
+- CoreText draws the glyph in black on white with its smoothing, which makes it thicker.
+- A curve for each step turns that into coverage. It undoes a gamma of 2, and then corrects for sRGB as if the text had a lightness of 0, 1/7, 2/7 or 3/7 on its opposite. This gives the measured curves to 1 of 255.
+- `shade` 0 is the plain coverage. Chrome takes it for `-webkit-font-smoothing: antialiased`. **Open:** the class `antialiased` of Tailwind does nothing yet.
+
+Emoji are drawn with the font in the size that they have on the screen, as small ones have other proportions.
+
 ## Compared with Chrome
 
 `scripts/compare-coretext.mjs`, macOS 26.2 and Chrome 159. A text counts only if its height is the same and its width is within 0.02 px for each word.
@@ -33,7 +46,19 @@ Heights are rounded to whole px. Times, Helvetica and Courier get 15% more ascen
 | other scripts and emoji | 88 of 162 |
 | the same with `letter-spacing` | 22 of 54 |
 
+The pixels of single words, in 5 font lists at 5 sizes and weights, and in 6 pairs of colors or with `antialiased`. A word counts only if no channel of any px is off by more than 2 of 255.
+
+| Words | At 1x | At 2x |
+| --- | --- | --- |
+| smoothed | 294 of 300 | 288 of 300 |
+| `antialiased` | 49 of 50 | 48 of 50 |
+| emoji at 24, 32 and 48 px | 12 of 12 | 12 of 12 |
+
+The other 21 are in the font of the system at 14 px and 36 px, where some letters are a quarter of a px further left or right. The comparison moves a word up or down if that fits better: 154 of the 350 words at 2x and all emoji. See the first of the differences.
+
 Known differences:
+
+- **Heights at 2x:** Chrome rounds ascent and descent to device px, so to half CSS px. We round to CSS px, as Chrome does at 1x. So text can be 1 or 2 device px higher or lower on a Retina display.
 
 - **A mark that the font doesn't have**, such as `e\u030b` in Georgia, comes from another font and can have a width of its own.
 - **The font of the system** is up to 0.06% narrower or wider at some sizes and weights, most of all at 29.5 px.
@@ -46,6 +71,6 @@ Known differences:
 
 ## Speed and memory
 
-Shaping a word takes 2 to 11 µs in the median (1,000 samples each for five words in Latin, Japanese, Arabic and emoji; the largest one was 653 µs). 150 rounds of opening fonts, shaping and closing kept the process at 5,200 KiB.
+Shaping a word takes 2 to 11 µs in the median (1,000 samples each for five words in Latin, Japanese, Arabic and emoji; the largest one was 653 µs). A mask takes 8 µs on average (3,000 letters at 16 px and 2x; the largest one was 506 µs). 150 rounds of opening fonts, shaping and closing kept the process at 5,200 KiB.
 
 **Open:** a font stays open until the end. 300 sizes of one font took 17 MB, so an app that animates the size of a font would grow.

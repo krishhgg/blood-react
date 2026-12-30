@@ -5,6 +5,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "breact.text" }
+        Dep { name: "breact.paint" }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["breact_coretext_*"]

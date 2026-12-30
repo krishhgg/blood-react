@@ -1,12 +1,15 @@
-/// Test program: says how wide and how high texts are with the fonts of this Mac. `scripts/compare-coretext.mjs` runs
-/// it and compares them with the ones of Chrome.
+/// Test program: says how wide and how high texts are with the fonts of this Mac, or draws them.
+/// `scripts/compare-coretext.mjs` runs it and compares the answers with Chrome.
 namespace breact.coretext_check
 
 /// Each line has the families, the size and the `letter-spacing` in 1/1000 px, the weight, and a text. The answer
 /// is the width of the text, and its height as a line with `line-height: normal`.
+///
+/// If a line also has the scale in thousandths, the colors of the text and of the ground, 1 for plain glyphs, and a
+/// width and a height in device px, the answer is a picture: B, G, R, A for each px. The text starts 10 CSS px from the left.
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, breact.text.Refused } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper } {
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks } {
         let words = breact.text.Words.new()
         for line in input.lines() {
             let fields = line.split("\t")
@@ -16,6 +19,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
                 letter_spacing: std.num.parse_i64(fields[2])?.to_i32(),
                 weight: std.num.parse_i64(fields[3])?.to_u32(),
             })
+            if fields.len() > 5 {
+                let numbers = [std.num.parse_i64(field)?.to_i32() for field in fields[6..11]]
+                let scale = std.num.parse_i64(fields[5])?.to_u32()
+                let picture = Picture.new(numbers[3], numbers[4], numbers[1].to_u32())
+                let baseline = breact.text.Shaper.span(font).ascent / 1_000 * scale.to_i32() / 1_000
+                picture.draw(font, fields[4], numbers[0].to_u32(), numbers[2] == 1, scale, 10_000, baseline)
+                std.sys.Stdio.write_out(picture.pixels)?
+                continue
+            }
             let (width, height) = measure(mut words, font, fields[4])?
             std.sys.Stdio.write_out("$width $height\n")?
         }

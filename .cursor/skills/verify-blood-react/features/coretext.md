@@ -1,11 +1,13 @@
 # Text on the Mac
 
-Contributors can check that `pkg/coretext` shapes text with the installed fonts as Chrome does on the same Mac. No app uses the package yet.
+Contributors can check that `pkg/coretext` shapes and draws text with the installed fonts as Chrome does on the same Mac. No app uses the package yet.
 
 ## Sub-features
 
 - `coretext-blood` checks widths, heights, weights, `letter-spacing`, ligatures, both directions, fallback fonts, emoji, invisible characters and extreme sizes.
+- `coretext-masks` checks the pixels of single glyphs: their place, smoothing and colors, and that together they look like a line that CoreText draws in one piece.
 - `coretext-chrome` compares the widths and heights of 1,836 texts with Chrome: 12 font lists, 7 sizes, 8 weights and `letter-spacing` in Latin, and other scripts and emoji in three lists.
+- `coretext-pixels` compares the pixels of 362 words and emoji with Chrome, at 1x and at 2x.
 
 ## How to get to it (user POV)
 
@@ -15,8 +17,8 @@ Run the checks from the checkout root on a Mac. [Text on the Mac](../../../../do
 
 Preconditions: Use macOS, Node 22 and Blood 0.0.23. No window opens.
 
-- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext/`. Expect all tests to pass, with zero skips and refusals.
-- **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It lists each text that differs and exits with 1 if there are any. Compare the counts and the kinds of texts with the known differences.
+- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext/ pkg/coretext_check/`. Expect all tests to pass, with zero skips and refusals.
+- **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 10 seconds. It lists each text and each word that differs and exits with 1 if there are any. Compare the counts and the kinds of texts with the known differences.
 
 ## Gotchas
 

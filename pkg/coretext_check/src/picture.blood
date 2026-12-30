@@ -1,0 +1,55 @@
+/// Puts the glyphs of a text together as the painter does.
+namespace breact.coretext_check
+
+/// px with B, G, R in sRGB, and alpha.
+pub struct Picture {
+    pub width: i32
+    pub height: i32
+    pub pixels: Vec<u8>
+}
+
+/// `color` and `ground` are 0xRRGGBB.
+pub fn Picture.new(width: i32, height: i32, ground: u32) -> Picture {
+    let pixels: Vec<u8> = []
+    for _ in 0..width * height { for channel in 0u32..4 { pixels.push(channel_of(ground, channel)) } }
+    Picture { width, height, pixels }
+}
+
+/// Blue, green, red, and an alpha of 255.
+priv fn channel_of(color: u32, channel: u32) -> u8 { if channel == 3 { 255 } else { ((color >> (8 * channel)) & 255).to_u8() } }
+
+/// Draws a text in one direction. `x` is in 1/1000 CSS px, and `baseline` in device px.
+pub fn Picture.draw(mut picture: Picture, font: u32, text: str, color: u32, is_plain: bool, scale: u32, x: i32, baseline: i32) needs { breact.text.Shaper, breact.paint.GlyphSource } {
+    let (clusters, glyphs): (Vec<breact.text.Cluster>, Vec<breact.text.ShapedGlyph>) = ([], [])
+    breact.text.Shaper.shape(font, text, false, mut clusters, mut glyphs)
+    let shade = if is_plain { 0u32 } else { breact.paint.GlyphSource.shade(channel_of(color, 2), channel_of(color, 1), channel_of(color, 0)) }
+    for glyph in glyphs {
+        let quarters = nearest((x + glyph.x).to_i64() * scale.to_i64() * 4)
+        let pixels: Vec<u8> = []
+        let mask = breact.paint.GlyphSource.mask(glyph.face, glyph.id, scale, (quarters & 3).to_u32(), shade, mut pixels)
+        picture.put(mask, pixels, (quarters >> 2) + mask.left, baseline + nearest(glyph.y.to_i64() * scale.to_i64()) + mask.top, color)
+    }
+}
+
+/// Of a number in millionths. Halves go up, as in the painter.
+priv fn nearest(millionths: i64) -> i32 { ((millionths + 500_000_000_500_000) / 1_000_000 - 500_000_000).to_i32() }
+
+priv fn Picture.put(mut picture: Picture, mask: breact.paint.Mask, pixels: Vec<u8>, left: i32, top: i32, color: u32) {
+    for row in 0..mask.height.to_i32() {
+        for column in 0..mask.width.to_i32() {
+            let (x, y) = (left + column, top + row)
+            if x < 0 || y < 0 || x >= picture.width || y >= picture.height { continue }
+            let from = (row * mask.width.to_i32() + column).to_u64()
+            let to = (y * picture.width + x).to_u64() * 4
+            for channel in 0u64..4 {
+                let under = picture.pixels[to + channel].to_u32()
+                let (over, alpha) = if mask.is_color {
+                    (pixels[from * 4 + channel].to_u32() * 255, pixels[from * 4 + 3].to_u32())
+                } else {
+                    (channel_of(color, channel.to_u32()).to_u32() * pixels[from].to_u32(), pixels[from].to_u32())
+                }
+                picture.pixels[to + channel] = std.num.min((over + under * (255 - alpha) + 127) / 255, 255).to_u8()
+            }
+        }
+    }
+}

@@ -1,4 +1,4 @@
-/* Fonts and shaping with CoreText. One thread at a time may use a store. All lengths are thousandths of a CSS px. */
+/* Fonts, shaping and drawing with CoreText. One thread at a time may use a store. All lengths are thousandths of a CSS px. */
 #ifndef BREACT_CORETEXT_H
 #define BREACT_CORETEXT_H
 
@@ -25,5 +25,12 @@ void breact_coretext_metrics(uint64_t store, uint32_t face, int32_t *out, size_t
 uint64_t breact_coretext_shape(uint64_t store, uint32_t font, const uint8_t *text, size_t len, int32_t is_right_to_left,
                                int32_t has_letter_spacing);
 void breact_coretext_take(uint64_t store, int32_t *out, size_t len);
+
+/* Draws a glyph and returns how many bytes `take_pixels` gives. `out` gets left, top, width, height, and 1 if it has
+ * colors of its own. `scale` is in thousandths, `place` in quarters of a device px, and `shade` is 0 to 4: see
+ * masks.blood. A glyph that is empty, unknown or larger than 2048 px has no pixels. */
+uint64_t breact_coretext_mask(uint64_t store, uint32_t face, uint32_t id, uint32_t scale, uint32_t place, uint32_t shade,
+                              int32_t *out, size_t len);
+void breact_coretext_take_pixels(uint64_t store, uint8_t *out, size_t len);
 
 #endif

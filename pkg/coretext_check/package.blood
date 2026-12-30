@@ -6,6 +6,16 @@ Package {
     caps: [.Stdio]
     deps: [
         Dep { name: "breact.text" }
+        Dep { name: "breact.paint" }
         Dep { name: "breact.coretext", allow_ffi: true }
     ]
+    ffi: .Some { value: Ffi {
+        symbols: ["breact_coretext_check_*"]
+        macos: Link {
+            c_sources: ["c/line.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+            frameworks: ["CoreFoundation", "CoreGraphics", "CoreText"]
+        }
+    } }
 }

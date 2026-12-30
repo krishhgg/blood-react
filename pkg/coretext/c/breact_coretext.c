@@ -13,6 +13,8 @@ extern void objc_autoreleasePoolPop(void *pool);
 #define MOST_SIZE 10000000
 #define WEIGHT_AXIS 0x77676874 /* wght */
 #define NO_GLYPH 0xFFFF
+#define MOST_PIXELS 2048
+#define SHADES 5
 
 typedef struct {
     CTFontRef font;
@@ -42,6 +44,9 @@ typedef struct {
     CFMutableDictionaryRef font_numbers, font_faces, face_numbers;
     int32_t *out;
     size_t out_count, out_room;
+    uint8_t *pixels;
+    size_t pixel_count;
+    uint8_t curves[SHADES][256];
 } Store;
 
 /* Room for one more. There is no way on without memory, as in Blood. */
@@ -66,8 +71,28 @@ static int32_t clamped(int64_t number) {
 /* CoreText takes a size of 0 as 12. */
 static double points(int32_t size) { return size > 0 ? size / 1000.0 : 1; }
 
+/* ---------- The store ---------- */
+
+static double to_srgb(double light) { return light <= 0.0031308 ? 12.92 * light : 1.055 * pow(light, 1 / 2.4) - 0.055; }
+
+static double to_light(double srgb) { return srgb <= 0.04045 ? srgb / 12.92 : pow((srgb + 0.055) / 1.055, 2.4); }
+
+/* What Chrome makes of the coverage that CoreText draws for smoothed text. First it undoes a gamma of 2. Then it takes
+ * the coverage that looks right for a text of this lightness on its opposite. Measured, see docs/architecture/coretext.md. */
+static void fill_curve(uint8_t *curve, double text) {
+    double ground = 1 - text;
+    for (int i = 0; i < 256; i++) {
+        double rest = 1 - i / 255.0;
+        double coverage = round(255 * (1 - rest * rest)) / 255;
+        double mixed = to_srgb(to_light(text) * coverage + to_light(ground) * (1 - coverage));
+        curve[i] = (uint8_t)lround(255 * (mixed - ground) / (text - ground));
+    }
+}
+
 uint64_t breact_coretext_open(void) {
     Store *store = allocated(1, sizeof *store);
+    for (int i = 0; i < 256; i++) store->curves[0][i] = (uint8_t)i;
+    for (int shade = 1; shade < SHADES; shade++) fill_curve(store->curves[shade], (shade - 1) / 7.0);
     store->font_numbers = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, 0);
     store->font_faces = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, 0);
     store->face_numbers = CFDictionaryCreateMutable(0, 0, &kCFTypeDictionaryKeyCallBacks, 0);
@@ -84,6 +109,7 @@ void breact_coretext_close(uint64_t handle) {
     free(store->fonts);
     free(store->faces);
     free(store->out);
+    free(store->pixels);
     free(store);
 }
 
@@ -509,4 +535,114 @@ uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, const uint8_t *
 void breact_coretext_take(uint64_t handle, int32_t *out, size_t len) {
     Store *store = (Store *)(uintptr_t)handle;
     memcpy(out, store->out, (len < store->out_count ? len : store->out_count) * sizeof *out);
+}
+
+/* ---------- Drawing ---------- */
+
+typedef struct {
+    int64_t left, top, right, bottom;
+} Box;
+
+/* The device px that a glyph may touch, or an empty box. Smoothing makes it a bit larger than its outline. */
+static Box box_of(CTFontRef font, CGGlyph glyph, double scale, double shift) {
+    CGRect bounds = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, 0, 1);
+    double left = CGRectGetMinX(bounds) * scale + shift, right = CGRectGetMaxX(bounds) * scale + shift;
+    double top = -CGRectGetMaxY(bounds) * scale, bottom = -CGRectGetMinY(bounds) * scale;
+    /* Written so that no number at all is refused too. */
+    if (!(right > left && bottom > top && right - left <= MOST_PIXELS && bottom - top <= MOST_PIXELS)) return (Box){0};
+    if (!(fabs(left) < 1e6 && fabs(top) < 1e6)) return (Box){0};
+    return (Box){(int64_t)floor(left) - 2, (int64_t)floor(top) - 2, (int64_t)ceil(right) + 2, (int64_t)ceil(bottom) + 2};
+}
+
+/* Draws the glyph into `pixels`: black on white, or in its colors on nothing. */
+static int draw(CTFontRef font, CGGlyph glyph, double scale, double shift, Box box, int is_color, int is_smooth, uint8_t *pixels) {
+    size_t width = (size_t)(box.right - box.left), height = (size_t)(box.bottom - box.top);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(is_color ? kCGColorSpaceSRGB : kCGColorSpaceGenericGrayGamma2_2);
+    uint32_t info = is_color ? (uint32_t)kCGImageAlphaPremultipliedFirst | (uint32_t)kCGBitmapByteOrder32Little : (uint32_t)kCGImageAlphaNone;
+    CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8, width * (is_color ? 4 : 1), space, info);
+    CGColorSpaceRelease(space);
+    if (!context) return 0;
+    if (!is_color) memset(pixels, 255, width * height);
+    CGContextSetAllowsFontSmoothing(context, true);
+    CGContextSetShouldSmoothFonts(context, is_smooth);
+    CGContextSetAllowsFontSubpixelPositioning(context, true);
+    CGContextSetShouldSubpixelPositionFonts(context, true);
+    CGContextSetAllowsFontSubpixelQuantization(context, false);
+    CGContextSetShouldSubpixelQuantizeFonts(context, false);
+    CGContextTranslateCTM(context, (double)-box.left + shift, (double)box.bottom);
+    CGContextScaleCTM(context, scale, scale);
+    CTFontDrawGlyphs(font, &glyph, &CGPointZero, 1, context);
+    CGContextRelease(context);
+    return 1;
+}
+
+static int is_empty(const uint8_t *bytes, size_t count, size_t step, size_t size) {
+    for (size_t i = 0; i < count; i++) {
+        for (size_t j = 0; j < size; j++) {
+            if (bytes[i * step + j]) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Moves the part that is not empty to the start of `pixels`. */
+static Box trimmed(uint8_t *pixels, Box box, size_t size) {
+    size_t row = (size_t)(box.right - box.left) * size, height = (size_t)(box.bottom - box.top), first = 0;
+    while (first < height && is_empty(pixels + first * row, row, 1, 1)) first++;
+    if (first == height) return (Box){0};
+    while (is_empty(pixels + (height - 1) * row, row, 1, 1)) height--;
+    size_t from = 0, to = row;
+    while (is_empty(pixels + first * row + from, height - first, row, size)) from += size;
+    while (is_empty(pixels + first * row + to - size, height - first, row, size)) to -= size;
+    for (size_t y = first; y < height; y++) memmove(pixels + (y - first) * (to - from), pixels + y * row + from, to - from);
+    return (Box){box.left + (int64_t)(from / size), box.top + (int64_t)first, box.left + (int64_t)(to / size), box.top + (int64_t)height};
+}
+
+uint64_t breact_coretext_mask(uint64_t handle, uint32_t number, uint32_t id, uint32_t thousandths, uint32_t place, uint32_t shade,
+                              int32_t *out, size_t len) {
+    Store *store = (Store *)(uintptr_t)handle;
+    free(store->pixels);
+    store->pixels = 0;
+    store->pixel_count = 0;
+    if (len < 5) return 0;
+    memset(out, 0, 5 * sizeof *out);
+    if (number == 0 || number > store->face_count || id >= NO_GLYPH || thousandths == 0) return 0;
+    Face face = store->faces[number - 1];
+    if (face.size == 0) return 0;
+    void *pool = objc_autoreleasePoolPush();
+    double scale = thousandths / 1000.0, shift = (place & 3) / 4.0;
+    int is_color = (CTFontGetSymbolicTraits(face.font) & kCTFontTraitColorGlyphs) != 0;
+    size_t size = is_color ? 4 : 1;
+    CTFontRef font = CFRetain(face.font);
+    if (is_color) {
+        /* Emoji have other proportions when they are small, and it is the size on the screen that counts. */
+        CFRelease(font);
+        font = CTFontCreateCopyWithAttributes(face.font, points(face.size) * scale, 0, 0);
+        scale = 1;
+    }
+    Box box = box_of(font, (CGGlyph)id, scale, shift);
+    if (box.right > box.left) {
+        size_t count = (size_t)(box.right - box.left) * (size_t)(box.bottom - box.top) * size;
+        store->pixels = allocated(count, 1);
+        const uint8_t *curve = store->curves[shade < SHADES ? shade : SHADES - 1];
+        if (!draw(font, (CGGlyph)id, scale, shift, box, is_color, shade > 0, store->pixels)) count = 0;
+        for (size_t i = 0; !is_color && i < count; i++) store->pixels[i] = curve[255 - store->pixels[i]];
+        box = count ? trimmed(store->pixels, box, size) : (Box){0};
+        store->pixel_count = (size_t)(box.right - box.left) * (size_t)(box.bottom - box.top) * size;
+    }
+    if (store->pixel_count > 0) {
+        out[0] = (int32_t)box.left;
+        out[1] = (int32_t)box.top;
+        out[2] = (int32_t)(box.right - box.left);
+        out[3] = (int32_t)(box.bottom - box.top);
+        out[4] = is_color;
+    }
+    CFRelease(font);
+    objc_autoreleasePoolPop(pool);
+    return store->pixel_count;
+}
+
+void breact_coretext_take_pixels(uint64_t handle, uint8_t *out, size_t len) {
+    Store *store = (Store *)(uintptr_t)handle;
+    if (store->pixels) memcpy(out, store->pixels, len < store->pixel_count ? len : store->pixel_count);
 }
