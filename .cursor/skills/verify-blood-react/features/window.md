@@ -23,7 +23,7 @@ Preconditions:
 - The machine is a Mac whose user is logged in, with the U.S. keyboard layout.
 
 - **Hidden windows.** Run `mkdir -p "$EVIDENCE_DIR/window" && BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/host > "$EVIDENCE_DIR/window/hidden.txt"`. The last line has `failed=0` and `refused=0`.
-- **A visible window.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_RUN_VISIBLE_TESTS=1 BREACT_PICTURE="$EVIDENCE_DIR/window/visible.png" blood test --timeout 60 -k "a visible window" pkg/host > "$EVIDENCE_DIR/window/visible.txt"`. The last line has `passed=1`. The picture has a blue button on light gray. A window is on the screen and has the focus for about three seconds, so do not type then. The macOS job of CI runs this too and keeps the picture.
+- **A visible window.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_RUN_VISIBLE_TESTS=1 BREACT_PICTURE="$EVIDENCE_DIR/window/visible.png" blood test --timeout 60 -k "a visible window" pkg/host > "$EVIDENCE_DIR/window/visible.txt"`. The last line has `passed=1`. The picture has a blue button on light gray, and `visible.png.txt` says how many frames came and how long they took. A window is on the screen and has the focus for about three seconds, so do not type then. The macOS job of CI runs this too and keeps the picture.
 
 ## Gotchas
 
