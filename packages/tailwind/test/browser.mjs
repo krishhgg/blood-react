@@ -83,9 +83,30 @@ function read(properties, colors, chosen) {
     }
     return srgb.get(value);
   };
+  const UNITS = { number: '', px: 'px', percent: '%' };
+  /** Chromium keeps 32 bits of a number. This is the shortest one with the same bits, so 12.346 and not 12.345999717712402. */
+  const shortest = value => {
+    if (Number.isInteger(value)) return value;
+    let digits = 1;
+    while (Math.fround(value.toPrecision(digits)) !== Math.fround(value)) digits++;
+    return Number(value.toPrecision(digits));
+  };
   const stylesOf = index => {
-    const style = getComputedStyle(host.children[index].firstChild.firstChild);
-    return properties.map(css => colors.includes(css) ? toSrgb(style.getPropertyValue(css)) : style.getPropertyValue(css));
+    const box = host.children[index].firstChild.firstChild;
+    const style = getComputedStyle(box);
+    const typed = box.computedStyleMap();
+    return properties.map(css => {
+      const text = style.getPropertyValue(css);
+      if (colors.includes(css)) return toSrgb(text);
+      // Only the text has 0px for the width of a hidden border. The widths are whole pixels.
+      if (/^border-.*-width$/.test(css)) return text;
+      // Of other numbers it has only six digits, and it says 0px for a min-width of auto.
+      const value = typed.get(css === 'border-radius' && !text.includes(' ') ? 'border-top-left-radius' : css);
+      if (value instanceof CSSKeywordValue) return value.value;
+      if (!(value instanceof CSSUnitValue)) return text;
+      if (UNITS[value.unit] === undefined) throw new Error(`${css} is in ${value.unit}`);
+      return shortest(value.value) + UNITS[value.unit];
+    });
   };
   const plain = stylesOf(host.children.length - 1);
   const answers = chosen.map(index => Object.fromEntries(

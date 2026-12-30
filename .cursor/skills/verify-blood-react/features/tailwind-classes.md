@@ -21,14 +21,14 @@ Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as described in the
 
 - **Tests and recorded answers:** Run `corepack pnpm test`. Expect 23 passing tests and no skips in a few seconds. They cover 23,286 classes and 1,932 recorded cases.
 - **Breaks:** Run `corepack pnpm test:breaks`. Expect `ok: all 138 breaks were noticed` in about three minutes.
-- **Chromium:** After `corepack pnpm build`, set `CHROMIUM` to a `chrome-headless-shell` executable and run `node test/chromium.mjs "$CHROMIUM" --check`. Expect 14,128 cases and `ok: the translation agrees with Chromium` in about 10 seconds. It writes nothing. 336 lists have classes that conflict. There the named properties may differ, and do in 138 of them.
+- **Chromium:** After `corepack pnpm build`, set `CHROMIUM` to a `chrome-headless-shell` executable and run `node test/chromium.mjs "$CHROMIUM" --check`. Expect 14,128 cases and `ok: the translation agrees with Chromium` in about 15 seconds. It writes nothing. 336 lists have classes that conflict. There the named properties may differ, and do in 138 of them.
 - **New answers:** After a change of the cases, run it without `--check`. It writes `test/chromium.json`. Review the changed lines.
 
 ## Gotchas
 
 - `finalValues` can be wrong for the properties that `findConflicts` names, and where a class has a gap. Check all three.
 - `display` is not compared for `line-clamp-*`, because the contract drops the `display` that a browser needs there.
-- Computed values hide some mistakes: the parent has no classes, so `inherit` and `initial` mostly look the same; border widths are cut to whole pixels, and `opacity` to 0 to 1. Only the other tests cover these.
+- Computed values hide some mistakes: the parent has no classes, so `inherit`, `initial` and no value at all mostly look the same; border widths are cut to whole pixels, and `opacity` to 0 to 1. Only the other tests cover these.
 - A new version of Tailwind can change the CSS, the list of classes and the function that this package calls. Update the version and the record together.
 - The states are forced through the DevTools protocol on plain `div` elements. The checks do not cover when an element is hovered or disabled.
 - CI starts no browser and compares with the recorded answers.

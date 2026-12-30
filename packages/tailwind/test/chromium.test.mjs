@@ -30,10 +30,18 @@ test('the comparison sees the smallest wrong values', () => {
     ['font-family', '"A, B"', 'string', '"A, B"', ['A, B']],
     ['font-family', 'Arial', 'string', '"Arial"', ['arial']],
     ['width', '12.5px', 'milli_px', 12500, [12499, 12501]],
-    ['width', '100000px', 'milli_px', 100000000, [100001000]],
-    ['width', '12.5%', 'percent_milli', 12500, [12498, 12502]],
+    ['width', '100000px', 'milli_px', 100000000, [99999500, 100000500]],
+    ['width', '50%', 'percent_milli', 50000, [49999, 50001]],
+    ['left', '-33.333332%', 'percent_milli', -33333, [-33332, -33334]],
+    ['font-size', '20.00016px', 'percent_milli', 125001, [125000, 125002]],
+    // 0.123459em and 33.3339% of 16px.
+    ['letter-spacing', '1.975344px', 'percent_milli', 12345, [12344, 12346]],
+    ['line-height', '5.333424px', 'percent_milli', 33333, [33332, 33334]],
+    ['line-height', '1.25', 'float64', 1.25, [1.250001, 20]],
+    ['min-width', 'auto', 'enum', STYLE_PROPERTIES['min-width'].accepts.enum.auto, [STYLE_PROPERTIES['min-width'].accepts.enum['max-content'] ?? 1000]],
     ['opacity', '0.37', 'float64', 0.37, [0.37001, 0.36999]],
     ['background-color', 'color(srgb 0.2 0.4 0.6)', 'color_rgba8', [51, 102, 153, 255], [[52, 102, 153, 255], [51, 102, 153, 254]]],
+    ['background-color', 'color(srgb 0.2 0.4 0.6 / 0.3)', 'color_rgba8', [51, 102, 153, 77], [[51, 102, 153, 76], [51, 102, 153, 78]]],
     ['display', 'flex', 'enum', 2, [1, 3]],
   ];
   for (const [name, answer, kind, right, wrong] of cases) {

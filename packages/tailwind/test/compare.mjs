@@ -43,21 +43,18 @@ function fromChromium(property, text) {
   if (color) return { rgba: [color[1], color[2], color[3], color[4] ?? 1].map(channel => channel === 'none' ? 0 : channel * 255) };
   if (property.accepts.string) return { families: text };
   const number = /^(-?[\d.]+(?:e[+-]\d+)?)(px|%)?$/.exec(text);
-  if (!number) return text;
+  if (!number) return property.css === 'letter-spacing' && text === 'normal' ? { px: 0 } : text;
   if (property.accepts.int32) return { integer: Number(number[1]) };
   return { [{ px: 'px', '%': 'percent' }[number[2]] ?? 'number']: Number(number[1]) };
 }
 
-/** The changes that CSS makes from what a rule says to the computed value. */
-function compute(values) {
-  const fontPx = values['font-size'].percent === undefined ? values['font-size'].px : values['font-size'].percent / 100 * ROOT_FONT_PX;
-  values['font-size'] = { px: fontPx };
-  for (const css of ['line-height', 'letter-spacing']) {
-    const { percent, number } = values[css];
-    const factor = percent === undefined ? number : percent / 100;
-    if (factor !== undefined) values[css] = { px: factor * fontPx };
+/** The changes that CSS makes from what a rule says to the computed value. `fontPx` is the font size in Chromium. */
+function compute(values, fontPx) {
+  for (const [css, wholePx] of [['font-size', ROOT_FONT_PX], ['line-height', fontPx], ['letter-spacing', fontPx]]) {
+    const { percent } = values[css];
+    if (percent !== undefined) values[css] = { percent, wholePx };
   }
-  if (values['letter-spacing'].px === 0) values['letter-spacing'] = 'normal';
+  if (values['letter-spacing'] === 'normal') values['letter-spacing'] = { px: 0 };
   for (const css of ['border-color', 'background-color']) {
     if (values[css] === 'currentcolor') values[css] = values.color;
   }
@@ -73,14 +70,24 @@ function compute(values) {
     const outside = { 'inline-block': 'block', 'inline-flex': 'flex', 'inline-grid': 'grid', inline: 'block' };
     values.display = outside[values.display] ?? values.display;
   }
-  // Only the items of a flex or grid container keep it.
-  for (const css of ['min-width', 'min-height']) if (values[css] === 'auto') values[css] = { px: 0 };
   values.opacity = { number: Math.min(Math.max(values.opacity.number, 0), 1) };
 }
 
-/** Chromium prints six digits, so half of the last one can be missing. */
-const lostDigits = value => value === 0 ? 0 : 0.501 * 10 ** (Math.floor(Math.log10(Math.abs(value))) - 5);
-const isNear = (a, b, step) => Math.abs(a - b) <= step + lostDigits(b);
+/** Chromium keeps 24 bits of a number, so each step of a calculation can be off by this part of it. */
+const NOISE = 2 ** -24;
+
+const isNear = (wire, source, step) => Math.abs(wire - source) <= step + Math.abs(source) * 2 * NOISE;
+
+/**
+ * The compiler cuts percentages to 0.001%, so 50% can only be 50000. Where Chromium's calculation ends a little
+ * below a step, it can also have started there, so both numbers are right. It has no more digits than that above 4000%.
+ */
+function isCut(wirePercent, source, noise) {
+  const wire = Math.round(wirePercent * 1000);
+  const steps = Number((source * 1000).toPrecision(14));
+  const lost = Math.abs(steps) * noise;
+  return wire === Math.trunc(steps) || ((lost > 1 || !Number.isInteger(steps)) && Math.abs(wire - steps) <= lost);
+}
 
 /** Chromium leaves the quotes out where they change nothing. `"serif"` is a font of that name, and `serif` is any serif font. */
 const GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math)$/i;
@@ -90,14 +97,17 @@ const familyNames = text => [...text.matchAll(/\s*(?:"([^"]*)"|'([^']*)'|([^,]*)
 function isSame(expected, found) {
   if (typeof expected === 'string' || typeof found === 'string') return expected === found;
   if (expected.px === LONGEST_PX) return found.px >= LONGEST_PX;
-  // The compiler rounds lengths to 0.001px and cuts percentages to 0.001%.
-  if (expected.px !== undefined) return isNear(expected.px, found.px, 0.000501);
-  if (expected.percent !== undefined) return isNear(expected.percent, found.percent, 0.001);
+  // The compiler rounds lengths to 0.001px.
+  if (expected.px !== undefined) return isNear(expected.px, found.px, 0.0005);
+  if (expected.wholePx === 0) return found.px === 0;
+  if (expected.wholePx !== undefined) return isCut(expected.percent, found.px / expected.wholePx * 100, 4 * NOISE);
+  if (expected.percent !== undefined) return isCut(expected.percent, found.percent, NOISE);
   if (expected.integer !== undefined) return expected.integer === found.integer;
   if (expected.number !== undefined) return isNear(expected.number, found.number, 0);
   if (expected.families !== undefined) return familyNames(expected.families) === familyNames(found.families);
-  // Its matrices for lab() are a little off: 156.487 where the definitions give 156.509.
-  return expected.rgba.every((channel, i) => Math.abs(Math.min(Math.max(found.rgba[i], 0), 255) - channel) <= 0.525);
+  // Its matrices for lab() are a little off: 156.487 where the definitions give 156.509. Alpha needs none, and half a step is rounded up.
+  const [red, green, blue, alpha] = expected.rgba.map((channel, i) => Math.min(Math.max(found.rgba[i], 0), 255) - channel);
+  return [red, green, blue].every(rest => Math.abs(rest) <= 0.525) && alpha > -0.5001 && alpha < 0.4999;
 }
 
 /** The properties that differ, by number. All 60 are compared, also those that no class sets. */
@@ -112,7 +122,7 @@ export function differences(values, answer, plain) {
     const css = fromWire(property, value, plainValues);
     expected[cssName(property)] = css === 'currentcolor' && property.css === 'color' ? plainValues.color : css;
   }
-  compute(expected);
+  compute(expected, parseFloat(answer['font-size'] ?? plain['font-size']));
   return contract.properties.flatMap(property => {
     const css = cssName(property);
     // Chromium writes flex-end as flow-end, also in `style/v1/chromium.json`.
