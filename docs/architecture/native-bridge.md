@@ -231,14 +231,27 @@ The browser has one thread and no lock, so it needs no port and no loan: it call
 **The renderer** has the interface that the Vulkan spike proposes. Metal, D3D12 and WebGPU can implement it:
 
 ```text
-draw(frame) -> number, or skipped, failed, lost, bad frame
-finished() -> the last number that the GPU completed
-resize(width, height)
-upload_image(id, pixels)
-read() -> pixels, only offscreen
+draw(frame) -> drawn, skipped, or an error
+read() -> pixels
 ```
 
-`frame` has tables of quads, glyphs, strokes, triangles, images and clips, and batches that say what to draw in paint order. `draw` copies them, so the caller keeps nothing. It never waits for the screen: if no image is free, it answers `skipped`, and the clock tries again at the next tick. A renderer knows no node, style or tree. The first one behind this interface is today's `present_frame`.
+[`pkg/paint`](../../pkg/paint/src/frame.blood) turns a scene into a `frame`: tables of quads, sprites and clips, the pixels of the glyphs, and steps that say what to draw in paint order. A renderer knows no node, style or tree. It copies what it gets, so the caller keeps nothing. If no image is free, it answers `skipped`, and the clock tries again at the next tick. Each edge goes to the nearest device pixel, a border is whole pixels wide but at least one, and a glyph starts at a quarter of a pixel.
+
+**On the Mac we draw ourselves,** in [`renderer.m`](../../pkg/host/c/renderer.m). Blood 0.0.23 still opens the window and presents its frames. Its own shapes and text cannot show a scene:
+
+- Colors mix in linear light. Half black on white is 188 in Blood and 128 in CSS (measured; 127 with us, as 0x80 is a little more than half).
+- A shape has one rounded clip. Clips within clips need several.
+- There are no layers, so a group cannot fade as a whole.
+- A border has the same width on all sides.
+- Text is shaped by Blood. It takes no glyphs with positions.
+
+**We rely on `blood_mac_set_post_pass`,** a C function of Blood's `ui` package that is in its header but not in its Blood interface. Blood calls our pass at the end of each frame, with the command buffer and the target, and we draw into a view of the target without the sRGB conversion. Taking a picture of a window calls the pass again, so it must be able to repeat the last frame. A test in [`pkg/paint_check`](../../pkg/paint_check/src/paint_check_tests.blood) fails if the call does not come once for each frame, or if the size or format of the target is another one. If a new version of Blood drops the function, we stay with the old version until we have a `CAMetalLayer` of our own over Blood's window: `blood_mac_nswindow` gives the window, and only taking the target and presenting would be new. The passes stay as they are.
+
+**What the GPU reads never changes.** Each frame has a new buffer. A new glyph is copied into its atlas by the GPU, in order with the frames, to a place that no glyph had before. A full atlas is replaced by a new one, and frames in flight keep the old one. So nothing has to be counted or waited for.
+
+All indexes and sizes are checked in Blood before the C side sees them. If a buffer or texture is refused, or the GPU fails, showing the frame gives an error, and the next frame sends all glyphs again.
+
+**The check** draws random scenes with nested groups, clips, layers, borders and glyphs, and compares each pixel with a second painter that works on the CPU straight from the scene. In 6,000 pictures at scale 1 and 2, pixels without a curved edge were off by less than 3 of 255, which is the rounding of the blends. At curved edges it was at most 10.4, and less than 3 in all but 1 % of the pictures.
 
 ## The proof
 
