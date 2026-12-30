@@ -7,6 +7,7 @@ pub extern service NativeView {
     fn close(view: u64) = "breact_host_view_close"
     fn focus(view: u64) = "breact_host_view_focus"
     fn next(view: u64, mut out: [i32]) -> u32 = "breact_host_view_next"
+    fn modifiers(view: u64, shift: u32, control: u32, option: u32, command: u32) = "breact_host_view_modifiers"
     fn text(view: u64, which: u32, mut out: [u8]) = "breact_host_view_text"
     fn scale(view: u64) -> u32 = "breact_host_view_scale"
     fn set_text(view: u64, takes_text: u32, from: u32, to: u32, x: i32, y: i32, height: i32) = "breact_host_view_set_text"
@@ -19,6 +20,7 @@ pub extern service NativeView {
 /// The text field that has the focus, for the input method.
 @derive(Copy, Eq, Show)
 pub struct TextTarget {
+    /// In the text that the field shows, with that of a composition.
     pub selection: breact.view.Range16
     /// The caret in the window, in thousandths of a CSS px. A list of words opens below it.
     pub x: i32
@@ -55,7 +57,8 @@ pub fn Window.next(window: Window) -> Option<breact.view.Input> needs { NativeVi
     })
 }
 
-/// Says which text field has the focus, or that none has.
+/// Says which text field has the focus, or that none has, which ends a composition. If the focus goes from one field
+/// to another, call `end_preedit` first.
 pub fn Window.set_text_target(window: Window, target: Option<TextTarget>) needs { NativeView } {
     if window.view == 0 { return }
     match target {

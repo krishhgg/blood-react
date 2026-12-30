@@ -5,6 +5,7 @@
 //
 // Events wait in a queue until `breact_host_view_next` takes them. A key goes to the text system only when the
 // event after it is asked for. By then the app side has said whether a text field has the focus.
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdint.h>
@@ -114,13 +115,37 @@ static NSString *keyOf(NSEvent *event) {
             return code;
         default: if (event.keyCode >= 96 && event.keyCode < 128 && code.length) return code;
     }
-    // Control turns letters into control characters.
-    NSString *text = event.modifierFlags & NSEventModifierFlagControl ? event.charactersIgnoringModifiers : event.characters;
-    return text.length ? text : @"Dead";
+    // Control would turn letters into control characters. `event.characters` would fix the text of the key now, while a
+    // dead key before it may still wait for the text system.
+    // With Command, browsers leave out Shift.
+    NSEventModifierFlags used = NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagCapsLock;
+    if (event.modifierFlags & NSEventModifierFlagCommand) used = NSEventModifierFlagOption;
+    NSString *text = [event charactersByApplyingModifiers:event.modifierFlags & used];
+    return text.length ? text : @"Unidentified";
 }
 
 // Thousandths of a px.
 static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e6), 2e6) * 1000); }
+
+// The modifiers, with the bit that both sides share and the one of this side, from IOLLEvent.h.
+static const struct { NSString *key, *code; NSEventModifierFlags both, side; } MODIFIERS[] = {
+    { @"Shift", @"ShiftLeft", NSEventModifierFlagShift, 0x02 },
+    { @"Shift", @"ShiftRight", NSEventModifierFlagShift, 0x04 },
+    { @"Control", @"ControlLeft", NSEventModifierFlagControl, 0x01 },
+    { @"Control", @"ControlRight", NSEventModifierFlagControl, 0x2000 },
+    { @"Alt", @"AltLeft", NSEventModifierFlagOption, 0x20 },
+    { @"Alt", @"AltRight", NSEventModifierFlagOption, 0x40 },
+    { @"Meta", @"MetaLeft", NSEventModifierFlagCommand, 0x08 },
+    { @"Meta", @"MetaRight", NSEventModifierFlagCommand, 0x10 },
+    { @"CapsLock", @"CapsLock", NSEventModifierFlagCapsLock, 0 },
+};
+
+static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
+    if (!(flags & MODIFIERS[i].both)) return false;
+    if (flags & MODIFIERS[i].side || !MODIFIERS[i].side) return true;
+    // Without a side, it is the left one, which comes first.
+    return i % 2 == 0 && !(flags & MODIFIERS[i + 1].side);
+}
 
 @interface BreactEvent : NSObject {
 @public
@@ -141,6 +166,7 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
     NSInteger insertAt;
     NSEvent *lastKey;
     int buttons;
+    NSEventModifierFlags flags;
     bool isInside;
     CADisplayLink *link;
     NSCursor *cursor;
@@ -184,10 +210,9 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
 #define PUSH(kind_, ...) [self push:(kind_) values:(int32_t[]){ __VA_ARGS__ } count:sizeof((int32_t[]){ __VA_ARGS__ }) / sizeof(int32_t)]
 #define PUSH_PLAIN(kind_) [self push:(kind_) values:NULL count:0]
 
-- (int32_t)mods:(NSEvent *)event {
-    NSEventModifierFlags flags = event.modifierFlags;
-    return (flags & NSEventModifierFlagShift ? MOD_SHIFT : 0) | (flags & NSEventModifierFlagControl ? MOD_CTRL : 0) |
-           (flags & NSEventModifierFlagOption ? MOD_ALT : 0) | (flags & NSEventModifierFlagCommand ? MOD_META : 0) | buttons;
+- (int32_t)mods:(NSEventModifierFlags)now {
+    return (now & NSEventModifierFlagShift ? MOD_SHIFT : 0) | (now & NSEventModifierFlagControl ? MOD_CTRL : 0) |
+           (now & NSEventModifierFlagOption ? MOD_ALT : 0) | (now & NSEventModifierFlagCommand ? MOD_META : 0) | buttons;
 }
 
 // Mouse
@@ -196,7 +221,7 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     isInside = NSPointInRect(at, self.bounds);
     if (!isInside && !buttons) return;
-    int32_t values[] = { thousandths(at.x), thousandths(at.y), [self mods:event] };
+    int32_t values[] = { thousandths(at.x), thousandths(at.y), [self mods:event.modifierFlags] };
     BreactEvent *last = queue.lastObject;
     if (last && last->kind == MOVE && last->values[2] == values[2]) memcpy(last->values, values, sizeof values);
     else [self push:MOVE values:values count:3];
@@ -207,14 +232,14 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
     if (button <= BUTTON_MIDDLE) buttons |= MOD_BUTTON_LEFT << (button - 1);
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     isInside = true;
-    PUSH(DOWN, thousandths(at.x), thousandths(at.y), button, (int32_t)MAX(event.clickCount, 1), [self mods:event]);
+    PUSH(DOWN, thousandths(at.x), thousandths(at.y), button, (int32_t)MAX(event.clickCount, 1), [self mods:event.modifierFlags]);
 }
 
 - (void)up:(NSEvent *)event button:(int)button {
     if (button > BUTTON_AUX2) return;
     if (button <= BUTTON_MIDDLE) buttons &= ~(MOD_BUTTON_LEFT << (button - 1));
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
-    PUSH(UP, thousandths(at.x), thousandths(at.y), button, [self mods:event]);
+    PUSH(UP, thousandths(at.x), thousandths(at.y), button, [self mods:event.modifierFlags]);
     isInside = NSPointInRect(at, self.bounds);
     if (!isInside && !buttons) PUSH_PLAIN(LEAVE);
 }
@@ -256,7 +281,7 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
     double unit = event.hasPreciseScrollingDeltas ? 1 : 40;
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     PUSH(WHEEL, thousandths(at.x), thousandths(at.y), thousandths(-event.scrollingDeltaX * unit),
-         thousandths(-event.scrollingDeltaY * unit), phase, [self mods:event]);
+         thousandths(-event.scrollingDeltaY * unit), phase, [self mods:event.modifierFlags]);
 }
 
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:cursor]; }
@@ -265,7 +290,8 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
 
 - (void)pushKey:(NSEvent *)event {
     lastKey = event;
-    BreactEvent *key = PUSH(KEY_DOWN, [self mods:event], event.isARepeat);
+    [self setFlags:event.modifierFlags];
+    BreactEvent *key = PUSH(KEY_DOWN, [self mods:event.modifierFlags], event.isARepeat);
     key->text = keyOf(event);
     key->code = codeOf(event);
 }
@@ -283,34 +309,34 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
 }
 
 - (void)keyUp:(NSEvent *)event {
-    BreactEvent *key = PUSH(KEY_UP, [self mods:event]);
+    [self setFlags:event.modifierFlags];
+    BreactEvent *key = PUSH(KEY_UP, [self mods:event.modifierFlags]);
     key->text = keyOf(event);
     key->code = codeOf(event);
 }
 
-- (void)flagsChanged:(NSEvent *)event {
-    // Which key it is by the bits for each side, from IOLLEvent.h.
-    NSEventModifierFlags bit;
-    switch (event.keyCode) {
-        case 54: bit = 0x10; break;
-        case 55: bit = 0x08; break;
-        case 56: bit = 0x02; break;
-        case 57: bit = NSEventModifierFlagCapsLock; break;
-        case 58: bit = 0x20; break;
-        case 59: bit = 0x01; break;
-        case 60: bit = 0x04; break;
-        case 61: bit = 0x40; break;
-        case 62: bit = 0x2000; break;
-        default: return;
+// Presses and releases the modifiers that differ from before.
+- (void)setFlags:(NSEventModifierFlags)now {
+    NSEventModifierFlags before = flags;
+    flags = now;
+    for (size_t i = 0; i < sizeof MODIFIERS / sizeof *MODIFIERS; i++) {
+        bool isDown = isModifierDown(i, now);
+        if (isDown == isModifierDown(i, before)) continue;
+        BreactEvent *key = PUSH(isDown ? KEY_DOWN : KEY_UP, [self mods:now], 0);
+        key->text = MODIFIERS[i].key;
+        key->code = MODIFIERS[i].code;
     }
-    BreactEvent *key = PUSH(event.modifierFlags & bit ? KEY_DOWN : KEY_UP, [self mods:event], 0);
-    key->text = keyOf(event);
-    key->code = codeOf(event);
 }
 
 // Text
 
 - (NSTextInputContext *)inputContext { return takesText ? super.inputContext : nil; }
+
+// The system asks for the context only when the first responder changes, so tell it when a field gets the focus.
+- (void)useTextInput:(bool)isKey {
+    if (takesText && isKey) [super.inputContext activate];
+    else [super.inputContext deactivate];
+}
 
 - (void)doCommandBySelector:(SEL)selector {
     const char *name = sel_getName(selector);
@@ -323,9 +349,12 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
 
 - (void)insertText:(id)string replacementRange:(NSRange)range {
     bool isPart = range.location != NSNotFound;
-    marked = NSMakeRange(NSNotFound, 0);
     BreactEvent *event = PUSH(INSERT, isPart ? (int32_t)range.location : -1, isPart ? (int32_t)NSMaxRange(range) : -1);
     event->text = [string isKindOfClass:NSAttributedString.class] ? [string string] : [string copy];
+    // Where the caret will be, until the app side says it.
+    NSUInteger from = isPart ? range.location : marked.location != NSNotFound ? marked.location : selected.location;
+    selected = NSMakeRange(from + event->text.length, 0);
+    marked = NSMakeRange(NSNotFound, 0);
 }
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selection replacementRange:(NSRange)range {
@@ -334,6 +363,7 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
     NSUInteger from = isPart ? range.location : marked.location != NSNotFound ? marked.location : selected.location;
     marked = text.length ? NSMakeRange(from, text.length) : NSMakeRange(NSNotFound, 0);
     if (selection.location == NSNotFound) selection = NSMakeRange(text.length, 0);
+    selected = NSMakeRange(from + selection.location, selection.length);
     BreactEvent *event = PUSH(PREEDIT, (int32_t)selection.location, (int32_t)NSMaxRange(selection),
                               isPart ? (int32_t)range.location : -1, isPart ? (int32_t)NSMaxRange(range) : -1);
     event->text = text;
@@ -343,6 +373,16 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
     if (marked.location == NSNotFound) return;
     marked = NSMakeRange(NSNotFound, 0);
     PUSH_PLAIN(END_PREEDIT);
+}
+
+// Forgets the composition, and what it did that nobody took yet.
+- (void)dropMarkedText {
+    marked = NSMakeRange(NSNotFound, 0);
+    [queue filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(BreactEvent *event, NSDictionary *bindings) {
+        (void)bindings;
+        return event->kind != PREEDIT && event->kind != END_PREEDIT;
+    }]];
+    [super.inputContext discardMarkedText];
 }
 
 - (BOOL)hasMarkedText { return marked.location != NSNotFound; }
@@ -375,10 +415,15 @@ static int32_t thousandths(double px) { return (int32_t)lround(fmin(fmax(px, -2e
 
 // Window
 
-- (void)becameKey:(NSNotification *)note { (void)note; PUSH(FOCUS, 1); }
+- (void)becameKey:(NSNotification *)note {
+    (void)note;
+    flags = NSEvent.modifierFlags;
+    PUSH(FOCUS, 1);
+}
 - (void)resignedKey:(NSNotification *)note {
     (void)note;
     [self leave];
+    flags = 0;
     PUSH(FOCUS, 0);
 }
 
@@ -439,7 +484,8 @@ uint32_t breact_host_view_next(uint64_t handle, int32_t *out, uint64_t length) {
         view->taken = nil;
         if (key && view->takesText) {
             view->insertAt = 0;
-            [view interpretKeyEvents:@[ key ]];
+            // A copy, as the event has kept what it read of itself before the text system took the keys before it.
+            [view interpretKeyEvents:@[ key.CGEvent ? [NSEvent eventWithCGEvent:key.CGEvent] : key ]];
             view->insertAt = -1;
         }
         BreactEvent *event = view->queue.firstObject;
@@ -450,6 +496,25 @@ uint32_t breact_host_view_next(uint64_t handle, int32_t *out, uint64_t length) {
         out[6] = (int32_t)[event->text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
         out[7] = (int32_t)[event->code lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
         return (uint32_t)event->kind;
+    }
+}
+
+// Blood keeps the event of a modifier for itself, and says only that there was one.
+void breact_host_view_modifiers(uint64_t handle, uint32_t shift, uint32_t control, uint32_t option, uint32_t command) {
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        NSEvent *last = NSApp.currentEvent;
+        if (last.type == NSEventTypeFlagsChanged && last.window == view.window) {
+            [view setFlags:last.modifierFlags];
+            return;
+        }
+        // Another event came after it, so the side is no longer known if it isn't the one from before.
+        NSEventModifierFlags now = view->flags & NSEventModifierFlagCapsLock;
+        const uint32_t down[] = { shift, control, option, command };
+        for (size_t i = 0; i < 4; i++) {
+            if (down[i]) now |= MODIFIERS[2 * i].both | (view->flags & (MODIFIERS[2 * i].side | MODIFIERS[2 * i + 1].side));
+        }
+        [view setFlags:now];
     }
 }
 
@@ -472,9 +537,11 @@ uint32_t breact_host_view_scale(uint64_t handle) {
 void breact_host_view_set_text(uint64_t handle, uint32_t takesText, uint32_t from, uint32_t to, int32_t x, int32_t y, int32_t height) {
     @autoreleasepool {
         BreactView *view = viewOf(handle);
-        if (!takesText && view->takesText) [view.inputContext discardMarkedText];
-        if (!takesText) view->marked = NSMakeRange(NSNotFound, 0);
-        view->takesText = takesText;
+        if (!takesText && view->takesText) [view dropMarkedText];
+        if (takesText != view->takesText) {
+            view->takesText = takesText;
+            [view useTextInput:view.window.isKeyWindow];
+        }
         view->selected = NSMakeRange(from, to - from);
         NSRect caret = NSMakeRect(x / 1000.0, y / 1000.0, 1, height / 1000.0);
         if (!NSEqualRects(caret, view->caret)) {
@@ -487,9 +554,7 @@ void breact_host_view_set_text(uint64_t handle, uint32_t takesText, uint32_t fro
 // The field took the text of the input method as it is, for example at a click.
 void breact_host_view_end_preedit(uint64_t handle) {
     @autoreleasepool {
-        BreactView *view = viewOf(handle);
-        view->marked = NSMakeRange(NSNotFound, 0);
-        [view.inputContext discardMarkedText];
+        [viewOf(handle) dropMarkedText];
     }
 }
 
@@ -554,37 +619,43 @@ uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t le
 
 // What a user would do, for tests. The events only go to our own window.
 //
-// If it has the focus, they go through the queue of the app, as real ones do. The system drops them for a hidden
-// window, so there the view gets them at once, in the way in which the app and the window would hand them on.
+// They go through the queue of the app and Blood's loop, as real ones do. The last step differs for a hidden window:
+// the app drops what is for a window without the focus, so a monitor hands it to the view before that.
 
-static void drive(BreactView *view, NSEvent *event) {
-    NSWindow *window = view.window;
-    if (window.isKeyWindow) {
-        [NSApp postEvent:event atStart:NO];
-        return;
-    }
+static void hand(NSWindow *window, NSEvent *event) {
+    BreactView *view = (BreactView *)window.firstResponder;
     switch (event.type) {
-        case NSEventTypeMouseMoved: [view mouseMoved:event]; break;
-        case NSEventTypeLeftMouseDown: [view mouseDown:event]; break;
-        case NSEventTypeLeftMouseUp: [view mouseUp:event]; break;
-        case NSEventTypeLeftMouseDragged: [view mouseDragged:event]; break;
-        case NSEventTypeScrollWheel: [view scrollWheel:event]; break;
-        case NSEventTypeKeyDown:
-            if (event.modifierFlags & NSEventModifierFlagCommand && [window performKeyEquivalent:event]) break;
-            for (NSMenuItem *menu in event.modifierFlags & NSEventModifierFlagCommand ? NSApp.mainMenu.itemArray : @[]) {
-                for (NSMenuItem *item in menu.submenu.itemArray) {
-                    NSEventModifierFlags flags = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
-                    if (![item.keyEquivalent isEqual:event.charactersIgnoringModifiers]) continue;
-                    if ((event.modifierFlags & flags) != item.keyEquivalentModifierMask) continue;
-                    [view tryToPerform:item.action with:item];
-                    return;
-                }
-            }
-            [window sendEvent:event];
-            break;
-        default: [window sendEvent:event];
+        case NSEventTypeMouseMoved: [view mouseMoved:event]; return;
+        case NSEventTypeLeftMouseDown: [view mouseDown:event]; return;
+        case NSEventTypeLeftMouseUp: [view mouseUp:event]; return;
+        case NSEventTypeLeftMouseDragged: [view mouseDragged:event]; return;
+        default: break;
     }
-    [view tick:nil];
+    const NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl;
+    if (event.type == NSEventTypeKeyDown && event.modifierFlags & NSEventModifierFlagCommand) {
+        if ([window performKeyEquivalent:event]) return;
+        // A menu finds no target without a window with the focus.
+        for (NSMenuItem *menu in NSApp.mainMenu.itemArray) {
+            for (NSMenuItem *item in menu.submenu.itemArray) {
+                if (![item.keyEquivalent isEqual:event.charactersIgnoringModifiers]) continue;
+                if ((event.modifierFlags & all) != item.keyEquivalentModifierMask) continue;
+                [view tryToPerform:item.action with:item];
+                return;
+            }
+        }
+    }
+    [window sendEvent:event];
+}
+
+static void drive(NSEvent *event) {
+    static id monitor;
+    if (!monitor) monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *each) {
+        NSWindow *window = each.window;
+        if (window.isVisible || ![window.firstResponder isKindOfClass:BreactView.class]) return each;
+        hand(window, each);
+        return nil;
+    }];
+    [NSApp postEvent:event atStart:NO];
 }
 
 // The clipboard of the user stays as it is.
@@ -597,7 +668,7 @@ void breact_host_drive_mouse(uint64_t handle, uint32_t type, int32_t x, int32_t 
     @autoreleasepool {
         BreactView *view = viewOf(handle);
         NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
-        drive(view, [NSEvent mouseEventWithType:type location:at modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
+        drive([NSEvent mouseEventWithType:type location:at modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
                                    windowNumber:view.window.windowNumber context:nil eventNumber:0 clickCount:clicks pressure:1]);
     }
 }
@@ -611,6 +682,7 @@ void breact_host_drive_wheel(uint64_t handle, int32_t x, int32_t y, int32_t delt
         if (!made) return;
         CGEventSetIntegerValueField(made, kCGScrollWheelEventScrollPhase, phase);
         CGEventSetIntegerValueField(made, kCGScrollWheelEventMomentumPhase, momentum);
+        // An event with the number of a window can't be given a place in it, so this one doesn't go through the queue.
         // It names no window, so its place on the screen counts as the place in the window.
         NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
         CGEventSetLocation(made, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
@@ -624,10 +696,43 @@ void breact_host_drive_key(uint64_t handle, uint32_t type, uint32_t code, uint64
     @autoreleasepool {
         BreactView *view = viewOf(handle);
         NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
-        drive(view, [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
+        drive([NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
                                  windowNumber:view.window.windowNumber context:nil characters:string
                   charactersIgnoringModifiers:string isARepeat:isRepeat != 0 keyCode:(unsigned short)code]);
     }
+}
+
+// A key that the system has yet to give a meaning, with the layout and its dead keys, as a real one. It always goes
+// through the queue of the app, also for a hidden window. Gives 0 if it can't be made.
+uint32_t breact_host_drive_press(uint64_t handle, uint32_t type, uint32_t code, uint64_t flags, uint32_t isRepeat) {
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        // The system does this for the window with the focus.
+        if (!view.window.isKeyWindow) [view useTextInput:true];
+        CGEventRef made = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)code, type == NSEventTypeKeyDown);
+        if (!made) return 0;
+        CGEventSetType(made, (CGEventType)type);
+        CGEventSetFlags(made, flags);
+        CGEventSetIntegerValueField(made, kCGKeyboardEventAutorepeat, isRepeat);
+        // The number of the window. The field has no public name.
+        CGEventSetIntegerValueField(made, (CGEventField)51, view.window.windowNumber);
+        NSEvent *event = [NSEvent eventWithCGEvent:made];
+        CFRelease(made);
+        if (event.window != view.window) return 0;
+        drive(event);
+        return 1;
+    }
+}
+
+// Whether the keyboard has the layout of the U.S. We don't change it.
+uint32_t breact_host_drive_is_us(uint64_t handle) {
+    (void)handle;
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    if (!source) return 0;
+    NSString *name = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+    BOOL isUs = [@[ @"com.apple.keylayout.US", @"com.apple.keylayout.ABC", @"com.apple.keylayout.USExtended" ] containsObject:name];
+    CFRelease(source);
+    return isUs;
 }
 
 // What an input method does: shows a text with a selection in it, or takes `text` for good in place of a part.
@@ -637,6 +742,10 @@ void breact_host_drive_preedit(uint64_t handle, const uint8_t *text, uint64_t le
         NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
         [viewOf(handle) setMarkedText:string selectedRange:NSMakeRange(from, to - from) replacementRange:NSMakeRange(NSNotFound, 0)];
     }
+}
+
+void breact_host_drive_unmark(uint64_t handle) {
+    @autoreleasepool { [viewOf(handle) unmarkText]; }
 }
 
 void breact_host_drive_insert(uint64_t handle, const uint8_t *text, uint64_t length, int32_t from, int32_t to) {
