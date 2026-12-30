@@ -67,7 +67,7 @@ priv fn own_height<S: Source>(
     let given = given_height(style.height, containing)
     if given is .Some(height) {
         let content: i64 = 0
-        if needs_content(limits) { content = ask_height(mut layout, source, at, across)? }
+        if needs_content(limits) || layout.asks_all { content = ask_height(mut layout, source, at, across)? }
         return .Some(.Definite(stored(std.num.max(clamp_height(limits, height, content), ends))))
     }
     if is_free(limits) { return .Some(.Content) }
@@ -197,7 +197,7 @@ priv fn contributed_widths<S: Source>(mut layout: Layout, source: S, at: u32, kn
     let style = source.style(at)
     let sides = edges(style, LEFT, RIGHT, 0)
     let around = margins(style, LEFT, RIGHT, 0)
-    let needs = !(style.width is .Px(_)) || needs_widths(style)
+    let needs = !(style.width is .Px(_)) || needs_widths(style) || layout.asks_all
     let (min, max) = content_widths_if(mut layout, source, needs, at, known, 0)
     let content = Content { min: min + sides, max: max + sides, space: LARGEST }
     (narrow_width(style, content, sides, source.kind(at)) + around, block_child_width(style, content, content.max, sides) + around)

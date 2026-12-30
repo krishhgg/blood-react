@@ -182,7 +182,7 @@ priv fn row_item<S: Source>(mut layout: Layout, source: S, at: u32, container: C
     let item = new_item(at, style, container)
     let basis = if style.basis is .Auto { style.width } else { style.basis }
     let has_automatic_minimum = style.min_width is .Auto && !style.scrolls_x
-    let needs_content = !(basis is .Px(_) | .Percent(_)) || has_automatic_minimum || needs_widths(style)
+    let needs_content = !(basis is .Px(_) | .Percent(_)) || has_automatic_minimum || needs_widths(style) || layout.asks_all
     let known = known_in_row(style, item.align, container.wrap, container.definite_height, item.cross_margins)
     let (min, max) = content_widths_if(mut layout, source, needs_content, at, known, container.width)
     let content = Content { min: min + item.sides, max: max + item.sides, space: container.width - item.main_margins }
@@ -236,7 +236,7 @@ priv fn column_item<S: Source>(mut layout: Layout, source: S, at: u32, container
     let given = given_height(if style.basis is .Auto { style.height } else { style.basis }, container.definite_height)
     let limits = height_limits(style, container.definite_height)
     let has_automatic_minimum = style.min_height is .Auto && !style.scrolls_y
-    if given is .None || has_automatic_minimum || needs_content(limits) {
+    if given is .None || has_automatic_minimum || needs_content(limits) || layout.asks_all {
         item.content = ask_height(mut layout, source, at, item.across) ?? 0
     }
     let high = if limits.high_is_content { item.content } else { limits.high }

@@ -24,7 +24,7 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let style = read_style(rest[0..tab], page.nodes[parent.to_u64()].style)?
         let content: Option<str> = if tab < rest.len() { .Some(rest[tab + 1..rest.len()].clone()) } else { .None }
         let image: Option<(i64, i64)> = if content is .Some(size) && size.starts_with("\t") { .Some(image_size(size[1..size.len()])?) } else { .None }
-        refuse_missing(style)?
+        refuse_missing(style, page.nodes[parent.to_u64()].style)?
         let last = if depth < open.len() { open[depth] } else { breact.layout.NONE }
         let at = add_node(mut page, parent, last, move style, if image is .None { content } else { .None })
         page.nodes[at.to_u64()].image = image
@@ -43,14 +43,22 @@ priv fn image_size(text: str) -> (i64, i64) fails { Refused } {
 priv fn px(name: str, text: str) -> i64 fails { Refused } { (std.num.parse_i64(text) ?? { fail refused(name, text) }) * 1_000 }
 
 /// Combinations that need a part of layout that is not there.
-priv fn refuse_missing(style: breact.layout.Style) fails { Refused } {
-    let is_flex = style.display is .Flex | .InlineFlex
-    if is_flex && style.wrap != .No && style.direction is .Column | .ColumnReverse {
+priv fn refuse_missing(style: breact.layout.Style, parent: breact.layout.Style) fails { Refused } {
+    if is_flex(style) && style.wrap != .No && is_column(style) {
         let has_sizes = style.width is .Px(_) && style.height is .Px(_) && style.max_height == .Auto
-            && style.basis == .Auto && style.grow == 0
+            && style.basis == .Auto && style.grow == 0 && !shrinks_to_content(style, parent)
+            && !is_content(style.min_height) && !is_content(style.min_width) && !is_content(style.max_width)
         if !has_sizes { fail Refused { what: "a wrapping column without its own width and height" } }
     }
 }
+
+/// Whether the size of an item can come from its automatic minimum.
+priv fn shrinks_to_content(style: breact.layout.Style, parent: breact.layout.Style) -> bool {
+    if !is_flex(parent) || style.shrink == 0 { return false }
+    if is_column(parent) { style.min_height == .Auto && !style.scrolls_y } else { style.min_width == .Auto && !style.scrolls_x }
+}
+
+priv fn is_content(size: breact.layout.Size) -> bool { size is .MinContent | .MaxContent | .FitContent }
 
 priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style fails { Refused } {
     let style = breact.layout.Style { text_align: parent.text_align, rows_wrap: parent.rows_wrap }
