@@ -5,6 +5,7 @@ Workspace {
         "pkg/wire",
         "pkg/style",
         "pkg/scene",
+        "pkg/view",
         "pkg/layout",
         "pkg/layout_check",
         "pkg/host",
