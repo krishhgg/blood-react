@@ -6,10 +6,10 @@ interface Todo {
   text: string;
 }
 
-export function TodoList() {
-  const [todos, setTodos] = useState<Todo[]>([]);
+export function TodoList({ entries = [] }: { entries?: string[] }) {
+  const [todos, setTodos] = useState<Todo[]>(() => entries.map((text, i) => ({ id: i + 1, text })));
   const [text, setText] = useState('');
-  const nextId = useRef(1);
+  const nextId = useRef(entries.length + 1);
   const isEmpty = text.trim() === '';
 
   function add() {
