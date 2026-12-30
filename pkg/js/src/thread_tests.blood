@@ -129,10 +129,14 @@ test "animation callbacks run once per frame of the host" {
             console.log('ready');
         "#)
         assert log_until(runtime, "ready") == "ready"
+        assert runtime.wants_frame()
         runtime.frame()
         assert log_until(runtime, "frame") == "frame"
+        assert runtime.wants_frame()
         runtime.frame()
+        assert !runtime.wants_frame()
         assert log_until(runtime, "first,true second") == "first,true second"
+        assert !runtime.wants_frame()
         // The time is whatever the script makes of it, and closing still frees everything.
         run(runtime, "globalThis.performance = { now: () => ({}) }; requestAnimationFrame(time => console.log(typeof time)); console.log('ready');")
         assert log_until(runtime, "ready") == "ready"
