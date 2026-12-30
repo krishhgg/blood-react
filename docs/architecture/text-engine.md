@@ -147,11 +147,27 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 **Selection:** `selection(from, to)` gives one rectangle for each fragment that has a part of it, as high as the line. A selection across a change of direction has a gap, as in browsers.
 
-What builds on these, and is not there yet:
+## Text fields
 
-- **Up and down:** `caret_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: `next_word_end` and `previous_word_start`, by the word rules of UAX 29.
-- **Input** is a text with `pre`, one line that scrolls. **TextArea** is one with `pre-wrap` and `overflow-wrap: break-word`. It has a last empty line after a line end.
-- **IME:** the composed text is put into the value at the selection as a span with an underline. It has the same font, so the shapes don't change. Layout sees an ordinary text.
+[`Editor`](../../pkg/text/src/editor.blood) is the state of an `Input` or a `TextArea`: the text, the selection, what an input method composes, and what can be undone. [`FieldLayout`](../../pkg/text/src/field.blood) is its text on the screen. Neither knows a window or a clipboard. An `Input` is a text with `pre`, and a `TextArea` one with `pre-wrap`. An empty text and one that ends with a line end get a zero width space, so that the caret has a line to stand on.
+
+The rules are those of the Mac:
+
+- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. A click with shift moves the nearer end.
+- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction.
+- **Deleting** to the edge of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines.
+- **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
+- **Undo:** Letters that are typed one after the other are one step, and so are single characters that are deleted. A composition is one step with all that it showed. There are at most 1,000 steps and 16 MB of text.
+
+**React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
+
+Not there yet:
+
+- **Long words** stick out of a `TextArea`, because there is no `overflow-wrap: break-word`. It can be scrolled to the side until then.
+- Ctrl+Y, which puts back what Ctrl+K deleted, and Ctrl+T.
+- A selection that shows line ends.
 
 ## Numbers
 
@@ -307,7 +323,7 @@ Steps 1 to 7 are what this page describes, and they exist.
 | 9. The Linux shaper: Fontconfig, fallback, `letter-spacing`, glyphs for the painter | widths against Chromium, memory and start time |
 | 10. CoreText, then DirectWrite | the same widths with the same font files |
 | 11. The browser as shaper | the oracle's texts, in the page |
-| 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
+| 12. `overflow-wrap`, and the fields in a window | with the slice for editing |
 
 **Open questions:**
 

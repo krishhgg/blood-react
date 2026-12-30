@@ -12,7 +12,8 @@ namespace breact.view
 ///
 /// `update` makes the paragraphs, because only that may call the shaper. Layout then asks `measure`.
 pub struct Texts {
-    priv words: breact.text.Words
+    /// Shared with the texts in fields.
+    pub words: breact.text.Words
     priv fonts: Map<Font, breact.text.Span>
     /// By the first node of the text.
     priv kept: Map<u32, NodeText>
@@ -239,6 +240,12 @@ priv fn make_field(mut texts: Texts, tree: breact.core.Tree, styles: Styles, at:
     let _ = texts.kept.put(at, NodeText { paragraph, nodes: [at], align: style.align, max_lines: .None, min_width, max_width, is_field: true })
     texts.parts[at.to_u64()].head = at
     texts.changed.push(at)
+}
+
+/// What the text of an `Input` or a `TextArea` is laid out with, after `update`.
+pub fn Texts.field_span(texts: Texts, at: u32) -> Option<breact.text.Span> {
+    let text = texts.kept.get_view(at) ?? { return .None }
+    if text.is_field { .Some(text.paragraph.spans[0]) } else { .None }
 }
 
 /// The nodes of a text while it is found. The container is the first one, as in `NodeText`.

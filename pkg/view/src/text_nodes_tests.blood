@@ -441,10 +441,20 @@ test "a field has the size of its font, whatever it is given" {
         larger.style(1, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.MilliPx(32_000)))
         page.commit(larger)
         assert page.boxes(1) == [320_000, 320_000] && page.indices(page.texts.changed()) == [2, 3]
+        assert page.texts.field_span(page.at(1)) is .None
+        let .Some(span) = page.texts.field_span(page.at(2)) else { assert false }
+        let layout = breact.text.FieldLayout.new(mut page.texts.words, "ab", span, .Left, false, 70_000)
+        assert layout.caret_box(breact.text.Caret { at: 2, side: .Before }) == breact.text.CaretBox { x: 32_000, y: 0, height: 40_000 }
         let other = Edits {}
         other.style(2, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(5)))
         page.commit(other)
         assert page.texts.changed().is_empty() && page.boxes(1) == [320_000, 320_000]
+        // Another text is no field.
+        let text = Edits {}
+        text.add(0, 4, VIEW, "")
+        text.add(4, 5, TEXT, "ab")
+        page.commit(text)
+        assert page.drawn(5, 70_000) != "" && page.texts.field_span(page.at(5)) is .None
     }
 }
 
