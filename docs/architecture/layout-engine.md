@@ -1,6 +1,6 @@
 # Layout engine
 
-**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers, grids with equal tracks, images, and boxes outside of the flow, with text that may be pending. It also says how far one can scroll in a box, and where `sticky` boxes stand at a scroll offset. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
+**Status: design, with a first part built.** [`pkg/layout`](../../pkg/layout/src/engine.blood) lays out blocks, rows of inline boxes, flex containers, grids with equal tracks, images, and boxes outside of the flow, with lengths in `vw` and `vh`, and with text that may be pending. It also says how far one can scroll in a box, and where `sticky` boxes stand at a scroll offset. The end of this page lists [what is missing](#what-is-missing). Nothing calls it but tests.
 
 The [style contract](style-contract.md) says which properties exist. What they mean is in the CSS specifications: [Flexbox](https://drafts.csswg.org/css-flexbox-1/), [Grid](https://drafts.csswg.org/css-grid-2/), [Box Alignment](https://drafts.csswg.org/css-align-3/), [Sizing](https://drafts.csswg.org/css-sizing-3/), [Position](https://drafts.csswg.org/css-position-3/) and [Overflow](https://drafts.csswg.org/css-overflow-3/). This page only says how the engine gets there.
 
@@ -96,7 +96,7 @@ CSS needs fractions in few places:
 - **Shrinking** multiplies factor and size, which can take 73 bits. A weight keeps 42 of them, counted from the largest one in the line. What is lost is less than a millionth of a px of the space for each item.
 - **Percentages** are cut toward zero, as the contract says.
 
-Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal. In random pages many of them can add up. The most we saw is 0.06 px, and [`compare-layout.mjs`](../../scripts/compare-layout.mjs) names each recorded page above 0.02 px with the reason.
+Chromium counts in 1/64 px and cuts each length to that. Up to 0.02 px of difference are therefore normal. In random pages many of them can add up. In the window of the tests, 400×300 px, that is less than 0.1 px in all pages we compared. In windows of odd sizes with many lengths in `vw` it can be more. [`compare-layout.mjs`](../../scripts/compare-layout.mjs) names each recorded page above 0.02 px with the reason.
 
 **Line breaks** are the one place where such a difference is visible: three items of 33.34px fit in 100px in Chromium, because each counts as 33.328px. So for this decision alone, `find_lines` cuts sizes, margins and gaps to 1/64 px too. What fits exactly never breaks. In a sweep of 8,612 rows whose items nearly fill them, with sizes in px and percent, gaps and margins, 15 break elsewhere than in Chromium 159 and 161. Without the cut it was 1,202. The rest are percentages that lost their last digits before. For text, `measure` has to do what Chromium does: a line fits if its length, rounded up to 1/64 px, is at most 1/64 px longer than the width, cut to 1/64 px. Otherwise a text of 40px breaks in 30% of a third of 400px, which is 39.999px here.
 
@@ -143,7 +143,22 @@ Shadows, outlines and transforms are not part of either. Whoever draws them has 
 
 A third one, `sticky(at)`, gives the numbers for the shift of a sticky box, with the group that scrolls it. See [below](#sticky-boxes). `reach` does not have the shift of the box itself, so the walk can't use it to skip a sticky box, only the parent.
 
-**`vw` and `vh`** stay in `Style`, as the contract asks. They make even `Widths` depend on the window, so layout has to keep a list of the nodes that use them, and to treat those as marked when the window has another size. That is not built yet, and the test driver refuses them.
+## Lengths of the window
+
+`vw` and `vh` make even `Widths` depend on the window. But its size is known before layout starts, so the engine reads px for them, and only a small part of the package knows better. [`Window`](../../pkg/layout/src/window.blood) keeps the lengths as they were declared, each with its property, its unit and an amount:
+
+- **`set(at, style, lengths)`** is for each style that is new to a node. It puts the px into the style. They are cut toward zero, like percentages.
+- **`resize(width, height)`** is for a window of another size. Then the host goes over the nodes in `Window` and calls `fit` for each, which says whether a length is another one now. Those get `mark_style`. A box with `height: 100vh` does nothing if only the width changes.
+
+**The two sizes can't differ if there is only one.** `Layout.run` takes a size too, and nothing checks that the styles were made for it. So the host should keep the size only in `Window` and call `run` from one function that takes it from there. The test program does that in [`page.blood`](../../pkg/layout_check/src/page.blood).
+
+**Which properties:** all that can be a percentage of a box: `width`, `height`, their limits, `flex-basis`, gaps, insets, margins and padding. Borders can't. The contract has only px for them, and they are rounded to whole device pixels.
+
+**A list, not a mark at each node.** With 10,000 nodes and none of these lengths, a new height of the window took 0.16 µs with the list. With a mark that had to be looked for in all nodes, it took 8 µs. With one box of `50vh` in them, layout took 345 µs, and the mark 3% more.
+
+**`svh`, `lvh`, `dvh` and the same for widths** are for windows with bars that come and go, as in browsers on phones. The contract does not have them yet. The test program reads all of them as `vh` and `vw`. That is right only for a window without such bars, for example on a desktop. For the others, `Window` would get three sizes from the host, and three more pairs of units: `svh` for the window with all bars, `lvh` for the one without any, and `dvh` for the current one. The draft leaves open which of them `vh` is, so the contract has to say it. Only nodes with `dvh` or `dvw` would follow the bars. This is a proposal and not built.
+
+**`calc()` with up to four pairs of unit and number** waits for the style tables. The pairs in `vw` and `vh` would go into `Window`, which adds their px to the ones in px. So the engine would never see more than two parts, px and a percentage. For that, `Size` and `Length` need one more kind with both, and `Size` grows from 8 to 12 bytes. The kind counts as a percentage in every rule that asks for one: it is `auto` where the height it refers to is unknown, and a container that takes its size from its content treats it like one. The sum is cut once, at the end, and not below 0 where a length can't be negative. What a browser does with a sum in each of these places has to be tested first.
 
 ## What is done again after a commit
 
@@ -191,6 +206,7 @@ Blood 0.0.23 ends the process if memory runs out. Layout takes memory in these p
 | Data that few nodes need, 124 bytes each | Boxes outside of the flow, their containing blocks and the nodes between them, and boxes out of which something sticks | In `run` |
 | Tasks | Open questions | In `run` |
 | Items and lines | Children of the largest flex container | In `run` |
+| Lengths in `vw` and `vh`: 32 bytes for a node with some and 8 for each length, and 4 bytes for each position up to the last such node | Nodes with such lengths | In `Window.set` |
 | Nodes to do again | Changed nodes and those above them | When a node is marked, and in `run` |
 
 All but the last stay allocated between runs. If the host must not fail in the middle of a run, it can only reserve cells before it. The other lists have no useful bound that is smaller than the number of nodes.
@@ -244,7 +260,7 @@ And for how far one can scroll:
 ## How it is checked
 
 - [`layout-pages.mjs`](../../scripts/layout-pages.mjs) defines test pages as data and makes random ones from seeds. [`layout-chromium.mjs`](../../scripts/layout-chromium.mjs) asks Chromium for the boxes, for how far one can scroll in each, and for the shifts of sticky boxes after 0%, 35%, 70% and 100% of the way, and records them in [`chromium.json`](../../layout/v1/chromium.json). All characters of its font are equally wide, and [`page.blood`](../../pkg/layout_check/src/page.blood) measures text the same way.
-- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for three random pages that need up to 0.04 px. The script names them with their reasons. Browsers give how far one can scroll in whole px. The cases agree with that, and random pages within 1 px. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000. In the same way, cut rows can leave 1/64 px to an empty one, and then a box without a height counts for scrolling in Chromium. The script names those pages too, if nothing but how far one can scroll differs.
+- [`compare-layout.mjs`](../../scripts/compare-layout.mjs) compares `pkg/layout` with the record. All boxes agree within 0.02 px, except for five random pages that need up to 0.04 px. The script names them with their reasons. Browsers give how far one can scroll in whole px. The cases agree with that, and random pages within 1 px. With `--chromium` it compares more random pages with a live browser, within 0.1 px, and counts the ones that need it. If a page differs, it is laid out again with up to 3/64 px more or less room for each line of text. If one of these agrees, a text just fits in Chromium and not here, or the other way, and the script names the page but does not count it as wrong. This is one page in about 50,000. In the same way, cut rows can leave 1/64 px to an empty one, and then a box without a height counts for scrolling in Chromium. The script names those pages too, if nothing but how far one can scroll differs. Lengths in `vw` and `vh` add up in the same way: in a window of 437px, three gaps of `10vw` in each of three equal columns are cut nine times by 0.0125 px. If a page agrees once these lengths are cut as in Chromium, the script names it.
 - Random pages are no proof for what they never have. [`layout-pages.test.mjs`](../../scripts/layout-pages.test.mjs) counts that against the style contract. They never have content sizes as heights, `pre`, `pre-line` or `break-spaces`, `align-content: baseline`, or a column that wraps. Cases cover some of these. They also leave out what browsers disagree about, or what layout refuses in most cases:
   - A limit in px beside a height in percent, on a grid item.
   - A negative margin on the left or right of an inline box.
@@ -265,6 +281,7 @@ And for how far one can scroll:
 - For boxes outside of the flow we broke 42 more rules, such as the order of the lists or one side of an alignment. The tests or the recorded pages notice each of them.
 - For what overflows we broke 83 more rules, with the same result.
 - For `sticky` boxes we broke 37 more rules, also with the same result.
+- For lengths of the window we broke 36 more rules, also with the same result. The pages stand in a frame of 400×300 px, so that these units mean the same as in the test. Every fifth random page has some. The random changes set such lengths and change both sizes of the window. Before each comparison with a layout from nothing, all styles must have the px of the last size. The widths and heights of 437×291 and 1000×333 were tried by hand.
 - The boxes of the cases are also a Blood fixture. Tests compare them exactly, on native and in the VM.
 - What the engine cannot do is refused by [`css.blood`](../../pkg/layout_check/src/css.blood) with its name. A recorded page that is refused fails. Random ones are counted by name.
 
@@ -312,7 +329,9 @@ Without `--lto=full` boxes outside of the flow made all pages 11% slower, becaus
 
 **`sticky`** costs the canvas 2% to 5%. At first it also cost the lists 4% to 7%. The engine was not to blame: in a program that never calls `sticky(at)`, the same engine was as fast as before. As soon as a program calls it, the compiler no longer puts `answer` into its only caller. One `@inline(always)` there repaired that.
 
-**Where `run` is called** matters as well. The test program called `Layout.run` at four places. With one function that does it for all, as in an app, the lists take 2% to 9% less, the canvas between 3% less and 2% more, and the tree of 100,000 levels about 1% less, with the same number of answers: best minimum of seven runs of each version in turn. The machine was not quiet: its load was between 4 and 13, with 16 cores. The largest function of the engine went from 40,068 to 7,412 bytes, because the compiler puts other parts of it together. The tables on this page are older than that.
+**An empty list put in place of another one** costs far more than it seems. A first version for `vw` and `vh` had its list in `Layout` and emptied it with `std.mem.replace(mut layout.followers, [])`. `[]` is a constant, and so the compiler checked at each write to a list of `Layout` whether it has to be copied first. All steps on the lists took 2.5% to 4.3% longer than without `vw` and `vh`, and −1.3% to +1.2% after we emptied it with `truncate`. The timings did not show the reason, but the sizes of the functions did: `stretch_lines`, which nobody had changed, went from 172 to 340 bytes and called `__blood_buf_cow`.
+
+**Where `run` is called** matters as well. The test program called `Layout.run` at four places. With one function that does it for all, as in an app, the lists take 2% to 9% less, the canvas between 3% less and 2% more, and the tree of 100,000 levels about 1% less, with the same number of answers: best minimum of seven runs of each version in turn. The machine was not quiet: its load was between 4 and 13, with 16 cores. The largest function of the engine went from 40,068 to 7,412 bytes, because the compiler puts other parts of it together. The tables on this page are older than that, except for the line about `vw` and `vh`.
 
 The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
 
@@ -330,7 +349,10 @@ The lists from above, with 1,000 and with 10,000 nodes. Each line is a version o
 | boxes outside of the flow | −2%, −1% | 0%, 0% | +14%, +15% | +2%, +1% |
 | what overflows | +9%, +8% | +7%, +8% | +12%, +9% | +7%, +8% |
 | `sticky` | −1%, −1% | 0%, 0% | −2%, 0% | +1%, 0% |
-| all of it | 407 µs, 4,115 µs | 307 µs, 3,101 µs | 30.2 µs, 298 µs | 0.88 µs, 0.89 µs |
+| `vw` and `vh`, measured later | 0%, 0% | +1%, −1% | 0%, 0% | −1%, 0% |
+| all of it, without the last line | 407 µs, 4,115 µs | 307 µs, 3,101 µs | 30.2 µs, 298 µs | 0.88 µs, 0.89 µs |
+
+The line for `vw` and `vh` is from seven runs of the version with them and the one before in turn, on a machine with a load between 4 and 13. On the canvas they cost between −2% and +1%, and nothing on the tree of 100,000 levels. A node takes no more memory, and the engine itself did not change. An earlier state, whose test program still called `run` from four places, took 2.6% to 3.2% longer in two steps, the ones where all boxes of the canvas are placed again (about 5% in the median, at a load of 14 to 17). Its largest function had become 116 bytes larger. We did not prove the cause. With one call in both versions the same steps are at +0.9% and 0%.
 
 Differences of 1% or 2% say nothing. From nothing, everything after relayout costs 23% to 26% together, and 48% to 50% where the height of a row changes, because the rows below it move and each of these features looks at them again.
 

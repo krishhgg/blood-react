@@ -19,7 +19,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
-import { LEFT_OUT, boxesOf, encodePage, hasLostMargins, randomPage } from './layout-pages.mjs';
+import { LEFT_OUT, VIEWPORT, boxesOf, encodePage, hasLostMargins, randomPage } from './layout-pages.mjs';
 import { askChromium, loadRecord, recordedPages } from './layout-chromium.mjs';
 
 const FIXTURE_PATH = 'pkg/layout_check/src/pages_fixture.blood';
@@ -34,8 +34,10 @@ const EXACT = 0.02;
 const ROUNDED = 0.04;
 const ROUNDED_PAGES = {
   'random 58': 'places after two gaps of 10% of a height that is the sum of cut ones',
+  'random 110': 'two gaps of 33.3vw, both cut',
   'random 125': 'places after two shares of free space beside a margin of 25%, all cut',
   'random 152': '120% of 120% of a width, both cut',
+  'random 185': 'a place after two gaps of 33.3vw, both cut',
 };
 
 /** In a live comparison a page with a larger difference fails. The ones above `EXACT` are counted. */
@@ -107,6 +109,17 @@ function isAtEdge(program, page) {
   const rooms = Array.from({ length: 2 * MOST_CUTS + 1 }, (_, i) => i - MOST_CUTS);
   const inputs = rooms.map((room) => `0 ${room}\n${encodePage(page)}`);
   return runProgram(program, inputs).some((line) => differenceOf(page, line, LIVE) === null);
+}
+
+/**
+ * Whether the boxes agree when the lengths in `vw` and `vh` are cut to 1/64 px, as Chromium does before it adds them up. In
+ * a window of 437px, three gaps of 10vw in each of three equal columns are 9 cuts of 0.0125px.
+ */
+function hasSummedCuts(program, page) {
+  const cut = (_, number, axis) => `${Math.trunc((number * (axis === 'w' ? VIEWPORT.width : VIEWPORT.height) / 100) * 64) / 64}px`;
+  const text = JSON.stringify(page.page);
+  const other = text.replace(/(-?[\d.]+)[sld]?v([wh])/g, cut);
+  return other !== text && differenceOf(page, runProgram(program, [encodePage({ ...page, page: JSON.parse(other) })])[0], LIVE) === null;
 }
 
 /**
@@ -198,6 +211,7 @@ function compareLive(program, chromium, first, seeds) {
     if (isRefused(line)) return 'refused';
     if (differenceOf(page, line, LIVE) === null) return null;
     if (hasSliver(page, line)) return 'a box without a size has 1/64 px of it in Chromium';
+    if (hasSummedCuts(program, page)) return 'lengths in `vw` or `vh` that Chromium cuts add up to more';
     return isAtEdge(program, page) ? 'a line of text just fits or just does not' : null;
   };
   const reasons = asked.map((page, i) => whyNot(page, all[i]));

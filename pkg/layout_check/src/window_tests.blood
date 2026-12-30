@@ -1,0 +1,66 @@
+/// Lengths in `vw` and `vh`, and windows that get another size.
+namespace breact.layout_check
+
+test "every length that can be a percentage of a box can be a part of the window" {
+    let css = "width:50vw;height:50vh;min-width:10vw;min-height:10vh;max-width:75vw;max-height:75vh;flex-basis:20vw;row-gap:1vw;column-gap:1vh;top:2vh;right:-2vw;bottom:3vh;left:3vw;margin-top:4vh;margin-right:4vw;margin-bottom:-5vh;margin-left:5vw;padding-top:6vh;padding-right:6vw;padding-bottom:7vh;padding-left:7vw"
+    let in_px = "width:200px;height:150px;min-width:40px;min-height:30px;max-width:300px;max-height:225px;flex-basis:80px;row-gap:4px;column-gap:3px;top:6px;right:-8px;bottom:9px;left:12px;margin-top:12px;margin-right:16px;margin-bottom:-15px;margin-left:20px;padding-top:18px;padding-right:24px;padding-bottom:21px;padding-left:28px"
+    assert read_page("1 $css\n")?.nodes[1].style == read_page("1 $in_px\n")?.nodes[1].style
+    for css in ["border-top-width:1vw", "width:1vmin", "width:vw", "order:1vh"] { assert is_refused("1 $css\n") }
+}
+
+test "they are cut toward zero, and the last declaration counts" {
+    // 1/3% of 401px and of 299px.
+    let page = new_page(401_000, 299_000)
+    page.nodes.push(Node { style: breact.layout.Style {} })
+    set_style(mut page, 1, "width:33.333vw;left:-33.333vw;height:33.333vh;top:-33.333vh")?
+    let style = page.nodes[1].style.clone()
+    assert style.width == .Px(133_665) && style.inset[breact.layout.LEFT] == .Px(-133_665)
+    assert style.height == .Px(99_665) && style.inset[breact.layout.TOP] == .Px(-99_665)
+    assert boxes_in("1 width:50vw;width:10px;height:5px;height:10vh\n")? == "0,0,10000,30000"
+    assert boxes_in("1 width:10svw;height:10lvh\n1 width:10dvw;height:10svh\n")? == "0,0,40000,30000 0,30000,40000,30000"
+}
+
+/// 100 rows of a box in a box, and one of them is as high as half of the window.
+priv fn page_with_one(css: str) -> Page fails { Refused } {
+    let text = "1 display:flex;flex-direction:column;width:300px;height:1000px\n"
+    for i in 0..100 { text.push(if i == 50 { "2 flex-shrink:0\n3 $css\n" } else { "2 flex-shrink:0\n3 height:10px\n" }) }
+    read_page(text)?
+}
+
+test "another size of the window concerns only the nodes with such lengths" {
+    for (css, answers) in [("height:50vh", 5u64), ("padding-top:50vh", 6)] {
+        let page = page_with_one(css)?
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        assert page.window.len() == 1 && page.window.node(0) == 103
+        assert answers_of(mut page, mut layout) == 0
+        // Of 201 nodes only the page itself, because this one follows the height.
+        resize(mut page, mut layout, 390_000, 300_000)
+        assert answers_of(mut page, mut layout) == 1
+        assert is_as_from_nothing(mut page, layout)
+        // The page, the box, its row and what these ask.
+        resize(mut page, mut layout, 390_000, 200_000)
+        assert answers_of(mut page, mut layout) == answers
+        assert layout.rect(103).height == 100_000 && is_as_from_nothing(mut page, layout)
+    }
+}
+
+test "a node that got other lengths or none is no longer followed" {
+    let page = read_page("1 width:10vw\n1 width:20vw\n1 width:30vw\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    set_style(mut page, 1, "width:10px")?
+    set_style(mut page, 3, "height:10vh")?
+    layout.mark_style(1)
+    layout.mark_style(3)
+    assert page.window.len() == 2
+    resize(mut page, mut layout, 200_000, 200_000)
+    let _ = lay_out(mut page, mut layout)
+    assert boxes_of(page, layout) == "0,0,10000,0 0,0,40000,0 0,0,200000,20000"
+    // None, twice, and then the last one.
+    for _ in 0..2 { set_style(mut page, 3, "")? }
+    set_style(mut page, 2, "")?
+    assert page.window.len() == 0
+    set_style(mut page, 2, "width:50vw")?
+    assert page.window.len() == 1 && page.window.node(0) == 2
+}

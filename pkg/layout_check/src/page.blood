@@ -9,8 +9,8 @@ const ASCENT: i64 = 16_000
 /// Position 0 is the container of the page.
 priv struct Page {
     nodes: Vec<Node>
-    width: i32
-    height: i32
+    /// Has the size, and the lengths in `vw` and `vh`. The styles have px for them.
+    window: breact.layout.Window
     /// If set, a question about text is only answered in the run after the one that asked it first.
     delays: bool = false
     asked: Vec<Asked> = []
@@ -109,7 +109,16 @@ priv fn measure_text(text: [u8], space: breact.layout.Space, more_room: i64) -> 
 }
 
 priv fn new_page(width: i32, height: i32) -> Page {
-    Page { nodes: [Node { style: breact.layout.Style {} }], width, height }
+    Page { nodes: [Node { style: breact.layout.Style {} }], window: breact.layout.Window.new(width, height) }
+}
+
+/// Gives the window another size, as an app does before the next run.
+priv fn resize(mut page: Page, mut layout: breact.layout.Layout, width: i32, height: i32) {
+    page.window.resize(width, height)
+    for i in 0..page.window.len() {
+        let at = page.window.node(i)
+        if page.window.fit(i, mut page.nodes[at.to_u64()].style) { layout.mark_style(at) }
+    }
 }
 
 /// Adds the last child of `parent`. `last` is the child before it, or `NONE`.
@@ -125,8 +134,9 @@ priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layo
 }
 
 /// The only place that calls `Layout.run`, as in an app. The compiler divides the engine in other ways if there are more.
+/// The size comes from `Page.window`, so it is always the one that the styles were made for.
 priv fn run(mut page: Page, mut layout: breact.layout.Layout) -> breact.layout.Progress {
-    let (width, height) = (page.width, page.height)
+    let (width, height) = (page.window.width(), page.window.height())
     layout.run(mut page, width, height)
 }
 

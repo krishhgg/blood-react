@@ -92,7 +92,7 @@ test "a box that leaves the tree no longer counts where it stood" {
 priv fn area_after(text: str, at: u32, css: str) -> str fails { Refused } {
     let page = read_page(text)?
     let layout = layout_of(mut page)
-    page.nodes[at.to_u64()].style = read_style(css, breact.layout.Style {})?
+    set_style(mut page, at, css)?
     layout.mark_style(at)
     let _ = lay_out(mut page, mut layout)
     assert is_as_from_nothing(mut page, layout)
@@ -139,7 +139,7 @@ test "two new nodes never share the data of an old one, also if a run had to sto
     layout.mark_content(0)
     let _ = lay_out(mut page, mut layout)
     for at in [4u32, 5] {
-        page.nodes[at.to_u64()].style = read_style("position:absolute;top:${at}0px;left:0px;width:10px;height:400px", breact.layout.Style {})?
+        set_style(mut page, at, "position:absolute;top:${at}0px;left:0px;width:10px;height:400px")?
         layout.mark_style(at)
     }
     let _ = lay_out(mut page, mut layout)
