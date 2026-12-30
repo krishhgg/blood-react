@@ -1,18 +1,25 @@
 // The app of `pkg/page_check`: a button that counts clicks and keeps the focus when somebody presses Tab,
-// animation frames that a key starts, and a width that it measures.
+// animation frames that a key starts, a width that it measures, and text fields that change what the user types.
 import * as packages from 'react-of-this-bundle';
 import * as wire from '../../../../wire/v1/constants.js';
 import { openBridgeRoot } from './bridge-root.mjs';
 
-let onClick, onKey;
-const { React, bridge, renderSync, flushSync } = openBridgeRoot(packages, {
-  fieldsOf: ({ style, events }) => ({ style: new Map(style), events }),
+let onClick, onKey, onEnter;
+const onType = [];
+const { React, bridge, record, renderSync, flushSync } = openBridgeRoot(packages, {
+  fieldsOf: ({ style, events, value }) => ({ style: new Map(style), events, ...(value !== undefined && { value }) }),
   onEvent(event) {
     if (event.kind === 'pointer' && event.phase === wire.POINTER_PHASE_UP) flushSync(onClick);
+    if (event.kind === 'input') {
+      const node = record.findNode(event.structural_epoch, event.target_node);
+      bridge.handleEdit(node, event, () => { beSlow(); onType[fields.findIndex(({ ref }) => ref.current === node)](event.text); });
+    }
     if (event.kind === 'key') {
       const { structural_epoch, target_node: node_id, event_seq } = event;
-      bridge.acknowledgeEvent(buttonRef.current, { structural_epoch, node_id, event_seq, event_bit: wire.EVENT_MASK_KEY_DOWN, prevented: event.key === 'Tab' });
-      if (event.key === 'f') onKey();
+      const node = record.findNode(structural_epoch, node_id);
+      if (event.key === 'Enter') flushSync(onEnter);
+      bridge.acknowledgeEvent(node, { structural_epoch, node_id, event_seq, event_bit: wire.EVENT_MASK_KEY_DOWN, prevented: event.key === 'Tab' });
+      if (event.key === 'f' && node === buttonRef.current) onKey();
     }
   },
   onClose: () => console.log('closed'),
@@ -26,6 +33,28 @@ const button = {
   events: { bubble_mask: wire.EVENT_MASK_POINTER_UP | wire.EVENT_MASK_KEY_DOWN, prevent_default_mask: wire.EVENT_MASK_KEY_DOWN },
   style: [[wire.STYLE_PROP_WIDTH, px(80)], [wire.STYLE_PROP_HEIGHT, px(20)]],
 };
+
+/** What each field makes of a text. */
+const fields = [text => text.toUpperCase(), text => text.replace(/\D/g, ''), text => text.slice(0, 5), text => text]
+  .map(accept => ({ accept, ref: React.createRef() }));
+const preventsKeys = { bubble_mask: wire.EVENT_MASK_KEY_DOWN, prevent_default_mask: wire.EVENT_MASK_KEY_DOWN };
+const field = { focusable: true, style: [[wire.STYLE_PROP_WIDTH, px(180)]] };
+
+/** Longer than a user needs for a key, if a machine types. */
+function beSlow() {
+  const end = performance.now() + 10;
+  while (performance.now() < end) { /* JavaScript is busy. */ }
+}
+
+/** The last field is sent by Enter, and then empty. */
+function Fields() {
+  const [texts, setTexts] = React.useState(['', '', '', '']);
+  const [sent, setSent] = React.useState('');
+  const change = (i, text) => setTexts(all => all.map((each, k) => (k === i ? text : each)));
+  fields.forEach(({ accept }, i) => { onType[i] = text => change(i, accept(text)); });
+  onEnter = () => { setSent(texts[3]); change(3, ''); };
+  return [...fields.map(({ ref }, i) => h('input', { ...field, key: i, ref, value: texts[i], events: i === 3 ? preventsKeys : {} })), h('view', { key: 'sent' }, `sent:${sent},`)];
+}
 
 function App() {
   const [clicks, setClicks] = React.useState(0);
@@ -42,7 +71,7 @@ function App() {
     const next = () => { setFrames(count => count + 1); if (--left > 0) requestAnimationFrame(next); };
     requestAnimationFrame(next);
   };
-  return h('view', { ref }, h('view', button), h('view', { focusable: true }, `clicks:${clicks},frames:${frames},width:${width}`));
+  return h('view', { ref }, h('view', button), h(Fields), h('view', { focusable: true }, `clicks:${clicks},frames:${frames},width:${width}`));
 }
 
 renderSync(h(App));

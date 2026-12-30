@@ -1,0 +1,30 @@
+/// What is wrong with a page, for its random runs. Nothing here is for an app.
+namespace breact.page
+
+/// Call it after `turn`, `input` or another call that ended with a look at what is left to do. Returns the first
+/// fault in words, or an empty string.
+pub fn Page.find_fault(mut page: Page, runtime: breact.js.Runtime) -> str needs { breact.text.Shaper } {
+    let mount = page.mount
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return "" }
+    // Until JavaScript has asked for a frame, the window shows the last one.
+    if !can_redraw(state) { return "" }
+    if page.view.needs_draw || page.held.is_some() { return if page.has_more || page.waits_for_tick || page.is_hidden { "" } else { "the scene is old and nobody makes a new one" } }
+    let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return "" }
+    let fault = page.view.find_fault(mut tree)
+    give_back(runtime, mount, move tree)
+    fault
+}
+
+/// Whether something that the user did has not come to JavaScript yet.
+pub fn Page.is_waiting(page: Page) -> bool { page.view.is_waiting() || page.view.has_stale_fields() }
+
+/// Whether a new frame waits for the display.
+pub fn Page.has_new_frame(page: Page) -> bool { page.is_open && (page.held.is_some() || page.waits_for_tick) }
+
+/// The state of the page, to explain a fault.
+pub fn Page.describe(page: Page) -> str { page.view.describe() }
+
+/// The node with the focus, or the null node.
+pub fn Page.focus(page: Page) -> breact.wire.NodeId { page.view.focus() }
+
+pub fn Page.is_composing(page: Page) -> bool { page.view.is_composing() }

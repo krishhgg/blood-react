@@ -203,7 +203,7 @@ The list also has the structural epoch of its frame. The target is a node ID wit
 - **Pointer moves:** the host sends the next one when JavaScript has read the last, and keeps only the newest. Down, up and keys are never merged, and a waiting move goes out before them.
 - **Default actions** wait for JavaScript only if the target's `prevent_default_mask` asks for it. What the user does next waits behind such a key, in order.
 - **A text field** has an `Editor` of [`pkg/text`](../../pkg/text/src/editor.blood) with the undo list and the composition. The text itself is in the tree. What React stores wins over what the field had, also in the middle of a composition, which then ends.
-- **Tab** selects all of an `Input` and keeps the caret of a `TextArea`. Keys of a composition can't be prevented, and Tab doesn't move the focus then.
+- **Tab** goes on from the focus, or from where the user pressed last. If that node is gone, it goes on from its place. The next scene scrolls to the new focus as Chromium does: to the middle if nothing of it showed, else no further than needed. Tab selects all of an `Input` and keeps the caret of a `TextArea`. Keys of a composition can't be prevented, and Tab doesn't move the focus then.
 - A text over 4 MiB doesn't fit into a message, so an edit that makes one is refused.
 
 ## 6. Several windows, closing and memory
@@ -328,7 +328,7 @@ What the view does differently from a browser, or not at all.
 **Scrolling**
 
 - Scroll bars show where one is, but can't be dragged.
-- Tab does not scroll the new focus into view.
+- Where Tab scrolls to, the shift of `sticky` boxes does not count.
 - Dragging past the edge of a field scrolls only while the pointer moves.
 - A box that is entirely left of the page still counts for how far one can scroll down.
 

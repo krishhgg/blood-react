@@ -480,3 +480,195 @@ test "letters that the last frame still shows are not those of a newer node" {
         assert !on.read().contains("down@3")
     }
 }
+
+/// Boxes 1 to `count` of 20 px that can have the focus, in the scroller `parent`.
+priv fn add_rows(mut ops: Ops, parent: u32, from: u32, to: u32) { for index in from..=to { add_box(mut ops, parent, index, 20, true) } }
+
+priv fn tab(mut on: Stand, times: u32, mods: u32) -> u32 needs { breact.text.Shaper } {
+    for _ in 0..times { on.input(.KeyDown { key: "Tab", code: "Tab", mods, is_repeat: false }) }
+    on.view.focus().index
+}
+
+priv fn delete(mut on: Stand, nodes: [u32]) {
+    let ops = Ops {}
+    for index in nodes { op_start(mut ops, breact.wire.OP_DELETE_SUBTREE, index) }
+    on.commit(ops)
+}
+
+test "tab goes on from where the focus was when its node is gone" {
+    provide { breact.text.Shaper.Fixed } {
+        // What goes, and where Tab and Shift+Tab lead from the 4th node then.
+        let cases: Vec<(Vec<u32>, u32, u32)> = [([4], 5, 3), ([4, 5], 6, 3), ([3, 4], 5, 2), ([2, 3, 4], 5, 6), ([1], 6, 6), ([4, 6], 5, 3)]
+        for (gone, next, previous) in cases {
+            for (mods, expected) in [(0u32, next), (breact.wire.MOD_SHIFT, previous)] {
+                for draws in [false, true] {
+                    let on = stand(64)
+                    let ops = Ops {}
+                    add_box(mut ops, 0, 1, 80, false)
+                    add_rows(mut ops, 1, 2, 5)
+                    add_rows(mut ops, 0, 6, 6)
+                    on.commit(ops)
+                    on.draw()
+                    assert tab(mut on, 3, 0) == 4
+                    delete(mut on, gone)
+                    if draws { on.draw() }
+                    assert tab(mut on, 1, mods) == expected
+                }
+            }
+        }
+    }
+}
+
+test "tab finds what a commit put where the focus was, and goes on from a press" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_rows(mut ops, 0, 1, 3)
+        add_box(mut ops, 0, 4, 20, false)
+        add_rows(mut ops, 0, 5, 5)
+        on.commit(ops)
+        on.draw()
+        assert tab(mut on, 2, 0) == 2
+        let more = Ops {}
+        op_start(mut more, breact.wire.OP_DELETE_SUBTREE, 2)
+        op_create(mut more, 6, breact.wire.NODE_KIND_VIEW)
+        more.bytes[more.bytes.len() - 3] = breact.wire.NODE_FLAG_FOCUSABLE
+        op_place(mut more, breact.wire.OP_INSERT_BEFORE, 0, 6, 3)
+        on.commit(more)
+        on.draw()
+        assert tab(mut on, 1, 0) == 6
+        // The 4th node, now from 40 to 60 px, can't have the focus.
+        on.input(press(5, 45))
+        assert on.view.focus() == breact.wire.NULL_NODE_ID
+        assert tab(mut on, 1, 0) == 5
+        on.input(press(5, 45))
+        assert tab(mut on, 1, breact.wire.MOD_SHIFT) == 3
+        // Nor can one that is hidden now, but Tab still starts there.
+        let last = Ops {}
+        op_style(mut last, 3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_NONE)))
+        on.commit(last)
+        on.draw()
+        assert tab(mut on, 1, 0) == 5
+    }
+}
+
+test "after a rebuild tab starts at the top, and nothing scrolls to what had the focus" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_rows(mut ops, 0, 1, 9)
+        on.commit(ops)
+        on.draw()
+        // The 8th is below the window, so the next frame would scroll to it. In that frame the same ID is another node.
+        assert tab(mut on, 8, 0) == 8
+        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, on.time)
+        let _ = on.lane.return_tree(mount_one(), move tree)
+        assert on.view.focus() == breact.wire.NULL_NODE_ID
+        assert on.view.scene.origin(box_named(on.view.scene, 8).group).1 == 0
+        assert tab(mut on, 1, 0) == 1
+    }
+}
+
+test "tab scrolls to what gets the focus, each scroller as far as it has to" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        // The window is 100 px high. Box 1 shows 50 px of its 200, and is below 80 px.
+        add_box(mut ops, 0, 20, 80, false)
+        add_box(mut ops, 0, 1, 50, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_AUTO)))
+        add_rows(mut ops, 1, 2, 11)
+        add_box(mut ops, 0, 21, 200, false)
+        listen(mut ops, 1, breact.wire.EVENT_MASK_SCROLL, 0)
+        on.commit(ops)
+        on.draw()
+        // The first is at the edge of the window, so nothing of it is hidden.
+        let seen: Vec<str> = []
+        for _ in 0..5 {
+            let node = tab(mut on, 1, 0)
+            on.draw()
+            let box = box_named(on.view.scene, node)
+            seen.push("$node ${(on.view.scene.origin(box.group).1 + box.rect.y.to_i64()) / 1_000} ${on.read()}")
+        }
+        // The third shows 10 px, and the fourth nothing.
+        assert seen == ["2 80 ", "3 40 ", "4 50 scroll:10@1", "5 35 scroll:45@1", "6 50 scroll:50@1"]
+    }
+}
+
+test "how far to scroll for something" {
+    // Where it begins, its length, the window, how much is enough, and the way.
+    let cases = [
+        (0i64, 20i64, 100i64, 20i64, 0i64), (80, 20, 100, 20, 0), (81, 20, 100, 20, 1), (-1, 20, 100, 20, -1),
+        (100, 20, 100, 20, 60), (-20, 20, 100, 20, -60), (500, 20, 100, 20, 460),
+        // Larger than the window: all that can show does, or as much of its near end.
+        (-10, 200, 100, 200, 0), (50, 200, 100, 200, 50), (-150, 200, 100, 200, -50), (300, 200, 100, 200, 350),
+        // Enough shows.
+        (60, 200, 100, 32, 0), (70, 200, 100, 32, 70),
+        // Nothing to see there anyway.
+        (50, 0, 100, 0, 0),
+    ]
+    for (from, length, window, enough, way) in cases { assert way_to(from, length, window, enough) == way }
+}
+
+test "tab knows the place of the focus after commits that changed what is around it" {
+    provide { breact.text.Shaper.Fixed } {
+        for measures in [false, true] {
+            let on = stand(64)
+            let ops = Ops {}
+            add_rows(mut ops, 0, 1, 3)
+            on.commit(ops)
+            on.draw()
+            assert tab(mut on, 2, 0) == 2
+            let more = Ops {}
+            op_create(mut more, 4, breact.wire.NODE_KIND_VIEW)
+            more.bytes[more.bytes.len() - 3] = breact.wire.NODE_FLAG_FOCUSABLE
+            op_place(mut more, breact.wire.OP_INSERT_BEFORE, 0, 4, 2)
+            on.commit(more)
+            if measures {
+                let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+                let _ = on.view.measure(mut tree, FRAME, breact.wire.NodeId { index: 2, gen: 1 })
+                let _ = on.lane.return_tree(mount_one(), move tree)
+            } else {
+                on.draw()
+            }
+            delete(mut on, [2])
+            assert tab(mut on, 1, 0) == 3
+        }
+        // What was before the focus is somewhere else when the focus goes.
+        let on = stand(64)
+        let ops = Ops {}
+        add_rows(mut ops, 0, 1, 4)
+        on.commit(ops)
+        on.draw()
+        assert tab(mut on, 3, 0) == 3
+        let more = Ops {}
+        op_start(mut more, breact.wire.OP_DELETE_SUBTREE, 3)
+        op_place(mut more, breact.wire.OP_MOVE_BEFORE, 4, 2, 0)
+        on.commit(more)
+        assert tab(mut on, 1, 0) == 4
+    }
+}
+
+test "tab does not scroll the page to what is fixed in the window, and shows the whole height of the rest" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 60, false)
+        add_box(mut ops, 0, 2, 60, true)
+        add_box(mut ops, 0, 3, 300, false)
+        add_rows(mut ops, 0, 4, 4)
+        op_style(mut ops, 4, breact.wire.STYLE_PROP_POSITION, .Some(.Enum(breact.style.POSITION_FIXED)))
+        op_style(mut ops, 4, breact.wire.STYLE_PROP_TOP, .Some(.MilliPx(10_000)))
+        on.commit(ops)
+        on.draw()
+        // 40 of 60 px show.
+        assert tab(mut on, 1, 0) == 2
+        on.draw()
+        let page = box_named(on.view.scene, 2)
+        assert on.view.scene.origin(page.group).1 + page.rect.y.to_i64() == 40_000
+        assert tab(mut on, 1, 0) == 4
+        on.draw()
+        assert on.view.scene.origin(page.group).1 + page.rect.y.to_i64() == 40_000
+    }
+}
