@@ -21,6 +21,7 @@ pub enum LaneStep {
 
 /// Handles the first entry.
 pub fn Lane.step(mut lane: Lane) -> LaneStep {
+    assert lane.lent.is_none()
     if lane.entries.is_empty() { return .Idle }
     end_part_commit(mut lane)
     if lane.entries[0] is .Measure { request, .. } { return start_measure(mut lane, request) }
@@ -92,8 +93,29 @@ pub fn Lane.record_local_edit(
     text: str,
     selection: breact.wire.Selection,
 ) -> bool {
+    assert lane.lent.is_none()
     let .Some(at) = find_active(lane, mount) else { return false }
     lane.thread.roots[at].root.tree.record_local_edit(node_id, edit_rev, text, selection)
+}
+
+/// Takes the tree of a root out of the lane, so that the host can read it without the lock. No call of
+/// JavaScript's thread needs it. The host gives it back with `return_tree` before it handles an entry
+/// or an event, and has one tree at a time. `.None` if the root is closed.
+pub fn Lane.lend_tree(mut lane: Lane, mount: breact.wire.Mount) -> Option<Tree> {
+    assert lane.lent.is_none()
+    let .Some(at) = find_open_root(lane.thread, mount) else { return .None }
+    lane.lent = .Some(mount)
+    .Some(std.mem.replace(mut lane.thread.roots[at].root.tree, released_tree()))
+}
+
+/// Takes a tree back. If its root closed meanwhile, nobody needs the tree and the host gets it again, to
+/// free it without the lock.
+pub fn Lane.return_tree(mut lane: Lane, mount: breact.wire.Mount, move tree: Tree) -> Option<Tree> {
+    assert lane.lent == .Some(mount)
+    lane.lent = .None
+    let .Some(at) = find_open_root(lane.thread, mount) else { return .Some(tree) }
+    lane.thread.roots[at].root.tree = move tree
+    .None
 }
 
 /// Closes a root at once and tells JavaScript why. Returns `false` if it is already closed.
@@ -106,6 +128,7 @@ pub fn Lane.close_root(mut lane: Lane, mount: breact.wire.Mount, reason: u8) -> 
 }
 
 priv fn deliver(mut lane: Lane, at: u64, move event: breact.wire.TreeEvent) -> EventResult {
+    assert lane.lent.is_none()
     if lane.events.len() >= lane.config.events.to_u64() { return .Refused(breact.wire.ERR_LIMIT_EXCEEDED) }
     let result = lane.thread.roots[at].root.admit_event(event)
     if result is .Delivered { .. } { lane.events.push(move event) }

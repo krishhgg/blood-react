@@ -24,6 +24,8 @@ pub struct Lane {
     /// JavaScript waits for one measure at a time.
     priv measure_reply: Option<MeasureReply>
     priv config: LaneConfig
+    /// The root whose tree the host's thread has.
+    priv lent: Option<breact.wire.Mount> = .None
 }
 
 const LARGEST_PART_COMMIT: u32 = breact.wire.MAX_COMMIT_PAYLOAD_BYTES + breact.wire.COMMIT_HEADER_BYTES
