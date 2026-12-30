@@ -36,7 +36,7 @@ export function checkProperty(property: string): void {
 /** The values that a declaration of such a property gives. Throws `Unsupported` when V1 cannot carry all of it. */
 export function translateDeclaration(property: string, text: string): Translated {
   const sides = borderSides(property);
-  if (sides.length > 0) return translateBorderStyle(sides, text);
+  if (sides.length > 0) return translateBorderStyle(text);
   if (property === 'box-sizing') {
     if (text.trim().toLowerCase() === 'border-box') return [];
     throw new Unsupported('every box of V1 is border-box');
@@ -46,10 +46,9 @@ export function translateDeclaration(property: string, text: string): Translated
   return [[property as StyleProperty, translateValue(property as StyleProperty, text)]];
 }
 
-/** V1 draws every border solid, so a hidden one has the width 0. */
-function translateBorderStyle(sides: readonly BorderWidth[], text: string): Translated {
-  if (hidesBorder(text)) return sides.map(side => [side, { kind: 'milli_px', value: 0 }]);
-  if (text.trim().toLowerCase() === 'solid') return [];
+/** V1 has no border style. `hidesBorder` says which ones make the width 0. */
+function translateBorderStyle(text: string): Translated {
+  if (hidesBorder(text) || text.trim().toLowerCase() === 'solid') return [];
   throw new Unsupported('V1 only has solid borders');
 }
 

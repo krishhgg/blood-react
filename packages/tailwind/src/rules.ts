@@ -127,8 +127,8 @@ function translateDeclarations(
   theme: Variables['theme'], initial: ReadonlyMap<string, string>, report: Report,
 ): UnplacedRule {
   const own = declarations.filter(({ property }) => property.startsWith('--tw-'));
-  const variables = { theme, tailwind: new Map([...initial, ...own.map(({ property, value }) => [property, value] as const)]) };
-  const lineClamp = declarations.find(({ property }) => property === '-webkit-line-clamp')?.value;
+  const variables = { theme, own: ownVariables(declarations), initial };
+  const isLineClamp = hasLineClamp(declarations);
   const entries = new Map<number, StyleEntry>();
   const reads = new Map<string, number[]>();
   const borders = new Map<number, BorderState>();
@@ -140,7 +140,7 @@ function translateDeclarations(
       else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
       continue;
     }
-    if (lineClamp !== undefined && isForLineClamp(property, value, lineClamp)) continue;
+    if (isLineClamp && (property === 'display' || property === '-webkit-box-orient')) continue;
     if (important) {
       report(declaration, 'V1 has no !important');
       continue;
@@ -149,26 +149,37 @@ function translateDeclarations(
       checkProperty(property);
       const resolved = resolveVariables(value, variables);
       const translated = translateDeclaration(property, resolved.text);
-      const ids = translated.map(([css]) => idOf(css));
-      translated.forEach(([, style], i) => entries.set(ids[i]!, { property: ids[i]!, ...style }));
       const sides = borderSides(property).map(idOf);
       for (const side of sides) {
         borders.set(side, hidesBorder(resolved.text) ? 'hidden' : resolved.reads.length > 0 ? 'shown unless a variable hides it' : 'shown');
       }
       if (sides.length > 0) continue;
+      const ids = translated.map(([css]) => idOf(css));
+      translated.forEach(([, style], i) => entries.set(ids[i]!, { property: ids[i]!, ...style }));
       for (const name of resolved.reads) reads.set(name, [...reads.get(name) ?? [], ...ids]);
     } catch (error) {
       if (!(error instanceof Unsupported)) throw error;
       report(declaration, error.message);
     }
   }
+  // A hidden border has no width, wherever the rule sets one.
+  for (const [property, state] of borders) if (state === 'hidden') entries.set(property, { property, kind: 'milli_px', value: 0 });
   return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
 }
 
-/** Whether `line-clamp-*` only has the declaration for the special box that a clamp needs in CSS. `max-lines` needs none. */
-function isForLineClamp(property: string, value: string, lineClamp: string): boolean {
-  const [display, orient] = lineClamp === 'unset' ? ['block', 'horizontal'] : ['-webkit-box', 'vertical'];
-  return (property === 'display' && value === display) || (property === '-webkit-box-orient' && value === orient);
+function ownVariables(declarations: readonly Declaration[]): Map<string, string> {
+  const own = declarations.filter(({ property }) => property.startsWith('--'));
+  // The important ones win, whatever the order is.
+  return new Map([...own.filter(({ important }) => !important), ...own.filter(({ important }) => important)]
+    .map(({ property, value }) => [property, value]));
+}
+
+/** Whether the rule has the box that a clamp needs in CSS, as in `line-clamp-*`. `max-lines` needs none. */
+function hasLineClamp(declarations: readonly Declaration[]): boolean {
+  const values = new Map(declarations.map(({ property, value }) => [property, value]));
+  const clamp = values.get('-webkit-line-clamp');
+  const [display, orient] = clamp === 'unset' ? ['block', 'horizontal'] : ['-webkit-box', 'vertical'];
+  return clamp !== undefined && values.get('display') === display && values.get('-webkit-box-orient') === orient;
 }
 
 const idOf = (css: StyleProperty): number => STYLE_PROPERTIES[css].id;

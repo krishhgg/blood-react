@@ -2,13 +2,15 @@
 
 import { isFunctionNode, isTokenNode, type ComponentValue } from '@csstools/css-parser-algorithms';
 import { isTokenComma, isTokenIdent, tokenize } from '@csstools/css-tokenizer';
-import { Unsupported, parseList } from './values.js';
+import { Unsupported, isSpace, isWideKeyword, parseList } from './values.js';
 
 export interface Variables {
   /** The value of a theme variable, by its name in the CSS. */
   readonly theme: (name: string) => string | undefined;
-  /** Tailwind's own `--tw-*` variables, as this rule and `@property` set them. */
-  readonly tailwind: ReadonlyMap<string, string>;
+  /** The variables that this rule sets. */
+  readonly own: ReadonlyMap<string, string>;
+  /** The initial values of `@property`. */
+  readonly initial: ReadonlyMap<string, string>;
 }
 
 export interface Resolved {
@@ -17,35 +19,55 @@ export interface Resolved {
   readonly reads: readonly string[];
 }
 
+interface Scope {
+  /** What the rule sets. The theme stands on the root element, so its values don't see that. */
+  readonly own: ReadonlyMap<string, string>;
+  /** The variables around this place, to find one that refers to itself. */
+  readonly open: readonly string[];
+}
+
+const NONE: ReadonlyMap<string, string> = new Map();
+
 export function resolveVariables(text: string, variables: Variables): Resolved {
   const reads: string[] = [];
-  const resolveText = (value: string, open: readonly string[]) => resolveNodes(parseList(value), open);
+  const resolveText = (value: string, scope: Scope) => resolveNodes(parseList(value), scope);
 
-  function resolveNodes(nodes: readonly ComponentValue[], open: readonly string[]): string {
+  function resolveNodes(nodes: readonly ComponentValue[], scope: Scope): string {
     return nodes.map(node => {
       if (!isFunctionNode(node)) return node.toString();
-      if (node.getName().toLowerCase() === 'var') return resolveVar(node.value, open);
-      return `${node.name[1]}${resolveNodes(node.value, open)})`;
+      if (node.getName().toLowerCase() === 'var') return resolveVar(node.value, scope);
+      return `${node.name[1]}${resolveNodes(node.value, scope)})`;
     }).reduce(joinTokens, '');
   }
 
-  function resolveVar(argument: readonly ComponentValue[], open: readonly string[]): string {
+  function resolveVar(argument: readonly ComponentValue[], { own, open }: Scope): string {
     const comma = argument.findIndex(node => isTokenNode(node) && isTokenComma(node.value));
-    const token = argument.find(node => isTokenNode(node) && isTokenIdent(node.value))?.tokens()[0];
+    const [first, ...others] = argument.slice(0, comma < 0 ? undefined : comma).filter(node => !isSpace(node));
+    const token = first && isTokenNode(first) ? first.value : undefined;
     // Without escapes, as the theme has it: --spacing-1.5 and not --spacing-1\\.5.
     const name = token && isTokenIdent(token) ? token[4].value : '';
+    if (others.length > 0 || !/^--./.test(name)) throw new Unsupported(`var(${argument.join('')}) needs one name`);
     if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
-    const own = name.startsWith('--tw-') ? variables.tailwind.get(name) : undefined;
+    const isTailwinds = name.startsWith('--tw-');
     // With `prefix(tw)` the variables of the theme start with --tw- too.
-    const value = own ?? variables.theme(name);
-    if (value === undefined && !name.startsWith('--tw-')) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
-    if (own !== undefined || value === undefined) reads.push(name);
-    if (value !== undefined) return resolveText(value, [...open, name]);
+    const theme = own.has(name) || variables.initial.has(name) ? undefined : variables.theme(name);
+    if (theme !== undefined) return resolveText(theme, { own: NONE, open: [...open, name] });
+    if (isTailwinds && own !== NONE) reads.push(name);
+    const value = ownValue(name, own.get(name)?.trim());
+    if (value !== undefined) return resolveText(value, { own, open: [...open, name] });
+    if (!isTailwinds && !own.has(name)) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
     if (comma < 0) throw new Unsupported(`${name} has no value`);
-    return resolveNodes(argument.slice(comma + 1), open);
+    return resolveNodes(argument.slice(comma + 1), { own, open });
   }
 
-  return { text: resolveText(text, []), reads };
+  /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
+  function ownValue(name: string, value: string | undefined): string | undefined {
+    if (value === undefined || value.toLowerCase() === 'initial') return variables.initial.get(name);
+    if (isWideKeyword(value)) throw new Unsupported(`V1 has no CSS variables, and ${name} is ${value}`);
+    return value;
+  }
+
+  return { text: resolveText(text, { own: variables.own, open: [] }), reads };
 }
 
 /** Joins two pieces of CSS. A comment keeps `12` and `px` from becoming one token, as they stay two in a browser. */

@@ -13,7 +13,7 @@ For each name, `translate` gives:
 
 - `isKnown`: false when Tailwind makes no CSS for the name. This is so for `group` too, which only marks an element.
 - `rules`: for each rule its `conditions`, its `entries` (property number, kind and value) and its `order`. Of the rules that apply, the one with more states wins, then the one with the higher `order`. The numbers only compare within one call.
-- `gaps`: each CSS declaration that V1 cannot carry, with the reason. It gives no entry.
+- `gaps`: each CSS declaration that V1 cannot carry, with the reason. It gives no entry, and the other declarations of the rule count as if it were not there. A variable that a rule sets, such as `--x: 5px`, is a gap too, but `var(--x)` in the same rule has its value.
 
 A few classes change what another class gives, through a CSS variable or the style of a border. In `leading-6 md:text-lg` the line height stays that of `leading-6`. The rules of a single class cannot say this yet.
 

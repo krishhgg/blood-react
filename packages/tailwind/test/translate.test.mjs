@@ -208,9 +208,37 @@ test('a theme with a prefix', async () => {
 
 test('utilities of the app', async () => {
   const own = await loadTranslator(`
-    @theme { --number: 12; --pair: 1px 2px; }
-    @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }`);
+    @theme { --number: 12; --pair: 1px 2px; --base: 3px; --same: var(--base); --shown: var(--tw-shown, 4px); }
+    @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }
+    @utility upright { display: grid; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    @utility uncut { display: block; -webkit-line-clamp: unset; }
+    @utility local { --number: 5px; width: var(--number); }
+    @utility root { --base: 5px; width: var(--same); }
+    @utility spaced { z-index: var( --number /**/); }
+    @utility hidden-first { border-style: none; border-width: 2px; border-top-style: solid; }
+    @utility strong { --number: 6px !important; --number: 7px; width: var(--number); }
+    @utility unset { --number: initial; width: var(--number, 8px); height: var(--number); }
+    @utility parent { --number: inherit; width: var(--number, 8px); }
+    @utility nested { --other: var(--number); --number: 9px; width: var(--other); }`);
   assert.deepEqual(values('cut', own), { display: ['enum', 4], 'max-lines': ['int32', 2], width: ['milli_px', 5000] });
+  assert.deepEqual(values('uncut', own), { display: ['enum', 3], 'max-lines': ['enum', 1001] });
+  const width = name => translate(name, own).rules.flatMap(rule => rule.entries).map(({ property, value }) => [contract.properties[property - 1].css, value]);
+  assert.deepEqual(width('upright'), [['display', 4], ['max-lines', 2]]);
+  assert.deepEqual(width('local'), [['width', 5000]]);
+  // The theme stands on the root element and doesn't see the other value.
+  assert.deepEqual(width('root'), [['width', 3000]]);
+  assert.equal(translate('w-(--shown)', own).rules[0].links.reads.size, 0);
+  assert.deepEqual(width('strong'), [['width', 6000]]);
+  assert.deepEqual(width('unset'), [['width', 8000]]);
+  assert.deepEqual(width('nested'), [['width', 9000]]);
+  assert.deepEqual(reasons('parent', own), ['V1 has no CSS variables', 'V1 has no CSS variables, and --number is inherit']);
+  for (const argument of ['--number+2px', '--number*2', '1,--number', 'number', '--', '']) {
+    assert.match(reasons(`[z-index:var(${argument})]`, own)[0], / needs one name$/, argument);
+  }
+  assert.deepEqual(values('hidden-first', own), {
+    'border-top-width': ['milli_px', 2000], 'border-right-width': ['milli_px', 0], 'border-bottom-width': ['milli_px', 0], 'border-left-width': ['milli_px', 0],
+  });
+  assert.deepEqual(values('spaced', own), { 'z-index': ['int32', 12] });
   assert.deepEqual(values('m-(--pair)', own), values('m-[1px_2px]'));
   // In a browser the two stay two tokens.
   assert.equal(translate('[width:var(--number)px]', own).gaps.length, 1);

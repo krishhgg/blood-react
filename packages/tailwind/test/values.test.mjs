@@ -16,7 +16,16 @@ test('every value is accepted by the contract', () => {
     ['z-index', 'calc(infinity)', 'int32', 2147483647],
     ['z-index', 'calc(7 / 2)', 'int32', 4],
     ['font-weight', '400.0', 'int32', 400],
-    ['font-size', 'large', 'milli_px', 18000],
+    ['font-weight', 'calc(100 + 0.5 + 0.5)', 'int32', 101],
+    ['font-weight', 'calc(2000.5)', 'int32', 1000],
+    ['width', '99.999999999999%', 'percent_milli', 99999],
+    ['width', '1.00049999999999px', 'milli_px', 1000],
+    ['width', '1.0005px', 'milli_px', 1001],
+    ['width', '0.5005px', 'milli_px', 501],
+    ['width', '0.00049999999999999994px', 'milli_px', 0],
+    ['width', '5e-4px', 'milli_px', 1],
+    ['width', 'calc(0.1px + 0.2px + 0.0002px)', 'milli_px', 300],
+    ['letter-spacing', '0.29em', 'percent_milli', 29000],
     ['border-top-width', 'thin', 'milli_px', 1000],
     ['border-top-width', 'medium', 'milli_px', 3000],
     ['border-top-width', 'thick', 'milli_px', 5000],
@@ -45,10 +54,16 @@ test('values without a form give a reason', () => {
   const cases = [
     ['width', ''], ['width', '1px 2px'], ['width', 'calc(0)'], ['width', '-1px'], ['width', 'fit-content(3px)'], ['width', 'constructor'],
     ['width', '-0.0001px'], ['width', '-0.0001%'], ['flex-grow', '-0.1'], ['width', 'calc(1px+-2px)'], ['z-index', 'sign(1fr)'], ['z-index', 'sign(1px-2)'],
-    ['z-index', '1.5'], ['z-index', '1.0'], ['z-index', '1e0'], ['font-weight', '1001'], ['font-weight', 'bolder'], ['color', 'canvas'], ['color', 'light-dark(red, blue)'],
+    ['font-weight', '400.5'], ['font-weight', 'calc(400.5)'], ['z-index', '1.5'], ['z-index', '1.0'], ['z-index', '1e0'], ['font-weight', '1001'], ['font-weight', 'bolder'], ['color', 'canvas'], ['color', 'light-dark(red, blue)'],
     ['font-family', 'sans-serif foo'], ['font-family', 'a,,b'], ['font-family', String.raw`"a\"b'"`], ['grid-template-rows', 'repeat(10001, minmax(0, 1fr))'],
   ];
   for (const [css, text] of cases) assert.throws(() => translateValue(css, text), Unsupported, `${css}: ${text}`);
+});
+
+test('names of font sizes', () => {
+  const sizes = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32, 'xxx-large': 48 };
+  for (const [name, px] of Object.entries(sizes)) assert.deepEqual(translateValue('font-size', name), { kind: 'milli_px', value: px * 1000 });
+  for (const name of ['larger', 'smaller']) assert.throws(() => translateValue('font-size', name), Unsupported);
 });
 
 test('names that JavaScript objects have are no keywords', () => {

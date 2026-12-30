@@ -4,7 +4,7 @@ import { calc } from '@csstools/css-calc';
 import { color } from '@csstools/css-color-parser';
 import {
   isFunctionNode, isTokenNode, isWhitespaceNode, isCommentNode, parseComponentValue, parseListOfComponentValues,
-  type ComponentValue,
+  type ComponentValue, type TokenNode,
 } from '@csstools/css-parser-algorithms';
 import {
   NumberType, isTokenComma, isTokenDelim, isTokenDimension, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
@@ -56,7 +56,7 @@ const CALCULABLE = /^(?:px|cm|mm|q|in|pt|pc|r?em)$/i;
 const WIDE_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i;
 
 export const parseList = (text: string): ComponentValue[] => parseListOfComponentValues(tokenize({ css: text }));
-const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
+export const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
 
 /** Splits `1px calc(1px + 2px)` at the spaces outside of functions. */
 export function splitAtSpaces(text: string): string[] {
@@ -105,38 +105,47 @@ function trackCount(text: string, range: Range): number {
 }
 
 function translateNumber(property: StyleProperty, accepts: Accepts, text: string): StyleValue {
-  const { value, unit, isCalculated, isInteger } = evaluate(text);
+  const { value, unit, isCalculated, isInteger, isExact } = evaluate(text);
+  const decimal = isExact ? value : withoutNoise(value, 14);
   // Before rounding, which can make a small negative number 0.
   if (value < 0 && !isCalculated && !accepts.float64?.clamp && minimum(accepts, unit) === 0) throw outOfRange();
   if (unit === '' && accepts.float64) {
     return { kind: 'float64', value: intoRange(value, accepts.float64, isCalculated) };
   }
   if (unit === '' && accepts.int32) {
-    // calc() rounds halves up. Without it CSS rejects even 1.0, except in font-weight.
-    const isWhole = isInteger || (property === 'font-weight' && Number.isInteger(value));
-    if (!isCalculated && !isWhole) throw new Unsupported(`${text.trim()} is not a whole number`);
+    if (property === 'font-weight') {
+      const weight = intoRange(value, accepts.int32, isCalculated);
+      if (!Number.isInteger(weight)) throw new Unsupported(`V1 only has whole numbers for ${property}`);
+      return { kind: 'int32', value: weight };
+    }
+    // calc() rounds halves up. Without it CSS rejects even 1.0.
+    if (!isCalculated && !isInteger) throw new Unsupported(`${text.trim()} is not a whole number`);
     return { kind: 'int32', value: intoRange(intoI32(Math.floor(value + 0.5)), accepts.int32, isCalculated) };
   }
   if (unit === '%' && accepts.float64?.clamp) {
     return { kind: 'float64', value: intoRange(value / 100, accepts.float64, isCalculated) };
   }
   if (accepts.milli_px && (unit === 'px' || (unit === '' && value === 0 && !isCalculated))) {
-    return { kind: 'milli_px', value: intoRange(milliPx(value), accepts.milli_px, isCalculated) };
+    return { kind: 'milli_px', value: intoRange(milliPx(decimal), accepts.milli_px, isCalculated) };
   }
   const isPercent = unit === '%' || (unit === 'em' && EM_IS_PERCENT.has(property));
   if (accepts.percent_milli && isPercent) {
-    const percent = unit === 'em' ? value * 100 : value;
-    return { kind: 'percent_milli', value: intoRange(milliPercent(percent), accepts.percent_milli, isCalculated) };
+    const milliPercent = intoI32(Math.trunc(movePoint(decimal, unit === 'em' ? 5 : 3)));
+    return { kind: 'percent_milli', value: intoRange(milliPercent, accepts.percent_milli, isCalculated) };
   }
   throw new Unsupported(unit === '' || unit === '%' || unit === 'px' ? `${property} does not take ${text.trim()}` :
     `V1 has no unit ${unit} here`);
 }
 
-/** Removes the error that floating point leaves in the last digits, as in 0.29 * 100. */
-const withoutNoise = (value: number) => Number.isFinite(value) ? Number(value.toPrecision(13)) : value;
+/** Removes the error that a calculation leaves in the last digits, as in 0.29 * 100. */
+const withoutNoise = (value: number, digits: number) => Number.isFinite(value) ? Number(value.toPrecision(digits)) : value;
+/** Multiplies by a power of 10 as on paper. In floating point 0.5005 * 1000 is below 500.5. */
+function movePoint(value: number, places: number): number {
+  const [digits, exponent = '0'] = String(value).split('e');
+  return Number.isFinite(value) ? Number(`${digits}e${Number(exponent) + places}`) : value;
+}
 const intoI32 = (value: number) => Math.min(Math.max(value, I32_MIN), I32_MAX) + 0;
-const milliPx = (px: number) => intoI32(Math.sign(px) * Math.floor(withoutNoise(Math.abs(px) * 1000) + 0.5));
-const milliPercent = (percent: number) => intoI32(Math.trunc(withoutNoise(percent * 1000)));
+const milliPx = (px: number) => intoI32(Math.sign(px) * Math.round(movePoint(Math.abs(px), 3)));
 
 function intoRange(value: number, { min = -Infinity, max = Infinity, clamp }: Range, isCalculated: boolean): number {
   if (value >= min && value <= max) return value;
@@ -155,6 +164,8 @@ interface Quantity {
   readonly isCalculated: boolean;
   /** Written as a whole number: `1`, but not `1.0` or `1e0`. */
   readonly isInteger: boolean;
+  /** The number stands in the text and was not computed. */
+  readonly isExact: boolean;
 }
 
 function evaluate(text: string): Quantity {
@@ -164,16 +175,28 @@ function evaluate(text: string): Quantity {
     throw noForm(text);
   }
   if (isFunctionNode(node)) checkMath(node);
+  const written = isTokenNode(node) ? writtenNumber(node) : undefined;
+  if (written) return written;
   // The wrapper lets calc() also bring a plain 1in to px.
   const result = calc(`calc(${withoutRem(text)})`, { precision: 17, toCanonicalUnits: true });
   const { value, unit } = readResult(result, text);
-  if (Number.isNaN(value)) return { value: 0, unit, isCalculated: true, isInteger: false };
+  if (Number.isNaN(value)) return { value: 0, unit, isCalculated: true, isInteger: false, isExact: false };
   return {
     value: unit === '' && !Number.isFinite(value) ? Math.sign(value) * Number.MAX_VALUE : value,
     unit,
     isCalculated: isFunctionNode(node),
-    isInteger: isTokenNode(node) && isTokenNumber(node.value) && node.value[4].type === NumberType.Integer,
+    isInteger: false,
+    isExact: false,
   };
+}
+
+/** A number that needs no conversion. A length such as 1in does. */
+function writtenNumber({ value: token }: TokenNode): Quantity | undefined {
+  const plain = { isCalculated: false, isInteger: false, isExact: true };
+  if (isTokenNumber(token)) return { ...plain, value: token[4].value, unit: '', isInteger: token[4].type === NumberType.Integer };
+  if (isTokenPercentage(token)) return { ...plain, value: token[4].value, unit: '%' };
+  const unit = isTokenDimension(token) ? token[4].unit.toLowerCase() : '';
+  return isTokenDimension(token) && (unit === 'px' || unit === 'em') ? { ...plain, value: token[4].value, unit } : undefined;
 }
 
 /** `calc` takes any unit, even `fr` and the one of `1px-2`, and signs without spaces. CSS does not. */
@@ -227,7 +250,7 @@ function translateColor(text: string): Rgba {
 
 /** A channel written as `none` counts as 0. */
 const channelByte = (channel: number): number =>
-  Math.floor(withoutNoise(Math.min(Math.max(channel || 0, 0), 1) * 255) + 0.5);
+  Math.floor(withoutNoise(Math.min(Math.max(channel || 0, 0), 1) * 255, 13) + 0.5);
 
 // Of the generic names, CSS keeps these out of the start of a longer name.
 const NOT_A_FAMILY =
