@@ -1,0 +1,127 @@
+/// What is wrong with a view, for the random runs of a page. Nothing here is for an app.
+///
+/// All that a view keeps between two frames must be what it would make from the same tree without a past.
+namespace breact.view
+
+/// Looks at a view whose last scene is of this tree and that has nothing left to do. Changes nothing that shows.
+/// Returns the first fault in words, or an empty string.
+pub fn View.find_fault(mut view: View, mut tree: breact.core.Tree) -> str needs { breact.text.Shaper } {
+    let .Some(frame) = view.boxes.frame else { return "" }
+    if !tree.changed_positions().is_empty() { return "the tree has changes that no scene shows" }
+    if view.find_dead(tree) is .Some(fault) { return fault }
+    view.boxes.swap_tree(mut tree)
+    let fault = view.shown.fields.find_other(view.boxes, view.user.focus)
+    view.boxes.swap_tree(mut tree)
+    if fault != "" { return fault }
+
+    let fresh = Boxes.new()
+    fresh.swap_tree(mut tree)
+    let _ = fresh.update(frame)
+    fault = view.boxes.find_other(fresh)
+    if fault == "" { fault = view.find_other_text(mut fresh) }
+    if fault == "" { fault = view.find_other_scene(mut fresh) }
+    fresh.swap_tree(mut tree)
+    fault
+}
+
+/// Whether the user composes a text in the field with the focus.
+pub fn View.is_composing(view: View) -> bool { view.shown.fields.is_composing(view.user.focus) }
+
+/// The view may only name nodes that are there, and what it says about the pointer and the focus must be so.
+priv fn View.find_dead(view: View, tree: breact.core.Tree) -> Option<str> {
+    let focus = view.user.focus
+    if focus != breact.wire.NULL_NODE_ID && focusable_around(tree, focus) != focus { return .Some("the focus is at ${focus.index}, which cannot have it") }
+    if view.user.held is .Some(held) {
+        if held != breact.wire.NULL_NODE_ID && tree.position(held).is_none() { return .Some("the pressed node ${held.index} is gone") }
+    }
+    for item in view.scene.items {
+        let node = match item { .Box(box) => box.node, .Text(text) => text.node }
+        if node != breact.wire.NULL_NODE_ID && tree.position(node).is_none() { return .Some("the scene shows ${node.index}, which is gone") }
+    }
+    for entry in view.shown.fields.all {
+        if entry.editor.marked.is_some() && entry.node != focus { return .Some("the field ${entry.node.index} composes without the focus") }
+    }
+    let .Some((x, y)) = view.user.pointer() else { return if view.user.hovered.is_empty() { .None } else { .Some("nodes are hovered without a pointer") } }
+    let target = view.target_at(tree, x, y)
+    let path: Vec<breact.wire.NodeId> = []
+    let at = tree.position(target) ?? breact.core.ROOT
+    while at != breact.core.ROOT && at != breact.core.NONE {
+        if wants(tree, at, breact.wire.EVENT_MASK_POINTER_ENTER_LEAVE) { path.push(tree.id_at(at)) }
+        at = tree.parent_at(at)
+    }
+    path.reverse()
+    if path != view.user.hovered { return .Some("the pointer is over ${path} and ${view.user.hovered} are hovered") }
+    .None
+}
+
+/// Each field that is displayed has the text, the selection and the look that the tree gives it.
+priv fn Fields.find_other(fields: Fields, boxes: Boxes, focus: breact.wire.NodeId) -> str {
+    let nodes: view Nodes = boxes.nodes
+    for at in 1..nodes.tree.position_count().to_u32() {
+        if !nodes.tree.is_live_at(at) || !is_field(nodes.tree, at) || !is_displayed(nodes, at) { continue }
+        let name = nodes.tree.id_at(at).index
+        let .Some(i) = fields.find(nodes.tree.id_at(at)) else { return "the view does not know the field $name" }
+        let entry: view FieldEntry = fields.all[i]
+        if entry.node != nodes.tree.id_at(at) { return "the view takes ${entry.node.index} for the field $name" }
+        let text = nodes.tree.text_at(at)
+        if entry.editor.text != text { return "the field $name shows '${entry.editor.text}' and the tree has '$text'" }
+        if entry.is_stale { return "the text of the field $name is not laid out" }
+        let (_, stored) = nodes.tree.edit_at(at)
+        if stored != entry.stored { return "the field $name has another selection than the tree" }
+        let (look, width, height) = fields.look(boxes, at, focus)
+        if look != entry.look || width != entry.width || height != entry.height { return "the field $name looks as before" }
+        let length = text.len()
+        if entry.editor.anchor > length || entry.editor.caret.at > length { return "the caret of the field $name is behind its text" }
+    }
+    for entry in fields.all { if nodes.tree.position(entry.node).is_none() { return "the view keeps the field ${entry.node.index}, which is gone" } }
+    ""
+}
+
+/// `fresh` was made from the tree alone, and has it.
+priv fn Boxes.find_other(boxes: Boxes, fresh: Boxes) -> str {
+    let nodes: view Nodes = fresh.nodes
+    for at in 1..nodes.tree.position_count().to_u32() {
+        if !nodes.tree.is_live_at(at) || !is_shown(nodes, at) || is_in_text(nodes, at) { continue }
+        let name = nodes.tree.id_at(at).index
+        let (old, new) = (boxes.layout.rect(at), fresh.layout.rect(at))
+        if old != new { return "the box $name is at $old, and in a new layout at $new" }
+    }
+    ""
+}
+
+/// Whether the node only gives letters to a text, and has no box of its own.
+priv fn is_in_text(nodes: Nodes, at: u32) -> bool {
+    let above = at
+    while above != breact.core.NONE && above != breact.core.ROOT {
+        if nodes.texts.is_passed(above) { return true }
+        above = nodes.tree.parent_at(above)
+    }
+    false
+}
+
+/// The glyphs of each field are those of its text.
+priv fn View.find_other_text(view: View, mut fresh: Boxes) -> str needs { breact.text.Shaper } {
+    for entry in view.shown.fields.all {
+        let at = fresh.nodes.tree.position(entry.node) ?? continue
+        if !is_displayed(fresh.nodes, at) { continue }
+        let field = Field.new(mut fresh.nodes.texts.words, entry.editor, entry.look, entry.width, entry.height, 0)
+        if field.layout.glyphs() != entry.field.layout.glyphs() { return "the letters of the field ${entry.node.index} are not those of its text" }
+    }
+    ""
+}
+
+/// How far things are scrolled and the time stay as they are.
+priv fn View.find_other_scene(mut view: View, mut fresh: Boxes) -> str {
+    let .Some(frame) = view.boxes.frame else { return "" }
+    std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
+    let maker = Maker.new()
+    let scene = maker.scene(mut view.shown, view.user.scrolls, fresh.layout, frame.width, frame.height)
+    std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
+    if scene.groups != view.scene.groups { return "a new scene has other groups" }
+    for i in 0..std.num.min(scene.items.len(), view.scene.items.len()) {
+        if scene.items[i] != view.scene.items[i] { return "the scene has ${view.scene.items[i]}, and a new one ${scene.items[i]}" }
+    }
+    if scene.items.len() != view.scene.items.len() { return "the scene has ${view.scene.items.len()} items, and a new one ${scene.items.len()}" }
+    if scene != view.scene { return "a new scene has other glyphs" }
+    ""
+}

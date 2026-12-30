@@ -1,0 +1,320 @@
+/// What the user does in a random run, and a model of the text field that they type into.
+namespace breact.page_check.races
+
+/// Random numbers that only depend on the seed.
+pub struct Dice { state: u64 }
+
+/// xorshift64
+pub fn Dice.below(mut dice: Dice, limit: u32) -> u32 {
+    dice.state = dice.state ^ (dice.state << 13)
+    dice.state = dice.state ^ (dice.state >> 7)
+    dice.state = dice.state ^ (dice.state << 17)
+    ((dice.state >> 32) % limit.to_u64()).to_u32()
+}
+
+/// How many of the last inputs a failure names.
+const NAMED: u64 = 12
+
+pub struct User {
+    /// The mouse buttons that are down.
+    priv is_pressed: bool = false
+    /// What the input method shows.
+    priv composed: str = ""
+    /// Whether the page was seen composing with it.
+    priv is_composing: bool = false
+    pub clipboard: str = "copied"
+    /// How many letters the user typed. Each is another one, so no field may have one twice.
+    priv letters: u32 = 0
+    priv model: Model = Model {}
+    priv names: Vec<str> = []
+}
+
+/// A text field after simple edits. All letters are one UTF-16 unit long.
+priv struct Model {
+    /// False after anything that is not simple. Then the rest says nothing.
+    is_known: bool = false
+    node: breact.wire.NodeId = breact.wire.NodeId { index: 0, gen: 0 }
+    text: Vec<u32> = []
+    /// What is selected.
+    from: u64 = 0
+    to: u64 = 0
+    marked: Option<(u64, u64)> = .None
+    /// Whether the app prevents the key "q" here.
+    prevents: bool = false
+    epoch: u64 = 0
+    edits: u32 = 0
+}
+
+/// Goes in place of the composition, or of what is selected.
+priv fn Model.insert(mut model: Model, text: str) {
+    let (from, to) = model.marked ?? (model.from, model.to)
+    let after = model.text.view_of()[to..].to_vec()
+    model.text.truncate(from)
+    for letter: u32 in std.text.chars(text) { model.text.push(letter) }
+    model.from = model.text.len()
+    model.to = model.from
+    model.marked = .None
+    for letter in after { model.text.push(letter) }
+    model.edits += 1
+}
+
+priv fn Model.compose(mut model: Model, text: str) {
+    let from = if model.marked is .Some((start, _)) { start } else { model.from }
+    model.insert(text)
+    if !text.is_empty() { model.marked = .Some((from, model.to)) }
+}
+
+priv fn Model.delete_back(mut model: Model) {
+    if model.from == model.to && model.from > 0 { model.from -= 1 }
+    model.insert("")
+}
+
+priv fn Model.move_by(mut model: Model, is_left: bool) {
+    let at = if model.from != model.to {
+        if is_left { model.from } else { model.to }
+    } else if is_left { model.from.saturating_sub(1) } else { std.num.min(model.to + 1, model.text.len()) }
+    model.from = at
+    model.to = at
+}
+
+/// The last inputs, for a failure.
+pub fn User.done(user: User) -> str { std.text.join(user.names, ", ") }
+
+/// What the user aims at. They take a field if there is one and `wants_field`, and now and then nothing.
+priv fn aim(page: breact.page.Page, runtime: breact.js.Runtime, wants_field: bool, which: u32, beside: u32) -> (i32, i32) {
+    let scene: view breact.scene.Scene = page.scene()
+    let boxes = [box for item in scene.items if item is .Box(box) && box.is_hit && box.node != breact.wire.NULL_NODE_ID]
+    if wants_field {
+        let fields = runtime.call { mut lane =>
+            let found: Vec<breact.wire.NodeId> = []
+            if !lane.thread().roots().is_empty() {
+                let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
+                for box in boxes {
+                    let at = tree.position(box.node) ?? continue
+                    if tree.kind_at(at) == breact.wire.NODE_KIND_INPUT || tree.kind_at(at) == breact.wire.NODE_KIND_TEXT_AREA { found.push(box.node) }
+                }
+            }
+            found
+        }
+        if !fields.is_empty() { boxes.retain { box => fields.contains(box.node) } }
+    }
+    if boxes.is_empty() || beside % 8 == 0 {
+        return ((which % 900).to_i32() * 1_000 - 50_000, (beside % 700).to_i32() * 1_000 - 50_000)
+    }
+    let box: view breact.scene.Box = boxes[(which % boxes.len().to_u32()).to_u64()]
+    let origin = scene.origin(box.group)
+    // Not only in the middle, because a field has letters.
+    let part = [2i64, 2, 5, 9][(beside / 8 % 4).to_u64()]
+    let (x, y) = (origin.0 + box.rect.x.to_i64() + box.rect.width.to_i64() * part / 10 * 2 / 2, origin.1 + box.rect.y.to_i64() + box.rect.height.to_i64() / 2)
+    (std.num.clamp(x, -1_000_000, 1_000_000).to_i32(), std.num.clamp(y, -1_000_000, 1_000_000).to_i32())
+}
+
+/// A letter that nobody typed before.
+priv fn User.letter(mut user: User) -> str {
+    user.letters += 1
+    std.text.from_scalar(0x4E00 + user.letters)
+}
+
+/// The next inputs, which belong together. It always takes as many numbers from `dice`, so that these do not depend on
+/// what the page shows.
+pub fn User.next(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime, mut dice: Dice) -> Vec<breact.view.Input> {
+    let (kind, a, b, c) = (dice.below(100), dice.below(1 << 30), dice.below(1 << 30), dice.below(1 << 30))
+    user.follow(page, runtime)
+    let inputs: Vec<breact.view.Input> = []
+    let name = ""
+    let held = if user.is_pressed { breact.wire.MOD_BUTTON_LEFT } else { 0u32 }
+    let button = breact.wire.POINTER_BUTTON_LEFT
+    if kind < 18 {
+        let (x, y) = aim(page, runtime, false, a, b)
+        name = "move to $x $y"
+        inputs.push(.PointerMove { x, y, mods: held })
+        // A drag selects.
+        if user.is_pressed { user.model.is_known = false }
+    } else if kind < 40 {
+        let (x, y) = aim(page, runtime, kind < 32, a, b)
+        let clicks = 1 + (c % 5) / 3 + (c % 7) / 6
+        let shift = if c % 11 == 0 { breact.wire.MOD_SHIFT } else { 0u32 }
+        name = "click $x $y"
+        user.model.is_known = false
+        if user.is_pressed { inputs.push(.PointerUp { x, y, button, mods: 0 }) }
+        inputs.push(.PointerMove { x, y, mods: 0 })
+        for n in 1..=clicks {
+            inputs.push(.PointerDown { x, y, button, clicks: n, mods: breact.wire.MOD_BUTTON_LEFT | shift })
+            if n < clicks || c % 6 > 0 { inputs.push(.PointerUp { x, y, button, mods: shift }) }
+        }
+        user.is_pressed = c % 6 == 0
+    } else if kind < 42 {
+        name = if kind == 40 { "leave" } else { "cancel" }
+        user.model.is_known = false
+        // While a button is down, the window hears of the pointer outside too.
+        if kind == 40 && user.is_pressed { inputs.push(.PointerUp { x: -5_000, y: -5_000, button, mods: 0 }) }
+        user.is_pressed = false
+        inputs.push(if kind == 40 { .PointerLeave } else { .PointerCancel })
+    } else if kind < 50 {
+        let (x, y) = aim(page, runtime, false, a, b)
+        let by = (c % 200).to_i32() * 1_000 - 80_000
+        name = "wheel $x $y by $by"
+        let phase = [breact.wire.SCROLL_PHASE_NONE, breact.wire.SCROLL_PHASE_NONE, breact.wire.SCROLL_PHASE_BEGAN, breact.wire.SCROLL_PHASE_CHANGED][(c / 256 % 4).to_u64()]
+        inputs.push(.Wheel { x, y, delta_x: if c % 3 == 0 { by } else { 0 }, delta_y: by, phase, mods: 0 })
+    } else if kind < 72 {
+        name = "type"
+        user.end_composing(mut inputs)
+        for i in 0..1 + a % 4 { user.type_letter(mut inputs, (b >> i) % 5 == 0) }
+    } else if kind < 77 {
+        user.end_composing(mut inputs)
+        if kind == 72 {
+            name = "delete"
+            user.press_key(mut inputs, "Backspace", .Edit(.Delete(.Back)))
+            user.model.delete_back()
+        } else {
+            let is_left = a % 2 == 0
+            name = if is_left { "left" } else { "right" }
+            user.press_key(mut inputs, if is_left { "ArrowLeft" } else { "ArrowRight" }, .Edit(.Move { by: if is_left { .Left } else { .Right }, extends: false }))
+            user.model.move_by(is_left)
+        }
+    } else if kind < 86 {
+        name = user.compose(page, mut inputs, a)
+    } else if kind < 89 {
+        name = "tab"
+        user.model.is_known = false
+        inputs.push(.KeyDown { key: "Tab", code: "Tab", mods: if a % 3 == 0 { breact.wire.MOD_SHIFT } else { 0 }, is_repeat: false })
+        inputs.push(.KeyUp { key: "Tab", code: "Tab", mods: 0 })
+    } else if kind < 97 {
+        name = user.edit(mut inputs, a, b)
+    } else if kind < 99 {
+        name = "focus of the window"
+        inputs.push(.WindowFocus(kind == 97))
+    } else {
+        name = "keys without text"
+        inputs.push(.KeyDown { key: "Shift", code: "ShiftLeft", mods: breact.wire.MOD_SHIFT, is_repeat: false })
+        inputs.push(.KeyUp { key: "Shift", code: "ShiftLeft", mods: 0 })
+    }
+    if user.names.len() == NAMED { let _ = user.names.try_remove(0) }
+    user.names.push(name)
+    inputs
+}
+
+priv fn User.press_key(mut user: User, mut inputs: Vec<breact.view.Input>, key: str, move does: breact.view.Input) {
+    inputs.push(.KeyDown { key: key.clone(), code: key.clone(), mods: 0, is_repeat: false })
+    inputs.push(move does)
+    inputs.push(.KeyUp { key: key.clone(), code: key.clone(), mods: 0 })
+}
+
+priv fn User.type_letter(mut user: User, mut inputs: Vec<breact.view.Input>, is_prevented: bool) {
+    let letter = user.letter()
+    user.press_key(mut inputs, if is_prevented { "q" } else { "a" }, .Insert { text: letter.clone(), replaces: .None })
+    if !(is_prevented && user.model.prevents) { user.model.insert(letter) }
+}
+
+/// The page has ended the composition.
+pub fn User.stop_composing(mut user: User) {
+    user.composed = ""
+    user.is_composing = false
+}
+
+/// The user goes on without the input method, so it leaves the text as it is.
+priv fn User.end_composing(mut user: User, mut inputs: Vec<breact.view.Input>) {
+    if user.composed.is_empty() { return }
+    user.composed = ""
+    inputs.push(.EndPreedit)
+    user.model.marked = .None
+}
+
+/// The input method shows more, less, or puts in what it has.
+priv fn User.compose(mut user: User, page: breact.page.Page, mut inputs: Vec<breact.view.Input>, way: u32) -> str {
+    // The system only has an input method for a field.
+    if page.text_target().is_none() { return "compose nothing" }
+    let name = "compose"
+    if way % 5 == 0 && !user.composed.is_empty() {
+        name = "take what is composed"
+        inputs.push(.Insert { text: user.composed.clone(), replaces: .None })
+        user.model.insert(user.composed)
+        user.composed = ""
+    } else {
+        if way % 5 == 1 && !user.composed.is_empty() {
+            name = "compose less"
+            user.composed = ""
+        } else { user.composed = "${user.composed}${user.letter()}" }
+        let end = breact.text.utf16_offset(user.composed, user.composed.len()).to_u32()
+        inputs.push(.Preedit { text: user.composed.clone(), selection: breact.view.Range16 { from: end, to: end }, replaces: .None })
+        user.model.compose(user.composed)
+    }
+    name
+}
+
+/// What the model does not know. It starts again from what the field has then.
+priv fn User.edit(mut user: User, mut inputs: Vec<breact.view.Input>, way: u32, by: u32) -> str {
+    user.end_composing(mut inputs)
+    user.model.is_known = false
+    let motions: [breact.text.Motion; 10] = [.Left, .Right, .Up, .Down, .WordLeft, .WordRight, .LineStart, .LineEnd, .TextStart, .TextEnd]
+    let motion = motions[(by % 10).to_u64()]
+    let (name, input) = match way % 10 {
+        0 => ("select all", breact.view.Input.Edit(.SelectAll)),
+        1 => ("copy", breact.view.Input.Edit(.Copy)),
+        2 => ("cut", breact.view.Input.Edit(.Cut)),
+        3 => ("undo", breact.view.Input.Edit(.Undo)),
+        4 => ("redo", breact.view.Input.Edit(.Redo)),
+        5 => ("enter", breact.view.Input.Edit(.NewLine)),
+        6 => ("paste", breact.view.Input.Paste { text: user.clipboard.clone() }),
+        7 => ("delete $motion", breact.view.Input.Edit(.Delete(motion))),
+        _ => ("select $motion", breact.view.Input.Edit(.Move { by: motion, extends: way % 20 > 9 })),
+    }
+    user.press_key(mut inputs, if way % 10 == 5 { "Enter" } else { "x" }, move input)
+    name.clone()
+}
+
+/// Starts a model if the user could type into a field now whose text the app leaves alone.
+priv fn User.follow(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime) {
+    if user.model.is_known || page.is_waiting() || !user.composed.is_empty() || page.is_composing() { return }
+    let .Some(target) = page.text_target() else { return }
+    let node = page.focus()
+    let .Some((text, prevents, epoch)) = runtime.call { mut lane => plain_text(lane, node) } else { return }
+    user.model = Model { is_known: true, node, from: target.selection.from.to_u64(), to: target.selection.to.to_u64(), prevents, epoch }
+    for letter: u32 in std.text.chars(text) { user.model.text.push(letter) }
+}
+
+/// The text of a field that is only the user's, whether the app may prevent keys there, and the epoch of the node.
+/// After a commit that was lost, the field takes no text until JavaScript has made the tree again.
+priv fn plain_text(lane: breact.core.Lane, node: breact.wire.NodeId) -> Option<(str, bool, u64)> {
+    if lane.thread().roots().is_empty() { return .None }
+    let state = lane.thread().roots()[0].root.state()
+    if !(state.phase is .Running) { return .None }
+    let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
+    let .Some(at) = tree.position(node) else { return .None }
+    if !tree.has_prop_at(at, "plain") { return .None }
+    .Some((tree.text_at(at).to_owned(), tree.masks_at(at).prevent_default != 0, state.structural_epoch))
+}
+
+/// Compares the field with the model once the page has done all that the user did. Returns the first fault, or an
+/// empty string.
+pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime, mut typed: u32, mut composed: u32) -> str {
+    let was_composing = user.is_composing
+    if page.is_waiting() { return "" }
+    user.is_composing = page.is_composing()
+    if user.is_composing && !was_composing { composed += 1 }
+    if was_composing && !user.is_composing && !user.composed.is_empty() { return "the page ended a composition and nobody told the input method" }
+    if !user.model.is_known { return "" }
+    let model: view Model = user.model
+    if page.focus() != model.node {
+        user.model.is_known = false
+        return ""
+    }
+    let .Some((text, _, epoch)) = runtime.call { mut lane => plain_text(lane, model.node) } else {
+        user.model.is_known = false
+        return ""
+    }
+    if epoch != model.epoch {
+        user.model.is_known = false
+        return ""
+    }
+    let expected = std.text.join([std.text.from_scalar(letter) for letter in model.text], "")
+    if text != expected { return "the field ${model.node.index} has '$text' and the user typed '$expected'" }
+    typed += model.edits
+    if model.marked.is_some() != user.is_composing { return "the page and the input method disagree about a composition" }
+    if page.text_target() is .Some(target) {
+        let (from, to) = (target.selection.from.to_u64(), target.selection.to.to_u64())
+        if (from, to) != (model.from, model.to) { return "$from to $to is selected in the field ${model.node.index} instead of ${model.from} to ${model.to}" }
+    }
+    user.model.edits = 0
+    ""
+}

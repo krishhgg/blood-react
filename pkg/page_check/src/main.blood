@@ -3,9 +3,12 @@
 /// `packages/reconciler/adapters/quickjs/run-page.mjs` builds this program and sends it the script.
 namespace breact.page_check
 
-shareable extern service Loop {
+pub shareable extern service Loop {
     fn wake() -> u64 = "page_check_wake"
     fn sleep(most_ms: u32) -> u64 = "page_check_sleep"
+    /// The time of the random runs, which only `pass` changes.
+    fn now_us() -> u64 = "page_check_now_us"
+    fn pass(us: u64) = "page_check_pass"
 }
 
 /// Longer than anything takes on a loaded machine.

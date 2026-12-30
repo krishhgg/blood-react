@@ -18,7 +18,16 @@ function readTree(hex) {
     const kind = u8();
     if (kind === wire.PROP_VAL_SET_STRING) return text();
     if (kind === wire.PROP_VAL_SET_FLOAT64) return view.getFloat64(skip(8), true);
+    if (kind === wire.PROP_VAL_SET_BOOL) return u8() === 1;
     throw new Error(`a property has the kind ${kind}`);
+  };
+  const style = () => {
+    const prop_id = view.getUint16(skip(2), true);
+    const kind = u8();
+    if (kind === wire.STYLE_VAL_STRING) return `${prop_id}=${text()}`;
+    if (kind === wire.STYLE_VAL_FLOAT64) return `${prop_id}=${view.getFloat64(skip(8), true)}`;
+    if (kind === wire.STYLE_VAL_COLOR_RGBA8) return `${prop_id}=${bytes.subarray(skip(4), at)}`;
+    return `${prop_id}=${view.getInt32(skip(4), true)}`;
   };
   skip(4 + 4 + 4 + 8);
   const tree = { structural_epoch: u64(), commit_seq: u64(), children: list(id), detached: list(id) };
@@ -27,9 +36,10 @@ function readTree(hex) {
     skip(2);
     Object.assign(node, { children: list(id), text: text() });
     skip(8 + 8 + 4 * 4 + 4 + 4);
-    if (u32() !== 0) throw new Error('a node has a style');
+    node.style = list(style).sort();
     node.props = list(() => `${text()}=${value()}`).sort();
-    skip(4 * 4 + 1 + 1 + 2 + 4);
+    node.masks = Array.from({ length: 4 }, u32);
+    skip(1 + 1 + 2 + 4);
     for (let i = 0; i < 3; i++) text();
     for (let i = 0; i < 4; i++) id();
     return node;
@@ -49,10 +59,13 @@ function describeRecord(bridge) {
     return children;
   };
   const visit = (node, parent) => {
-    const { props = new Map(), text = '' } = node.fields;
+    const { props = new Map(), style = new Map(), events = {}, text = '' } = node.fields;
     nodes.push({
-      id: idOf(node), parent, kind: node.kind, flags: node.hidden ? wire.NODE_FLAG_HIDDEN : 0, children: childrenOf(node).map(idOf),
-      text: node.input?.text ?? text, props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
+      id: idOf(node), parent, kind: node.kind,
+      flags: (node.hidden ? wire.NODE_FLAG_HIDDEN : 0) | (node.focusable ? wire.NODE_FLAG_FOCUSABLE : 0), children: childrenOf(node).map(idOf),
+      text: node.input?.text ?? text, style: [...style].map(([id, { value }]) => `${id}=${value}`).sort(),
+      props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
+      masks: ['capture', 'bubble', 'passive', 'prevent_default'].map(name => events[`${name}_mask`] ?? 0),
     });
     for (const child of childrenOf(node)) visit(child, idOf(node));
   };
