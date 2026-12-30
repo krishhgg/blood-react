@@ -25,9 +25,13 @@ const compareRules = (a: StyleRule, b: StyleRule) => stateCount(a) - stateCount(
 /** The values by property number when the conditions in `holds` are true, written as by `conditionText`. */
 export function finalValues(classes: Iterable<TranslatedClass>, holds: ReadonlySet<string>): Map<number, StyleEntry> {
   const applies = (condition: StyleCondition) => holds.has(conditionText(condition));
-  const rules = [...classes].flatMap(({ rules }) => rules).filter(rule => rule.conditions.every(applies));
-  return new Map(rules.sort(compareRules).flatMap(rule => rule.entries.map(entry => [entry.property, entry] as const)));
+  const rules = rulesInOrder(classes).filter(rule => rule.conditions.every(applies));
+  return new Map(rules.flatMap(rule => rule.entries.map(entry => [entry.property, entry] as const)));
 }
+
+/** The rules of the classes on one element. Of those whose conditions hold, a later one wins. */
+export const rulesInOrder = (classes: Iterable<TranslatedClass>): StyleRule[] =>
+  [...classes].flatMap(({ rules }) => rules).sort(compareRules);
 
 /** Finds the classes of one element that `finalValues` cannot combine, whatever the conditions are. */
 export function findConflicts(classes: Iterable<TranslatedClass>): StyleConflict[] {
