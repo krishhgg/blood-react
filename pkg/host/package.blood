@@ -15,11 +15,11 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["blood_ui_post_event", "breact_host_*"]
         macos: Link {
-            c_sources: ["c/renderer.m", "c/view.m"]
+            c_sources: ["c/renderer.m", "c/view.m", "c/wake.c"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["Carbon", "Cocoa", "Metal", "QuartzCore"]
         }
-        linux: Link { c_sources: ["c/no_window.c"] }
-        windows: Link { c_sources: ["c/no_window.c"] }
+        linux: Link { c_sources: ["c/no_window.c", "c/wake.c"] }
+        windows: Link { c_sources: ["c/no_window.c", "c/wake.c"] }
     } }
 }
