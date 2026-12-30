@@ -7,7 +7,7 @@ import {
   type ComponentValue, type TokenNode,
 } from '@csstools/css-parser-algorithms';
 import {
-  NumberType, isTokenComma, isTokenDelim, isTokenDimension, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
+  NumberType, isTokenComma, isTokenDelim, isTokenDimension, isTokenFunction, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
   isTokenWhitespace, tokenize, type CSSToken,
 } from '@csstools/css-tokenizer';
 import { STYLE_PROPERTIES, STYLE_WIDE_KEYWORDS } from '../../../style/v1/constants.js';
@@ -70,6 +70,12 @@ export function identOf(css: string): string {
   const [token] = tokenize({ css });
   return token && isTokenIdent(token) && token[1] === css ? token[4].value : '';
 }
+
+/** Writes words and names of functions without escapes, so that all later code can compare them. */
+export const withoutEscapes = (css: string): string => tokenize({ css }).map(token => {
+  if (!isTokenIdent(token) && !isTokenFunction(token)) return token[1];
+  return PLAIN_NAME.test(token[4].value) ? token[4].value + (isTokenFunction(token) ? '(' : '') : token[1];
+}).join('');
 
 export const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
 

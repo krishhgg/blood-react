@@ -3,7 +3,7 @@
 import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
 import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
 import { EMPTY_VARIABLES, OTHER_VARIABLES } from './tailwind.js';
-import { Unsupported, identOf, isSpace, isWideKeyword, parseList } from './values.js';
+import { Unsupported, identOf, isSpace, isWideKeyword, parseList, withoutEscapes } from './values.js';
 
 export interface Variables {
   /** The value of a theme variable, by its name in the CSS. */
@@ -57,10 +57,11 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
     if (own !== NONE && variables.elsewhere.has(name)) throw new Unsupported(`another rule of the class sets ${name}`);
     if (EMPTY_VARIABLES.has(name) || OTHER_VARIABLES.has(name)) {
-      const isKept = own.has(name) || (own !== NONE && variables.registered.has(name));
-      // A theme can have these names too, as with the prefix `tw` all of its names start with --tw-.
-      const isEmpty = own !== NONE && EMPTY_VARIABLES.has(name) && variables.theme(name) === undefined;
-      if (!isKept && !isEmpty) throw new Unsupported(`V1 has no CSS variables, and other classes of the page can change ${name}`);
+      // The initial value of any other one depends on the page. A theme can have all these names too,
+      // as with the prefix `tw` its names start with --tw-.
+      const isEmpty = EMPTY_VARIABLES.has(name) && (own.has(name) || variables.theme(name) === undefined);
+      const isKept = own !== NONE && (variables.registered.has(name) || isEmpty);
+      if (!isKept) throw new Unsupported(`V1 has no CSS variables, and other classes of the page can change ${name}`);
       reads.push(name);
     } else if (!own.has(name)) {
       const value = variables.theme(name);
@@ -78,12 +79,13 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
 
   /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
   function ownValue(name: string, value: string | undefined): string | undefined {
-    if (value === undefined || value.toLowerCase() === 'initial') return variables.registered.get(name);
-    if (isWideKeyword(value)) throw new Unsupported(`V1 has no CSS variables, and ${name} is ${value}`);
+    const keyword = value && withoutEscapes(value).toLowerCase();
+    if (keyword === undefined || keyword === 'initial') return variables.registered.get(name);
+    if (isWideKeyword(keyword)) throw new Unsupported(`V1 has no CSS variables, and ${name} is ${value}`);
     return value;
   }
 
-  return { text: resolveText(text, { own: variables.own, open: [] }), reads };
+  return { text: withoutEscapes(resolveText(text, { own: variables.own, open: [] })), reads };
 }
 
 const isVar = (node: FunctionNode) => node.getName().toLowerCase() === 'var';
