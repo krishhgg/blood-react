@@ -42,9 +42,9 @@ const ROUNDED_PAGES = {
 /** In a live comparison a page with a larger difference fails. The ones above `EXACT` are counted. */
 const LIVE = 0.1;
 
-function buildProgram(dir) {
+function buildProgram(dir, ...flags) {
   const out = path.join(dir, 'layout-check');
-  const built = spawnSync('blood', ['build', 'breact.layout_check.main', '-o', out, '--release'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const built = spawnSync('blood', ['build', 'breact.layout_check.main', '-o', out, '--release', ...flags], { cwd: REPO_ROOT, encoding: 'utf8' });
   if (built.status !== 0) throw new Error(`the build failed:\n${built.error ?? built.stdout + built.stderr}`);
   return out;
 }
@@ -167,12 +167,14 @@ function main() {
   } });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-check-'));
   try {
-    const program = buildProgram(dir);
     if (values.measure) {
+      // As apps are built.
+      const program = buildProgram(dir, '--lto=full');
       const run = spawnSync(program, [], { input: 'measure', stdio: ['pipe', 'inherit', 'inherit'] });
       if (run.status !== 0) process.exitCode = 1;
       return;
     }
+    const program = buildProgram(dir);
     const agrees = values.chromium === undefined ? compareRecorded(program, values.write)
       : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
     if (!agrees) process.exitCode = 1;

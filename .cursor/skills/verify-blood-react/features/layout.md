@@ -9,7 +9,7 @@ Contributors can check where `pkg/layout` puts boxes, and compare that with a re
 - `layout-bound` counts how often a node is laid out and a text is measured, and compares that with the most that the containers above can ask for.
 - `layout-live` compares more random pages with a live Chromium.
 - `layout-blood` checks exact boxes, refused styles and nested containers on native and VM targets.
-- `layout-measure` times layout of 1,000 and 10,000 nodes, and a tree of 100,000 levels.
+- `layout-measure` times layout of 1,000 and 10,000 nodes, a canvas with 2,000 boxes outside of the flow, and a tree of 100,000 levels.
 
 ## How to get to it (user POV)
 
@@ -23,7 +23,7 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 - **Live Chromium:** Set `CHROMIUM` to a Chromium, Chrome or `chrome-headless-shell` executable. Run `node scripts/layout-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-layout.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. The second one compares 2,000 pages in a few seconds. Use `--first` for other seeds. It also prints how many pages were refused, by the names of the [gaps in grids](../../../../docs/architecture/layout-engine.md#what-is-missing), and what random pages never have.
 - **What random pages have:** Run `node --test scripts/layout-pages.test.mjs`. Expect 2 tests to pass.
 - **New cases:** Add them to `layout/v1/cases.json`. Run `node scripts/layout-chromium.mjs "$CHROMIUM"` and `node scripts/compare-layout.mjs --write`, and review the changed lines.
-- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 75 tests to pass on each, with zero skips and refusals.
+- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 77 tests to pass on each, with zero skips and refusals.
 - **Times:** Run `node scripts/compare-layout.mjs --measure`.
 
 ## Gotchas
