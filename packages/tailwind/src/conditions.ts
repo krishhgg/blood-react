@@ -21,9 +21,13 @@ const BREAKPOINTS = new Map(STYLE_CONDITIONS.flatMap(condition =>
 
 export const isState = (condition: StyleCondition): boolean => KINDS.get(condition.name) === 'state';
 
-/** The condition as a Tailwind variant, such as `group-data-[size=big]/card`. */
+/**
+ * The condition as a Tailwind variant, such as `group-data-[size=big]/card`. A value with a `]` is in quotes, so that
+ * different conditions never have the same text. No value has a `"` itself.
+ */
 export function conditionText({ name, attribute, value, group }: StyleCondition): string {
-  const test = attribute === undefined ? '' : value === undefined ? `[${attribute}]` : `[${attribute}=${value}]`;
+  const test = attribute === undefined ? '' : value === undefined ? `[${attribute}]`
+    : value.includes(']') ? `[${attribute}="${value}"]` : `[${attribute}=${value}]`;
   return name.replace('*', '') + test + (group === undefined ? '' : `/${group}`);
 }
 

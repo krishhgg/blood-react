@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { finalValues, findConflicts, loadTranslator } from '../dist/packages/tailwind/src/index.js';
+import { conditionText, finalValues, findConflicts, loadTranslator } from '../dist/packages/tailwind/src/index.js';
 import { STYLE_PROPERTIES } from '../dist/style/v1/constants.js';
 
 const plain = await loadTranslator();
@@ -19,6 +19,11 @@ test('the order of the rules', () => {
   assert.equal(padding('hover:p-1 focus:hover:p-2 focus:p-3', 'hover', 'focus'), 8000);
   assert.equal(padding('group-hover:p-1 hover:p-2', 'hover', 'group-hover'), 8000);
   assert.equal(padding('lg:p-1 sm:p-2', 'sm', 'lg'), 4000);
+  // Here a `]` is part of a value and of the name of a group.
+  const strange = ['group-data-[size="x]/card"]:p-4', 'group-data-[size=x]/[card\\]]:p-8'];
+  const texts = [...plain.translate(strange).values()].map(({ rules }) => conditionText(rules[0].conditions[0]));
+  assert.deepEqual(texts, ['group-data-[size="x]/card"]', 'group-data-[size=x]/card]']);
+  assert.deepEqual(texts.map(text => padding(strange.join(' '), text)), [16000, 32000]);
   const orders = [...plain.translate(['container', 'p-1', 'w-1']).values()].flatMap(({ rules }) => rules.map(rule => rule.order));
   assert.deepEqual(orders.toSorted((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7]);
 });
