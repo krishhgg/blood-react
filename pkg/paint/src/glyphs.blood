@@ -4,11 +4,13 @@ namespace breact.paint
 
 /// Draws glyphs. Whoever shapes the text knows its fonts, and does this too.
 pub service GlyphSource {
+    /// Which look of a glyph fits a text color, as dark and light text are smoothed differently. 0 is plain.
+    fn shade(red: u8, green: u8, blue: u8) -> u32
     /// Appends the pixels of a glyph to `pixels`, row by row from the top, without padding: one byte of
     /// coverage for each, or four if the glyph has its own colors (B, G, R, A in sRGB, multiplied by alpha).
     /// `face` is `breact.scene.Text.font`. `scale` is device px per CSS px, in thousandths. `place` is how
-    /// far right of a whole device px the origin of the glyph is, in quarters: 0 to 3.
-    fn mask(face: u32, id: u32, scale: u32, place: u32, mut pixels: Vec<u8>) -> Mask
+    /// far right of a whole device px the origin of the glyph is, in quarters: 0 to 3. A glyph with colors has no use for `shade`.
+    fn mask(face: u32, id: u32, scale: u32, place: u32, shade: u32, mut pixels: Vec<u8>) -> Mask
 }
 
 /// Where the pixels of a glyph go, in device px. `left` and `top` lead from the origin, which is on a whole
@@ -70,6 +72,8 @@ priv fn byte_count(size: u32, bytes: u32) -> u64 { size.to_u64() * size.to_u64()
 /// The renderer has the picture as it is now.
 pub fn Atlas.sent(mut atlas: Atlas) { atlas.added.clear() }
 
+pub fn Atlas.is_empty(atlas: Atlas) -> bool { atlas.x == 0 && atlas.y == 0 }
+
 /// Forgets all glyphs, for a picture that is at least `size` px wide and high.
 priv fn Atlas.restart(mut atlas: Atlas, size: u32) {
     if size > atlas.size { atlas.size = size }
@@ -106,6 +110,7 @@ struct GlyphKey {
     id: u32
     scale: u32
     place: u32
+    shade: u32
 }
 
 /// A glyph in its picture.
@@ -137,7 +142,7 @@ enum Found { Placed(Placed), Restarted, TooLarge }
 fn GlyphCache.find(mut cache: GlyphCache, key: GlyphKey, mut restarts: [u32; 2]) -> Found needs { GlyphSource } {
     if cache.placed.lookup(key) is .Some(placed) { return .Placed(placed) }
     cache.pixels.clear()
-    let mask = GlyphSource.mask(key.face, key.id, key.scale, key.place, mut cache.pixels)
+    let mask = GlyphSource.mask(key.face, key.id, key.scale, key.place, key.shade, mut cache.pixels)
     let bytes: u64 = if mask.is_color { 4 } else { 1 }
     assert cache.pixels.len() == mask.width.to_u64() * mask.height.to_u64() * bytes
     if mask.width == 0 || mask.height == 0 {

@@ -2,7 +2,8 @@ namespace breact.paint
 
 /// Squares of `face` px, moved right by `id` px. Faces from 1000 on have colors.
 priv layer Squares: GlyphSource {
-    fn mask(face: u32, id: u32, scale: u32, place: u32, mut pixels: Vec<u8>) -> Mask {
+    fn shade(red: u8, _green: u8, _blue: u8) -> u32 { if red > 127 { 1 } else { 0 } }
+    fn mask(face: u32, id: u32, scale: u32, place: u32, _shade: u32, mut pixels: Vec<u8>) -> Mask {
         let is_color = face >= 1000
         let side = face % 1000
         let bytes: u64 = if is_color { 4 } else { 1 }
@@ -144,6 +145,21 @@ priv fn squares(from: u32, count: u32) -> breact.scene.Scene {
     for id in from..from + count { scene.glyphs.push(breact.scene.Glyph { id, x: 0, y: 300_000 }) }
     scene.items.push(.Text(breact.scene.Text { node: NODE, font: 250, color: 0xFF, from: 0, to: count }))
     scene
+}
+
+test "a glyph has a mask for each shade of its text" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        scene.glyphs.push(breact.scene.Glyph { id: 3, x: 10_000, y: 20_000 })
+        for color in [0x000000FFu32, 0x100000FF, 0xFFFFFFFF] {
+            scene.items.push(.Text(breact.scene.Text { node: NODE, font: 5, color, from: 0, to: 1 }))
+        }
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert painter.glyphs.coverage.added.len() == 2
+        assert painter.frame.sprites[1].u == painter.frame.sprites[0].u
+        assert painter.frame.sprites[2].u != painter.frame.sprites[0].u
+    }
 }
 
 test "a full atlas starts anew and grows only if one frame needs it" {
