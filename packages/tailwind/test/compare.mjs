@@ -8,7 +8,7 @@ export const PROPERTIES = contract.properties.map(cssName);
 export const COLORS = contract.properties.filter(property => property.accepts.color_rgba8).map(cssName);
 
 const ROOT_FONT_PX = 16;
-/** The wire stops here, and Chromium 16 times later. */
+/** The wire stops about here on both sides, and Chromium 16 times later. */
 const LONGEST_PX = (2 ** 31 - 1) / 1000;
 const INHERIT = contract.wide_keywords.inherit;
 const INITIAL = contract.wide_keywords.initial;
@@ -73,37 +73,42 @@ function compute(values, fontPx) {
   values.opacity = { number: Math.min(Math.max(values.opacity.number, 0), 1) };
 }
 
-/** Chromium keeps 24 bits of a number, so each step of a calculation can be off by this part of it. */
-const NOISE = 2 ** -24;
-
-const isNear = (wire, source, step) => Math.abs(wire - source) <= step + Math.abs(source) * 2 * NOISE;
+/** Is `value` between two others, in either order? */
+const isBetween = (value, one, other) => (one < value && value < other) || (other < value && value < one);
 
 /**
- * The compiler cuts percentages to 0.001%, so 50% can only be 50000. Where Chromium's calculation ends a little
- * below a step, it can also have started there, so both numbers are right. It has no more digits than that above 4000%.
+ * Compares after the calculation of Chromium, which keeps 32 bits, so that only its own rounding is allowed for.
+ * The compiler rounds lengths to 0.001px. The wire ends at about 2147483.
  */
-function isCut(wirePercent, source, noise) {
-  const wire = Math.round(wirePercent * 1000);
-  const steps = Number((source * 1000).toPrecision(14));
-  const lost = Math.abs(steps) * noise;
-  return wire === Math.trunc(steps) || ((lost > 1 || !Number.isInteger(steps)) && Math.abs(wire - steps) <= lost);
+function isLength(px, found) {
+  const [low, high] = [px - 0.0005, px + 0.0005].map(Math.fround);
+  if (Math.abs(px) >= LONGEST_PX) return found / px >= 1;
+  return low <= Math.fround(found) && Math.fround(found) <= high;
 }
 
-/** Chromium leaves the quotes out where they change nothing. `"serif"` is a font of that name, and `serif` is any serif font. */
+/** The compiler cuts percentages to 0.001%. A result on a step has started there: 50% can only be 50000. */
+function isPercent(percent, found, stored) {
+  const step = Math.abs(percent) >= LONGEST_PX ? Infinity : 0.001;
+  const value = Math.fround(found);
+  return value === stored(percent) || isBetween(value, stored(percent), stored(percent + Math.sign(percent || found) * step));
+}
+
+/** `"serif"` is a font of that name, and `serif` is any serif font. */
 const GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math)$/i;
-const familyNames = text => [...text.matchAll(/\s*(?:"([^"]*)"|'([^']*)'|([^,]*))\s*(?:,|$)/g)].map(([, double, single, bare]) =>
-  GENERIC.test(bare) ? bare : JSON.stringify(double ?? single ?? bare)).join();
+const decode = text => text.replace(/\\(?:([\da-f]{1,6})\s?|([^]))/gi, (_, hex, character) => hex ? String.fromCodePoint(parseInt(hex, 16)) : character);
+/** The names without escapes and in quotes, apart from the generic ones. Case does not count: Chromium can answer `Arial` for `ARIAL`. */
+const familyNames = text => [...text.matchAll(/\s*(?:"((?:[^"\\]|\\[^])*)"|'((?:[^'\\]|\\[^])*)'|([^,]*))\s*(?:,|$)/g)].map(([, double, single, bare]) =>
+  GENERIC.test(bare) ? bare : JSON.stringify(decode(double ?? single ?? bare))).join().toLowerCase();
 
 function isSame(expected, found) {
   if (typeof expected === 'string' || typeof found === 'string') return expected === found;
-  if (expected.px === LONGEST_PX) return found.px >= LONGEST_PX;
-  // The compiler rounds lengths to 0.001px.
-  if (expected.px !== undefined) return isNear(expected.px, found.px, 0.0005);
-  if (expected.wholePx === 0) return found.px === 0;
-  if (expected.wholePx !== undefined) return isCut(expected.percent, found.px / expected.wholePx * 100, 4 * NOISE);
-  if (expected.percent !== undefined) return isCut(expected.percent, found.percent, NOISE);
+  const { px, percent, wholePx, number } = expected;
+  if (px !== undefined) return isLength(px, found.px);
+  if (wholePx !== undefined) return isPercent(percent, found.px, value => Math.fround(value / 100 * Math.fround(wholePx)));
+  if (percent !== undefined) return isPercent(percent, found.percent, Math.fround);
   if (expected.integer !== undefined) return expected.integer === found.integer;
-  if (expected.number !== undefined) return isNear(expected.number, found.number, 0);
+  // Chromium keeps the number of a line height as a percentage.
+  if (number !== undefined) return [number, Math.fround(number * 100) / 100].map(Math.fround).includes(Math.fround(found.number));
   if (expected.families !== undefined) return familyNames(expected.families) === familyNames(found.families);
   // Its matrices for lab() are a little off: 156.487 where the definitions give 156.509. Alpha needs none, and half a step is rounded up.
   const [red, green, blue, alpha] = expected.rgba.map((channel, i) => Math.min(Math.max(found.rgba[i], 0), 255) - channel);
