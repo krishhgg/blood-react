@@ -323,6 +323,12 @@ test "a span counts for the lines of the spans that are in it now" {
         moved.place(breact.wire.OP_MOVE_BEFORE, 2, 4, 0)
         page.commit(moved)
         assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 100_000, .. }
+        // An empty span counts too.
+        let empty = Edits {}
+        empty.add(1, 6, SPAN, "")
+        empty.style(6, breact.wire.STYLE_PROP_LINE_HEIGHT, .Some(.MilliPx(80_000)))
+        page.commit(empty)
+        assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 130_000, .. }
     }
 }
 
