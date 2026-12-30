@@ -450,22 +450,21 @@ test "the input method hears that no field takes its text" {
 
 test "what waits of a composition does not begin another one in the next field" {
     provide { breact.text.Shaper.Fixed } {
-        // JavaScript has not read the first event yet, so the rest waits.
-        let on = form(1)
+        // JavaScript has not read the first events yet, so the rest waits. Then there is room for as many again.
+        let on = form(3)
         on.input(press(75, 5))
         let _ = on.read()
-        on.input(preedit("a"))
-        on.input(preedit("ab"))
+        for text in ["a", "ab", "abc", "abcd"] { on.input(preedit(text)) }
         on.input(press(75, 65))
-        on.input(preedit("abc"))
+        on.input(preedit("abcde"))
         assert !on.view.take_end_preedit() && on.view.is_waiting()
-        for _ in 0..4 {
-            let _ = on.read()
-            on.go_on()
-        }
-        assert on.view.take_end_preedit() && !on.view.is_waiting()
-        assert on.view.focus().index == 3 && !on.view.shown.fields.is_composing(on.view.focus())
-        assert value_of(on, 1) == "one twoab" && value_of(on, 3) == "three"
+        let _ = on.read()
+        on.go_on()
+        assert on.view.take_end_preedit() && on.view.focus().index == 3
+        let _ = on.read()
+        on.go_on()
+        assert !on.view.is_waiting() && !on.view.shown.fields.is_composing(on.view.focus())
+        assert value_of(on, 1) == "one twoabcd" && value_of(on, 3) == "three"
     }
 }
 
