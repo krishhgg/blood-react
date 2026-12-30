@@ -72,9 +72,10 @@ export interface RootBridgeOptions {
   readonly flushSync: (work: () => void) => void;
   /**
    * Runs `work` soon, but never before it returns, and never while code of React, a bridge or a
-   * transport is on the stack. So a transport that waits must not run it. It must not throw, and
-   * keeps the order. `queueMicrotask` does all that. Errors of components and of `onClose` leave
-   * through `work`, so they reach whatever handles its errors.
+   * transport is on the stack. So a transport that waits must not run it. It keeps the order.
+   * `queueMicrotask` does all that. It may throw when there is no memory, and then never runs
+   * that `work`. The bridge asks again when it gets the same message again. Errors of components
+   * and of `onClose` leave through `work`, so they reach whatever handles its errors.
    */
   readonly schedule: (work: () => void) => void;
   /**
@@ -235,11 +236,11 @@ export class RootBridge {
 
   private end(close_reason: number): void {
     if (this.closed) return; // The host may have closed it while `close` told it to.
-    this.closed = true;
-    this.measuring.clear();
     // Another root may be sending a commit right now, and nothing may come between its chunks.
     const reason = { close_reason, rejection: this.rejection };
     this.options.schedule(() => { this.options.onClose(reason); });
+    this.closed = true; // Not if there was no memory. The same message can then close it again.
+    this.measuring.clear();
   }
 
   private identity(): CommitIdentity {
@@ -252,7 +253,7 @@ export class RootBridge {
       this.scheduled = false;
       this.settle();
     });
-    this.scheduled = true; // Not if there was no memory. Whoever asked can then ask again.
+    this.scheduled = true; // Not if there was no memory. A message that asked can then ask again.
   }
 
   /** Brings the host up to date. Afterwards nothing waits for React to commit again. */

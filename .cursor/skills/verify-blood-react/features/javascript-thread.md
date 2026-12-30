@@ -23,7 +23,7 @@ Preconditions: Use Blood 0.0.23 and Clang 16 or newer. Set `EVIDENCE_DIR` as in 
 
 - **Tests** — Run the command above. Expect 34 passing tests.
 - **Sanitizers** — Run it again with `--asan` and then with `--tsan`. Expect the same 34 tests and no report. The two need separate `--slot` names to run at the same time.
-- **Transport** — Run `corepack pnpm test` in `packages/reconciler`, as described in [Bridge recovery](./bridge-recovery.md). 11 of its tests are in `test/native-transport.test.mjs`.
+- **Transport** — Run `corepack pnpm test` in `packages/reconciler`, as described in [Bridge recovery](./bridge-recovery.md). 13 of its tests are in `test/native-transport.test.mjs`.
 - **Random runs** — Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1`, and how often each thing happened. The numbers differ from run to run. It uses four processes and takes about 45 seconds. With `--tsan` or `--asan` it runs 60 seeds in about a minute.
 - **Cost** — Run `node adapters/quickjs/run-measure.mjs` there on an idle machine. It takes about four minutes. It prints the round trip of a small commit and of a measure, how long the host holds the lock, what checking a node costs, and how many of 120 commits per second were late. `--seconds 2 --samples 1000` tries it out. With `--split` it prints instead how much of a commit goes to React, to `TreeRecord`, to `checkNode`, to the encoding and to Blood, for 50, 200 and 500 changed nodes. That takes about three minutes.
 
