@@ -329,9 +329,9 @@ function parseColor(css: string): ColorData | undefined {
 const channelByte = (channel: number): number =>
   Math.floor(withoutNoise(Math.min(Math.max(channel || 0, 0), 1) * 255, 13) + 0.5);
 
-// Of the generic names, CSS keeps these out of the start of a longer name.
+// Browsers keep these generic names out of the start of a longer name, and no others.
 const NOT_A_FAMILY =
-  /^(?:(?:inherit|initial|unset|revert|revert-layer|revert-rule|default)$|(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math) )/i;
+  /^(?:(?:inherit|initial|unset|revert|revert-layer|revert-rule|default)$|(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math|-webkit-body) )/i;
 const PLAIN_NAME = /^(?:--|-?(?:[A-Za-z_]|[^\0-\x7f]))(?:[\w-]|[^\0-\x7f])*$/;
 
 function translateFamilies(text: string): string {

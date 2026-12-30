@@ -35,8 +35,8 @@ export function placeRules(design: TailwindDesign, names: readonly string[], spl
     while (inOrder[end]?.name === name) end++;
     const together = inOrder.slice(place, end);
     const isWhole = together.length >= splits.get(name)!.length;
-    const own = isWhole ? [{ place, nodes: nodesOf(name) }] : together.map(({ piece }, i) =>
-      ({ place: place + i, nodes: renamed(nodesOf(piece), selectorOf(design, piece), selectorOf(design, name)) }));
+    const own = isWhole ? [{ place, nodes: nodesOf(name) }] : together.map(({ piece }) =>
+      ({ place, nodes: renamed(nodesOf(piece), selectorOf(design, piece), selectorOf(design, name)) }));
     placed.set(name, [...placed.get(name) ?? [], ...own]);
     place = end;
   }

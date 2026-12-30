@@ -92,7 +92,7 @@ test('values without a form give a reason', () => {
     ['color', 'rgb(calc(sign(1fr) * 255) 0 0)'], ['color', 'rgb(calc(1+-2) 0 0)'], ['color', 'rgb(calc(1e999 * 0 + 9) 0 0)'],
     ['width', 'max(1e999px * 0, 1px)'], ['width', 'mod(1e308in, 3px)'], ['width', 'mod(1e999px, 3px)'], ['z-index', 'round(log(8, 2))'], ['width', 'calc(10px * Sin(30deg))'], ['opacity', 'cos(0)'], ['color', 'rgb(tan(1) 0 0)'], ['width', 'calc(1deg)'], ['width', '1deg'],
     ['font-weight', '400.5'], ['font-weight', 'calc(400.5)'], ['z-index', '1.5'], ['z-index', '1.0'], ['z-index', '1e0'], ['font-weight', '1001'], ['font-weight', 'bolder'], ['color', 'canvas'], ['color', 'light-dark(red, blue)'],
-    ['font-family', 'sans-serif foo'], ['font-family', 'a,,b'], ['font-family', String.raw`"a\"b'"`], ['grid-template-rows', 'repeat(10001, minmax(0, 1fr))'],
+    ['font-family', 'sans-serif foo'], ['font-family', 'a, -webkit-body foo'], ['font-family', 'a,,b'], ['font-family', String.raw`"a\"b'"`], ['grid-template-rows', 'repeat(10001, minmax(0, 1fr))'],
   ];
   // JavaScript makes the Kelvin sign a k and takes the no-break space off. In CSS both are part of a name.
   cases.push(['display', 'bloc\u212a'], ['color', 'blac\u212a'], ['color', 'o\u212alab(1 0 0)'], ['color', 'color-mix(in o\u212alab, red, blue)'],

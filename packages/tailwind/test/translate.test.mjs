@@ -257,6 +257,10 @@ test('the order of the rules', async () => {
   const own = await loadTranslator('@utility w-4 { display: flex; } @utility w-* { height: --value(integer)px; }');
   assert.deepEqual(orders(['w-4', 'w-2'], own), [[0, 2, 4], [1, 3]]);
   assert.deepEqual(own.translate(['w-4', 'w-2']).get('w-4').rules.map(({ entries }) => entries.map(({ value }) => value)), [[2], [4000], [16000]]);
+  assert.deepEqual(own.translate(['w-4!', 'w-2!']).get('w-4!').gaps.map(({ css }) => css),
+    ['display: flex !important', 'height: 4px !important', 'width: calc(var(--spacing) * 4) !important']);
+  const same = await loadTranslator('@utility w-4 { width: 9px; }');
+  assert.deepEqual(orders(['w-40', 'w-4', 'w-2'], same), [[2], [1], [0]]);
   // With nothing between them they are one rule.
   assert.deepEqual(orders(['md:w-4', 'p-1', 'flex'], own), [[2], [1], [0]]);
   assert.deepEqual(own.translate(['md:w-4', 'md:w-2']).get('md:w-4').rules.map(({ conditions }) => conditions.map(conditionText)), [['md'], ['md'], ['md']]);
