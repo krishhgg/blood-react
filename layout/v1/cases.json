@@ -641,5 +641,6 @@
   {"name":"spot: a box in a box","page":[["position:relative;padding-top:10px",["position:absolute;left:30px;padding:5px",["","a"],["position:absolute;width:10px;height:10px;"],["",["position:fixed;width:10px;height:10px;"],["position:fixed;","some words"]]]]]},
   {"name":"spot: a box without a containing block of its own","page":[["margin-top:10px;padding-left:20px",["height:10px"],["position:absolute;","a"],["position:fixed;width:50%;height:10px"]]]},
   {"name":"spot: images","page":[["position:relative;display:flex;width:200px;height:100px;align-items:center;justify-content:center",["position:absolute;",{"image":[80,40]}],["position:absolute;max-width:25%",{"image":[80,40]}]],["position:relative;padding-left:50px;width:100px",["position:absolute;",{"image":[300,100]}]]]},
-  {"name":"spot: a menu below a button","page":[["display:flex;justify-content:flex-end;padding:8px",["position:relative;",["height:20px","menu"],["position:absolute;right:0px;margin-top:4px;min-width:100px;padding:4px",["","first"],["","a longer second"]]]]]}
+  {"name":"spot: a menu below a button","page":[["display:flex;justify-content:flex-end;padding:8px",["position:relative;",["height:20px","menu"],["position:absolute;right:0px;margin-top:4px;min-width:100px;padding:4px",["","first"],["","a longer second"]]]]]},
+  {"name":"images: `overflow` gives one no baseline","page":[["",["height:50px;display:inline-block",["overflow:hidden",{"image":[30,90]}]],["display:inline-block","a"]]]}
 ]
