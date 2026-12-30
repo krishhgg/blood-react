@@ -49,8 +49,8 @@ No channel of any px was off by more than 2.0 of 255, or by more than 2.4 where 
 | Latin, 12 font lists at 6 sizes | 626 of 648 |
 | Latin, 7 weights | 720 of 756 |
 | Latin with `letter-spacing` | 212 of 216 |
-| other scripts and emoji | 88 of 162 |
-| the same with `letter-spacing` | 22 of 54 |
+| other scripts and emoji | 124 of 162 |
+| the same with `letter-spacing` | 40 of 54 |
 
 The pixels of single words, in 5 font lists at 5 sizes and weights, and in 6 pairs of colors or with `antialiased`. A word counts only if no channel of any px is off by more than 2 of 255.
 
@@ -67,7 +67,6 @@ Known differences:
 - **A mark that the font doesn't have**, such as `e\u030b` in Georgia, comes from another font and can have a width of its own.
 - **The font of the system** is up to 0.06% narrower or wider at some sizes and weights, most of all at 29.5 px.
 - **A soft hyphen** in Apple Chancery: we kern across it.
-- **Emoji** below 24 px are 1 px wider at 1x. That is what CoreText says. At 2x they are as wide as in Chrome.
 - **Japanese and Devanagari** come from other fallback fonts or have other tracking. Widths differ by up to 2.3%, and by up to 2.8% at 2x, where Chrome takes the design for twice the size.
 - **Arabic** with `system-ui` is 1 px lower. With `letter-spacing`, digits and commas beside it get some from us but not from Chrome, as [text-engine.md](text-engine.md) explains.
 - **`❤` without a variation selector** is a black heart, also if the list has an emoji font. In Chrome it is red with the lists of Tailwind.
@@ -77,7 +76,7 @@ Known differences:
 
 Chrome rounds ascent, descent, line gap and half of what a `line-height` adds to **device** px. On a Retina display that is half a CSS px. `FontRequest.scale` tells the shaper how many device px a CSS px has, and `Span.device_px` tells `pkg/text` what to round to. The font numbers contain the scale, so nothing else has to carry it. Another scale makes all texts and the layout again, so a window that moves to another display is right by itself.
 
-Emoji also depend on it. `AppleColorEmoji` is 21 px wide at 16 px, and 32 px wide at 32 px. Chrome asks for the size in device px, so the same emoji is 21 px wide at 1x and 16 px at 2x. We do the same for its width and height. The picture is the same.
+Emoji also depend on it. Below 28 px, a picture of `AppleColorEmoji` is larger than its size: 20 px at 16 px, but 32 px at 32 px. Chrome asks for the size in device px, so the same emoji is 20 px wide at 1x and 16 px at 2x. The room it takes is the width of the picture in whole device px, and not the advance of CoreText, which is often 1 px more. Chrome also draws emoji at whole device px, while letters can be at quarters of one. We do the same.
 
 A Chrome with `Emulation.setDeviceMetricsOverride` still rounds to CSS px. Compare only with a Chrome that has `--force-device-scale-factor=2`, as the scripts do.
 
@@ -94,7 +93,7 @@ A Chrome with `Emulation.setDeviceMetricsOverride` still rounds to CSS px. Compa
 | scrolled to the end | 10 of 12 | 8 of 12 |
 | composition | 2 of 24 | 2 of 24 |
 | placeholder | 10 of 12 | 9 of 12 |
-| other scripts and emoji | 4 of 10 | 6 of 10 |
+| other scripts and emoji | 6 of 10 | 6 of 10 |
 | text areas | 21 of 24 | 18 of 24 |
 
 Known differences, with how many of the 55 fields at 2x they explain:
@@ -109,9 +108,30 @@ Known differences, with how many of the 55 fields at 2x they explain:
 
 ## The first app compared with Chrome
 
-`scripts/compare-app-text.mjs` runs `demos/first-app` with `pkg/app` in a hidden window, clicks on its buttons, and reads the pixels of the window. Chrome shows the same app in the same size, and gets the same clicks. The script compares the box of each text, and what is beside them.
+`scripts/compare-app-text.mjs` runs `demos/first-app` with `pkg/app` in a hidden window, clicks and types in it, and reads the pixels of the window at 1x and at 2x. Chrome shows the same app in the same size, and gets the same input. The script compares the box of each text, and what is beside them.
 
-At 2x, 8 of the 9 texts are the same in the first picture, after counting to 3, and after counting below 0: not one px is off by more than 2 of 255. The ninth is the text field, which the app doesn't draw yet. Beside the texts, 154 to 193 px differ by at most 8 of 255, all at round corners.
+A text counts only if not one px is off by more than 2 of 255. The text field is one of the 9 texts, or of the 18 at the end.
+
+| Step | At 1x | At 2x |
+| --- | --- | --- |
+| the first picture | 8 of 9 | 9 of 9 |
+| counted to 3 | 8 of 9 | 9 of 9 |
+| counted below 0 | 8 of 9 | 9 of 9 |
+| the caret in the empty field | 8 of 9 | 9 of 9 |
+| typed `Café déjà vu, gypsy` | 8 of 9 | 9 of 9 |
+| typed with a composition | 7 of 9 | 8 of 9 |
+| selected | 8 of 9 | 9 of 9 |
+| typed emoji | 8 of 9 | 9 of 9 |
+| typed Japanese | 7 of 9 | 8 of 9 |
+| typed Arabic | 7 of 9 | 9 of 9 |
+| typed more than fits | 7 of 9 | 8 of 9 |
+| five entries added | 16 of 18 | 16 of 18 |
+
+What differs at 2x: the ends of the line below the composition (2 px, by at most 23 of 255), the Japanese font in the field and in the list, the letters of a scrolled text a quarter of a px further left or right, and one letter of the long entry in the same way. At 1x, one letter of `Nothing here yet.` is a quarter of a px away in each step, one px of the Arabic text is off by 3 of 255, and the caret after the composition is 1 px further left.
+
+Beside the texts, only px at round corners differ. At 2x these are 224 to 399 px, by at most 8 of 255, or 38 at the blue border of the focused field. At 1x they are 361 to 390 px, by at most 20 or 96. That is the painter's.
+
+The debugging protocol of Chrome puts yellow behind a composition, which no input method does. The script compares only red in that step, since that yellow has as much of it as white.
 
 ## Speed and memory
 
