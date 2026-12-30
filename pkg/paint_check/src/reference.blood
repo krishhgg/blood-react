@@ -4,7 +4,7 @@ namespace breact.paint_check
 
 /// Colors are multiplied by alpha, from 0 to 1.
 @derive(Copy)
-priv struct Color {
+struct Color {
     r: f64 = 0.0
     g: f64 = 0.0
     b: f64 = 0.0
@@ -18,12 +18,12 @@ priv fn color(rgba: u32) -> Color {
     Color { r: channel(rgba, 24) * a, g: channel(rgba, 16) * a, b: channel(rgba, 8) * a, a }
 }
 
-priv fn Color.times(c: Color, by: f64) -> Color { Color { r: c.r * by, g: c.g * by, b: c.b * by, a: c.a * by } }
-priv fn Color.plus(c: Color, d: Color) -> Color { Color { r: c.r + d.r, g: c.g + d.g, b: c.b + d.b, a: c.a + d.a } }
-priv fn Color.over(c: Color, below: Color) -> Color { c.plus(below.times(1.0 - c.a)) }
+fn Color.times(c: Color, by: f64) -> Color { Color { r: c.r * by, g: c.g * by, b: c.b * by, a: c.a * by } }
+fn Color.plus(c: Color, d: Color) -> Color { Color { r: c.r + d.r, g: c.g + d.g, b: c.b + d.b, a: c.a + d.a } }
+fn Color.over(c: Color, below: Color) -> Color { c.plus(below.times(1.0 - c.a)) }
 
 /// A rectangle whose corners are quarters of ellipses.
-priv struct Shape {
+struct Shape {
     left: f64
     top: f64
     right: f64
@@ -46,7 +46,7 @@ priv fn Shape.has(shape: Shape, x: f64, y: f64) -> bool {
 }
 
 /// How much of the px at `x`, `y` is in the shape.
-priv fn Shape.part(shape: Shape, x: i64, y: i64) -> f64 {
+fn Shape.part(shape: Shape, x: i64, y: i64) -> f64 {
     let (left, top) = (x.to_f64(), y.to_f64())
     if left >= shape.right || left + 1.0 <= shape.left || top >= shape.bottom || top + 1.0 <= shape.top { return 0.0 }
     if shape.has_all(x, y) { return 1.0 }
@@ -109,7 +109,7 @@ priv fn Shape.without(shape: Shape, border: [i32; 4], scale: u32) -> Shape {
     }
 }
 
-priv struct Layer {
+struct Layer {
     group: u32
     px: Vec<Color>
 }
@@ -198,7 +198,7 @@ priv fn clips_of(scene: breact.scene.Scene, group: u32, scale: u32) -> Vec<Shape
     list
 }
 
-priv fn Picture.put(mut picture: Picture, x: i64, y: i64, color: Color, clips: Vec<Shape>, touches_edge: bool) {
+fn Picture.put(mut picture: Picture, x: i64, y: i64, color: Color, clips: Vec<Shape>, touches_edge: bool) {
     let at = (y * picture.width + x).to_u64()
     let part = 1.0f64
     let is_curved = touches_edge

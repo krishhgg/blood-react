@@ -1,0 +1,103 @@
+# From a tree to a scene, and from the user to React
+
+[`pkg/view`](../../pkg/view/src) turns the tree that React's commits build into the [scene](scene-and-paint.md) of a frame. It resolves styles, finds the texts, runs layout, and puts boxes and glyphs in the order in which CSS paints them. It also takes what the user does, and sends events to JavaScript. The [native bridge](native-bridge.md) says when a page calls it.
+
+```text
+Tree (pkg/core) ── changes ──▶ Styles ──▶ Texts ──▶ Layout (pkg/layout) ──▶ Maker ──▶ Scene (pkg/scene)
+                               └──────────── Boxes ────────────┘
+```
+
+`Boxes.update` does all but the last step. It only does again what changed. The scene is made from nothing each time, because that costs little for what fits in a window, and a list that is patched can be wrong.
+
+## What changed
+
+The tree notes each position that a commit or a typed text changed, once, from the undo journal of the commit ([`tree_changes.blood`](../../pkg/core/src/tree_changes.blood)). A commit that is rolled back notes nothing, and noting can't fail for lack of memory. The host clears the notes when it has used them.
+
+| Note | Styles | Texts | Layout |
+| --- | --- | --- | --- |
+| `CHANGED_NODE`, a new node | from nothing | from nothing | `forget` |
+| `CHANGED_PLACE`, one that was moved | again, for what it inherits | its containers | `forget`, if its parent is another one |
+| `CHANGED_CHILDREN`, at the old and at the new parent | | its texts | `mark_content` |
+| `CHANGED_CONTENT` | again | again, if it is a string | |
+
+Styles and texts have lists of their own of what became another one, and layout gets those as `mark_style` and `mark_content`. A new color is in neither, as it moves nothing.
+
+After a resync, or with another font or scale, nothing is kept.
+
+## Styles
+
+[`Styles`](../../pkg/view/src/styles.blood) has the values that count for each node: its own, what it inherits, and initial ones, as the [style contract](style-contract.md) says. A node is done again if it changed, or if something that it inherits did. Borders are whole device px here already, because layout needs their widths.
+
+## Texts
+
+As in CSS, neighbours that are strings or inline spans are one text ([`text_nodes.blood`](../../pkg/view/src/text_nodes.blood)). Its first node stands for it in layout, and the others are no boxes. In a flex or grid container a span is a box with a text of its own. All texts are shaped before layout asks, so none is pending. An `Input` or a `TextArea` has the size of an empty field in its font, whatever is typed.
+
+## Scene
+
+[`Maker`](../../pkg/view/src/scene.blood) goes over the tree once and finds where each box is, what cuts it off and in which list it is painted. A [second walk](../../pkg/view/src/paint_order.blood) goes over the lists in the order of [CSS 2, appendix E](https://drafts.csswg.org/css2/#elaborate-stacking-contexts). Neither recurses, so a deep tree is no problem.
+
+- **What is far away** is left out with all that is in it. Around the visible part of a scroller the scene has a margin of 300 px, so it can be moved without a new one.
+- **Scrolling** changes the origin of one group ([`bars.blood`](../../pkg/view/src/bars.blood)). `sticky` boxes move along until the next scene.
+- **Scroll bars** lie over the content, as on the Mac.
+
+## Measuring
+
+`Boxes.rect_of` gives the border box of a node from the top left of the window, less what is scrolled. For a string or an inline span it is the box around its letters.
+
+## One root
+
+[`View`](../../pkg/view/src/view.blood) is all of this for one root, with what the user did to it. The host calls it and nothing below it:
+
+| Call | Needs | Does |
+| --- | --- | --- |
+| `draw`, `measure` | the tree, lent by the lane | styles, layout, the scene |
+| `take(input)` | the lane | finds the target in the last scene, and puts steps into a queue |
+| `go_on` | the lane | sends as many steps as it can, and keeps the rest |
+| `lay_out_fields` | nothing | lays out the text of fields that changed |
+
+`Lane.lend_tree` takes a tree out of the lane, so that layout and drawing need no lock while JavaScript goes on. It neither copies nor allocates. A commit waits until `return_tree`. If the root closes meanwhile, the host gets the tree back and frees it.
+
+## Events
+
+**The target** is what the *last scene* shows under the pointer, because the user aims at what is on the screen. It is a node ID with its generation, in the epoch of that scene. If the node is gone, the event goes to nobody.
+
+**Nothing is lost and nothing overtakes.** Each input becomes steps in a queue ([`interaction.blood`](../../pkg/view/src/interaction.blood)). It stops where the lane has no room for an event, or where JavaScript may still prevent what a key does.
+
+- **Moves:** only the newest one waits, and the next one goes out when JavaScript has read the last.
+- **Hover** is computed again after each new frame too, because content can move under a pointer that rests.
+- **A pressed node** gets the moves until all buttons are up, or it is gone.
+- **Focus** goes to the pressed node or the next one around it that can have it. Tab goes in the order of the tree and around at the end, from the focus or from where the user pressed last. If that node is gone, it goes on from its place. It selects all of an `Input` and keeps the caret of a `TextArea`.
+- **The new focus** is scrolled to by the next scene ([`reveal.blood`](../../pkg/view/src/reveal.blood)), as in Chromium: to the middle if nothing of it showed, else no further than needed.
+- **The wheel** scrolls the text of a field first, then the innermost box that can go on. A gesture stays with the box that it began in.
+
+## Text fields
+
+[`Fields`](../../pkg/view/src/fields.blood) has an [`Editor`](text-engine.md) for each field with the undo list and the composition. The text itself is in the tree. An edit is an event and `record_local_edit` in one step, so it is drawn without waiting for React. What React stores wins over what the field had, also in the middle of a composition, which then ends. The input method is told of each composition that ends without it.
+
+After a rebuild all nodes are other ones, also with the same IDs. The view then lets go of focus, hover, scroll offsets and editors.
+
+The caret, the selection and the line below a composition have the places and sizes of Chrome on the Mac ([`field_look.blood`](../../pkg/view/src/field_look.blood)). [Text on the Mac](coretext.md) compares them.
+
+## The checks
+
+- **Styles, texts and boxes** are changed by random commits, and must be the ones that the same tree gives from nothing. The lists of what changed must name exactly that.
+- **[`compare-scene.mjs`](../../scripts/compare-scene.mjs)** makes random pages with positioned boxes, `z-index`, opacity, `overflow`, scrolling and `sticky`, and asks which boxes are under 300 points, in their order. The answers must be the ones of Chromium's `elementsFromPoint`. 60 pages are recorded, so CI needs no browser.
+- **Fixed cases** in [`pkg/view_check`](../../pkg/view_check/src/made_tests.blood) check what a point can't tell: where the content of a text is, groups, radii, scroll bars and what is left out.
+- **Input** is checked on a real lane without JavaScript: the tests commit, draw, give input, and read what JavaScript would get, also with a lane that is full.
+
+## Limits
+
+- **Styles** come only from `OP_SET_STYLE`. Style tables, `hover` and other conditions are missing.
+- **Inline spans** have no background, border or padding of their own, and no boxes or pictures between their letters.
+- **A box in a group with an opacity,** whose containing block is outside of it, is cut off by a scroller between the two. In CSS it is not. `compare-scene.mjs` leaves such pages out.
+- **Round corners are circles.** A percentage of a box that is not square takes the shorter side. If only one axis clips, the clip has no round corners.
+- **Images** are empty boxes.
+- **`order`** for flex items is not in the wire format.
+- **A box that is entirely left of the page** still counts for how far one can scroll down.
+- **The shift of a `sticky` box** is not in the answer to a measure.
+- **Fonts** need a `Shaper` of the system. Only the Mac has one. The tests here have one with letters of one width.
+- **Selecting:** only text in fields can be selected and copied.
+- **Compositions:** JavaScript gets their text as edits, and no events for their start and end.
+- **A key that JavaScript never answers,** although it could prevent it, holds all later input of the root. Meanwhile `text_target` says where the caret was before.
+- **Scroll bars** can't be dragged. Where Tab scrolls to, the shift of `sticky` boxes does not count. Dragging past the edge of a field scrolls only while the pointer moves.
+- **A text over 4 MiB** doesn't fit into a message, so an edit that makes one is refused.

@@ -30,7 +30,7 @@ pub struct Group {
 @derive(Copy, Eq, Show)
 pub struct Clip {
     pub rect: Rect
-    /// Top left, top right, bottom right, bottom left.
+    /// Top left, top right, bottom right, bottom left. Already small enough for the rect.
     pub radius: [i32; 4] = [0, 0, 0, 0]
 }
 

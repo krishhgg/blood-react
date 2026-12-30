@@ -2,6 +2,7 @@
 
 import { conditionText, isState, type StyleCondition } from './conditions.js';
 import { hidesBorder, showsBorder } from './declarations.js';
+import { Unsupported, keywordOf } from './values.js';
 import type { StyleEntry, StyleRule, TranslatedClass } from './rules.js';
 
 /**
@@ -57,12 +58,22 @@ function variableConflicts(rule: StyleRule, other: StyleRule): RuleConflict[] {
   });
 }
 
+/** Of the value of a variable as it was written, which can be no CSS at all. */
+function keywordOrNothing(text: string): string {
+  try {
+    return keywordOf(text);
+  } catch (error) {
+    if (error instanceof Unsupported) return '';
+    throw error;
+  }
+}
+
 /** V1 hides a border by its width, so a stronger rule cannot show it again or keep it hidden. */
 function borderConflicts(rule: StyleRule, other: StyleRule): RuleConflict[] {
   const wins = compareRules(rule, other) > 0;
   const byVariable = [...rule.links.borders].filter(([side, { isHidden, reads }]) => (wins || !other.links.borders.has(side)) &&
     reads.some(variable => {
-      const style = other.links.sets.get(variable) ?? '';
+      const style = keywordOrNothing(other.links.sets.get(variable) ?? '');
       return isFromOther(variable, rule, other) && !(isHidden ? hidesBorder(style) : showsBorder(style));
     }));
   const byStyle = [...other.links.borders].filter(([side, { isHidden }]) => {

@@ -3,7 +3,7 @@ namespace breact.host
 
 pub extern service NativeDriver {
     fn scale(view: u64, scale: u32) = "breact_host_drive_scale"
-    fn memory() -> u64 = "breact_host_drive_memory"
+    fn memory(is_gpu: u32) -> u64 = "breact_host_drive_memory"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
     fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"
@@ -13,7 +13,9 @@ pub extern service NativeDriver {
     fn press(view: u64, kind: u32, code: u32, flags: u64, is_repeat: u32) -> u32 = "breact_host_drive_press"
     fn is_us(view: u64) -> u32 = "breact_host_drive_is_us"
     fn insert(view: u64, text: [u8], from: i32, to: i32) = "breact_host_drive_insert"
+    fn insert_later(view: u64, text: [u8], milliseconds: u32) = "breact_host_drive_insert_later"
     fn text_state(view: u64, mut out: [i32]) = "breact_host_drive_text_state"
+    fn cover(view: u64, is_covered: u32) = "breact_host_drive_cover"
     fn close(view: u64) = "breact_host_drive_close"
     fn resize(view: u64, width: u32, height: u32, width2: u32, height2: u32) = "breact_host_drive_resize"
 }
@@ -29,7 +31,6 @@ pub const FLAGS_CHANGED: u32 = 12
 
 /// Modifiers of `NSEvent`, with the bit for the left key.
 pub const SHIFT: u64 = 0x20002
-pub const CONTROL: u64 = 0x40001
 pub const OPTION: u64 = 0x80020
 pub const COMMAND: u64 = 0x100008
 
@@ -86,6 +87,16 @@ pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.vi
         .Some(part) => NativeDriver.insert(window.view, bytes.view_of(), part.from.to_i32(), part.to.to_i32())
         .None => NativeDriver.insert(window.view, bytes.view_of(), -1, -1)
     }
+}
+
+/// The same after some time, while the window waits, and without an event of the window.
+pub fn Window.drive_insert_later(window: Window, text: str, milliseconds: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.insert_later(window.view, std.bytes.of_str(text).view_of(), milliseconds) }
+}
+
+/// Other windows cover this one, or no longer do, as far as the window can tell.
+pub fn Window.drive_cover(window: Window, is_covered: bool) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.cover(window.view, if is_covered { 1 } else { 0 }) }
 }
 
 /// Moves the window to a display with this scale, in thousandths, as far as the window and Blood can tell. `size`

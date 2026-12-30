@@ -15,7 +15,7 @@ For each name, `translate` gives:
 - `rules`: for each rule its `conditions`, its `entries` (property number, kind and value) and its `order`. Of the rules that apply, the one with more states wins, then the one with the higher `order`. The numbers only compare within one call.
 - `gaps`: each CSS declaration that V1 cannot carry, with the reason. It gives no entry, and the other declarations of the rule count as if it were not there. A variable that a rule sets, such as `--x: 5px`, is a gap too, because children inherit it. They do not inherit one that Tailwind registers for the class, such as `--tw-leading` in `leading-6`, or that of `border-solid`, which `border` registers. Such a variable is only a gap if it is all that the rule sets. Still, `var(--x)` in the same rule has its value. When another rule of the class sets the variable too, such as one in `@media`, the value is a gap. So is `var(--x)` with a variable of the theme that Tailwind does not find there: `calc(1*var(--x))` in a `@utility` needs spaces around the `*`.
 
-The theme is CSS for Tailwind: `@theme`, and also `@utility` and `@custom-variant`. Tailwind's `@import` and `@plugin` are not loaded and give an error. Tailwind ignores other rules, and so does this package.
+[Tailwind utilities](../../docs/compatibility/tailwind-utilities.md) lists what works. The theme is CSS for Tailwind: `@theme`, and also `@utility` and `@custom-variant`. Tailwind's `@import` and `@plugin` are not loaded and give an error. Tailwind ignores other rules, and so does this package.
 
 ## Classes that change each other
 
@@ -44,4 +44,5 @@ corepack pnpm install --frozen-lockfile --ignore-scripts
 corepack pnpm test                         # tests, with the recorded answers of Chromium
 corepack pnpm test:breaks                  # breaks the code in 138 ways and expects each to be noticed
 node test/chromium.mjs "$CHROMIUM" --check # compares again with a browser
+node scripts/gen-utilities.mjs             # writes the page of utilities
 ```

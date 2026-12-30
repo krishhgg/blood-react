@@ -115,6 +115,17 @@ test "a text field is as high as a line of its font, whatever is in it" {
     }
 }
 
+test "the first frame can have another scale" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = small_page()
+        let ops = Ops {}
+        op_style(mut ops, 5, breact.wire.STYLE_PROP_BORDER_TOP_WIDTH, .Some(.MilliPx(1_500)))
+        commit_page(mut boxes, ops, 2)
+        assert boxes.update(Frame { scale: 2_000, ..FRAME })
+        assert boxes.nodes.styles.layout(position(boxes.nodes.tree, 5)).border[0] == 1_500
+    }
+}
+
 test "after a resync, a new font or a new scale nothing is kept" {
     provide { breact.text.Shaper.Fixed } {
         let boxes = small_page()
