@@ -143,14 +143,14 @@ test "a run also asks for text beside other pending text" {
     assert runs == [3, 3, 3, 3, 2, 4]
 }
 
-/// The most runs that a page in this third of the recorded ones needs with delayed text.
-priv fn most_runs(third: u64) -> u32 fails { Refused } {
+/// The most runs that a page in this part of the recorded ones needs with delayed text.
+priv fn most_runs(part: u64) -> u32 fails { Refused } {
     let most: u32 = 0
     let pages = recorded_pages()
-    let at = third
+    let at = part
     while at < pages.len() {
         most = std.num.max(most, runs_of(pages[at].1)?)
-        at += 3
+        at += PARTS
     }
     most
 }
@@ -158,6 +158,9 @@ priv fn most_runs(third: u64) -> u32 fails { Refused } {
 test "recorded pages need few runs, part 1" { assert most_runs(0)? <= 5 }
 test "recorded pages need few runs, part 2" { assert most_runs(1)? <= 5 }
 test "recorded pages need few runs, part 3" { assert most_runs(2)? <= 5 }
+test "recorded pages need few runs, part 4" { assert most_runs(3)? <= 5 }
+test "recorded pages need few runs, part 5" { assert most_runs(4)? <= 5 }
+test "recorded pages need few runs, part 6" { assert most_runs(5)? <= 5 }
 
 test "no percentage is too large" {
     let largest = breact.layout.LARGEST
