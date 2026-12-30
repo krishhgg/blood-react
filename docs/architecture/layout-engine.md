@@ -240,26 +240,44 @@ And for boxes with `absolute` and `fixed`:
 
 ### First numbers
 
-`node scripts/compare-layout.mjs --measure`, one run on a shared ARM Linux machine, release build. The page is a list in a column that scrolls. Each row has seven nodes: a picture, two texts in a column, and a button. Times are microseconds and include the simple text measurement of the test. Real text costs more. Other work ran on the machine at the same time, which shows in p99 and in the maximum.
+`node scripts/compare-layout.mjs --measure`, on a shared ARM Linux machine, built with `--release --lto=full` as apps are. This is the third of three runs. The page is a list in a column that scrolls. Each row has seven nodes: a picture, two texts in a column, and a button. Times are microseconds and include the simple text measurement of the test. Real text costs more. Other work ran on the machine at the same time, which shows in p99 and in the maximum. It also interrupted more than half of the samples of the steps that take milliseconds, so there only the minimum says something.
 
 | Nodes | Step | Samples | Min | Median | p99 | Max | Answers |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | from nothing | 500 | 512 | 520 | 6,827 | 17,747 | 2,274 |
-| 1,000 | text of one row, same height | 5,000 | 1.0 | 1.1 | 1.2 | 23.7 | 5 |
-| 1,000 | text of one row, other height | 5,000 | 32.4 | 34.8 | 39.1 | 25,751 | 9 |
-| 1,000 | width of the window | 500 | 384 | 389 | 6,535 | 26,416 | 854 |
-| 10,000 | from nothing | 500 | 5,232 | 5,263 | 30,414 | 67,748 | 22,850 |
-| 10,000 | text of one row, same height | 5,000 | 1.0 | 1.2 | 1.3 | 6.7 | 5 |
-| 10,000 | text of one row, other height | 5,000 | 314 | 316 | 340 | 1,141 | 9 |
-| 10,000 | width of the window | 500 | 3,879 | 3,927 | 4,609 | 6,507 | 8,570 |
+| 1,000 | from nothing | 500 | 379 | 381 | 3,393 | 3,405 | 2,274 |
+| 1,000 | text of one row, same height | 5,000 | 0.83 | 0.88 | 0.95 | 87.1 | 5 |
+| 1,000 | text of one row, other height | 5,000 | 27.6 | 28.1 | 31.8 | 353 | 9 |
+| 1,000 | width of the window | 500 | 285 | 287 | 298 | 395 | 854 |
+| 10,000 | from nothing | 500 | 3,844 | 9,964 | 18,389 | 33,163 | 22,850 |
+| 10,000 | text of one row, same height | 5,000 | 0.83 | 0.90 | 1.17 | 6,012 | 5 |
+| 10,000 | text of one row, other height | 5,000 | 272 | 276 | 9,312 | 41,319 | 9 |
+| 10,000 | width of the window | 500 | 3,967 | 6,008 | 12,044 | 13,049 | 8,570 |
 
-A tree of 100,000 levels takes 88 ms from nothing and 92 ms after its lowest text changed (one sample each).
+A tree of 100,000 levels took 139 to 255 ms from nothing and 165 to 315 ms after its lowest text changed (one sample in each of the three runs).
+
+The comparisons that follow are older than this table and were built without `--lto=full`, so their times are longer.
 
 With rows of inline boxes and last baselines, layout became 7% to 12% slower in the median, and 17% to 24% for a text whose height changes: three runs of each version in turn, on the same machine. A second line of text moves the last baseline, so one node more has to answer. The version with one kept answer was 4% to 20% faster still, but could show wrong boxes after some edits.
 
 Images made it 6% to 11% slower in the median, also in pages without images, because a node now keeps its widths for two heights: again three runs of each version in turn. Grids made no difference to these trees, which have none.
 
 Then we looked for what costs most, again with both versions in turn, two runs each. Comparing sizes with `is` in place of `==`, a shorter way for answers of boxes that do not scroll, and leaving items alone that nothing stretches took off 5% to 16%, with the same boxes on 20,000 pages. The size of a cell hardly matters for the time: with 40 bytes more, layout took at most 1% longer. So the few fields that only images and baselines need stay in it. Skipping the search for baselines in lines without any, and the limits of a stretched item without any, gave only 1% to 3% together. We left that out.
+
+**A canvas** has 2,000 boxes with `position: absolute`, each with a title, in a block of a fixed size. From the same run:
+
+| Step | Samples | Min | Median | p99 | Max | Answers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| from nothing | 500 | 836 | 851 | 9,862 | 16,857 | 8,003 |
+| one box moves | 5,000 | 0.33 | 0.34 | 0.47 | 6,007 | 2 |
+| text of one box, other width | 5,000 | 0.47 | 0.51 | 0.65 | 6,010 | 4 |
+| the canvas moves | 500 | 0.34 | 0.34 | 0.38 | 1.29 | 2 |
+| the canvas gets another size | 500 | 140 | 143 | 6,164 | 6,173 | 2 |
+
+A box that moves is asked again, with its title. The other 1,999 and the flow do nothing. When the canvas moves, its boxes stay in it, so they do nothing either. When it gets another size, each of them is placed again, but no text is measured.
+
+**Pages without such boxes:** Three runs of each version in turn, by their best minimum. From nothing layout became 2% faster, with a text of the same height 3% slower, and 14% slower where the height of a row changes, because each child is asked for its `position` when it gets another place. With another width of the window nothing changed.
+
+Without `--lto=full` it was 11% slower in all steps, because the compiler no longer inlined functions that both passes call. `@inline(always)` on 16 of them repaired that. With `--lto=full` they gained at most 4% in one step and cost up to 4% in another, so we left them out.
 
 The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
 
@@ -288,7 +306,7 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 - **The containing block** is found on the way up from the box: the first node with a `position`, or with a transform (`holds_placed`), which is the only one that counts for `fixed`. Each containing block has a list of its boxes.
 - **What makes a box due:** a change in it, a containing block of another size, another spot, or another style above it. A box that uses its spot also moves with all nodes between it and its containing block. Those are marked, so a rect that changes says which lists to go over.
 - **Order:** Outer boxes come first, because they can contain others.
-- **Changes stop at the box.** One inside it climbs no higher. In a canvas with 2,000 such boxes, one that moves takes no answer from the others or the flow.
+- **Changes stop at the box.** One inside it climbs no higher. In a canvas with 2,000 such boxes, one that moves takes two answers, for the box and its text, and none for the others or the flow.
 - **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While the flow waits for text, the boxes that are known already ask for their widths.
 - **Hidden boxes** are due when the hidden part appears. Until then nothing in them is measured.
 

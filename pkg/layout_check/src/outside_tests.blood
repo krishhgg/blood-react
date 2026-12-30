@@ -19,6 +19,46 @@ priv fn work_of(mut page: Page, mut layout: breact.layout.Layout) -> (u64, u64) 
     (computed(layout) - answers, layout.counts().boxes - boxes)
 }
 
+test "a change in one box does nothing for the others or for the flow" {
+    let page = canvas_page(200)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let box = 3 + 2 * 77
+    page.nodes[box].style.inset[breact.layout.TOP] = .Px(5_000)
+    layout.mark_style(box.to_u32())
+    // The box places its text again, and that is measured again.
+    assert work_of(mut page, mut layout) == (2, 1)
+    assert layout.rect(box.to_u32()).y == 5_000
+    text_changed(mut page, mut layout, box.to_u32() + 1, "a longer title")
+    let (answers, boxes) = work_of(mut page, mut layout)
+    assert answers <= 4 && boxes == 1
+    assert layout.rect(box.to_u32()).width == 140_000
+    // Neither to disappear nor to come back needs the parent.
+    page.nodes[box].style.display = .None
+    layout.mark_style(box.to_u32())
+    assert work_of(mut page, mut layout) == (0, 0)
+    page.nodes[box].style.display = .Block
+    layout.mark_style(box.to_u32())
+    let (shown, again) = work_of(mut page, mut layout)
+    assert shown <= 4 && again == 1
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "boxes follow the size of their containing block, and not its place" {
+    let page = canvas_page(20)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[1].style.height = .Px(50_000)
+    layout.mark_style(1)
+    let (_, moved) = work_of(mut page, mut layout)
+    assert moved == 0 && layout.rect(2).y == 50_000
+    page.nodes[2].style.height = .Px(100_000)
+    layout.mark_style(2)
+    let (_, resized) = work_of(mut page, mut layout)
+    assert resized == 20
+    assert layout.container(3) == 2
+}
+
 test "a box at its spot moves with what is above it, and only this one" {
     // Two rows that hold a box below a text.
     let row = "1 position:relative;height:60px\n2 \n3 \ta\n3 position:absolute\tb\n3 position:absolute;top:0px;left:0px\tc\n"
