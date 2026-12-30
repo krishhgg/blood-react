@@ -45,14 +45,15 @@ Other choices:
 
 - **Soft hyphen:** A line can end there only if the hyphen has room too. If not, it ends earlier.
 - **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space.
-- **Other wide spaces**, such as the ideographic one, hang at the end of a line, as in the draft and Firefox. In Chromium they don't.
+- **The ideographic space** hangs at the end of a line, as in the draft and Firefox. In Chromium it takes room. It is never dropped, and it counts for the smallest and the largest width, as in both browsers.
+- **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
 
 **Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one.
 
 All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
 
-**Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a space that hangs, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
+**Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a wide space, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
 
 ### Heights
 
@@ -111,7 +112,7 @@ Nothing else has to change in layout. A text without lines answers with 0 for al
 
 A shaper that sees single words cannot kern a letter with a space. In 81 comparisons with real fonts this changed no width. Firefox does the same, and shapes whole runs only for fonts that have rules for the space. That exception is open.
 
-**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.60 ms for 10,000 characters, and 0.64 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
+**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.62 ms for 10,000 characters, and 0.65 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
 
 ## Carets and selection
 
@@ -188,34 +189,36 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 
 ## Speed
 
-`compare.mjs --measure`: 1,000 samples each on an Arm server with 16 cores that did other work, at a load of 25. From the string to the height, with HarfBuzz and DejaVu Sans, in microseconds. The largest values are other processes.
+`compare.mjs --measure`: 1,000 samples each on an Arm server with 16 cores that did other work, at a load of about 10. From the string to the height, with HarfBuzz and DejaVu Sans, in microseconds. The largest values are other processes.
 
 | Text | Step | min | median | p99 | max |
 | --- | --- | --- | --- | --- | --- |
-| a word | from nothing | 2.9 | 3.1 | 3.3 | 1,028 |
-| | words kept | 2.0 | 2.1 | 2.3 | 1,083 |
-| | other width | 0.07 | 0.08 | 0.09 | 0.12 |
-| | one keystroke | 3.2 | 3.5 | 5.1 | 1,016 |
-| 100 characters | from nothing | 19 | 19 | 27 | 3,032 |
-| | words kept | 6.8 | 7.0 | 7.5 | 3,015 |
-| | other width | 0.23 | 0.26 | 0.28 | 5.0 |
-| | one keystroke | 9.0 | 9.4 | 15 | 3,022 |
-| 10,000 characters | from nothing | 1,151 | 1,161 | 1,240 | 4,232 |
-| | words kept | 496 | 503 | 515 | 1,095 |
-| | other width | 18 | 20 | 23 | 26 |
-| | one keystroke | 595 | 602 | 622 | 875 |
-| 10,000 in one word | from nothing | 941 | 956 | 970 | 1,030 |
-| | one keystroke | 931 | 945 | 1,009 | 1,102 |
-| 10,000 in 1,000 spans | from nothing | 1,204 | 1,214 | 1,231 | 1,345 |
-| | words kept | 539 | 543 | 550 | 603 |
-| | other width | 30 | 33 | 37 | 40 |
-| | one keystroke | 632 | 642 | 695 | 4,727 |
+| a word | from nothing | 3.0 | 3.2 | 3.4 | 16 |
+| | words kept | 2.1 | 2.2 | 2.3 | 8.2 |
+| | other width | 0.07 | 0.08 | 0.09 | 0.17 |
+| | one keystroke | 3.2 | 3.5 | 4.8 | 15 |
+| 100 characters | from nothing | 19 | 20 | 26 | 41 |
+| | words kept | 6.9 | 7.1 | 7.7 | 13 |
+| | other width | 0.24 | 0.26 | 0.29 | 0.41 |
+| | one keystroke | 9.3 | 9.6 | 14 | 17 |
+| 10,000 characters | from nothing | 1,184 | 1,195 | 1,209 | 1,304 |
+| | words kept | 507 | 512 | 522 | 681 |
+| | other width | 19 | 21 | 24 | 25 |
+| | one keystroke | 607 | 616 | 628 | 699 |
+| 10,000 in one word | from nothing | 934 | 945 | 958 | 1,258 |
+| | one keystroke | 944 | 958 | 1,004 | 1,060 |
+| 10,000 in 1,000 spans | from nothing | 1,231 | 1,242 | 1,260 | 1,409 |
+| | words kept | 542 | 548 | 559 | 616 |
+| | other width | 29 | 32 | 35 | 38 |
+| | one keystroke | 638 | 651 | 661 | 679 |
 
 "From nothing" is without kept words. The font is open. The words come from a list of 2,000, so a long text repeats some. The spans have the same font, as in a code editor that only changes colors, and most start inside of a word.
 
+The metrics of other fonts and the rules for wide spaces cost 0 to 3% in these rows, whose texts have one font: the medians of three runs before and after, in turns, went from 3.10 to 3.20 for a word, from 1,165 to 1,187 for 10,000 characters from nothing, and from 605 to 616 for a keystroke there.
+
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 128 cases and 300 random texts with 3,943 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 134 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record.
 
 The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
 
@@ -233,9 +236,32 @@ The page finds out which font a character has by the height of a line with only 
 | soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
 | ellipses that are not inside of a part with one span, direction and script | a cut between two parts cannot be seen in the page |
 | the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
+| the ideographic space where it has no room | in Chromium it does not hang |
 | the font of a hyphen, if it is another one than the first | no recorded text has one. A page of its own showed that it changes no height |
 
 Offsets and selections are asked for only in texts without an ellipsis. Tests in Blood hold our rule in the rows that are choices.
+
+### Firefox
+
+Measured once, with Firefox 162.0.1 and 1,000 random texts (seeds 9500001 to 9501000) in a changed copy of the page. It is not part of any check. Ellipses are not compared, because Firefox does not show where it cuts. 179 texts agree with ours in all numbers, 821 differ. A text can have several causes. For each one we gave our engine Firefox's rule, or allowed the difference, and counted the texts that agree only with it:
+
+| Cause | Texts |
+| --- | --- |
+| Firefox does not round half of what `line-height` adds to whole px | 603 |
+| a line can end after `/` before a letter: `and/or`, URLs | 173 |
+| `pre-wrap`: white space that hangs is cut at the edge, or counts for `text-align` | 146 |
+| advances are whole 1/60 px, so long lines differ by up to 1 px | 135 |
+| no line end after a Hebrew hyphen: `בית־ספר` | 44 |
+| no line end in `x-2`, unless the line is too short for it | 34 |
+| small kana and `ー` start no line | 23 |
+| the [caret](#carets-and-selection) where the direction changes | 21 |
+| `pre-wrap`: a tab at the end of a line needs room | 18 |
+| a line can end in `-$` | 2 |
+| not explained | 76 |
+
+The 76 are 29 smallest widths, most with tabs, 16 selections in mixed directions, 12 baselines where the page may take the wrong font, 10 line ends and 9 others.
+
+**Where both browsers agree against us:** We asked Chromium 159 the same 1,000 texts, and both browsers the 134 cases and 127 texts with wide spaces and stray marks. In the random texts and the cases there was nothing. The other texts showed the two rules for [wide spaces](#white-space-and-lines), which we took over, and one thing that we left: browsers end a line between a space and a combining mark after it. For UAX 29 the two are one character.
 
 ## Rejected
 
@@ -253,7 +279,7 @@ Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find w
 | --- | --- |
 | 1. Unicode tables and break rules | `LineBreakTest`-like samples on native and VM |
 | 2. White space, lines, carets | unit tests on both |
-| 3. The oracle | 428 recorded texts, CI |
+| 3. The oracle | 434 recorded texts, CI |
 | 4. Kept words | unit tests |
 | 5. The experiment | `compare.mjs` |
 | 6. `text-overflow` and `max-lines` | more cases for the oracle, `-webkit-line-clamp` in Chromium |

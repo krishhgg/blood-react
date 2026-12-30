@@ -82,10 +82,23 @@ test "white space at the end of a line" {
     assert kept.widths() == (20_000, 90_000)
     let lines = kept.lines(30_000, .None)
     assert lines.lines.len() == 2 && lines.lines[0].width == 20_000 && lines.lines[1].width == 40_000
-    // The ideographic space hangs in Firefox and the draft, but not in Chromium.
-    let wide = paragraph(.Normal, "日本\u{3000}語")?
-    assert wide.lines(20_000, .None).lines.len() == 2
-    assert wide.lines(20_000, .None).lines[0].width == 20_000
+}
+
+test "an ideographic space hangs but is never dropped" {
+    // In Chromium it does not hang. Both browsers count it for the widths of a text.
+    let found = paragraph(.Normal, "ab\u{3000}cd\u{3000}")?
+    assert found.widths() == (30_000, 60_000)
+    let lines = found.lines(20_000, .None)
+    assert lines.lines.len() == 2 && lines.lines[0].width == 20_000 && lines.lines[1].width == 20_000
+    let fragments = found.fragments(lines, .Left, .Clip)
+    assert fragments[0].width == 30_000 && fragments[1].width == 30_000
+    assert paragraph(.BreakSpaces, "ab\u{3000}\u{3000}")?.lines(30_000, .None).lines.len() == 2
+}
+
+test "other wide spaces are like letters that a line can end after" {
+    let found = paragraph(.Normal, "ab\u{2003}cd\u{2003}")?
+    assert found.widths() == (30_000, 60_000)
+    assert found.lines(30_000, .None).lines[0].width == 30_000
 }
 
 test "white space that sticks out does not move the line" {

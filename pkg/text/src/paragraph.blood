@@ -57,6 +57,8 @@ priv enum StopKind {
     Visible
     /// White space that hangs at the end of a line, or is dropped there.
     Space
+    /// An ideographic space. It hangs too, but is never dropped.
+    WideSpace
     Tab
     Newline
 }
@@ -143,7 +145,7 @@ priv fn find_stops(mut paragraph: Paragraph) fails { Refused } {
         let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
         while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at { run += 1 }
         if starts {
-            let kind = kind_of(char.c, found, white_space)
+            let kind = kind_of(char.c, white_space)
             let Run { span, level, .. } = paragraph.content.runs[run]
             paragraph.stops.push(Stop { at: at.to_u32(), advance: 0, span, kind, level, can_break: can_break && wraps(white_space) })
         }
@@ -151,17 +153,15 @@ priv fn find_stops(mut paragraph: Paragraph) fails { Refused } {
     }
 }
 
-priv fn kind_of(char: u32, found: Properties, white_space: WhiteSpace) -> StopKind {
+/// Browsers let no other space of Unicode hang.
+priv fn kind_of(char: u32, white_space: WhiteSpace) -> StopKind {
     if char == 10 { return .Newline }
     if char == 9 { return .Tab }
     if white_space is .BreakSpaces { return .Visible }
-    if char == 32 || is_other_space(char, found) { .Space } else { .Visible }
+    if char == 32 { .Space } else if char == IDEOGRAPHIC_SPACE { .WideSpace } else { .Visible }
 }
 
-/// Spaces that take part in no collapsing, such as the ideographic one, but hang at the end of a line.
-priv fn is_other_space(char: u32, found: Properties) -> bool {
-    char == 0x3000 || char == 0x1680 || char == 0x205F || (char >= 0x2000 && char <= 0x200A && line_class(found) != LINE_GL)
-}
+const IDEOGRAPHIC_SPACE: u32 = 0x3000
 
 /// The letters of a ligature share its advance evenly.
 priv fn give_advances(mut paragraph: Paragraph, clusters: [Cluster]) {
@@ -222,12 +222,14 @@ priv fn find_segments(mut paragraph: Paragraph) {
 /// With `break-spaces` a line may end after each white space, but not before a newline.
 priv fn breaks_spaces(paragraph: Paragraph, next: u64) -> bool {
     if !(paragraph.content.white_space is .BreakSpaces) || paragraph.stops[next].kind == .Newline { return false }
-    let byte = paragraph.content.text.byte(paragraph.stops[next - 1].at.to_u64())
-    byte == 32 || byte == 9
+    let char = char_at(paragraph, next - 1)
+    char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE
 }
 
-priv fn is_soft_hyphen(paragraph: Paragraph, stop: u64) -> bool {
-    std.text.decode_char(paragraph.content.text, paragraph.stops[stop].at.to_u64()).c == SOFT_HYPHEN
+priv fn is_soft_hyphen(paragraph: Paragraph, stop: u64) -> bool { char_at(paragraph, stop) == SOFT_HYPHEN }
+
+priv fn char_at(paragraph: Paragraph, stop: u64) -> u32 {
+    std.text.decode_char(paragraph.content.text, paragraph.stops[stop].at.to_u64()).c
 }
 
 priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) -> Segment {
@@ -235,7 +237,7 @@ priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) ->
     let spaces = to
     while spaces > from {
         let kind = paragraph.stops[spaces - 1].kind
-        if !(kind is .Space | .Newline) && !(kind is .Tab && hangs_tabs) { break }
+        if !(kind is .Space | .WideSpace | .Newline) && !(kind is .Tab && hangs_tabs) { break }
         spaces -= 1
     }
     let segment = Segment { from: from.to_u32(), spaces: spaces.to_u32(), to: to.to_u32(), end, has_tab: false, width: 0, space_width: 0, hyphen: 0 }

@@ -9,8 +9,8 @@ pub struct Line {
     /// The first stop, and the one after the last.
     priv from: u32
     priv to: u32
-    /// Where the white space starts that hangs or is dropped at the end.
-    priv spaces: u32
+    /// Where the white space starts that `white-space: normal` drops at the end.
+    priv dropped: u32
     /// The width of a hyphen at the end that the text does not have, or 0.
     pub hyphen: i64
     /// What counts for `text-align` and for the width of the text.
@@ -39,15 +39,27 @@ pub fn Paragraph.widths(paragraph: Paragraph) -> (i64, i64) {
     for i in 0..paragraph.segments.len() {
         let segment = paragraph.segments[i]
         let (width, spaces) = widths_at(paragraph, segment, 0)
-        min = std.num.max(min, width + segment.hyphen.to_i64())
+        min = std.num.max(min, width + segment.hyphen.to_i64() + wide_spaces(paragraph, segment, width))
         let (here, spaces_here) = if segment.has_tab { widths_at(paragraph, segment, x) } else { (width, spaces) }
         x += here + spaces_here
         if !ends_line(segment) { continue }
-        max = std.num.max(max, if collapses(paragraph.content.white_space) { x - spaces_here } else { x })
+        max = std.num.max(max, if collapses(paragraph.content.white_space) { x - spaces_here + wide_spaces(paragraph, segment, x - spaces_here) } else { x })
         x = 0
     }
     // Without a place to break, the white space at the end counts for both.
     (if wraps(paragraph.content.white_space) { min } else { max }, max)
+}
+
+/// The width of the white space that starts at `x`, up to the last ideographic space in it. Browsers count that for
+/// both widths of a text, but not for `text-align`.
+priv fn wide_spaces(paragraph: Paragraph, segment: Segment, x: i64) -> i64 {
+    width_between(paragraph, segment.spaces.to_u64(), after_wide_spaces(paragraph, segment), x)
+}
+
+priv fn after_wide_spaces(paragraph: Paragraph, segment: Segment) -> u64 {
+    let (from, to) = (segment.spaces.to_u64(), segment.to.to_u64())
+    while to > from && paragraph.stops[to - 1].kind != .WideSpace { to -= 1 }
+    to
 }
 
 priv fn ends_line(segment: Segment) -> bool { segment.end is .Newline | .Text }
@@ -114,7 +126,7 @@ priv fn line_of(paragraph: Paragraph, first: u64, end: u64) -> Line {
     Line {
         from,
         to: last.to,
-        spaces: last.spaces,
+        dropped: after_wide_spaces(paragraph, last).to_u32(),
         hyphen: last.hyphen.to_i64(),
         width,
         hanging: if counts_spaces && wraps(paragraph.content.white_space) { spaces } else { 0 },

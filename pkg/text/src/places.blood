@@ -67,7 +67,7 @@ priv struct Piece {
 
 /// White space that collapses is gone at the end of a line.
 priv fn visible_end(paragraph: Paragraph, line: Line) -> u64 {
-    if collapses(paragraph.content.white_space) { line.spaces.to_u64() } else { line.to.to_u64() }
+    if collapses(paragraph.content.white_space) { line.dropped.to_u64() } else { line.to.to_u64() }
 }
 
 /// The parts of a line from left to right.
