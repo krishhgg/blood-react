@@ -371,6 +371,28 @@ priv shareable extern service ForeignCall {
     fn wake(function: u64, argument: u64) = "breact_host_drive_wake"
 }
 
+/// The memory test of an app needs this count where the size of the memory says nothing.
+test "a view or renderer that anything keeps after its window closed is counted" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, std.sys.Clock.Live } {
+        let none = Live { views: 0, renderers: 0, windows: 0 }
+        for _ in 0..3 {
+            let window = hidden()
+            assert window.read_pixels().len() > 0
+            let (view, renderer) = (window.view, window.renderer)
+            assert drive_live(Live { views: 1, renderers: 1, windows: 1 }) == Live { views: 1, renderers: 1, windows: 1 }
+            NativeDriver.keep(view, 1)
+            NativeDriver.keep(renderer, 1)
+            window.close()
+            assert drive_live(Live { views: 1, renderers: 1, windows: 0 }) == Live { views: 1, renderers: 1, windows: 0 }
+            NativeDriver.keep(view, 0)
+            assert drive_live(Live { views: 0, renderers: 1, windows: 0 }) == Live { views: 0, renderers: 1, windows: 0 }
+            NativeDriver.keep(renderer, 0)
+            assert drive_live(none) == none
+        }
+    }
+}
+
 test "another thread wakes a window that waits" {
     provide { ui.WindowHost, NativeView, NativeRenderer, ForeignCall, EventWake, std.tasks.PoolTasks } {
         for is_picture in [false, true] {
