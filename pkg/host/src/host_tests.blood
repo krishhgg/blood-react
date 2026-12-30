@@ -1,581 +1,367 @@
-/// End-to-end and unit tests for `breact.host` (`Window`, `BandPlanner`, `ResourceRetirer`).
 namespace breact.host
 
-priv fn abs_diff_u8(a: u8, b: u8) -> u8 {
-    if a >= b { a - b } else { b - a }
+/// Only the Mac has windows of ours so far.
+priv fn is_mac() -> bool { std.os.target_os() == 1 }
+
+/// A real window that nobody sees, with a clipboard of its own.
+priv fn hidden() -> Window needs { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, std.test.Asserts } {
+    let window = Window.open(300.0, 200.0, "test")
+    assert window.is_open()
+    window.drive_clipboard()
+    let _ = window.inputs()
+    window
 }
 
-priv fn pixel_at(rgba: [u8], w: u64, x: u64, y: u64) -> [u8; 4] {
-    let at = (y * w + x) * 4u64
-    [rgba[at], rgba[at + 1u64], rgba[at + 2u64], rgba[at + 3u64]]
+/// All that happened until now.
+priv fn Window.inputs(mut window: Window) -> Vec<breact.view.Input> needs { ui.WindowHost, NativeView } {
+    window.wait(0)
+    let all: Vec<breact.view.Input> = []
+    while window.next() is .Some(input) { all.push(input) }
+    all
 }
 
-priv fn approx_rgb(px: [u8; 4], r: u8, g: u8, b: u8, tol: u8) -> bool {
-    abs_diff_u8(px[0u64], r) <= tol
-        && abs_diff_u8(px[1u64], g) <= tol
-        && abs_diff_u8(px[2u64], b) <= tol
+priv fn expect(got: Vec<breact.view.Input>, expected: Vec<breact.view.Input>) needs { std.test.Asserts } {
+    std.test.assert_msg(got == expected, "got $got, expected $expected")
 }
 
-priv fn make_solid_rgba(side: u64, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
-    let px = Vec.with_capacity<u8>(side * side * 4u64)
-    for _ in 0u64..(side * side) {
-        px.push(r)
-        px.push(g)
-        px.push(b)
-        px.push(a)
+priv fn field(at: u32) -> Option<TextTarget> {
+    .Some(TextTarget { selection: breact.view.Range16 { from: at, to: at }, x: 20_000, y: 30_000, height: 16_000 })
+}
+
+test "a click has its place, its count and the button" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.drive_mouse(MOUSE_MOVED, 10.0, 20.0)
+        window.drive_mouse(MOUSE_MOVED, 11.0, 21.0)
+        window.drive_mouse(MOUSE_DOWN, 11.0, 21.0)
+        window.drive_mouse(MOUSE_DRAGGED, 310.0, 21.0)
+        window.drive_mouse(MOUSE_UP, 310.0, 21.0)
+        window.drive_mouse(MOUSE_DOWN, 11.0, 21.0, 2, SHIFT)
+        window.drive_mouse(MOUSE_UP, 11.0, 21.0, 2, SHIFT)
+        expect(window.inputs(), [
+            // One for both moves.
+            .PointerMove { x: 11_000, y: 21_000, mods: 0 },
+            .PointerDown { x: 11_000, y: 21_000, button: 1, clicks: 1, mods: 0x10 },
+            .PointerMove { x: 310_000, y: 21_000, mods: 0x10 },
+            .PointerUp { x: 310_000, y: 21_000, button: 1, mods: 0 },
+            .PointerLeave,
+            .PointerDown { x: 11_000, y: 21_000, button: 1, clicks: 2, mods: 0x11 },
+            .PointerUp { x: 11_000, y: 21_000, button: 1, mods: 1 },
+        ])
+        // The release was lost.
+        window.drive_mouse(MOUSE_DOWN, 1.0, 1.0)
+        window.drive_mouse(MOUSE_MOVED, 2.0, 2.0)
+        expect(window.inputs(), [
+            .PointerDown { x: 1000, y: 1000, button: 1, clicks: 1, mods: 0x10 },
+            .PointerCancel,
+            .PointerMove { x: 2000, y: 2000, mods: 0 },
+        ])
     }
-    px
 }
 
-test "draw band planner handles disjoint, plane-interleaved, and strict overlap depths" {
-    let planner = BandPlanner.new()
-    let bg = BandRect.new(0.0, 0.0, 320.0, 200.0)
-    let base_text = BandRect.new(16.0, 20.0, 240.0, 44.0)
-    let overlay_quad = BandRect.new(108.0, 12.0, 132.0, 92.0)
-    let overlay_text = BandRect.new(120.0, 58.0, 108.0, 36.0)
-    let overlap_image = BandRect.new(124.0, 62.0, 48.0, 48.0)
-    let disjoint_image = BandRect.new(24.0, 124.0, 48.0, 48.0)
-
-    assert planner.assign(bg, DrawPlane.Quad)? == 0u8
-    assert planner.assign(base_text, DrawPlane.Glyph)? == 0u8
-    assert planner.assign(overlay_quad, DrawPlane.Quad)? == 1u8
-    assert planner.assign(overlay_text, DrawPlane.Glyph)? == 1u8
-    // Image (rank 2) overlapping band-1 Glyph (rank 5) must advance to band 2.
-    assert planner.assign(overlap_image, DrawPlane.Image)? == 2u8
-    // Disjoint from earlier higher-rank primitives, overlaps only band-0 bg Quad (rank 0 <= 2).
-    assert planner.assign(disjoint_image, DrawPlane.Image)? == 0u8
-    assert planner.highest_band() == 2u8
-    assert planner.len() == 6u64
-
-    let rects = [
-        BandRect.new(0.0, 0.0, 50.0, 50.0),
-        BandRect.new(10.0, 10.0, 50.0, 50.0),
-        BandRect.new(20.0, 20.0, 50.0, 50.0),
-        BandRect.new(200.0, 200.0, 20.0, 20.0),
-    ]
-    let strict = assign_overlap_depths(rects)?
-    assert strict.len() == 4u64
-    assert strict[0u64] == 0u8
-    assert strict[1u64] == 1u8
-    assert strict[2u64] == 2u8
-    assert strict[3u64] == 0u8
-
-    // Zero-area and edge-touching rectangles do not overlap.
-    assert !BandRect.new(0.0, 0.0, 10.0, 10.0).overlaps(BandRect.new(10.0, 0.0, 10.0, 10.0))
-    assert !BandRect.new(0.0, 0.0, 0.0, 10.0).overlaps(BandRect.new(0.0, 0.0, 10.0, 10.0))
-}
-
-test "draw band planner explicitly detects overflow past 255 without saturating" {
-    let strict = BandPlanner.new()
-    let box = BandRect.new(0.0, 0.0, 64.0, 64.0)
-    for i in 0u32..256u32 {
-        let band = strict.assign_strict(box)?
-        assert band == i.to_u8()
+test "the wheel goes the way of the content, with its phases" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.drive_wheel(50.0, 60.0, 3, -7, 1)
+        window.drive_wheel(50.0, 60.0, 0, -9, 2)
+        window.drive_wheel(50.0, 60.0, 0, 0, 4)
+        window.drive_wheel(50.0, 60.0, 0, -5, 0, 1)
+        window.drive_wheel(50.0, 60.0, 0, 0, 0, 3)
+        window.drive_wheel(50.0, 60.0, 0, -1)
+        let got = window.inputs()
+        expect(got, [
+            .Wheel { x: 50_000, y: 60_000, delta_x: -3000, delta_y: 7000, phase: 1, mods: 0 },
+            .Wheel { x: 50_000, y: 60_000, delta_x: 0, delta_y: 9000, phase: 2, mods: 0 },
+            .Wheel { x: 50_000, y: 60_000, delta_x: 0, delta_y: 0, phase: 3, mods: 0 },
+            .Wheel { x: 50_000, y: 60_000, delta_x: 0, delta_y: 5000, phase: 4, mods: 0 },
+            .Wheel { x: 50_000, y: 60_000, delta_x: 0, delta_y: 0, phase: 3, mods: 0 },
+            .Wheel { x: 50_000, y: 60_000, delta_x: 0, delta_y: 40_000, phase: 0, mods: 0 },
+        ])
     }
-    assert strict.highest_band() == 255u8
-    let overflow_strict = try strict.assign_strict(box)
-    assert overflow_strict == .Err(Error.BandOverflow { required: 256u32, limit: 255u32 })
-    assert strict.len() == 256u64
+}
 
-    // Plane-aware overflow: alternating Glyph (rank 5) and Quad (rank 0) advances band by 1 per pair.
-    let interleaved = BandPlanner.new()
-    for i in 0u32..256u32 {
-        let q_band = interleaved.assign(box, DrawPlane.Quad)?
-        assert q_band == i.to_u8()
-        let g_band = interleaved.assign(box, DrawPlane.Glyph)?
-        assert g_band == i.to_u8()
+test "a key is a key first, and then text or a command if a field has the focus" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.drive_key(KEY_DOWN, 0, "a")
+        window.drive_key(KEY_UP, 0, "a")
+        expect(window.inputs(), [
+            .KeyDown { key: "a", code: "KeyA", mods: 0, is_repeat: false },
+            .KeyUp { key: "a", code: "KeyA", mods: 0 },
+        ])
+        window.set_text_target(field(0))
+        window.drive_key(KEY_DOWN, 0, "A", SHIFT)
+        window.drive_key(KEY_DOWN, 14, "é")
+        window.drive_key(KEY_DOWN, 51, "\u{7F}", 0, true)
+        window.drive_key(KEY_DOWN, 123, "\u{F702}", OPTION | SHIFT)
+        window.drive_key(KEY_DOWN, 36, "\r")
+        window.drive_key(KEY_DOWN, 48, "\t")
+        expect(window.inputs(), [
+            .KeyDown { key: "A", code: "KeyA", mods: 1, is_repeat: false },
+            .Insert { text: "A", replaces: .None },
+            .KeyDown { key: "é", code: "KeyE", mods: 0, is_repeat: false },
+            .Insert { text: "é", replaces: .None },
+            .KeyDown { key: "Backspace", code: "Backspace", mods: 0, is_repeat: true },
+            .Edit(.Delete(.Back)),
+            .KeyDown { key: "ArrowLeft", code: "ArrowLeft", mods: 5, is_repeat: false },
+            .Edit(.Move { by: .WordLeft, extends: true }),
+            .KeyDown { key: "Enter", code: "Enter", mods: 0, is_repeat: false },
+            .Edit(.NewLine),
+            .KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false },
+        ])
     }
-    let overflow_plane = try interleaved.assign(box, DrawPlane.Quad)
-    assert overflow_plane == .Err(Error.BandOverflow { required: 256u32, limit: 255u32 })
-    assert interleaved.len() == 512u64
 }
 
-test "gpu resource retirer distinguishes unsupported linux fence from supported zero completion" {
-    let hostless = detect_fence_support(0u64, ui.Capabilities.from_bits(ui.CAP_MAC_ALL), 1u8)
-    assert hostless.support == FenceSupport.Hostless
-
-    // Linux (`target_os == 0`) unconditionally returns 0 in shell_linux.c:2274.
-    let linux_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_UI_SCALE), 0u8)
-    assert linux_probe.support == FenceSupport.UnsupportedConservative
-    assert !linux_probe.has_external_tex_cap
-
-    let mac_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_MAC_ALL), 1u8)
-    assert mac_probe.support == FenceSupport.Supported
-    assert mac_probe.has_external_tex_cap
-
-    let win_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_EXTERNAL_TEX), 2u8)
-    assert win_probe.support == FenceSupport.Supported
-
-    // 1. Supported host where gpu_fence returns 0 immediately (synchronous headless completion).
-    let sup = ResourceRetirer.new(mac_probe)
-    let id1 = ui.ImageId { raw: 1u32 }
-    assert sup.track_image(id1)
-    sup.note_present(0u64, 0u64)
-    assert sup.schedule_release(id1)
-    let r1 = sup.take_ready { _ => 0u64 }
-    assert r1.len() == 1u64 && r1[0u64] == id1
-    let st1 = sup.stats()
-    assert st1.immediate_zero_completions == 1u64
-    assert st1.retired_total == 1u64
-    assert st1.pending_count == 0u64
-
-    // 2. Supported host with in-flight fence token 42: must defer until gpu_fence(42) == 0.
-    let id2 = ui.ImageId { raw: 2u32 }
-    assert sup.track_image(id2)
-    sup.note_present(0u64, 42u64)
-    assert sup.schedule_release(id2)
-    let still_busy = sup.take_ready { tok => tok }
-    assert still_busy.len() == 0u64
-    assert sup.stats().deferred_by_fence == 1u64
-    assert sup.stats().pending_count == 1u64
-    let now_done = sup.take_ready { _ => 0u64 }
-    assert now_done.len() == 1u64 && now_done[0u64] == id2
-    assert sup.stats().retired_total == 2u64
-    assert sup.stats().pending_count == 0u64
-
-    // 2b. Dropped present with unchanged nonzero fence token 42 must preserve fence 42.
-    let id2b = ui.ImageId { raw: 4u32 }
-    assert sup.track_image(id2b)
-    sup.note_present(0u64, 42u64)
-    sup.note_present(42u64, 42u64)
-    assert sup.schedule_release(id2b)
-    assert sup.take_ready { tok => tok }.len() == 0u64
-    assert sup.stats().deferred_by_fence == 2u64
-    assert sup.stats().pending_count == 1u64
-    let done2b = sup.take_ready { _ => 0u64 }
-    assert done2b.len() == 1u64 && done2b[0u64] == id2b
-    assert sup.stats().retired_total == 3u64
-    assert sup.stats().pending_count == 0u64
-
-    // 3. Unsupported Linux fence returning 0 unconditionally: MUST NOT retire immediately!
-    let unsup = ResourceRetirer.new(linux_probe)
-    let id3 = ui.ImageId { raw: 3u32 }
-    assert unsup.track_image(id3)
-    unsup.note_present(0u64, 0u64)
-    assert unsup.schedule_release(id3)
-    assert unsup.take_ready { _ => 0u64 }.len() == 0u64
-    assert unsup.stats().immediate_zero_completions == 0u64
-    assert unsup.stats().deferred_by_conservative_window == 1u64
-
-    // Advance 2 more frames (still within CONSERVATIVE_RETIRE_FRAMES = 3).
-    unsup.note_present(0u64, 0u64)
-    assert unsup.take_ready { _ => 0u64 }.len() == 0u64
-    unsup.note_present(0u64, 0u64)
-    assert unsup.take_ready { _ => 0u64 }.len() == 0u64
-
-    // 3rd frame after retirement reaches retire_after_epoch -> safe to release.
-    unsup.note_present(0u64, 0u64)
-    let linux_ready = unsup.take_ready { _ => 0u64 }
-    assert linux_ready.len() == 1u64 && linux_ready[0u64] == id3
-    assert unsup.stats().immediate_zero_completions == 0u64
-    assert unsup.stats().retired_total == 1u64
-    assert unsup.stats().pending_count == 0u64
+test "a key goes to the field that has the focus when its turn comes" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.drive_key(KEY_DOWN, 48, "\t")
+        window.drive_key(KEY_DOWN, 0, "a")
+        window.drive_key(KEY_DOWN, 53, "\u{1B}")
+        window.drive_key(KEY_DOWN, 1, "s")
+        window.wait(0)
+        let got: Vec<breact.view.Input> = []
+        while window.next() is .Some(input) {
+            // Tab moves the focus into a field, and Escape out of it.
+            if input is .KeyDown { key, .. } {
+                if key == "Tab" { window.set_text_target(field(0)) }
+                if key == "Escape" { window.set_text_target(.None) }
+            }
+            got.push(input)
+        }
+        expect(got, [
+            .KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false },
+            .KeyDown { key: "a", code: "KeyA", mods: 0, is_repeat: false },
+            .Insert { text: "a", replaces: .None },
+            .KeyDown { key: "Escape", code: "Escape", mods: 0, is_repeat: false },
+            .KeyDown { key: "s", code: "KeyS", mods: 0, is_repeat: false },
+        ])
+    }
 }
 
-priv fn is_stub_linux_host() -> bool needs { ui.WindowHost } {
-    std.os.target_os() == 0u8 && ui.host_capabilities().is_empty()
+test "shortcuts of the menu copy, cut, paste and undo" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.set_text_target(field(0))
+        assert window.set_clipboard("grüße 🙂")
+        window.drive_key(KEY_DOWN, 8, "c", COMMAND)
+        window.drive_key(KEY_DOWN, 7, "x", COMMAND)
+        window.drive_key(KEY_DOWN, 9, "v", COMMAND)
+        window.drive_key(KEY_DOWN, 0, "a", COMMAND)
+        window.drive_key(KEY_DOWN, 6, "z", COMMAND)
+        window.drive_key(KEY_DOWN, 6, "z", COMMAND | SHIFT)
+        window.drive_key(KEY_DOWN, 123, "\u{F702}", COMMAND)
+        expect(window.inputs(), [
+            .KeyDown { key: "c", code: "KeyC", mods: 8, is_repeat: false },
+            .Edit(.Copy),
+            .KeyDown { key: "x", code: "KeyX", mods: 8, is_repeat: false },
+            .Edit(.Cut),
+            .KeyDown { key: "v", code: "KeyV", mods: 8, is_repeat: false },
+            .Paste { text: "grüße 🙂" },
+            .KeyDown { key: "a", code: "KeyA", mods: 8, is_repeat: false },
+            .Edit(.SelectAll),
+            .KeyDown { key: "z", code: "KeyZ", mods: 8, is_repeat: false },
+            .Edit(.Undo),
+            .KeyDown { key: "z", code: "KeyZ", mods: 9, is_repeat: false },
+            .Edit(.Redo),
+            // No shortcut of the menu, so it goes to the key bindings.
+            .KeyDown { key: "ArrowLeft", code: "ArrowLeft", mods: 8, is_repeat: false },
+            .Edit(.Move { by: .LineLeft, extends: false }),
+        ])
+    }
 }
 
-test "headless Metal renders interleaved multi-plane scene verified via read_pixels and image.diff" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, ui.WindowHost } {
-        let win = Window.open_headless(320.0, 200.0, "breact-host-render", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
-        if !win.is_open() {
-            // Linux CI without libwgpu_native compiles pkg/ui's stub shell (caps == 0).
-            // macOS and real GPU hosts must always open cleanly.
-            assert is_stub_linux_host()
+test "modifiers are keys of their own" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.drive_key(FLAGS_CHANGED, 56, "", 0x20002)
+        window.drive_key(FLAGS_CHANGED, 60, "", 0x20006)
+        window.drive_key(FLAGS_CHANGED, 56, "", 0x20004)
+        expect(window.inputs(), [
+            .KeyDown { key: "Shift", code: "ShiftLeft", mods: 1, is_repeat: false },
+            .KeyDown { key: "Shift", code: "ShiftRight", mods: 1, is_repeat: false },
+            .KeyUp { key: "Shift", code: "ShiftLeft", mods: 1 },
+        ])
+    }
+}
+
+/// What an input method sees: its text, the selection, and the caret.
+priv fn text_state(window: Window) -> [i32; 6] needs { NativeDriver } {
+    let state = [0i32; 6]
+    NativeDriver.text_state(window.view, mut state)
+    state
+}
+
+test "an input method composes at the caret, and the field keeps or replaces its text" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.set_text_target(field(7))
+        assert text_state(window) == [-1, -1, 7, 7, 20, 46]
+        window.drive_preedit("に", 1, 1)
+        window.drive_preedit("日本", 0, 2)
+        assert text_state(window) == [7, 9, 7, 7, 20, 46]
+        window.drive_insert("日本")
+        assert text_state(window)[0] == -1
+        window.drive_insert("e\u{301}", .Some(breact.view.Range16 { from: 3, to: 4 }))
+        window.drive_preedit("x", 1, 1)
+        window.drive_preedit("", 0, 0)
+        assert text_state(window)[0] == -1
+        expect(window.inputs(), [
+            .Preedit { text: "に", selection: breact.view.Range16 { from: 1, to: 1 }, replaces: .None },
+            .Preedit { text: "日本", selection: breact.view.Range16 { from: 0, to: 2 }, replaces: .None },
+            .Insert { text: "日本", replaces: .None },
+            .Insert { text: "e\u{301}", replaces: .Some(breact.view.Range16 { from: 3, to: 4 }) },
+            .Preedit { text: "x", selection: breact.view.Range16 { from: 1, to: 1 }, replaces: .None },
+            .Preedit { text: "", selection: breact.view.Range16 { from: 0, to: 0 }, replaces: .None },
+        ])
+        // The view ends a composition by itself, or the field loses the focus.
+        window.drive_preedit("x", 1, 1)
+        window.end_preedit()
+        assert text_state(window)[0] == -1
+        window.drive_preedit("y", 1, 1)
+        window.set_text_target(.None)
+        assert text_state(window)[0] == -1
+    }
+}
+
+test "a window has the size of its content, a title bar, and closes when the user wants" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, EventWake } {
+        let window = hidden()
+        defer window.close()
+        let size = window.size()
+        assert size.width == 300_000 && size.height == 200_000
+        assert size.device_width == 300 * size.scale / 1000 && size.device_height == 200 * size.scale / 1000
+        assert window.set_title("another")
+        window.set_size(320, 240)
+        let _ = window.inputs()
+        assert window.size().width == 320_000 && window.size().height == 240_000
+        assert !window.is_closing
+        window.drive_close()
+        let _ = window.inputs()
+        assert window.is_closing && window.is_open()
+        window.close()
+        assert !window.is_open()
+        // Nothing of a closed window works, but nothing breaks.
+        assert window.next() is .None
+        window.wait(0)
+        window.waker().wake()
+        window.set_cursor(6)
+        window.set_frames(true)
+        window.set_text_target(field(0))
+        assert !window.set_clipboard("x")
+    }
+}
+
+test "a window that is only a picture has its size and no input" {
+    provide { ui.WindowHost, NativeView, NativeRenderer } {
+        let window = Window.open_picture(300.0, 200.0, ui.BackingScale.Retina2x)
+        defer window.close()
+        if !window.is_open() {
+            assert !is_mac()
             return
         }
-        defer win.close()
-
-        let quad_px = quadrant_rgba(48u64)
-        let img = win.upload_image(quad_px.view_of(), 48u64, 48u64)
-        assert !img.is_none()
-
-        let frame = build_interleaved_scene(img)?
-        let _ = win.present(frame, PresentOptions { offscreen: true })
-        assert win.present_count() == 1u64
-
-        let sz = win.pixel_size()
-        assert sz.w == 320u32 && sz.h == 200u32
-        let bgra = Vec.filled<u8>(sz.byte_len(), 0u8)
-        let copied = win.read_pixels(mut bgra.items.slice_mut(0u64, sz.byte_len()))
-        assert copied == sz.byte_len()
-        let rgba = bgra_to_rgba(bgra.view_of())
-
-        // Cross-verify read_pixels against screenshot PNG via `image.decode` + `image.diff`.
-        let dir = std.r#test.TempDir.with_prefix("breact-host-spike-")?
-        defer { let _ = try dir.close() }
-        let png_path = std.path.join(dir.path(), "interleaved.png")
-        assert win.screenshot(png_path)
-        let png_bytes = std.sys.Fs.read(png_path)?
-        let decoded = image.decode(png_bytes.view_of(), image.Caps.default())?
-        let actual = image.Image { w: sz.w, h: sz.h, pixels: rgba.clone() }
-        let diff_report = image.diff(decoded, actual, image.DiffOptions.within(1u8))?
-        assert diff_report.passed()
-
-        let w = sz.w.to_u64()
-
-        // 1. Background-only region matches dark slate (24, 30, 44).
-        let bg_px = pixel_at(rgba.view_of(), w, 4u64, 4u64)
-        assert approx_rgb(bg_px, 24u8, 30u8, 44u8, 3u8)
-
-        // 2. Uncovered band-0 green text ("MMMMMM" left portion x=16..104, y=20..64) has bright green glyphs.
-        let uncovered_green: u64 = 0u64
-        for y in 20u64..64u64 {
-            for x in 16u64..104u64 {
-                let p = pixel_at(rgba.view_of(), w, x, y)
-                if p[1u64] >= 180u8 && p[0u64] <= 40u8 && p[2u64] <= 60u8 {
-                    uncovered_green = uncovered_green + 1u64
-                }
-            }
-        }
-        assert uncovered_green >= 50u64
-
-        // 3. Overlap region (x=116..228, y=20..54): band-1 semi-transparent blue overlay quad
-        //    (20, 90, 240, a=0.65) over band-0 bright green text (0, 255, 0).
-        //    Sample pure overlay-over-bg at (114, 15) above the band-0 text box.
-        let pure_ov = pixel_at(rgba.view_of(), w, 114u64, 15u64)
-        assert pure_ov[2u64] > 140u8 && pure_ov[1u64] < 110u8
-
-        let blended_text_under_ov: u64 = 0u64
-        let leaked_base_text_above_ov: u64 = 0u64
-        for y in 20u64..54u64 {
-            for x in 116u64..228u64 {
-                let p = pixel_at(rgba.view_of(), w, x, y)
-                // If band-0 pure green text drew underneath band-1 blue quad, green rises
-                // noticeably while blue stays dominant (band-1 blended on top).
-                if p[1u64] >= pure_ov[1u64] + 25u8 && p[2u64] >= 130u8 {
-                    blended_text_under_ov = blended_text_under_ov + 1u64
-                }
-                // If band-0 green text had bled ABOVE band-1, pure green glyphs would show
-                // G > 220 with low blue (B < 80).
-                if p[1u64] > 220u8 && p[2u64] < 80u8 {
-                    leaked_base_text_above_ov = leaked_base_text_above_ov + 1u64
-                }
-            }
-        }
-        assert blended_text_under_ov >= 20u64
-        assert leaked_base_text_above_ov == 0u64
-
-        // 4. Band-1 overlay yellow text ("TOP" at x=120..220, y=58..92) draws cleanly ABOVE band-1 quad.
-        let overlay_yellow: u64 = 0u64
-        for y in 58u64..92u64 {
-            for x in 120u64..220u64 {
-                let p = pixel_at(rgba.view_of(), w, x, y)
-                if p[0u64] >= 180u8 && p[1u64] >= 170u8 && p[2u64] <= 90u8 {
-                    overlay_yellow = overlay_yellow + 1u64
-                }
-            }
-        }
-        assert overlay_yellow >= 30u64
-
-        // 5. Uploaded 48x48 RGBA quadrant image at (24, 124) inside a 16pt rounded ClipRect.
-        let tl_img = pixel_at(rgba.view_of(), w, 38u64, 138u64)
-        let tr_img = pixel_at(rgba.view_of(), w, 58u64, 138u64)
-        let bl_img = pixel_at(rgba.view_of(), w, 38u64, 158u64)
-        let br_img = pixel_at(rgba.view_of(), w, 58u64, 158u64)
-        assert tl_img[0u64] > 180u8 && tl_img[1u64] < 60u8 && tl_img[2u64] < 60u8
-        assert tr_img[1u64] > 180u8 && tr_img[0u64] < 60u8 && tr_img[2u64] < 60u8
-        assert bl_img[2u64] > 180u8 && bl_img[0u64] < 60u8 && bl_img[1u64] < 60u8
-        assert br_img[0u64] > 180u8 && br_img[1u64] > 180u8 && br_img[2u64] < 60u8
-
-        // 6. Rounded ClipRect corner pixel (25, 125) lies inside the image's AABB but outside
-        //    the 16pt corner arc, so it must show dark slate background rather than red texels.
-        let clipped_corner = pixel_at(rgba.view_of(), w, 25u64, 125u64)
-        assert approx_rgb(clipped_corner, 24u8, 30u8, 44u8, 4u8)
+        assert window.size() == Size { width: 300_000, height: 200_000, scale: 2000, device_width: 600, device_height: 400 }
+        assert window.next() is .None
+        assert window.read_pixels().len() == 600 * 400 * 4
     }
 }
 
-test "gpu texture upload replace and fence-guarded retirement across repeated close reopen cycles" {
-    provide { ui.WindowHost } {
-        let red_px = make_solid_rgba(32u64, 230u8, 30u8, 30u8, 255u8)
-        let cyan_px = make_solid_rgba(32u64, 25u8, 225u8, 230u8, 255u8)
-
-        for _cycle in 0u64..5u64 {
-            let win = Window.open_headless(128.0, 128.0, "breact-retire-cycle", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
-            if !win.is_open() {
-                assert is_stub_linux_host()
-                return
-            }
-
-            if std.os.target_os() == 1u8 {
-                assert win.fence_probe().support == FenceSupport.Supported
-            }
-
-            let img_a = win.upload_image(red_px.view_of(), 32u64, 32u64)
-            let img_b = win.upload_image(cyan_px.view_of(), 32u64, 32u64)
-            assert !img_a.is_none() && !img_b.is_none() && img_a != img_b
-            assert win.retire_stats().active_count == 2u64
-
-            let f1 = Frame.new()
-            f1.push_quad(BandRect.new(0.0, 0.0, 128.0, 128.0), ui.Color.srgb(10u8, 10u8, 10u8, 1.0), [0.0, 0.0, 0.0, 0.0], 0u8, .None)?
-            f1.push_image(BandRect.new(16.0, 16.0, 32.0, 32.0), img_a, 1.0, 0u8, .None)?
-            let _ = win.present(f1, PresentOptions { offscreen: true })
-
-            let sz = win.pixel_size()
-            let buf1 = Vec.filled<u8>(sz.byte_len(), 0u8)
-            assert win.read_pixels(mut buf1.items.slice_mut(0u64, sz.byte_len())) == sz.byte_len()
-            let rgba1 = bgra_to_rgba(buf1.view_of())
-            let p1 = pixel_at(rgba1.view_of(), sz.w.to_u64(), 32u64, 32u64)
-            assert p1[0u64] > 180u8 && p1[2u64] < 60u8
-
-            // Replace img_a in place with cyan pixels and re-present.
-            let replaced = win.replace_image(img_a, cyan_px.view_of(), 32u64, 32u64)
-            assert replaced == img_a
-            let _ = win.present(f1, PresentOptions { offscreen: true })
-            assert win.read_pixels(mut buf1.items.slice_mut(0u64, sz.byte_len())) == sz.byte_len()
-            let rgba2 = bgra_to_rgba(buf1.view_of())
-            let p2 = pixel_at(rgba2.view_of(), sz.w.to_u64(), 32u64, 32u64)
-            assert p2[1u64] > 180u8 && p2[2u64] > 180u8 && p2[0u64] < 60u8
-
-            // Schedule fence-guarded retirement of both images and present an image-free frame.
-            assert win.release_image(img_a)
-            assert win.release_image(img_b)
-            let empty_f = Frame.new()
-            empty_f.push_quad(BandRect.new(0.0, 0.0, 128.0, 128.0), ui.Color.srgb(10u8, 10u8, 10u8, 1.0), [0.0, 0.0, 0.0, 0.0], 0u8, .None)?
-            let _ = win.present(empty_f, PresentOptions { offscreen: true })
-
-            // On unsupported hosts, advance conservative frames; on supported Metal/D3D12, already retired.
-            if win.fence_probe().support == FenceSupport.UnsupportedConservative {
-                for _ in 0u64..CONSERVATIVE_RETIRE_FRAMES {
-                    let _ = win.present(empty_f, PresentOptions { offscreen: true })
+test "another thread wakes a window that waits" {
+    provide { ui.WindowHost, NativeView, NativeRenderer, EventWake, std.tasks.PoolTasks } {
+        for is_picture in [false, true] {
+            if !is_mac() { return }
+            let window = if is_picture { Window.open_picture(64.0, 64.0, ui.BackingScale.Scale1x) } else { Window.open(64.0, 64.0, "test") }
+            defer window.close()
+            window.wait(0)
+            window.wait(0)
+            let waker = window.waker()
+            let start = std.perf.now_ns()
+            // Nobody sets it, so it only lets time pass.
+            let never = std.sync.WaitFlag.new()
+            scope {
+                let sender = fork {
+                    let _ = never.wait_timeout(30_000_000)
+                    waker.wake()
                 }
+                window.wait(5000)
+                std.tasks.Task.join_ok(move sender)
             }
-            let _ = win.reclaim_resources()
-            let st = win.retire_stats()
-            assert st.active_count == 0u64
-            assert st.pending_count == 0u64
-            assert st.retired_total == 2u64
-
-            win.close()
-            assert !win.is_open()
+            std.sync.WaitFlag.close(move never)
+            let waited = (std.perf.now_ns() - start) / 1_000_000
+            std.test.assert_msg(waited >= 25 && waited < 2000, "picture $is_picture waited $waited ms")
+            let count = window.wakes()
+            std.test.assert_msg(count <= 5, "picture $is_picture came back $count times")
         }
     }
 }
 
-test "audit a11y_update ime font measurement and post_event wakeup latency" {
-    provide { ui.WindowHost, EventWake, std.tasks.PoolTasks } {
-        let win = Window.open_headless(320.0, 200.0, "breact-audit", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
-        if !win.is_open() {
-            assert is_stub_linux_host()
-            return
-        }
-        defer win.close()
+/// The sizes that a drag of an edge went through.
+priv struct Sizes { host: u64, seen: Vec<(i32, i32)> }
 
-        // 1. Font registration and measurement.
-        let wide = win.measure_text("MMMMMM", 16.0, 0u8, "")
-        let narrow = win.measure_text("i", 16.0, 0u8, "")
-        assert wide > narrow && narrow > 0.0
-        let _ = win.font(ui.FACE_USER, "Menlo", 0u8)
+priv extern service TestLive {
+    @c_symbol("breact_host_test_live")
+    fn callback() -> std.ffi.CFn<ui.LiveEventCAbi>
+}
 
-        // 2. IME cursor snapshot and staging buffers.
-        if win.has_cap(ui.CAP_IME) {
-            assert win.set_ime_cursor(ui.ImeCursor.at(ui.Rect { x: 20.0, y: 30.0, w: 2.0, h: 18.0 }, 0u32, 0u32))
-            let pre_buf: [u8; 64] = [0u8; 64]
-            let com_buf: [u8; 64] = [0u8; 64]
-            assert win.ime_preedit(mut pre_buf) == 0u64
-            assert win.ime_commit(mut com_buf) == 0u64
-            assert win.set_ime_cursor(ui.ImeCursor.inactive())
-        }
+@c_fn("breact_host_test_live")
+pub fn on_test_live(host: u64, event: ui.engine.HostEvent, context: u64) -> u64 {
+    let sizes: Sizes = std.hot.box_take<Sizes>(context)
+    if event.kind == ui.engine.EV_RESIZE && host == sizes.host { sizes.seen.push((event.a / 16, event.b / 16)) }
+    std.hot.box_put<Sizes>(context, move sizes)
+    1
+}
 
-        // 3. Direct WindowHost.a11y_update submission (without Window.a11y_*).
-        if win.has_cap(ui.CAP_A11Y) {
-            let batch1 = A11yBatch.new()
-            batch1.push_node(1u64, 0u64, BandRect.new(0.0, 0.0, 320.0, 200.0), ui.engine.Role.Group, "Root", "")
-            batch1.push_node(2u64, 1u64, BandRect.new(16.0, 16.0, 120.0, 36.0), ui.engine.Role.Button, "Submit", "")
-            batch1.push_node(3u64, 1u64, BandRect.new(16.0, 64.0, 200.0, 32.0), ui.engine.Role.TextField, "Query", "hello")
-            batch1.set_focus(3u64)
-            assert win.submit_a11y(batch1)
-            assert win.a11y_count() == 1u64
-
-            let batch2 = A11yBatch.new()
-            batch2.push_removed(2u64)
-            batch2.set_focus(0u64)
-            assert win.submit_a11y(batch2)
-            assert win.a11y_count() == 2u64
-        }
-
-        // 4. Cross-thread post_event wakeup latency on headless poll.
-        // Prime custom_headless mode before measuring wakeup latency.
-        assert win.post_event(100u32, 0u32, 1, 2)
-        let evs: [ui.engine.HostEvent; 8] = [
-            ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 8
-        ]
-        let primed = win.poll(0u64, mut evs)
-        assert primed >= 1u64 && evs[0u64].kind == 100u32
-
-        let handle = win.host_handle()
-        let posted_ns = std.sync.Atomic.new<u64>(0u64)
-        let go = std.sync.WaitFlag.new()
-        let wake_ns: u64 = 0u64
-        let got_match = false
-        scope {
-            let sender = fork {
-                let _ = go.wait_timeout(50_000_000u64)
-                posted_ns.store(std.perf.now_ns(), std.sync.Ordering.Release)
-                post_wake_event(handle, 101u32, 0u32, 1234, 5678)
-            }
-            go.notify_all()
-            let n = win.poll(500u64, mut evs)
-            let recv_ns = std.perf.now_ns()
-            let sent_ok = std.tasks.Task.join_ok(move sender)
-            assert sent_ok
-            let t0 = posted_ns.load(std.sync.Ordering.Acquire)
-            if t0 > 0u64 && recv_ns >= t0 { wake_ns = recv_ns - t0 }
-            for i in 0u64..n {
-                if evs[i].kind == 101u32 && evs[i].a == 1234 && evs[i].b == 5678 {
-                    got_match = true
-                }
-            }
-        }
-        std.sync.WaitFlag.close(move go)
-        assert got_match
-        // Must wake cleanly from condition variable well before the 500 ms timeout.
-        assert wake_ns < 200_000_000u64
+test "each size is drawn while the user drags an edge" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, TestLive } {
+        let window = hidden()
+        defer window.close()
+        let sizes = std.hot.box_new<Sizes>(Sizes { host: window.inner.host_handle(), seen: [] })
+        window.drive_resize(310, 210, 340, 220)
+        window.wait(100, TestLive.callback(), sizes)
+        let got = std.hot.box_into_inner<Sizes>(sizes)
+        assert got.seen == [(310, 210), (340, 220)]
+        assert window.size().width == 340_000
     }
 }
 
-test "visible window creation resize poll_live and close reopen lifecycle" {
-    provide { std.sys.SystemEnv, ui.WindowHost } {
-        let enabled = match std.sys.Env.var("BREACT_RUN_VISIBLE_TESTS") {
-            .Some(v) => v == "1"
-            .None => false
-        }
-        if !enabled {
-            // Headless CI guard: verify hostless wrapper still initializes and closes cleanly.
-            let stub = Window.headless(ui.tokens.Theme.Dark)
-            assert !stub.is_open()
-            assert stub.fence_probe().support == FenceSupport.Hostless
-            stub.close()
-            return
-        }
-
-        let quad_px = quadrant_rgba(48u64)
-        for cycle in 0u64..2u64 {
-            let win = Window.open(
-                320.0,
-                200.0,
-                "breact-host-visible-$cycle",
-                ui.tokens.Theme.Dark,
-                ui.SurfaceMode.Standard { min_w_pt: 240.0, min_h_pt: 160.0 },
-            )
-            assert win.is_open()
-            let expected_support = if std.os.target_os() == 0u8 {
-                FenceSupport.UnsupportedConservative
-            } else {
-                FenceSupport.Supported
-            }
-            assert win.fence_probe().support == expected_support
-
-            let img = win.upload_image(quad_px.view_of(), 48u64, 48u64)
-            assert !img.is_none()
-            let frame = build_interleaved_scene(img)?
-            let _ = win.present(frame)
-            let before_px = win.pixel_size()
-            assert before_px.w >= 320u32 && before_px.h >= 200u32
-
-            // Resize programmatically and pump via poll_live.
-            win.set_logical_size(480u32, 300u32)
-            let evs: [ui.engine.HostEvent; 16] = [
-                ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 16
-            ]
-            assert win.post_event(102u32, 0u32, 480, 300)
-            let n = win.poll_live(50u64, mut evs, std.ffi.CFn.null<ui.LiveEventCAbi>(), 0u64)
-            let saw_post = false
-            for i in 0u64..n {
-                if evs[i].kind == 102u32 && evs[i].a == 480 && evs[i].b == 300 {
-                    saw_post = true
-                }
-            }
-            assert saw_post
-            let _ = win.present(frame)
-            let after_px = win.pixel_size()
-            assert after_px.w > before_px.w && after_px.h > before_px.h
-
-            assert win.release_image(img)
-            assert win.try_close()
-            assert !win.is_open()
-            assert win.retire_stats().active_count == 0u64
-            assert win.retire_stats().pending_count == 0u64
-        }
+/// How often `wait` returns in 300 ms. The system sends a few events of its own, but not one for each frame.
+priv fn Window.wakes(mut window: Window) -> u64 needs { ui.WindowHost } {
+    let end = std.perf.now_ns() + 300_000_000
+    let count = 0u64
+    while std.perf.now_ns() < end {
+        let now = std.perf.now_ns()
+        window.wait(if now < end { (end - now) / 1_000_000 + 1 } else { 1 })
+        count += 1
     }
+    count
 }
 
-test "pending release rejects reactivation prevents duplicate drain and rejected close preserves ownership" {
-    let mac_probe = detect_fence_support(1u64, ui.Capabilities.from_bits(ui.CAP_MAC_ALL), 1u8)
-    let r = ResourceRetirer.new(mac_probe)
-    let id_live = ui.ImageId { raw: 10u32 }
-    let id_pending = ui.ImageId { raw: 11u32 }
-
-    assert r.track_image(id_live)
-    assert r.track_image(id_pending)
-    r.note_present(0u64, 77u64)
-    assert r.schedule_release(id_pending)
-    assert r.is_active(id_live) && !r.is_pending(id_live)
-    assert !r.is_active(id_pending) && r.is_pending(id_pending)
-
-    // Reactivating a handle currently pending retirement must be rejected so active and pending
-    // sets remain mutually exclusive and drain_all can never produce duplicate IDs.
-    assert !r.track_image(id_pending)
-    assert !r.is_active(id_pending) && r.is_pending(id_pending)
-    assert r.stats().active_count == 1u64
-    assert r.stats().pending_count == 1u64
-
-    // Rejected native close (e.g. CLOSE_WRONG_THREAD) must preserve both active and pending sets.
-    assert !r.finish_close(false)
-    assert r.is_active(id_live) && r.is_pending(id_pending)
-    assert r.stats().active_count == 1u64
-    assert r.stats().pending_count == 1u64
-    assert r.stats().retired_total == 0u64
-
-    // Confirmed drain emits each handle exactly once with zero duplicates.
-    let drained = r.drain_all()
-    assert drained.len() == 2u64
-    assert drained[0u64] != drained[1u64]
-    assert (drained[0u64] == id_live && drained[1u64] == id_pending)
-        || (drained[0u64] == id_pending && drained[1u64] == id_live)
-    assert r.stats().active_count == 0u64
-    assert r.stats().pending_count == 0u64
-    assert r.stats().retired_total == 2u64
-
-    // Verify rejected replace_image and rejected close on a live Window instance.
-    provide { ui.WindowHost } {
-        let red_px = make_solid_rgba(32u64, 230u8, 30u8, 30u8, 255u8)
-        let cyan_px = make_solid_rgba(32u64, 25u8, 225u8, 230u8, 255u8)
-
-        let win = Window.open_headless(64.0, 64.0, "breact-close-guard", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
-        if !win.is_open() {
-            assert is_stub_linux_host()
-            return
-        }
-
-        let live_img = win.upload_image(red_px.view_of(), 32u64, 32u64)
-        let retiring_img = win.upload_image(cyan_px.view_of(), 32u64, 32u64)
-        assert !live_img.is_none() && !retiring_img.is_none() && live_img != retiring_img
-        assert win.release_image(retiring_img)
-
-        // Replacing a handle currently pending retirement fails cleanly instead of colliding.
-        let rejected = win.replace_image(retiring_img, red_px.view_of(), 32u64, 32u64)
-        assert rejected.is_none()
-        assert win.retire_stats().active_count == 1u64
-        assert win.retire_stats().pending_count == 1u64
-
-        // Confirm the live texture still renders intact after rejecting pending replacement.
-        let f = Frame.new()
-        f.push_quad(BandRect.new(0.0, 0.0, 64.0, 64.0), ui.Color.srgb(10u8, 10u8, 10u8, 1.0), [0.0, 0.0, 0.0, 0.0], 0u8, .None)?
-        f.push_image(BandRect.new(16.0, 16.0, 32.0, 32.0), live_img, 1.0, 0u8, .None)?
-        let _ = win.present(f, PresentOptions { offscreen: true })
-        let sz = win.pixel_size()
-        let buf = Vec.filled<u8>(sz.byte_len(), 0u8)
-        assert win.read_pixels(mut buf.items.slice_mut(0u64, sz.byte_len())) == sz.byte_len()
-        let rgba = bgra_to_rgba(buf.view_of())
-        let px = pixel_at(rgba.view_of(), sz.w.to_u64(), 32u64, 32u64)
-        assert px[0u64] > 180u8 && px[2u64] < 60u8
-
-        // Confirmed native close succeeds and clears remaining active/pending accounting cleanly.
-        assert win.try_close()
-        assert !win.is_open()
-        assert win.retire_stats().active_count == 0u64
-        assert win.retire_stats().pending_count == 0u64
+test "a hidden window that wants frames gets them from the clock, and none after that" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.set_frames(true)
+        let frames = window.wakes()
+        std.test.assert_msg(frames >= 10 && frames <= 30, "$frames frames")
+        window.set_frames(false)
+        let idle = window.wakes()
+        std.test.assert_msg(idle <= 5, "$idle times without frames")
     }
 }

@@ -1,0 +1,183 @@
+namespace breact.paint
+
+/// Squares of `face` px, moved right by `id` px. Faces from 1000 on have colors.
+priv layer Squares: GlyphSource {
+    fn shade(red: u8, _green: u8, _blue: u8) -> u32 { if red > 127 { 1 } else { 0 } }
+    fn mask(face: u32, id: u32, scale: u32, place: u32, _shade: u32, mut pixels: Vec<u8>) -> Mask {
+        let is_color = face >= 1000
+        let side = face % 1000
+        let bytes: u64 = if is_color { 4 } else { 1 }
+        for _ in 0u64..side.to_u64() * side.to_u64() * bytes { pixels.push((id + 1).to_u8()) }
+        Mask { left: id.to_i32(), top: 0 - side.to_i32(), width: side, height: side, is_color }
+    }
+}
+
+priv const NODE: breact.wire.NodeId = breact.wire.NodeId { index: 1, gen: 1 }
+
+priv fn box(group: u32, x: i32, y: i32, width: i32, height: i32) -> breact.scene.Item {
+    .Box(breact.scene.Box { node: NODE, group, rect: breact.scene.Rect { x, y, width, height }, fill: 0x112233FF })
+}
+
+priv fn kinds(painter: Painter) -> Vec<u32> {
+    let list: Vec<u32> = []
+    for step in painter.frame.steps { list.push(step.kind) }
+    list
+}
+
+test "edges go to the nearest device px, and halves go up" {
+    assert device(1500, 1000, 1) == 2
+    assert device(1499, 1000, 1) == 1
+    assert device(0 - 1500, 1000, 1) == 0 - 1
+    assert device(0 - 1501, 1000, 1) == 0 - 2
+    assert device(1250, 2000, 1) == 3
+    assert device(1250, 1000, 4) == 5
+    // Far away, but it does not wrap.
+    assert device(9_000_000_000_000, 2000, 1) == 1 << 22
+}
+
+test "a border is whole px wide, but not less than one" {
+    assert border_px(0, 2000) == 0.0
+    assert border_px(100, 1000) == 1.0
+    assert border_px(1900, 1000) == 1.0
+    assert border_px(1500, 2000) == 3.0
+}
+
+test "groups move what is in them, and clips cut it off" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        let clip = breact.scene.Clip { rect: breact.scene.Rect { x: 10_000, y: 10_000, width: 50_000, height: 50_000 }, radius: [8000, 8000, 8000, 8000] }
+        scene.groups.push(breact.scene.Group { x: 10_000, y: 0 - 90_000, clip: .Some(clip) })
+        let inner = breact.scene.Clip { rect: breact.scene.Rect { x: 0, y: 100_000, width: 90_000, height: 20_000 } }
+        scene.groups.push(breact.scene.Group { parent: 1, clip: .Some(inner) })
+        scene.items.push(box(1, 0, 100_000, 20_000, 20_000))
+        scene.items.push(box(1, 0, 0, 20_000, 20_000))
+        scene.items.push(box(2, 0, 100_000, 20_000, 20_000))
+        let painter = Painter.new()
+        painter.paint(scene, 2000, 200, 200)
+        // The second box is above the clip.
+        assert painter.frame.quads.len() == 2
+        assert painter.frame.quads[0].rect == [20.0, 20.0, 40.0, 40.0]
+        assert painter.frame.quads[0].clip == 1
+        let (first, second) = (painter.frame.clips[1], painter.frame.clips[2])
+        assert first.bounds == [20.0, 20.0, 120.0, 120.0]
+        assert first.radius == [16.0, 16.0, 16.0, 16.0]
+        assert first.is_round == 1 && first.outer == NO_CLIP
+        assert second.bounds == [20.0, 20.0, 120.0, 60.0]
+        assert second.is_round == 0 && second.outer == 1
+        assert painter.frame.steps.len() == 1
+        assert painter.frame.steps[0].to == 2
+    }
+}
+
+test "a group with an opacity is a layer around its items" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        scene.groups.push(breact.scene.Group { opacity: 0.5 })
+        scene.groups.push(breact.scene.Group { parent: 1 })
+        scene.groups.push(breact.scene.Group { parent: 2, opacity: 0.25 })
+        scene.groups.push(breact.scene.Group { opacity: 0.0 })
+        scene.items.push(box(0, 0, 0, 50_000, 50_000))
+        scene.items.push(box(1, 10_000, 0, 10_000, 10_000))
+        scene.items.push(box(3, 30_000, 0, 10_000, 10_000))
+        scene.items.push(box(2, 0, 20_000, 10_000, 10_000))
+        scene.items.push(box(4, 0, 0, 10_000, 10_000))
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert kinds(painter) == [DRAW_QUADS, LAYER_START, DRAW_QUADS, LAYER_START, DRAW_QUADS, LAYER_END, DRAW_QUADS, LAYER_END]
+        assert painter.frame.steps[3].bounds == [30.0, 0.0, 40.0, 10.0]
+        assert painter.frame.steps[5].opacity == 0.25
+        assert painter.frame.steps[7].bounds == [0.0, 0.0, 40.0, 30.0]
+        assert painter.frame.steps[7].opacity == 0.5
+        assert painter.frame.layers == 2
+    }
+}
+
+test "beyond the last layer, each item fades" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        for i in 0..MAX_LAYERS + 2 { scene.groups.push(breact.scene.Group { parent: i, opacity: 0.5 }) }
+        scene.items.push(box(MAX_LAYERS + 2, 0, 0, 10_000, 10_000))
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert painter.frame.layers == MAX_LAYERS
+        assert painter.frame.steps.len() == 2 * MAX_LAYERS.to_u64() + 1
+        assert painter.frame.quads[0].opacity == 0.25
+    }
+}
+
+test "a layer in which nothing shows is left out" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        scene.groups.push(breact.scene.Group { opacity: 0.5 })
+        scene.glyphs.push(breact.scene.Glyph { id: 0, x: 500_000, y: 0 })
+        scene.items.push(.Text(breact.scene.Text { node: NODE, group: 1, font: 4, color: 0xFF, from: 0, to: 1 }))
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert painter.frame.steps.is_empty()
+    }
+}
+
+test "a glyph is on whole px, and its place within a px goes to the source" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        scene.glyphs.push(breact.scene.Glyph { id: 3, x: 10_250, y: 20_600 })
+        scene.glyphs.push(breact.scene.Glyph { id: 3, x: 30_900, y: 20_600 })
+        scene.glyphs.push(breact.scene.Glyph { id: 3, x: 40_250, y: 20_600 })
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 5, color: 0x000000FF, from: 0, to: 3 }))
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 1006, color: 0x000000FF, from: 0, to: 1 }))
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert kinds(painter) == [DRAW_GLYPHS, DRAW_COLOR_GLYPHS]
+        assert painter.frame.sprites[0].rect == [13.0, 16.0, 5.0, 5.0]
+        // 30.9 is nearer to 31 than to 30.75.
+        assert painter.frame.sprites[1].rect == [34.0, 16.0, 5.0, 5.0]
+        // The first and the third have the same place within a px, so they share a mask.
+        assert painter.glyphs.coverage.added.len() == 2
+        assert painter.frame.sprites[2].u == painter.frame.sprites[0].u
+        assert painter.glyphs.colors.added.len() == 1
+        assert painter.glyphs.colors.pixels[6 * 4 - 1] == 4
+        assert painter.glyphs.colors.pixels[6 * 4] == 0
+    }
+}
+
+priv fn squares(from: u32, count: u32) -> breact.scene.Scene {
+    let scene = breact.scene.Scene.new(900_000, 900_000)
+    for id in from..from + count { scene.glyphs.push(breact.scene.Glyph { id, x: 0, y: 300_000 }) }
+    scene.items.push(.Text(breact.scene.Text { node: NODE, font: 250, color: 0xFF, from: 0, to: count }))
+    scene
+}
+
+test "a glyph has a mask for each shade of its text" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        scene.glyphs.push(breact.scene.Glyph { id: 3, x: 10_000, y: 20_000 })
+        for color in [0x000000FFu32, 0x100000FF, 0xFFFFFFFF] {
+            scene.items.push(.Text(breact.scene.Text { node: NODE, font: 5, color, from: 0, to: 1 }))
+        }
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert painter.glyphs.coverage.added.len() == 2
+        assert painter.frame.sprites[1].u == painter.frame.sprites[0].u
+        assert painter.frame.sprites[2].u != painter.frame.sprites[0].u
+    }
+}
+
+test "a full atlas starts anew and grows only if one frame needs it" {
+    provide { Squares } {
+        // 16 squares of 250 px fill an atlas of 1024.
+        let painter = Painter.new()
+        painter.paint(squares(0, 10), 1000, 900, 900)
+        assert painter.glyphs.coverage.version == 1
+        painter.paint(squares(10, 10), 1000, 900, 900)
+        assert painter.glyphs.coverage.version == 2
+        assert painter.glyphs.coverage.size == 1024
+        assert painter.frame.sprites.len() == 10
+        // Those of the new frame alone, each once.
+        assert painter.glyphs.coverage.added.len() == 10
+        painter.paint(squares(20, 40), 1000, 900, 900)
+        assert painter.glyphs.coverage.size == 2048
+        assert painter.frame.sprites.len() == 40
+        assert painter.frame.lost_glyphs == 0
+        for sprite in painter.frame.sprites { assert sprite.u + 250.0 <= 2048.0 && sprite.v + 250.0 <= 2048.0 }
+    }
+}
