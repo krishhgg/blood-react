@@ -55,6 +55,8 @@ needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView
     }
     let size = window.size()
     let page = breact.page.Page.open(runtime, 1, wire_size(size))
+    let (focused, other) = breact.host.selection_colors()
+    page.set_selection_colors(focused, other)
     runtime.run_source(name.clone(), move bundle)
     runtime.run_source("loaded.js", std.bytes.of_str("throw '$LOADED'"))
     App { window: move window, runtime: move runtime, page: move page, painter: breact.paint.Painter.new(), size, options }
@@ -76,11 +78,16 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
     app.window.set_frames(app.is_due || app.page.wants_frames(app.runtime))
     app.window.wait(std.num.min(most_ms, app.sleep_ms()))
     if app.window.is_closing { return .Some(0) }
-    while app.window.next() is .Some(input) { app.page.input(app.runtime, move input) }
+    while app.window.next() is .Some(input) {
+        app.page.input(app.runtime, move input)
+        // The next key is for the field that has the focus now.
+        app.tell()
+    }
     app.fit()
     if app.window.take_frame() { app.page.frame(app.runtime) }
     app.page.turn(app.runtime)
     if app.page.take_frame() { app.is_due = true }
+    app.tell()
     app.window.set_cursor(app.page.cursor())
     if app.read_logs() { return .Some(1) }
     if app.runtime.is_stopped() {
@@ -110,6 +117,16 @@ priv fn App.sleep_ms(app: App) -> u64 needs { std.sys.Clock } {
     let .Some(next) = app.page.next_turn() else { return std.u64.MAX }
     let now = std.sys.Clock.now() / 1_000
     if next <= now { 0 } else { (next - now + 999) / 1_000 }
+}
+
+/// The system hears where typed text goes and what the user copied.
+priv fn App.tell(mut app: App) needs { breact.host.NativeView } {
+    if app.page.take_end_preedit() { app.window.end_preedit() }
+    app.window.set_text_target(match app.page.text_target() {
+        .Some(breact.view.TextTarget { selection, x, y, height }) => .Some(breact.host.TextTarget { selection, x, y, height })
+        .None => .None
+    })
+    if app.page.take_copied() is .Some(text) { let _ = app.window.set_clipboard(text) }
 }
 
 /// The page gets the size of the window.

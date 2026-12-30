@@ -11,7 +11,7 @@ const KEYS: u32 = breact.wire.EVENT_MASK_KEY_DOWN | breact.wire.EVENT_MASK_KEY_U
 const FOCUS: u32 = breact.wire.EVENT_MASK_FOCUS | breact.wire.EVENT_MASK_BLUR
 const PRESSED: u32 = breact.wire.MOD_BUTTON_LEFT
 
-priv struct Stand {
+pub struct Stand {
     lane: breact.core.Lane
     view: View
     commits: u64 = 0
@@ -27,28 +27,37 @@ priv fn stand(events: u32) -> Stand {
     Stand { lane, view: View.new(mount_one()) }
 }
 
-priv fn Stand.commit(mut on: Stand, ops: Ops) {
+pub fn Stand.commit(mut on: Stand, ops: Ops) {
     let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
     on.commits += 1
     commit_ops(ops, mut tree, on.commits)
     let _ = on.lane.return_tree(mount_one(), move tree)
 }
 
-priv fn Stand.draw(mut on: Stand) needs { breact.text.Shaper } {
+pub fn Stand.draw(mut on: Stand) needs { breact.text.Shaper } {
     let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
     on.view.draw(mut tree, FRAME, on.time)
     let _ = on.lane.return_tree(mount_one(), move tree)
     on.view.go_on(mut on.lane)
 }
 
-priv fn Stand.input(mut on: Stand, move input: Input) {
+pub fn Stand.input(mut on: Stand, move input: Input) needs { breact.text.Shaper } {
     on.time += 1
     on.view.take(on.lane, move input, on.time)
-    on.view.go_on(mut on.lane)
+    on.go_on()
+}
+
+/// As `Page` does it.
+pub fn Stand.go_on(mut on: Stand) needs { breact.text.Shaper } {
+    loop {
+        on.view.go_on(mut on.lane)
+        if !on.view.has_stale_fields() { return }
+        on.view.lay_out_fields(on.time)
+    }
 }
 
 /// JavaScript reads all that the lane has. An event is its name and its target.
-priv fn Stand.read(mut on: Stand) -> str {
+pub fn Stand.read(mut on: Stand) -> str {
     let read: Vec<str> = []
     while on.lane.read(mount_one()) is .Some(message) {
         if message is .Event(.Tree(event)) { read.push("${name_of(event.input)}@${event.target.index}") }
@@ -59,10 +68,13 @@ priv fn Stand.read(mut on: Stand) -> str {
 priv fn name_of(input: breact.wire.TreeInput) -> str {
     match input {
         .Pointer { phase, .. } => ["", "down", "up", "move", "cancel", "enter", "leave"][phase.to_u64()].clone(),
-        .Key { phase, key, .. } => if phase == breact.wire.KEY_PHASE_DOWN { "key:$key" } else { "key-up:$key" },
+        .Key { phase, key, flags, .. } => {
+            let name = if phase == breact.wire.KEY_PHASE_DOWN { "key:$key" } else { "key-up:$key" }
+            if (flags & breact.wire.KEY_FLAG_IS_COMPOSING) != 0 { "$name(composing)" } else { name }
+        }
         .Focus { kind, related } => "${["", "focus", "blur", "window-focus", "window-blur"][kind.to_u64()]}(${related.index})",
         .Scroll(scroll) => "scroll:${scroll.y_milli / 1_000}",
-        .Text { text, .. } => "text:$text",
+        .Text { text, selection, .. } => "text:$text(${selection.start_utf16}-${selection.end_utf16})",
         .Ime { text, .. } => "ime:$text",
     }
 }
@@ -263,7 +275,7 @@ test "tab goes around in the order of the tree, past what nobody sees" {
     }
 }
 
-priv fn answer(mut on: Stand, index: u32, seq: u64, prevented: bool) {
+priv fn answer(mut on: Stand, index: u32, seq: u64, prevented: bool) needs { breact.text.Shaper } {
     let ops = Ops {}
     op_start(mut ops, breact.wire.OP_EVENT_ACK, index)
     ops.bytes.push_u64_le(seq)
@@ -271,7 +283,7 @@ priv fn answer(mut on: Stand, index: u32, seq: u64, prevented: bool) {
     ops.bytes.push_u32_le(if prevented { 1 } else { 0 })
     on.commit(ops)
     on.view.take_answers([breact.core.EventDisposition { event_seq: seq, node_id: breact.wire.NodeId { index, gen: 1 }, event_bit: breact.wire.EVENT_MASK_KEY_DOWN, prevented }])
-    on.view.go_on(mut on.lane)
+    on.go_on()
 }
 
 test "a key whose default JavaScript can prevent holds all after it until the answer" {
@@ -397,5 +409,74 @@ test "the cursor is the one of the node under the pointer" {
         assert on.view.cursor == breact.style.CURSOR_DEFAULT
         on.input(move_to(5, 65))
         assert on.view.cursor == breact.style.CURSOR_TEXT
+    }
+}
+
+test "nothing that a user does to an empty window ends the program" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        // Before the first commit, and then with a frame of it.
+        for _ in 0..2 {
+            for input in [move_to(5, 5), press(5, 5), release(5, 5), key("Tab"), wheel(5, 10), .Insert { text: "a", replaces: .None }, .Edit(.SelectAll), .PointerLeave, .WindowFocus(false)] {
+                on.input(input.clone())
+            }
+            assert on.read() == "" && on.view.text_target().is_none()
+            on.draw()
+        }
+    }
+}
+
+test "a second button does not change who gets the moves" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        on.input(press(5, 5))
+        let both = PRESSED | breact.wire.MOD_BUTTON_RIGHT
+        on.input(.PointerDown { x: 5_000, y: 25_000, button: breact.wire.POINTER_BUTTON_RIGHT, clicks: 1, mods: both })
+        let _ = on.read()
+        on.input(.PointerMove { x: 5_000, y: 26_000, mods: both })
+        assert on.read() == "move@2"
+        on.input(.PointerUp { x: 5_000, y: 26_000, button: breact.wire.POINTER_BUTTON_LEFT, mods: breact.wire.MOD_BUTTON_RIGHT })
+        let _ = on.read()
+        on.input(.PointerMove { x: 5_000, y: 25_000, mods: breact.wire.MOD_BUTTON_RIGHT })
+        assert on.read() == "move@2"
+    }
+}
+
+test "a node that takes the place of one under the pointer hears that the pointer came" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        on.input(move_to(5, 5))
+        let _ = on.read()
+        let ops = Ops {}
+        op_start(mut ops, breact.wire.OP_DELETE_SUBTREE, 2)
+        on.commit(ops)
+        on.draw()
+        // Nobody hears that the pointer left what is gone, and nothing about it waits.
+        assert on.read() == "enter@3" && !on.view.is_waiting()
+        assert on.view.user.hovered == [breact.wire.NodeId { index: 1, gen: 1 }, breact.wire.NodeId { index: 3, gen: 1 }]
+    }
+}
+
+test "letters that the last frame still shows are not those of a newer node" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add(mut ops, 0, 1, breact.wire.NODE_KIND_VIEW, "")
+        add(mut ops, 1, 2, breact.wire.NODE_KIND_TEXT, "aa")
+        add(mut ops, 1, 3, breact.wire.NODE_KIND_TEXT, "bb")
+        listen(mut ops, 1, DOWN, 0)
+        on.commit(ops)
+        on.draw()
+        on.input(press(20, 5))
+        assert on.read() == "down@3"
+        let more = Ops {}
+        op_start(mut more, breact.wire.OP_DELETE_SUBTREE, 3)
+        on.commit(more)
+        // The slot is used again for something else.
+        let again = Ops { gens: [1, 1, 1, 2] }
+        add(mut again, 1, 3, breact.wire.NODE_KIND_TEXT, "cc")
+        on.commit(again)
+        on.input(press(20, 5))
+        assert !on.read().contains("down@3")
     }
 }

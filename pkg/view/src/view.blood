@@ -1,6 +1,7 @@
 /// One root in a window: what it shows, and what the user does with it. The host calls this and nothing below it.
 ///
 /// `draw` and `measure` need the tree on loan. `take` and `go_on` need the lane, and are quick enough for its lock.
+/// After `go_on`, a field whose text changed needs `lay_out_fields`, and more edits may wait for it.
 /// Nothing here waits. Times are microseconds of one clock.
 namespace breact.view
 
@@ -9,6 +10,7 @@ pub struct View {
     priv boxes: Boxes
     priv maker: Maker
     priv user: Interaction
+    priv shown: Contents
     /// What the window shows, or is about to.
     pub scene: breact.scene.Scene
     /// The structural epoch of the scene, or 0 before the first one.
@@ -20,7 +22,16 @@ pub struct View {
 }
 
 pub fn View.new(mount: breact.wire.Mount) -> View {
-    View { mount, boxes: Boxes.new(), maker: Maker.new(), user: Interaction.new(mount), scene: breact.scene.Scene.new(0, 0) }
+    View { mount, boxes: Boxes.new(), maker: Maker.new(), user: Interaction.new(mount), shown: Contents.new(), scene: breact.scene.Scene.new(0, 0) }
+}
+
+/// Another view with what the user did to this one and nothing else. With the same tree it has to make the same
+/// scene, so a check can find what a view kept for too long. The history of a field is not in it.
+pub fn View.anew(view: View) -> View {
+    let other = View.new(view.mount)
+    other.user = view.user.clone()
+    other.shown.fields.is_window_focused = view.shown.fields.is_window_focused
+    other
 }
 
 /// Makes the scene of the tree. Afterwards other things can be under the pointer, so call `go_on` too.
@@ -28,8 +39,13 @@ pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time:
     view.user.keep(tree)
     fade_bars(mut view.user, time)
     view.boxes.swap_tree(mut tree)
+    view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
-    view.scene = view.maker.scene(mut view.boxes.nodes, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
+    view.shown.fields.update(mut view.boxes, view.user.focus, time)
+    view.shown.time = time
+    std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
+    view.scene = view.maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
+    std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
     view.boxes.swap_tree(mut tree)
     view.shown_epoch = frame.structural_epoch
     view.needs_draw = false
@@ -43,6 +59,7 @@ pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time:
 pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
     let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
     view.boxes.swap_tree(mut tree)
+    view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
     // The next frame has other boxes than the last scene, even if the tree is the same then.
     view.needs_draw = true
@@ -88,14 +105,57 @@ pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time
         }
         .Wheel { x, y, delta_x, delta_y, phase, .. } => {
             let item = view.scene.hit(x, y)
+            if view.scroll_field(item, (delta_x, delta_y), phase) { return }
             let epoch = view.epoch()
             if scroll_by(mut view.user, epoch, mut view.maker.scrollers, mut view.scene, item, (delta_x, delta_y), phase, time) { view.needs_draw = true }
             return
         }
+        .WindowFocus(is_gained) => {
+            view.shown.fields.is_window_focused = is_gained
+            view.needs_draw = true
+        }
         _ => {}
     }
     let epoch = view.epoch()
+    let typed: Option<(breact.wire.NodeId, Typed)> = .None
+    match input {
+        .PointerDown { x, y, button: breact.wire.POINTER_BUTTON_LEFT, clicks, mods } => {
+            if tree.position(target) is .Some(at_target) && !tree.has_prop_at(at_target, "disabled") && view.point_in(target, x, y) is .Some((in_x, in_y, rect)) {
+                typed = .Some((target, .Press { x: in_x, y: in_y, rect, clicks, extends: (mods & breact.wire.MOD_SHIFT) != 0 }))
+            }
+        }
+        .PointerMove { x, y, .. } => {
+            if view.user.selecting() is .Some(field) && view.point_in(field, x, y) is .Some((in_x, in_y, rect)) {
+                typed = .Some((field, .Drag { x: in_x, y: in_y, rect }))
+            }
+        }
+        _ => {}
+    }
     view.user.take(tree, epoch, target, move input, time)
+    if move typed is .Some((field, what)) { view.user.select_in(field, move what, time) }
+}
+
+/// A point of the window in the group of a field, and the content box of the field there. `.None` if it is no field
+/// of the last scene.
+priv fn View.point_in(view: View, node: breact.wire.NodeId, x: i32, y: i32) -> Option<(i64, i64, breact.scene.Rect)> {
+    let .Some(i) = view.shown.fields.find(node) else { return .None }
+    let .Some(place) = view.shown.fields.all[i].place else { return .None }
+    let origin = view.scene.origin(place.group)
+    .Some((x.to_i64() - origin.0, y.to_i64() - origin.1, place.rect))
+}
+
+/// The text of a field scrolls first. A gesture that began there stays there.
+priv fn View.scroll_field(mut view: View, item: Option<u64>, by: (i32, i32), phase: u8) -> bool {
+    let begins = phase == breact.wire.SCROLL_PHASE_NONE || phase == breact.wire.SCROLL_PHASE_BEGAN
+    let node = breact.wire.NULL_NODE_ID
+    if begins {
+        if item is .Some(i) && view.scene.items[i] is .Box(box) { node = box.node }
+    } else if view.user.scrolling is .Some(latched) { node = latched }
+    let .Some(i) = view.shown.fields.find(node) else { return false }
+    let has_moved = view.shown.fields.all[i].field.scroll_by(by.0.to_i64(), by.1.to_i64())
+    if has_moved { view.needs_draw = true }
+    if begins && has_moved { view.user.scrolling = .Some(node) }
+    has_moved || !begins
 }
 
 /// The answers to events that came with an accepted commit. Call `go_on` after it.
@@ -105,7 +165,31 @@ pub fn View.take_answers(mut view: View, answers: [breact.core.EventDisposition]
 pub fn View.go_on(mut view: View, mut lane: breact.core.Lane) {
     let nodes: view Nodes = view.boxes.nodes
     let count = view.known()
-    view.user.go_on(mut lane, { at => at.to_u64() < count && nodes.styles.layout(at).display != .None })
+    view.user.go_on(mut lane, mut view.shown.fields, { at => at.to_u64() < count && nodes.styles.layout(at).display != .None })
+    if std.mem.replace(mut view.user.has_changed, false) { view.needs_draw = true }
+}
+
+/// Whether the next edit waits until `lay_out_fields` was called, without the lock of the lane.
+pub fn View.has_stale_fields(view: View) -> bool { view.shown.fields.is_stale() }
+
+pub fn View.lay_out_fields(mut view: View, time: u64) needs { breact.text.Shaper } {
+    view.shown.fields.lay_out(mut view.boxes.nodes.texts.words, time)
+}
+
+/// The field that gets what the user types. Call `lay_out_fields` before, if there are stale ones.
+pub fn View.text_target(view: View) -> Option<TextTarget> { view.shown.fields.target(view.scene, view.user.focus) }
+
+/// Whether the view ended a composition that the input method does not know to be over.
+pub fn View.take_end_preedit(mut view: View) -> bool { std.mem.replace(mut view.shown.fields.ends_preedit, false) }
+
+/// What the user copied since the last call.
+pub fn View.take_copied(mut view: View) -> Option<str> { view.shown.fields.copied.take() }
+
+/// The colors of the system for selected text, in a window with the focus and in another one.
+pub fn View.set_selection_colors(mut view: View, focused: u32, other: u32) {
+    view.shown.fields.selection = focused
+    view.shown.fields.pale_selection = other
+    view.needs_draw = true
 }
 
 /// How many positions the styles know.
@@ -116,11 +200,17 @@ priv fn View.known(view: View) -> u64 { view.boxes.told.len() }
 pub fn View.is_waiting(view: View) -> bool { view.user.is_waiting() }
 
 /// When something on the screen changes by itself next, such as scroll bars that fade. `.None` if nothing does.
-pub fn View.next_change(view: View) -> Option<u64> { next_change(view.user) }
+pub fn View.next_change(view: View) -> Option<u64> {
+    let (bars, caret) = (next_change(view.user), view.shown.fields.blinks)
+    let .Some(first) = bars else { return caret }
+    let .Some(second) = caret else { return bars }
+    .Some(std.num.min(first, second))
+}
 
 /// The time came that `next_change` gave.
 pub fn View.tick(mut view: View, time: u64) {
     if fade_bars(mut view.user, time) { view.needs_draw = true }
+    if view.shown.fields.tick(time) { view.needs_draw = true }
 }
 
 /// The node with the focus, or the null node.

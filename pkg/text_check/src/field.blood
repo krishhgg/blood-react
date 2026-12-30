@@ -1,0 +1,82 @@
+/// Runs the cases of a text field through `Editor`, for the comparison with a field of the Mac.
+namespace breact.text_check
+
+/// One line for each case: the state after each command, separated by tabs.
+///
+/// A case is a block of lines. The first one has the width of a line in letters, the anchor, the caret and the text.
+/// Each other one is a command. Offsets are UTF-16.
+priv fn run_field(text: str) -> str {
+    try { steps_of(text)? } catch { Wrong { what } => "wrong $what" }
+}
+
+priv fn steps_of(text: str) -> str fails { Wrong } {
+    let lines = text.split("\n")
+    let head = lines[0].split("\t")
+    if head.len() != 4 { fail Wrong { what: "a case" } }
+    let start = unescaped(head[3])
+    let editor = breact.text.Editor.new(start, true)
+    editor.select(breact.text.utf8_offset(start, number(head[1])?.to_u64()), breact.text.utf8_offset(start, number(head[2])?.to_u64()))
+    // As where the Mac puts a caret that a program sets where a line wraps.
+    if editor.caret.at == editor.selection().0 && editor.caret.at > 0 && start.byte(editor.caret.at - 1) != 10 { editor.caret.side = .Before }
+    // Letters are 8 px wide. Half of one more, so that no rounding decides where a line ends.
+    let width = number(head[0])? * 8_000 + 4_000
+    let words = breact.text.Words.new()
+    let steps: Vec<str> = []
+    provide { breact.text.Shaper.Fixed } {
+        let span = breact.text.Shaper.span(breact.text.Shaper.font(breact.text.FontRequest { families: "", size: 16_000 }))
+        for i in 1..lines.len() {
+            if lines[i].is_empty() { continue }
+            let layout = breact.text.FieldLayout.new(mut words, editor.text, span, .Left, true, width)
+            run_command(mut editor, layout, lines[i].split("\t"))?
+            let after = breact.text.FieldLayout.new(mut words, editor.text, span, .Left, true, width)
+            steps.push(state_of(editor, after))
+        }
+    }
+    std.text.join(steps, "\t")
+}
+
+priv fn unescaped(text: str) -> str { text.replace("\\n", "\n").replace("\\t", "\t").replace("\\s", "\\") }
+
+priv fn run_command(mut editor: breact.text.Editor, layout: breact.text.FieldLayout, fields: Vec<str>) fails { Wrong } {
+    let name = fields[0].clone()
+    if name == "move" { editor.move_by(layout, motion_of(fields[1])?, false) }
+    else if name == "extend" { editor.move_by(layout, motion_of(fields[1])?, true) }
+    else if name == "delete" { editor.delete(layout, motion_of(fields[1])?) }
+    else if name == "insertText" { editor.insert(unescaped(fields[1]), .None) }
+    else if name == "setMarkedText" {
+        let text = unescaped(fields[1])
+        editor.compose(text, breact.text.utf8_offset(text, number(fields[2])?.to_u64()), breact.text.utf8_offset(text, number(fields[3])?.to_u64()), .None)
+    }
+    else if name == "unmarkText" { editor.stop_composing() }
+    else if name == "selectAll" { editor.select_all() }
+    else if name == "undo" { let _ = editor.undo() }
+    else if name == "redo" { let _ = editor.redo() }
+    else if name == "word" || name == "paragraph" {
+        let at = breact.text.utf8_offset(editor.text, number(fields[1])?.to_u64())
+        let place = layout.caret_box(breact.text.Caret { at, side: .After })
+        editor.press(layout, place.x + 1_000, place.y + place.height / 2, if name == "word" { 2 } else { 3 }, false)
+    }
+    else { fail Wrong { what: name } }
+}
+
+priv fn motion_of(name: str) -> breact.text.Motion fails { Wrong } {
+    let all: [breact.text.Motion; 20] = [
+        .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft, .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight, .LineStart, .LineEnd,
+        .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd, .ParagraphBack, .ParagraphForward,
+    ]
+    for motion in all { if "$motion".ends_with(".$name") { return motion } }
+    fail Wrong { what: name.clone() }
+}
+
+/// The selection, what is composed, the side of a caret between two lines of a paragraph, and the text.
+priv fn state_of(editor: breact.text.Editor, layout: breact.text.FieldLayout) -> str {
+    let (from, to) = editor.selection()
+    let marked = if editor.marked is .Some((start, end)) { "${units_at(editor, start)},${units_at(editor, end)}" } else { "-1,-1" }
+    let before = layout.caret_box(breact.text.Caret { at: to, side: .Before })
+    let after = layout.caret_box(breact.text.Caret { at: to, side: .After })
+    let side = if from != to || before.y == after.y { "-" } else if editor.caret.side == .Before { "1" } else { "0" }
+    let text = editor.text.replace("\\", "\\s").replace("\n", "\\n").replace("\t", "\\t")
+    "${units_at(editor, from)},${units_at(editor, to)},$marked,$side,$text"
+}
+
+priv fn units_at(editor: breact.text.Editor, at: u64) -> u64 { breact.text.utf16_offset(editor.text, at) }

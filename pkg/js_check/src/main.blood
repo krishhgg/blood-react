@@ -28,11 +28,11 @@ shareable extern service Channel {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock }
 fails { std.sys.IoError, breact.js.StartError, breact.js.CompileError } {
-    provide { breact.js.Engine, Channel } { run_all()? }
+    provide { breact.js.Engine, Channel, breact.text.Shaper.Fixed } { run_all()? }
     0
 }
 
-priv fn run_all() needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine, Channel }
+priv fn run_all() needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.text.Shaper, Channel }
 fails { std.sys.IoError, breact.js.StartError, breact.js.CompileError } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
     let count = std.bytes.load_u32_le(input, 4)

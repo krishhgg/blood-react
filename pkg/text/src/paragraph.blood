@@ -92,6 +92,8 @@ priv struct Segment {
     space_width: i64
     /// The width of the hyphen that a soft hyphen before the white space shows if the line ends here, or 0.
     hyphen: i32
+    /// It is part of a word that is too long for a line, so nothing comes before it.
+    starts_line: bool = false
 }
 
 /// Stops in another font than the first one of their span, where that font makes a line higher.
@@ -278,6 +280,31 @@ priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) ->
         segment.space_width = width_between(paragraph, spaces, to, 0)
     }
     segment
+}
+
+/// `overflow-wrap: break-word` for lines of one width: cuts the words that are too long for a line of their own.
+priv fn cut_long_words(mut paragraph: Paragraph, width: i64) {
+    let cut: Vec<Segment> = []
+    for i in 0..paragraph.segments.len() {
+        let segment = paragraph.segments[i]
+        if fits(widths_at(paragraph, segment, 0).0, width) {
+            cut.push(segment)
+            continue
+        }
+        let from = segment.from.to_u64()
+        let x: i64 = 0
+        for stop in from..segment.spaces.to_u64() {
+            let end = x + advance_at(paragraph, stop, x)
+            if stop > from && !fits(end, width) {
+                cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, stop, .Soft) })
+                from = stop
+                end = advance_at(paragraph, stop, 0)
+            }
+            x = end
+        }
+        cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, segment.to.to_u64(), segment.end) })
+    }
+    paragraph.segments = cut
 }
 
 /// The width of stops that start at `x` in their line.

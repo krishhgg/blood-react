@@ -97,7 +97,7 @@ priv fn part(from: i32, to: i32) -> Option<breact.view.Range16> {
     if from < 0 { .None } else { .Some(breact.view.Range16 { from: from.to_u32(), to: to.to_u32() }) }
 }
 
-priv fn edit(what: i32, by: breact.view.Motion) -> breact.view.Edit {
+priv fn edit(what: i32, by: breact.text.Motion) -> breact.view.Edit {
     match what {
         0 => .Move { by, extends: false }
         1 => .Move { by, extends: true }
@@ -112,7 +112,8 @@ priv fn edit(what: i32, by: breact.view.Motion) -> breact.view.Edit {
 }
 
 /// In the order of `c/view.m`.
-priv const MOTIONS: [breact.view.Motion; 18] = [
+priv const MOTIONS: [breact.text.Motion; 20] = [
     .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft, .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight,
-    .LineStart, .LineEnd, .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd,
+    .LineStart, .LineEnd, .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd, .ParagraphBack,
+    .ParagraphForward,
 ]
