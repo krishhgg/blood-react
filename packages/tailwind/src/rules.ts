@@ -31,6 +31,8 @@ export interface RuleLinks {
   readonly reads: ReadonlyMap<string, readonly number[]>;
   /** What the rule says about the border styles of each side, by the number of the border width. */
   readonly borders: ReadonlyMap<number, BorderState>;
+  /** Whether it sets `--tw-border-style` so that borders which read it can be hidden. */
+  readonly canHideBorders: boolean;
 }
 
 /** Something that V1 cannot carry. */
@@ -180,8 +182,10 @@ function translateDeclarations(
   }
   // A hidden border has no width, wherever the rule sets one.
   for (const [property, state] of borders) if (state === 'hidden') entries.set(property, { property, kind: 'milli_px', value: 0 });
-  return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
+  return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders, canHideBorders: canHideBorders(variables.own.get('--tw-border-style')) } };
 }
+
+const canHideBorders = (style: string | undefined): boolean => style !== undefined && !/^(?:solid|dashed|dotted|double)$/.test(keywordOf(style));
 
 /** Whether this is the variable of a class such as `border-solid`. Children don't inherit it, but the class that says so is `border`. */
 function isBorderStyle({ property, value }: Declaration, className: string): boolean {
