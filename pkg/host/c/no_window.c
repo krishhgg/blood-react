@@ -19,6 +19,9 @@ uint64_t breact_host_view_open(uint64_t host) { (void)host; return 0; }
 void breact_host_view_close(uint64_t view) { (void)view; }
 void breact_host_view_focus(uint64_t view) { (void)view; }
 uint32_t breact_host_view_next(uint64_t view, int32_t *out, uint64_t length) { (void)view; (void)out; (void)length; return 0; }
+void breact_host_view_modifiers(uint64_t view, uint32_t shift, uint32_t control, uint32_t option, uint32_t command) {
+    (void)view; (void)shift; (void)control; (void)option; (void)command;
+}
 void breact_host_view_text(uint64_t view, uint32_t which, uint8_t *out, uint64_t length) { (void)view; (void)which; (void)out; (void)length; }
 uint32_t breact_host_view_scale(uint64_t view) { (void)view; return 1000; }
 void breact_host_view_set_text(uint64_t view, uint32_t takes_text, uint32_t from, uint32_t to, int32_t x, int32_t y, int32_t height) {
@@ -42,6 +45,11 @@ void breact_host_drive_key(uint64_t view, uint32_t kind, uint32_t code, uint64_t
 void breact_host_drive_preedit(uint64_t view, const uint8_t *text, uint64_t length, uint32_t from, uint32_t to) {
     (void)view; (void)text; (void)length; (void)from; (void)to;
 }
+void breact_host_drive_unmark(uint64_t view) { (void)view; }
+uint32_t breact_host_drive_press(uint64_t view, uint32_t kind, uint32_t code, uint64_t flags, uint32_t is_repeat) {
+    (void)view; (void)kind; (void)code; (void)flags; (void)is_repeat; return 0;
+}
+uint32_t breact_host_drive_is_us(uint64_t view) { (void)view; return 0; }
 void breact_host_drive_insert(uint64_t view, const uint8_t *text, uint64_t length, int32_t from, int32_t to) {
     (void)view; (void)text; (void)length; (void)from; (void)to;
 }
