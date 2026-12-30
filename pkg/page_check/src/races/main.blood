@@ -49,13 +49,10 @@ priv struct Seen {
 priv enum Stage {
     /// The app changes, and the user does things.
     Running
-    /// The app has done its steps, and the user stops too.
-    Calm
     /// JavaScript says when it has nothing left to do.
     Asked
     /// JavaScript compares its tree with the one of the page.
     Checking
-    Closed
 }
 
 pub struct Race {
@@ -134,7 +131,9 @@ priv fn Race.take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.s
     if is_user_free && race.dice.below(2) == 0 { race.do_something(runtime) }
     race.page.turn(runtime)
     race.look(runtime)
+    race.read_logs(runtime)
     race.compare_field(runtime)
+    if race.failure != "" || race.done { return }
     if race.page.wants_frames(runtime) && (!is_user_free || race.dice.below(3) > 0) {
         race.seen.ticks += 1
         race.page.frame(runtime)
@@ -239,6 +238,7 @@ priv fn Race.read_logs(mut race: Race, runtime: breact.js.Runtime) needs { std.s
 priv fn Race.calm_down(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
     if race.takes_turns { for _ in 0..race.dice.below(4) { race.do_something(runtime) } }
     race.page.input(runtime, .WindowFocus(false))
+    race.look(runtime)
     race.stage = .Asked
     race.last_answer = ""
     run_script(runtime, "rest()")
@@ -270,7 +270,7 @@ priv fn Race.find_unrest(mut race: Race, runtime: breact.js.Runtime) -> str need
     let steps = 0u32
     while race.page.wants_frames(runtime) || race.page.next_turn() is .Some(_) {
         steps += 1
-        if steps > 200 { return "the page never comes to rest" }
+        if steps > 200 { return "the page never comes to rest, and JavaScript wants a frame: ${runtime.wants_frame()}" }
         breact.page_check.Loop.pass(if race.page.next_turn() is .Some(due) { due.saturating_sub(breact.page_check.Loop.now_us()) + 1 } else { 16_000 })
         if race.page.wants_frames(runtime) { race.page.frame(runtime) } else { race.page.turn(runtime) }
         race.look(runtime)
@@ -300,6 +300,7 @@ priv fn Race.end_round(mut race: Race, runtime: breact.js.Runtime) needs { std.s
         return
     }
     race.page.input(runtime, .WindowFocus(true))
+    race.look(runtime)
     race.start_round(runtime)
 }
 
