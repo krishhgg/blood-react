@@ -31,6 +31,8 @@ pub struct FontRequest {
     pub weight: u32 = 400
     /// It is part of the advances. Clusters of joined letters get none.
     pub letter_spacing: i32 = 0
+    /// Device px in a CSS px, in thousandths. It decides what the metrics are rounded to, and no width.
+    pub scale: u32 = 1_000
 }
 
 @derive(Copy, Eq, Show)

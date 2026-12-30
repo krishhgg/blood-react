@@ -57,7 +57,7 @@ Keep internal implementation details out of the map. Name only user entry points
 - [React app with Tailwind](./react-app.md) covers building an app in TSX, its class lists, the errors and warnings of the build, and the states of its elements.
 - [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Text](./text.md) covers white space, line breaks, sizes, alignment, directions, carets and selections of shaped text, compared with Chromium, and the kept words.
-- [Text on the Mac](./coretext.md) covers the fonts, widths, heights and pixels of text shaped and drawn with CoreText, compared with Chrome, and the look of text fields.
+- [Text on the Mac](./coretext.md) covers the fonts, widths, heights and pixels of text shaped and drawn with CoreText, compared with Chrome, the look of text fields, and the running first app.
 - [View](./view.md) covers what the host makes of a tree: the resolved style of each node, its box, and the answers to measures, also after random commits.
 - [Scene](./scene.md) covers what the host paints of a tree, in which order, what is cut off, and which box is under a point, compared with Chromium.
 - [Painting](./painting.md) covers how a scene of boxes, borders, clips, faded groups and glyphs becomes pixels with Metal, compared with a slow painter on the CPU.

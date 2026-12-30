@@ -6,8 +6,8 @@ pub extern service CoreText {
     fn close(store: u64) = "breact_coretext_close"
     fn font(store: u64, families: [u8], size: i32, weight: u32, letter_spacing: i32) -> u32 = "breact_coretext_font"
     fn first_face(store: u64, font: u32) -> u32 = "breact_coretext_first_face"
-    fn metrics(store: u64, face: u32, mut out: [i32]) = "breact_coretext_metrics"
-    fn shape(store: u64, font: u32, text: [u8], is_right_to_left: i32, has_letter_spacing: i32) -> u64 = "breact_coretext_shape"
+    fn metrics(store: u64, face: u32, scale: u32, mut out: [i32]) = "breact_coretext_metrics"
+    fn shape(store: u64, font: u32, scale: u32, text: [u8], is_right_to_left: i32, has_letter_spacing: i32) -> u64 = "breact_coretext_shape"
     fn take(store: u64, mut out: [i32]) = "breact_coretext_take"
     fn mask(store: u64, face: u32, id: u32, scale: u32, place: u32, shade: u32, mut out: [i32]) -> u64 = "breact_coretext_mask"
     fn take_pixels(store: u64, mut out: [u8]) = "breact_coretext_take_pixels"
@@ -32,13 +32,16 @@ priv fn close(store: u64) needs { CoreText } { CoreText.close(store) }
 
 pub layer Shaper: breact.text.Shaper needs { CoreText, Fonts } {
     fn font(request: breact.text.FontRequest) -> u32 {
-        CoreText.font(Fonts.store(), std.bytes.of_str(installed_names(request.families)), request.size, request.weight, request.letter_spacing)
+        let number = CoreText.font(Fonts.store(), std.bytes.of_str(installed_names(request.families)), request.size, request.weight, request.letter_spacing)
+        // The Mac has screens with one and with two device px in a CSS px.
+        number | (std.num.clamp(request.scale / 1_000, 1, 4) - 1) << SCALE_AT
     }
 
     fn span(font: u32) -> breact.text.Span {
-        let metrics = metrics_of(CoreText.first_face(Fonts.store(), font))
+        let metrics = metrics_of(CoreText.first_face(Fonts.store(), font & NUMBER) | (font & SCALE))
         breact.text.Span {
             font,
+            device_px: 1_000 / ((font >> SCALE_AT) + 1).to_i32(),
             ascent: metrics.ascent,
             descent: metrics.descent,
             line_gap: metrics.line_gap,
@@ -55,7 +58,7 @@ pub layer Shaper: breact.text.Shaper needs { CoreText, Fonts } {
         let out = shaped(font, text, is_right_to_left, true)
         let at: u64 = 1
         for _ in 0..out[0] {
-            clusters.push(breact.text.Cluster { from: out[at].to_u32(), advance: out[at + 1], metrics: out[at + 2].to_u32() })
+            clusters.push(breact.text.Cluster { from: out[at].to_u32(), advance: out[at + 1], metrics: if out[at + 2] == 0 { 0 } else { out[at + 2].to_u32() | (font & SCALE) } })
             at += 3
         }
         while at < out.len() {
@@ -65,15 +68,20 @@ pub layer Shaper: breact.text.Shaper needs { CoreText, Fonts } {
     }
 }
 
-priv fn metrics_of(face: u32) -> breact.text.Metrics needs { CoreText, Fonts } {
+/// The numbers of fonts and metrics have the scale above this bit, and the number of CoreText below.
+const SCALE_AT: u32 = 30
+const NUMBER: u32 = 0x3FFF_FFFF
+const SCALE: u32 = 0xC000_0000
+
+priv fn metrics_of(number: u32) -> breact.text.Metrics needs { CoreText, Fonts } {
     let out: Vec<i32> = [0, 0, 0]
-    CoreText.metrics(Fonts.store(), face, mut out)
+    CoreText.metrics(Fonts.store(), number & NUMBER, (number >> SCALE_AT) + 1, mut out)
     breact.text.Metrics { ascent: out[0], descent: out[1], line_gap: out[2] }
 }
 
 /// The numbers that breact_coretext.h describes.
 priv fn shaped(font: u32, text: str, is_right_to_left: bool, has_letter_spacing: bool) -> Vec<i32> needs { CoreText, Fonts } {
-    let count = CoreText.shape(Fonts.store(), font, std.bytes.of_str(text), if is_right_to_left { 1 } else { 0 }, if has_letter_spacing { 1 } else { 0 })
+    let count = CoreText.shape(Fonts.store(), font & NUMBER, (font >> SCALE_AT) + 1, std.bytes.of_str(text), if is_right_to_left { 1 } else { 0 }, if has_letter_spacing { 1 } else { 0 })
     let out: Vec<i32> = Vec.filled(count, 0)
     CoreText.take(Fonts.store(), mut out)
     out

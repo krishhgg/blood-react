@@ -35,8 +35,9 @@ priv fn draw_fields(asked: str) needs { std.sys.Stdio, ui.WindowHost, breact.hos
 priv fn scene_of(mut words: breact.text.Words, line: str) -> breact.scene.Scene needs { breact.text.Shaper } fails { std.Malformed, std.Overflow } {
     let parts = line.split("\t")
     let numbers = [std.num.parse_i64(part)? for part in parts[2..19]]
+    let scale = std.num.parse_i64(parts[0])?.to_u32()
     let lengths = [number.to_i32() for number in numbers[7..13]]
-    let font = breact.text.Shaper.font(breact.text.FontRequest { families: parts[1].clone(), size: numbers[0].to_i32(), weight: numbers[1].to_u32() })
+    let font = breact.text.Shaper.font(breact.text.FontRequest { families: parts[1].clone(), size: numbers[0].to_i32(), weight: numbers[1].to_u32(), scale })
     let line_height = if numbers[2] == 0 { breact.text.LineHeight.Normal } else { breact.text.LineHeight.Px(numbers[2].to_i32()) }
     let look = breact.view.FieldLook {
         span: breact.text.Span { line_height, ..breact.text.Shaper.span(font) },
