@@ -249,6 +249,7 @@ jobs:
             ${{ runner.temp }}/*.txt
 
       - name: Blood test
+        if: ${{ !cancelled() }}
         run: blood test
 
       - name: Blood VM tests (pure packages)
