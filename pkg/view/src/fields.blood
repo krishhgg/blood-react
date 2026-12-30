@@ -112,6 +112,11 @@ pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.No
         if fields.all[i].follow(boxes.nodes.tree, at) { fields.ends_preedit = true }
         let (look, width, height) = fields.look(boxes, at, focus)
         fields.all[i].is_read_only = boxes.nodes.tree.has_prop_at(at, "readOnly")
+        // From now on it would not take the end of the composition either.
+        if fields.all[i].is_read_only && fields.all[i].editor.marked.is_some() {
+            fields.all[i].editor.stop_composing()
+            fields.ends_preedit = true
+        }
         fields.all[i].look = look
         fields.all[i].width = width
         fields.all[i].height = height
@@ -274,8 +279,8 @@ priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root:
     let (rev, _) = tree.edit_at(at)
     if fields.all[i].follow(tree, at) {
         fields.ends_preedit = true
-        // It belongs to the composition that is over.
-        if typed is .Preedit { .. } { return nothing }
+        // The input method made this for the composition that is over.
+        if typed is .Preedit { .. } { return .Done { changed: true } }
     }
     if fields.all[i].is_stale && needs_layout(typed) { return .NeedsLayout }
     if fields.all[i].is_read_only && changes_text(typed) { return nothing }
