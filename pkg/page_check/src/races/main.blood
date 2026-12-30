@@ -43,16 +43,14 @@ priv struct Seen {
     closed: u32 = 0
 }
 
+@derive(Copy)
 priv enum Stage {
     /// The app changes, and the user does things.
     Running
-    /// The app has done its steps, and the user stops too.
-    Calm
     /// JavaScript says when it has nothing left to do.
     Asked
     /// JavaScript compares its tree with the one of the page.
     Checking
-    Closed
 }
 
 pub struct Race {

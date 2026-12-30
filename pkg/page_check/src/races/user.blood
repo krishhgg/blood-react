@@ -2,6 +2,7 @@
 namespace breact.page_check.races
 
 /// Random numbers that only depend on the seed.
+@derive(Copy)
 pub struct Dice { state: u64 }
 
 /// xorshift64

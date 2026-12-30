@@ -34,6 +34,7 @@ pub fn View.new(mount: breact.wire.Mount) -> View {
 pub fn View.anew(view: View) -> View {
     let other = View.new(view.mount)
     other.user = view.user.clone()
+    other.known_epoch = view.known_epoch
     other.shown.fields.is_window_focused = view.shown.fields.is_window_focused
     other
 }
