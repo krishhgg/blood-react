@@ -1,0 +1,106 @@
+/// What one frame shows and what a pointer can hit. The view makes a new one for each frame, and the
+/// painter draws it. It knows no style and no tree.
+///
+/// Lengths are thousandths of a CSS px. Colors are 0xRRGGBBAA in sRGB, not multiplied by their alpha.
+namespace breact.scene
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+}
+
+/// A part that moves, is cut off or fades as one: a scroller, a transform, an opacity. Group 0 is the window.
+/// All that is in a group is relative to its origin.
+@derive(Copy, Eq, Show)
+pub struct Group {
+    /// Before this group in the list. Group 0 names itself.
+    pub parent: u32 = 0
+    /// Its origin in the parent. Scrolling changes only this.
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub clip: Option<Clip> = .None
+    /// From 0 to 1, for the group as a whole.
+    pub opacity: f32 = 1.0
+}
+
+/// Cuts off a group. It is relative to the parent, so it stays where it is when the group scrolls.
+@derive(Copy, Eq, Show)
+pub struct Clip {
+    pub rect: Rect
+    /// Top left, top right, bottom right, bottom left.
+    pub radius: [i32; 4] = [0, 0, 0, 0]
+}
+
+@derive(Eq, Show)
+pub struct Box {
+    pub node: breact.wire.NodeId
+    pub group: u32 = 0
+    /// With its border.
+    pub rect: Rect
+    /// Top left, top right, bottom right, bottom left. Already small enough for the box.
+    pub radius: [i32; 4] = [0, 0, 0, 0]
+    pub fill: u32 = 0
+    /// Top, right, bottom, left.
+    pub border: [i32; 4] = [0, 0, 0, 0]
+    pub border_color: u32 = 0
+    /// False for `pointer-events: none`.
+    pub is_hit: bool = true
+}
+
+/// Glyphs of one font in one color.
+@derive(Copy, Eq, Show)
+pub struct Text {
+    pub node: breact.wire.NodeId
+    pub group: u32 = 0
+    /// The font as the shaper numbers it, which fixes the size too.
+    pub font: u32
+    pub color: u32
+    /// Its part of `Scene.glyphs`.
+    pub from: u32
+    pub to: u32
+}
+
+/// Where the origin of a glyph is: its pen position on the baseline.
+@derive(Copy, Eq, Show)
+pub struct Glyph {
+    pub id: u32
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Eq, Show)
+pub enum Item { Box(Box), Text(Text) }
+
+@derive(Eq, Show)
+pub struct Scene {
+    /// The size of the window that it was made for.
+    pub width: i32 = 0
+    pub height: i32 = 0
+    /// What is behind everything.
+    pub background: u32 = 0xFFFF_FFFF
+    pub groups: Vec<Group> = []
+    /// In paint order: the last one is on top, for the pointer too.
+    pub items: Vec<Item> = []
+    pub glyphs: Vec<Glyph> = []
+}
+
+/// An empty scene with the group of the window.
+pub fn Scene.new(width: i32, height: i32) -> Scene {
+    Scene { width, height, groups: [Group {}] }
+}
+
+/// Where the origin of a group is in the window.
+pub fn Scene.origin(scene: Scene, group: u32) -> (i64, i64) {
+    let (x, y) = (0i64, 0i64)
+    let at = group
+    while at != 0 {
+        let each = scene.groups[at.to_u64()]
+        x += each.x.to_i64()
+        y += each.y.to_i64()
+        at = each.parent
+    }
+    (x, y)
+}

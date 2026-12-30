@@ -1,0 +1,10 @@
+namespace breact.scene
+
+test "the origin of a group is the sum of all groups around it" {
+    let scene = Scene.new(800_000, 600_000)
+    scene.groups.push(Group { x: 10_000, y: 20_000 })
+    scene.groups.push(Group { parent: 1, x: 5_000, y: 0 - 300_500 })
+    assert scene.origin(0) == (0i64, 0i64)
+    assert scene.origin(1) == (10_000i64, 20_000i64)
+    assert scene.origin(2) == (15_000i64, 0i64 - 280_500)
+}
