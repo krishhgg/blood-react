@@ -22,7 +22,8 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [Wire V1 conformance](./features/wire-v1.md) provides standalone Node, TypeScript and Blood checks for contributors, including outbound measurement and presentation frames, measurement replay, commit rejection, resync and rebuild, new sizes and fonts, several roots with full queues, and sparse allocator snapshots. Skip host setup when running only these checks.
     The same checks cover reassembled commit limits and UTF-8 validation.
   - [Style contract](./features/style-contract.md) checks what each style value means, against the wire vectors and against Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
-  - [Tailwind classes](./features/tailwind-classes.md) turns class names into values of the style contract. Only Node 22 and Corepack are needed.
+  - [Tailwind classes](./features/tailwind-classes.md) turns class names into values of the style contract and compares them with Chromium. Only Node 22 and Corepack are needed, and a Chromium for new answers.
+  - [React app with Tailwind](./features/react-app.md) builds apps in TSX into a file for the QuickJS runtime and checks their classes and states. Only Node 22 and Corepack are needed.
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
   - [Text on the Mac](./features/coretext.md) checks which fonts `pkg/coretext` takes and how wide and high texts are and their pixels, against the Chrome of the same Mac. It needs macOS, Node 22, Blood, Clang and Chrome, but no window.
