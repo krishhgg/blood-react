@@ -1,0 +1,398 @@
+/// What a user does to the text of a field, by the rules of the Mac. It knows no window, no clipboard and no tree.
+///
+/// A `FieldLayout` that it gets has to be of the text that is there now.
+///
+/// Offsets are UTF-8. `utf8_offset` and `utf16_offset` translate for the system and for JavaScript.
+namespace breact.text
+
+pub struct Editor {
+    pub text: str = ""
+    /// Where the selection started. It stays when the selection grows.
+    pub anchor: u64 = 0
+    /// Where the caret is, or the end of the selection that moves.
+    pub caret: Caret = Caret { at: 0, side: .After }
+    /// What an input method composes and has not decided yet.
+    pub marked: Option<(u64, u64)> = .None
+    /// False for an `Input`, whose text has no line ends.
+    pub is_multiline: bool = false
+    /// Where `Up` and `Down` aim at, until something else happens.
+    priv goal: Option<i64> = .None
+    /// What the mouse button went down on.
+    priv unit: Grain = .Char
+    priv pressed: (u64, u64)
+    priv done: Vec<Change> = []
+    priv undone: Vec<Change> = []
+    /// The size of the texts in `done`.
+    priv size: u64 = 0
+    /// Whether typing goes on in the last step of `done`, if it is at the same place.
+    priv is_open: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Grain { Char, Word, Paragraph }
+
+/// At `at`, `removed` became `inserted`.
+priv struct Change {
+    at: u64
+    removed: str
+    inserted: str
+    /// The selection before it.
+    anchor: u64
+    caret: Caret
+}
+
+const MOST_CHANGES: u64 = 1_000
+const MOST_CHANGED_BYTES: u64 = 16_777_216
+
+pub fn Editor.new(text: str, is_multiline: bool) -> Editor {
+    let editor = Editor { is_multiline, pressed: (0, 0) }
+    editor.text = editor.allowed(text)
+    editor.put_caret(editor.text.len())
+    editor
+}
+
+/// The text that React gives the field. If it is another one than what is there, the caret goes to its end, as in
+/// browsers, and nothing can be undone. Returns whether it is another one.
+pub fn Editor.set_text(mut editor: Editor, text: str) -> bool {
+    let new = editor.allowed(text)
+    if new == editor.text { return false }
+    editor = Editor.new(new, editor.is_multiline)
+    true
+}
+
+/// As browsers take a value: a line ends with `\n` alone, and an `Input` has none.
+priv fn Editor.allowed(editor: Editor, text: str) -> str {
+    if !text.contains("\r") && (editor.is_multiline || !text.contains("\n")) { return text.clone() }
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n")
+    if editor.is_multiline { lines } else { lines.replace("\n", "") }
+}
+
+/// The first and the last offset of the selection. They are the same if there is only a caret.
+pub fn Editor.selection(editor: Editor) -> (u64, u64) {
+    (std.num.min(editor.anchor, editor.caret.at), std.num.max(editor.anchor, editor.caret.at))
+}
+
+/// Selects from `anchor` to `at`. An offset inside of a code point goes to its start.
+pub fn Editor.select(mut editor: Editor, anchor: u64, at: u64) {
+    editor.marked = .None
+    editor.anchor = character_start(editor.text, anchor)
+    editor.caret = Caret { at: character_start(editor.text, at), side: .After }
+    editor.goal = .None
+}
+
+pub fn Editor.select_all(mut editor: Editor) { editor.select(0, editor.text.len()) }
+
+/// The selected text, for the clipboard.
+pub fn Editor.selected_text(editor: Editor) -> str {
+    let (from, to) = editor.selection()
+    editor.text[from..to].clone()
+}
+
+/// Returns what the clipboard gets.
+pub fn Editor.cut(mut editor: Editor) -> str {
+    let text = editor.selected_text()
+    if !text.is_empty() { editor.insert("", .None) }
+    text
+}
+
+/// Puts a text in place of the selection, or of `replaces`, or of what is composed, and ends the composition. For
+/// the keyboard, the input method and the clipboard. In an `Input` a line end becomes a space, but not at the end.
+pub fn Editor.insert(mut editor: Editor, text: str, replaces: Option<(u64, u64)>) {
+    let (from, to) = editor.replaced(replaces)
+    let new = editor.pasted(text)
+    let composes = editor.replaces_marked(from, to)
+    editor.marked = .None
+    // What takes the place of a selection starts a step.
+    if from != to && !composes { editor.is_open = false }
+    editor.change(from, to, new, composes || (new.len() > 0 && first_end(new) == new.len()))
+}
+
+/// Enter. Returns false in an `Input`, where the app decides what happens.
+pub fn Editor.new_line(mut editor: Editor) -> bool {
+    if !editor.is_multiline { return false }
+    editor.insert("\n", .None)
+    true
+}
+
+/// The input method shows a text that is not final, in place of what it showed before. `from` and `to` are the caret
+/// or the chosen part in it.
+pub fn Editor.compose(mut editor: Editor, text: str, from: u64, to: u64, replaces: Option<(u64, u64)>) {
+    let new = editor.pasted(text)
+    if new.is_empty() && editor.marked is .None { return }
+    let (start, end) = editor.replaced(replaces)
+    if start != end && !editor.replaces_marked(start, end) { editor.is_open = false }
+    editor.change(start, end, new, true)
+    if new.is_empty() {
+        editor.marked = .None
+        return
+    }
+    editor.marked = .Some((start, start + new.len()))
+    editor.anchor = start + character_start(new, from)
+    editor.caret = Caret { at: start + character_start(new, to), side: .After }
+}
+
+/// The composition ends and its text stays, with the caret after it.
+pub fn Editor.stop_composing(mut editor: Editor) {
+    if editor.marked is .Some((_, to)) { editor.put_caret(to) }
+    editor.marked = .None
+}
+
+priv fn Editor.replaces_marked(editor: Editor, from: u64, to: u64) -> bool {
+    if editor.marked is .Some((start, end)) { start == from && end == to } else { false }
+}
+
+/// Moves the caret, or with `extends` the end of the selection.
+pub fn Editor.move_by(mut editor: Editor, layout: FieldLayout, motion: Motion, extends: bool) {
+    editor.marked = .None
+    let (from, to) = editor.selection()
+    let goal = editor.goal
+    if !extends && from != to {
+        let at = if editor.starts_at_first(layout, motion) { from } else { to }
+        editor.caret = Caret { at, side: .After }
+        editor.anchor = at
+        // Down goes on from the last line, below the start of the selection.
+        goal = if motion is .Down { .Some(place_of(layout, Caret { at: from, side: .After }).x) } else { .None }
+        if motion is .Left | .Right | .Back | .Forward {
+            editor.goal = .None
+            return
+        }
+    }
+    let x = goal ?? { place_of(layout, editor.caret).x }
+    // A selection that ends where a line wraps ends on the line before.
+    let is_in_line = motion is .LineLeft | .LineRight | .LineStart | .LineEnd
+    let start = if extends && is_in_line && from != to && editor.caret.at == to { caret_before(editor.text, to) } else { editor.caret }
+    let caret = target_of(layout, editor.text, start, motion, x, extends)
+    if !extends {
+        editor.anchor = caret.at
+    } else if is_to_edge(motion) {
+        // A selection only grows this way, so both ends can move one after the other.
+        if caret.at < from { editor.anchor = to } else if caret.at > to { editor.anchor = from }
+    } else if motion is .WordLeft | .WordRight | .WordBack | .WordForward | .ParagraphBack | .ParagraphForward {
+        // By words and paragraphs it stops where the selection started, before it grows on the other side.
+        let anchor = editor.anchor
+        if (caret.at < anchor && anchor < editor.caret.at) || (editor.caret.at < anchor && anchor < caret.at) { caret = caret_after(anchor) }
+    }
+    editor.caret = if extends && from != to && caret.at == editor.anchor { caret_after(caret.at) } else { caret }
+    editor.goal = .None
+    if motion is .Up | .Down { editor.goal = .Some(x) }
+}
+
+/// Which end of a selection a motion starts from.
+priv fn Editor.starts_at_first(editor: Editor, layout: FieldLayout, motion: Motion) -> bool {
+    let (from, to) = editor.selection()
+    match motion {
+        .Left | .Right => {
+            let (first, last) = (place_of(layout, Caret { at: from, side: .After }), place_of(layout, Caret { at: to, side: .Before }))
+            // In text from the right, the first letter is not at the left.
+            (motion == .Left) != (first.line == last.line && first.x > last.x)
+        }
+        .Back | .Up | .WordLeft | .WordBack | .LineLeft | .LineStart | .ParagraphStart | .ParagraphBack | .TextStart => true,
+        _ => false,
+    }
+}
+
+priv fn is_to_edge(motion: Motion) -> bool {
+    motion is .LineLeft | .LineRight | .LineStart | .LineEnd | .ParagraphStart | .ParagraphEnd | .TextStart | .TextEnd
+}
+
+/// Deletes the selection, or if there is none, up to where the motion leads. At the end of a line or a paragraph
+/// that is one character, which joins two lines. At the start it is nothing.
+pub fn Editor.delete(mut editor: Editor, layout: FieldLayout, motion: Motion) {
+    editor.marked = .None
+    let (from, to) = editor.selection()
+    if from == to {
+        let at = editor.caret.at
+        let x = place_of(layout, editor.caret).x
+        let target = match motion {
+            .WordLeft | .WordBack => word_start_before(editor.text, at, true),
+            .WordRight | .WordForward => word_end_after(editor.text, at, true),
+            _ => target_of(layout, editor.text, editor.caret, motion, x, false).at,
+        }
+        if target == at && motion is .LineRight | .LineEnd | .ParagraphEnd | .TextEnd { target = neighbor_of(layout, at, false) }
+        from = std.num.min(at, target)
+        to = std.num.max(at, target)
+        if from == to { return }
+        // Only the characters before the caret are undone together.
+        let is_character = motion is .Left | .Back
+        editor.change(from, to, "", is_character)
+        return
+    }
+    editor.insert("", .None)
+}
+
+/// The mouse button goes down. The second click selects a word, the third one a paragraph. With shift, the nearer end
+/// of the selection moves.
+pub fn Editor.press(mut editor: Editor, layout: FieldLayout, x: i64, y: i64, clicks: u32, extends: bool) {
+    editor.marked = .None
+    let caret = layout.caret_at(x, y)
+    if extends {
+        let (from, to) = editor.selection()
+        let is_first = caret.at < from || (caret.at < to && caret.at - from < to - caret.at)
+        editor.anchor = if is_first { to } else { from }
+        editor.caret = caret
+        editor.unit = .Char
+    } else {
+        editor.unit = if clicks <= 1 { .Char } else if clicks == 2 { .Word } else { .Paragraph }
+        editor.pressed = editor.unit_at(layout, x, y)
+        editor.anchor = editor.pressed.0
+        editor.caret = if editor.unit is .Char { caret } else { Caret { at: editor.pressed.1, side: .Before } }
+    }
+    editor.goal = .None
+}
+
+/// The mouse moves with the button down. The selection grows by what the click selected: letters, words or paragraphs.
+pub fn Editor.drag(mut editor: Editor, layout: FieldLayout, x: i64, y: i64) {
+    if editor.unit is .Char {
+        editor.caret = layout.caret_at(x, y)
+    } else {
+        let (from, to) = editor.unit_at(layout, x, y)
+        let is_back = from < editor.pressed.0
+        editor.anchor = if is_back { editor.pressed.1 } else { editor.pressed.0 }
+        editor.caret = if is_back { Caret { at: from, side: .After } } else { Caret { at: std.num.max(to, editor.pressed.1), side: .Before } }
+    }
+    editor.goal = .None
+}
+
+priv fn Editor.unit_at(editor: Editor, layout: FieldLayout, x: i64, y: i64) -> (u64, u64) {
+    match editor.unit {
+        .Char => {
+            let at = layout.caret_at(x, y).at
+            (at, at)
+        }
+        .Word => word_around(editor.text, layout.char_at(x, y)),
+        .Paragraph => {
+            let (from, to) = paragraph_around(editor.text, layout.char_at(x, y))
+            // With its line end, as on the Mac.
+            (from, std.num.min(to + 1, editor.text.len()))
+        }
+    }
+}
+
+/// Returns whether there was something to undo.
+pub fn Editor.undo(mut editor: Editor) -> bool {
+    editor.marked = .None
+    let change = editor.done.pop() ?? { return false }
+    editor.size -= change.removed.len() + change.inserted.len()
+    editor.put(change.at, change.at + change.inserted.len(), change.removed)
+    editor.anchor = change.anchor
+    editor.caret = change.caret
+    editor.undone.push(change)
+    editor.goal = .None
+    true
+}
+
+pub fn Editor.redo(mut editor: Editor) -> bool {
+    editor.marked = .None
+    let change = editor.undone.pop() ?? { return false }
+    editor.size += change.removed.len() + change.inserted.len()
+    editor.put(change.at, change.at + change.removed.len(), change.inserted)
+    editor.put_caret(change.at + change.inserted.len())
+    editor.done.push(change)
+    true
+}
+
+/// The part that a new text takes the place of.
+priv fn Editor.replaced(editor: Editor, replaces: Option<(u64, u64)>) -> (u64, u64) {
+    let (from, to) = replaces ?? { editor.marked ?? { editor.selection() } }
+    let start = character_start(editor.text, from)
+    (start, std.num.max(start, character_start(editor.text, to)))
+}
+
+/// What a text from outside becomes in this field.
+priv fn Editor.pasted(editor: Editor, text: str) -> str {
+    if editor.is_multiline || !(text.contains("\n") || text.contains("\r")) { return editor.allowed(text) }
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n")
+    let end = lines.len()
+    while end > 0 && lines.byte(end - 1) == 10 { end -= 1 }
+    let kept = lines[0..end].clone()
+    kept.replace("\n", " ")
+}
+
+/// Changes the text and notes how to undo it. The caret goes to the end of what is new. With `joins`, a change at the
+/// end of what the last step put there belongs to it, as typing and taking back do.
+priv fn Editor.change(mut editor: Editor, from: u64, to: u64, text: str, joins: bool) {
+    if from == to && text.is_empty() { return }
+    let removed = editor.text[from..to].clone()
+    editor.undone.clear()
+    if !(joins && editor.is_open && join_last(mut editor, from, to, removed, text)) {
+        editor.size += text.len() + removed.len()
+        editor.done.push(Change { at: from, removed, inserted: text.clone(), anchor: editor.anchor, caret: editor.caret })
+        editor.is_open = joins
+    }
+    editor.put(from, to, text)
+    editor.put_caret(from + text.len())
+    // The caret stays beside the letter before it, also where a line ends.
+    editor.caret = caret_before(editor.text, editor.caret.at)
+    forget_oldest(mut editor)
+}
+
+/// Puts a change into the last step. Returns false if it is at another place.
+priv fn join_last(mut editor: Editor, from: u64, to: u64, removed: str, text: str) -> bool {
+    if editor.done.is_empty() { return false }
+    let last = editor.done.len() - 1
+    let at = editor.done[last].at
+    let length = editor.done[last].inserted.len()
+    if from >= at && to == at + length {
+        if from < to { editor.done[last].inserted = editor.done[last].inserted[0..from - at].clone() }
+        editor.done[last].inserted.push(text)
+        editor.size -= removed.len()
+        editor.size += text.len()
+        // All that was typed is taken back, and nothing was there before it.
+        if editor.done[last].inserted.is_empty() && editor.done[last].removed.is_empty() {
+            editor.done.truncate(last)
+            editor.is_open = false
+        }
+        return true
+    }
+    if to != at || length > 0 { return false }
+    editor.done[last].removed = "$removed${editor.done[last].removed}"
+    editor.done[last].at = from
+    editor.size += removed.len()
+    true
+}
+
+priv fn forget_oldest(mut editor: Editor) {
+    let count: u64 = 0
+    while editor.done.len() - count > MOST_CHANGES || (editor.size > MOST_CHANGED_BYTES && editor.done.len() - count > 1) {
+        editor.size -= editor.done[count].removed.len() + editor.done[count].inserted.len()
+        count += 1
+    }
+    if count > 0 { editor.done.drop_front(count) }
+}
+
+priv fn Editor.put(mut editor: Editor, from: u64, to: u64, text: str) {
+    editor.text = "${editor.text[0..from]}$text${editor.text[to..editor.text.len()]}"
+    // What a click selected was in the old text, so dragging goes on by letters.
+    editor.unit = .Char
+}
+
+priv fn Editor.put_caret(mut editor: Editor, at: u64) {
+    editor.anchor = at
+    editor.caret = Caret { at, side: .After }
+    editor.goal = .None
+}
+
+/// A caret beside the letter before it. After a line end there is none.
+priv fn caret_before(text: str, at: u64) -> Caret {
+    Caret { at, side: if at > 0 && text.byte(at - 1) != 10 { .Before } else { .After } }
+}
+
+/// The end of the first character.
+priv fn first_end(text: str) -> u64 {
+    let clusters = Clusters {}
+    let at: u64 = 0
+    while at < text.len() {
+        let char = std.text.decode_char(text, at)
+        if starts_cluster(mut clusters, properties(char.c), at == 0) && at > 0 { return at }
+        at += char.len
+    }
+    at
+}
+
+/// The offset itself, or the start of the code point that it is in.
+priv fn character_start(text: str, offset: u64) -> u64 {
+    if offset >= text.len() { return text.len() }
+    let at = offset
+    while at > 0 && (text.byte(at) & 0xC0) == 0x80 { at -= 1 }
+    at
+}

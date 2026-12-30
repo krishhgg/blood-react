@@ -1,0 +1,344 @@
+/// From offsets to places on the lines and back.
+namespace breact.text
+
+/// Between two lines, an offset can be at the end of the first one or at the start of the second one.
+@derive(Copy, Eq, Show)
+pub enum Side { Before, After }
+
+@derive(Copy, Eq, Show)
+pub struct Caret {
+    pub at: u64
+    /// The character that it stays with.
+    pub side: Side
+}
+
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub line: u64
+    /// From the left and the top of the text.
+    pub x: i64
+    pub baseline: i64
+}
+
+/// A part of a line in one span and one direction, to be drawn from `x` on.
+@derive(Copy, Eq, Show)
+pub struct Fragment {
+    pub line: u32
+    pub span: u32
+    /// The part of the text.
+    pub from: u32
+    pub to: u32
+    pub is_right_to_left: bool
+    /// The left end.
+    pub x: i64
+    pub width: i64
+    /// The width of a hyphen after its end, which is at its left if it runs from right to left. Or 0.
+    pub hyphen: i64
+    /// Instead of a part of the text, an ellipsis in the font of the first span.
+    pub is_ellipsis: bool = false
+}
+
+/// What happens to a line that is too long.
+@derive(Copy, Eq, Show)
+pub enum Overflow { Clip, Ellipsis }
+
+/// A selected part of a line. It is as high as the line.
+@derive(Copy, Eq, Show)
+pub struct Selected {
+    pub line: u32
+    pub x: i64
+    pub width: i64
+}
+
+/// A part of a line in one span and one direction. Stops from `from` to `to`.
+@derive(Copy)
+priv struct Piece {
+    from: u64
+    to: u64
+    span: u32
+    level: u8
+    /// The widths of all before it in the text, which tabs need.
+    start: i64
+    width: i64
+    hyphen: i64 = 0
+    /// Its left end, with the hyphen.
+    x: i64 = 0
+}
+
+/// White space that collapses is gone at the end of a line.
+priv fn visible_end(paragraph: Paragraph, line: Line) -> u64 {
+    if collapses(paragraph.content.white_space) { line.dropped.to_u64() } else { line.to.to_u64() }
+}
+
+/// The parts of a line from left to right.
+priv fn pieces_of(paragraph: Paragraph, lines: Lines, line: Line, align: Align) -> Vec<Piece> {
+    let pieces = pieces_in_text(paragraph, line)
+    if line.hyphen > 0 { for piece in mut pieces { if piece.to == line.spaces.to_u64() { piece.hyphen = line.hyphen } } }
+    reorder(mut pieces)
+    let x = line_left(paragraph, lines, line, align)
+    for piece in mut pieces {
+        piece.x = x
+        x += piece.width + piece.hyphen
+    }
+    pieces
+}
+
+priv fn pieces_in_text(paragraph: Paragraph, line: Line) -> Vec<Piece> {
+    let end = visible_end(paragraph, line)
+    // Browsers leave the spaces of `break-spaces` in their direction, but not at the end of the text.
+    let is_reset = !(paragraph.content.white_space is .BreakSpaces) || end == paragraph.stops.len()
+    let spaces = if is_reset { spaces_from(paragraph, line.from.to_u64(), end) } else { end }
+    let pieces: Vec<Piece> = []
+    let from = line.from.to_u64()
+    let x: i64 = 0
+    while from < end {
+        let span = paragraph.stops[from].span
+        let level = level_at(paragraph, from, spaces)
+        let (to, start) = (from, x)
+        while to < end && !(line.hyphen > 0 && to > from && to == line.spaces.to_u64()) && paragraph.stops[to].span == span && level_at(paragraph, to, spaces) == level {
+            x += advance_at(paragraph, to, x)
+            to += 1
+        }
+        pieces.push(Piece { from, to, span, level, start, width: x - start })
+        from = to
+    }
+    pieces
+}
+
+/// Where the white space at the end of a line starts. By rule L1 it follows the base direction.
+priv fn spaces_from(paragraph: Paragraph, from: u64, end: u64) -> u64 {
+    let (at, spaces) = (end, end)
+    while at > from {
+        at -= 1
+        let class = bidi_class(properties(std.text.decode_char(paragraph.content.text, paragraph.stops[at].at.to_u64()).c))
+        if !is_bidi_space(class) { break }
+        // A soft hyphen and other marks only count together with white space.
+        if !is_ignored(class) { spaces = at }
+    }
+    spaces
+}
+
+priv fn level_at(paragraph: Paragraph, stop: u64, spaces: u64) -> u8 { if stop < spaces { paragraph.stops[stop].level } else { 0 } }
+
+/// L2: from the highest level down to 1, all parts of this level or a higher one change their order.
+priv fn reorder(mut pieces: Vec<Piece>) {
+    let level: u8 = 0
+    for piece in pieces { level = std.num.max(level, piece.level) }
+    while level > 0 {
+        let from: u64 = 0
+        while from < pieces.len() {
+            let to = from
+            while to < pieces.len() && pieces[to].level >= level { to += 1 }
+            reverse(mut pieces, from, to)
+            from = to + 1
+        }
+        level -= 1
+    }
+}
+
+priv fn reverse(mut pieces: Vec<Piece>, from: u64, to: u64) {
+    let (low, high) = (from, to)
+    while low + 1 < high {
+        high -= 1
+        let piece = pieces[low]
+        pieces[low] = pieces[high]
+        pieces[high] = piece
+        low += 1
+    }
+}
+
+/// Where a stop in a piece starts, or where the piece ends.
+priv fn x_in(paragraph: Paragraph, piece: Piece, stop: u64) -> i64 {
+    let before = width_between(paragraph, piece.from, stop, piece.start)
+    if is_odd(piece.level) { piece.x + piece.hyphen + piece.width - before } else { piece.x + before }
+}
+
+/// What to draw, from left to right. Carets and selections know nothing of an ellipsis: they are where the text
+/// would be without one, as in browsers.
+pub fn Paragraph.fragments(paragraph: Paragraph, lines: Lines, align: Align, overflow: Overflow) -> Vec<Fragment> {
+    let found: Vec<Fragment> = []
+    for number in 0..lines.lines.len() {
+        let (pieces, ellipsis) = shown_pieces(paragraph, lines, number, align, overflow)
+        for piece in pieces {
+            let is_right_to_left = is_odd(piece.level)
+            found.push(Fragment {
+                line: number.to_u32(),
+                span: piece.span,
+                from: offset_of(paragraph, piece.from).to_u32(),
+                to: offset_of(paragraph, piece.to).to_u32(),
+                is_right_to_left,
+                x: piece.x + (if is_right_to_left { piece.hyphen } else { 0 }),
+                width: piece.width,
+                hyphen: piece.hyphen,
+            })
+        }
+        if ellipsis is .Some(x) {
+            let at = offset_of(paragraph, lines.lines[number].to.to_u64()).to_u32()
+            found.push(Fragment { line: number.to_u32(), span: 0, from: at, to: at, is_right_to_left: false, x, width: paragraph.spans[0].ellipsis.to_i64(), hyphen: 0, is_ellipsis: true })
+        }
+    }
+    found
+}
+
+/// The parts of a line that are drawn, from left to right, and where an ellipsis starts after them.
+priv fn shown_pieces(paragraph: Paragraph, lines: Lines, number: u64, align: Align, overflow: Overflow) -> (Vec<Piece>, Option<i64>) {
+    let line = lines.lines[number]
+    let pieces = pieces_of(paragraph, lines, line, align)
+    let is_cut = (lines.is_cut && number + 1 == lines.lines.len()) || (overflow is .Ellipsis && !fits(line.width - line.hanging, lines.width))
+    if !is_cut { return (pieces, .None) }
+    pieces = cut_pieces(paragraph, pieces, lines.width - paragraph.spans[0].ellipsis.to_i64())
+    let x = if pieces.is_empty() { line_left(paragraph, lines, line, align) } else { right_of(pieces[pieces.len() - 1]) }
+    (pieces, .Some(x))
+}
+
+priv fn right_of(piece: Piece) -> i64 { piece.x + piece.width + piece.hyphen }
+
+/// What is left of a line up to `right`. The first character stays, even if it is too wide.
+priv fn cut_pieces(paragraph: Paragraph, pieces: [Piece], right: i64) -> Vec<Piece> {
+    let kept: Vec<Piece> = []
+    for piece in pieces {
+        if right_of(piece) <= right {
+            kept.push(piece)
+            continue
+        }
+        let part = cut_piece(paragraph, piece, right, kept.is_empty())
+        if part.from < part.to { kept.push(part) }
+        break
+    }
+    kept
+}
+
+/// The left part of a piece. From right to left, that is the end of its text.
+priv fn cut_piece(paragraph: Paragraph, piece: Piece, right: i64, is_first: bool) -> Piece {
+    let is_left = is_odd(piece.level)
+    let part = Piece { width: 0, hyphen: if is_left { piece.hyphen } else { 0 }, ..piece }
+    if is_left { part.from = piece.to } else { part.to = piece.from }
+    // The next letters of a ligature go with the first one.
+    let (width, at) = (0i64, if is_left { piece.to } else { piece.from })
+    while at != (if is_left { piece.from } else { piece.to }) {
+        let stop = if is_left { at - 1 } else { at }
+        width += advance_at(paragraph, stop, piece.start + width)
+        at = if is_left { stop } else { stop + 1 }
+        if at < piece.to && paragraph.stops[at].is_joined { continue }
+        if part.x + part.hyphen + width > right && !(is_first && part.width == 0) { break }
+        part.width = width
+        if is_left { part.from = at } else { part.to = at }
+    }
+    part
+}
+
+/// Where a caret stands. Where the direction changes, it is beside the part from left to right, as in Chromium.
+/// The start and the end of a line count as one. Between two of those, the side decides.
+pub fn Paragraph.place(paragraph: Paragraph, lines: Lines, align: Align, caret: Caret) -> Place {
+    if lines.lines.is_empty() { return Place { line: 0, x: 0, baseline: 0 } }
+    let stop = stop_at(paragraph, caret.at)
+    let is_before = stop > 0 && (caret.side == .Before || stop == paragraph.stops.len())
+    let line = lines.lines.len() - 1
+    while line > 0 && lines.lines[line].from.to_u64() > stop - (if is_before { 1 } else { 0 }) { line -= 1 }
+    let found = lines.lines[line]
+    Place { line, x: x_of(paragraph, lines, found, align, stop, caret.side), baseline: found.baseline }
+}
+
+priv fn x_of(paragraph: Paragraph, lines: Lines, line: Line, align: Align, stop: u64, side: Side) -> i64 {
+    let at = std.num.min(stop, visible_end(paragraph, line))
+    let left = line_left(paragraph, lines, line, align)
+    let right = left
+    let (before, after): (Option<Piece>, Option<Piece>) = (.None, .None)
+    for piece in pieces_of(paragraph, lines, line, align) {
+        right += piece.width + piece.hyphen
+        if piece.from < at && at <= piece.to { before = .Some(piece) }
+        if piece.from <= at && at < piece.to { after = .Some(piece) }
+    }
+    let takes_before = if runs_left(before) == runs_left(after) { side == .Before } else { runs_left(after) }
+    if takes_before {
+        if before is .Some(piece) { x_in(paragraph, piece, at) } else { left }
+    } else {
+        if after is .Some(piece) { x_in(paragraph, piece, at) } else { right }
+    }
+}
+
+priv fn runs_left(piece: Option<Piece>) -> bool { if piece is .Some(found) { is_odd(found.level) } else { false } }
+
+/// The last stop that starts at or before an offset.
+priv fn stop_at(paragraph: Paragraph, at: u64) -> u64 {
+    if at >= paragraph.content.text.len() { return paragraph.stops.len() }
+    let low: u64 = 0
+    let high = paragraph.stops.len()
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if paragraph.stops[middle].at.to_u64() <= at { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// The caret that is nearest to a point. Above and below the text, the first and the last line count.
+pub fn Paragraph.caret_at(paragraph: Paragraph, lines: Lines, align: Align, x: i64, y: i64) -> Caret {
+    let line: u64 = 0
+    while line + 1 < lines.lines.len() && lines.lines[line].top + lines.lines[line].height <= y { line += 1 }
+    let pieces = if line < lines.lines.len() { pieces_of(paragraph, lines, lines.lines[line], align) } else { [] }
+    if pieces.is_empty() { return Caret { at: 0, side: .After } }
+    let nearest: u64 = 0
+    for i in 0..pieces.len() {
+        if pieces[i].x <= x && pieces[i].width > 0 { nearest = i }
+    }
+    let (stop, side) = beside_left_to_right(paragraph, pieces, nearest, stop_near(paragraph, pieces[nearest], x), lines.lines[line], visible_end(paragraph, lines.lines[line]))
+    // After the last character of a line starts the next one.
+    let is_wrapped = stop == lines.lines[line].to.to_u64() && line + 1 < lines.lines.len()
+    Caret { at: offset_of(paragraph, stop), side: if is_wrapped { .Before } else { side } }
+}
+
+/// The stop in a piece, or its end, that is nearest to x.
+priv fn stop_near(paragraph: Paragraph, piece: Piece, x: i64) -> u64 {
+    // From the start of the piece, which can be at its right.
+    let distance = if is_odd(piece.level) { piece.x + piece.hyphen + piece.width - x } else { x - piece.x }
+    let passed: i64 = 0
+    for stop in piece.from..piece.to {
+        let advance = advance_at(paragraph, stop, piece.start + passed)
+        if paragraph.stops[stop].kind == .Newline || distance < passed + advance / 2 { return stop }
+        passed += advance
+    }
+    piece.to
+}
+
+/// The two sides of a place where the direction changes are different offsets. This gives the one of the part
+/// from left to right, for a stop in `pieces[at]`.
+priv fn beside_left_to_right(paragraph: Paragraph, pieces: [Piece], at: u64, stop: u64, line: Line, end: u64) -> (u64, Side) {
+    let piece = pieces[at]
+    let own = (stop, if stop == piece.to { Side.Before } else { Side.After })
+    let is_end = stop == piece.to || (stop >= end_of(paragraph, piece) && piece.hyphen == 0)
+    if !is_odd(piece.level) || (stop > piece.from && !is_end) { return own }
+    if is_end {
+        if at == 0 { return (line.from.to_u64(), .After) }
+        return if is_odd(pieces[at - 1].level) { own } else { (end_of(paragraph, pieces[at - 1]), .Before) }
+    }
+    if at + 1 == pieces.len() { return (end, .After) }
+    if is_odd(pieces[at + 1].level) { own } else { (pieces[at + 1].from, .After) }
+}
+
+/// The end of a piece without the marks there that have no width.
+priv fn end_of(paragraph: Paragraph, piece: Piece) -> u64 {
+    let end = piece.to
+    while end > piece.from && paragraph.stops[end - 1].advance == 0 && paragraph.stops[end - 1].kind != .Tab { end -= 1 }
+    end
+}
+
+/// The parts of the lines between two offsets, from left to right in each line. Half a character counts as one.
+pub fn Paragraph.selection(paragraph: Paragraph, lines: Lines, align: Align, from: u64, to: u64) -> Vec<Selected> {
+    let found: Vec<Selected> = []
+    let first = stop_at(paragraph, from)
+    let end = stop_at(paragraph, to)
+    if end < paragraph.stops.len() && offset_of(paragraph, end) < to { end += 1 }
+    for number in 0..lines.lines.len() {
+        let line = lines.lines[number]
+        if line.to.to_u64() <= first || line.from.to_u64() >= end { continue }
+        for piece in pieces_of(paragraph, lines, line, align) {
+            let (start, stop) = (std.num.max(piece.from, first), std.num.min(piece.to, end))
+            if start >= stop { continue }
+            let (a, b) = (x_in(paragraph, piece, start), x_in(paragraph, piece, stop))
+            // A hyphen at the end belongs to the soft hyphen.
+            if stop == piece.to { b += if is_odd(piece.level) { -piece.hyphen } else { piece.hyphen } }
+            if a != b { found.push(Selected { line: number.to_u32(), x: std.num.min(a, b), width: std.num.max(a, b) - std.num.min(a, b) }) }
+        }
+    }
+    found
+}

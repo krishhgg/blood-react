@@ -1,0 +1,393 @@
+namespace breact.text
+
+/// All letters are 10 px wide, 8 px above the baseline and 2 px below.
+priv fn test_span() -> Span { Span { ascent: 8_000, descent: 2_000, line_height: .Px(20_000), space: 10_000, least_tab: 5_000, hyphen: 10_000, ellipsis: 10_000 } }
+
+priv fn paragraph(white_space: WhiteSpace, text: str) -> Paragraph { paragraph_of(white_space, [test_span()], [(0, text.clone())]) }
+
+/// Ideographs come from a second font, which is higher.
+priv fn paragraph_of(white_space: WhiteSpace, move spans: Vec<Span>, texts: Vec<(u32, str)>) -> Paragraph {
+    let content = Content.new(white_space, texts)
+    let clusters: Vec<Cluster> = []
+    let at: u64 = 0
+    for char in content.text.chars() {
+        let is_shown = char != 10 && char != 13 && char != 0xAD && line_class(properties(char)) != LINE_CM
+        clusters.push(Cluster { from: at.to_u32(), advance: if is_shown { 10_000 } else { 0 }, metrics: if char >= 0x4E00 && char < 0xA000 { 1 } else { 0 } })
+        at += std.text.decode_char(content.text, at).len
+    }
+    Paragraph.new(move content, move spans, [Metrics { ascent: 11_000, descent: 3_000, line_gap: 3_000 }], clusters)
+}
+
+/// The lines with a `|` between them.
+priv fn broken(white_space: WhiteSpace, text: str, width: i64) -> str {
+    let found = paragraph(white_space, text)
+    let lines = found.lines(width, .None)
+    let parts: Vec<str> = []
+    for i in 0..lines.lines.len() {
+        let (from, to) = found.line_range(lines.lines[i])
+        parts.push("${found.content.text[from..to]}${if lines.lines[i].hyphen > 0 { "-" } else { "" }}")
+    }
+    std.text.join(parts, "|")
+}
+
+test "white space collapses across spans" {
+    let content = Content.new(.Normal, [(0, "  a \n"), (1, " \tb "), (0, " c")])
+    assert content.text == "a b c"
+    assert content.runs == [Run { from: 0, span: 0 }, Run { from: 2, span: 1 }, Run { from: 4, span: 0 }]
+}
+
+test "offsets lead to the original and back" {
+    let content = Content.new(.Normal, [(0, "  a  b")])
+    assert content.text == "a b"
+    assert content.source_offset(0) == 2 && content.source_offset(1) == 3 && content.source_offset(2) == 5
+    assert content.text_offset(0) == 0 && content.text_offset(3) == 1 && content.text_offset(4) == 2 && content.text_offset(5) == 2
+}
+
+test "words wrap at spaces" {
+    assert broken(.Normal, "aa bb cc", 50_000) == "aa bb |cc"
+    // A line can be 1/64 px too long.
+    assert broken(.Normal, "aa bb cc", 49_985) == "aa bb |cc"
+    assert broken(.Normal, "aa bb cc", 49_984) == "aa |bb |cc"
+    assert broken(.Nowrap, "aa bb cc", 10_000) == "aa bb cc"
+    assert broken(.Normal, "abcdef gh", 30_000) == "abcdef |gh"
+}
+
+test "line ends in the text" {
+    assert broken(.PreLine, "a  b\n\nc\n", 90_000) == "a b\n|\n|c\n"
+    assert broken(.Pre, "a  b\nc", 10_000) == "a  b\n|c"
+    // As in Chromium, a carriage return alone ends no line.
+    for white_space in [WhiteSpace.Pre, WhiteSpace.PreWrap, WhiteSpace.BreakSpaces] {
+        assert broken(white_space, "ab\r\ncd\r\n", 90_000) == "ab\r\n|cd\r\n" && broken(white_space, "ab\rcd", 90_000) == "ab\rcd"
+    }
+    assert paragraph(.Pre, "ab\r\ncd").widths() == (20_000, 20_000)
+}
+
+test "a line may end after a separator of Unicode, but does not have to" {
+    for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        assert broken(.Normal, "ab${separator}cd", 90_000) == "ab${separator}cd"
+        assert broken(.Normal, "ab${separator}cd", 30_000) == "ab$separator|cd"
+        assert broken(.Normal, "ab${separator}\u{201D}c", 0) == "ab$separator|\u{201D}c"
+        assert broken(.Normal, "ab$separator cd", 0) == "ab$separator |cd"
+        assert broken(.Pre, "ab${separator}cd", 0) == "ab${separator}cd"
+    }
+    assert broken(.Normal, "ab\u{B}cd\u{C}ef", 0) == "ab\u{B}cd\u{C}ef"
+}
+
+test "a soft hyphen needs room for its hyphen" {
+    assert broken(.Normal, "ab\u{AD}cd\u{AD}ef", 50_000) == "ab\u{AD}cd\u{AD}-|ef"
+    assert broken(.Normal, "ab\u{AD}cd\u{AD}ef", 40_000) == "ab\u{AD}-|cd\u{AD}ef"
+}
+
+test "a soft hyphen before white space shows its hyphen too" {
+    let text = "x abcdef\u{AD} ghi"
+    assert broken(.Normal, text, 90_000) == "x abcdef\u{AD} -|ghi" && broken(.Normal, text, 89_000) == "x |abcdef\u{AD} -|ghi"
+    assert paragraph(.Normal, text).widths() == (70_000, 120_000)
+    // With `break-spaces` the space itself is at the end of the line, and at a line end in the text nothing was broken.
+    assert broken(.BreakSpaces, text, 90_000) == "x abcdef\u{AD} |ghi"
+    assert broken(.PreWrap, "ab\u{AD}\ncd", 90_000) == "ab\u{AD}\n|cd"
+    let kept = paragraph(.PreWrap, "ab\u{AD}  cd")
+    let shown: Vec<str> = []
+    for part in kept.fragments(kept.lines(40_000, .None), .Left, .Clip) { shown.push("${part.from}-${part.to}${part.x / 1_000}+${part.width / 1_000}+${part.hyphen / 1_000}") }
+    assert std.text.join(shown, " ") == "0-40+20+10 4-630+20+0 6-80+20+0"
+}
+
+test "a text fits in the width that it reports" {
+    for text in ["aa bb cc", "日本語、です", "ab\u{AD}cd", "a\tb c", "x 👋🏽 y"] {
+        let found = paragraph(.PreWrap, text)
+        let (min, max) = found.widths()
+        assert found.lines(max, .None).lines.len() == 1
+        for line in found.lines(min, .None).lines { assert line.width <= min || line.width - 10_000 <= min }
+    }
+}
+
+test "the smallest width breaks where lines do" {
+    // Chromium does not count the break after a hyphen that starts a span, but its lines have it.
+    let found = paragraph_of(.Normal, [test_span(), test_span()], [(0, "abcd"), (1, "-1")])
+    assert found.widths().0 == 50_000 && found.lines(0, .None).lines.len() == 2
+}
+
+test "white space at the end of a line" {
+    let kept = paragraph(.PreWrap, "aa   bb  ")
+    assert kept.widths() == (20_000, 90_000)
+    let lines = kept.lines(30_000, .None)
+    assert lines.lines.len() == 2 && lines.lines[0].width == 20_000 && lines.lines[1].width == 40_000
+}
+
+test "an ideographic space hangs but is never dropped" {
+    // In Chromium it does not hang. Both browsers count it for the widths of a text.
+    let found = paragraph(.Normal, "ab\u{3000}cd\u{3000}")
+    assert found.widths() == (30_000, 60_000)
+    let lines = found.lines(20_000, .None)
+    assert lines.lines.len() == 2 && lines.lines[0].width == 20_000 && lines.lines[1].width == 20_000
+    let fragments = found.fragments(lines, .Left, .Clip)
+    assert fragments[0].width == 30_000 && fragments[1].width == 30_000
+    assert paragraph(.BreakSpaces, "ab\u{3000}\u{3000}").lines(30_000, .None).lines.len() == 2
+}
+
+test "other wide spaces are like letters that a line can end after" {
+    let found = paragraph(.Normal, "ab\u{2003}cd\u{2003}")
+    assert found.widths() == (30_000, 60_000)
+    assert found.lines(30_000, .None).lines[0].width == 30_000
+}
+
+test "white space that sticks out does not move the line" {
+    let found = paragraph(.PreWrap, "ab  \t  ")
+    let lines = found.lines(40_000, .None)
+    assert found.fragments(lines, .Right, .Clip)[0].x == 0
+    assert found.fragments(found.lines(40_000, .None), .Center, .Clip)[0].x == 0
+}
+
+test "tabs go to the next stop with enough room" {
+    let widths: Vec<i64> = []
+    for text in ["\t", "a\t", "aaaaaaaa\t"] { widths.push(paragraph(.Pre, text).widths().1) }
+    assert widths == [80_000, 80_000, 160_000]
+    let narrow = Span { least_tab: 10_001, ..test_span() }
+    assert paragraph_of(.Pre, [narrow], [(0, "aaaaaaa\t")]).widths().1 == 160_000
+}
+
+test "a tab that hangs does not move the letters before it to the next line" {
+    assert broken(.PreWrap, "aa \tbb", 50_000) == "aa \t|bb" && broken(.PreWrap, "aa \tbb", 100_000) == "aa \tbb"
+}
+
+test "a line is as high as its spans" {
+    let large = Span { parent: 0, line_height: .Px(41_000), ..test_span() }
+    let found = paragraph_of(.Normal, [test_span(), large], [(0, "a "), (1, "b"), (0, " c")])
+    let lines = found.lines(10_000, .None)
+    assert lines.lines.len() == 3
+    assert lines.height == 81_000
+    // 31 px are left over, and 15 of them go above.
+    assert lines.lines[1].baseline == 20_000 + 23_000
+}
+
+test "half of what a line height adds is rounded down to device px" {
+    // 11 px are left over around the letters, and 7 px are missing.
+    let cases: [(i32, i64, i64); 4] = [(1_000, 13_000, 4_000), (500, 13_500, 4_500), (333, 8_000 + 16 * 333, 8_000 - 11 * 333), (0, 13_500, 4_500)]
+    for (device_px, above, below) in cases {
+        for (height, baseline) in [(21_000i32, above), (3_000, below)] {
+            let span = Span { device_px, line_height: .Px(height), ..test_span() }
+            let lines = paragraph_of(.Normal, [span], [(0, "a")]).lines(90_000, .None)
+            assert lines.height == height.to_i64() && lines.lines[0].baseline == baseline
+        }
+    }
+    // A fallback font has the device px of the span.
+    let normal = Span { device_px: 500, line_height: .Normal, ..test_span() }
+    assert paragraph_of(.Normal, [normal], [(0, "中")]).lines(90_000, .None).lines[0].baseline == 12_500
+}
+
+/// The heights of the lines in px.
+priv fn heights(white_space: WhiteSpace, texts: Vec<(u32, str)>, width: i64) -> Vec<i64> {
+    let large = Span { line_height: .Px(41_000), ..test_span() }
+    // The last span is in the large one.
+    let found = paragraph_of(white_space, [test_span(), large, Span { parent: 1, ..test_span() }], texts)
+    let all: Vec<i64> = []
+    for line in found.lines(width, .None).lines { all.push(line.height / 1_000) }
+    all
+}
+
+test "a span of which nothing is left makes the line of what is before it higher" {
+    let cases: [Vec<(u32, str)>; 4] = [[(0, "abc "), (1, "\n"), (0, "def")], [(0, "abc "), (1, ""), (0, "def")], [(0, "abc"), (2, ""), (0, " def")], [(1, " "), (0, "abc def")]]
+    for texts in cases {
+        assert heights(.Normal, texts, 40_000) == [41, 20] && heights(.Normal, texts, 90_000) == [41]
+    }
+    assert heights(.Normal, [(0, "abc d"), (1, ""), (0, "ef")], 40_000) == [20, 41]
+    assert heights(.Normal, [(0, "abc def "), (1, " ")], 40_000) == [20, 41]
+    assert heights(.Normal, [(1, " ")], 40_000) == []
+    // After a line end in the text it is on the next line, if there is one.
+    assert heights(.Pre, [(0, "abc\n"), (1, ""), (0, "def")], 90_000) == [20, 41]
+    assert heights(.Pre, [(0, "abc"), (1, ""), (0, "\ndef")], 90_000) == [41, 20]
+    assert heights(.Pre, [(0, "abc\n"), (1, "")], 90_000) == [20]
+    assert heights(.Pre, [(0, "abc "), (1, "\n"), (0, "def")], 90_000) == [41, 20]
+}
+
+test "a line height of 0 is allowed" {
+    let flat = Span { line_height: .Px(0), ..test_span() }
+    let lines = paragraph_of(.Normal, [flat], [(0, "a b")]).lines(10_000, .None)
+    assert lines.lines.len() == 2 && lines.height == 0
+    assert lines.lines[0].baseline == 3_000 && lines.lines[1].baseline == 3_000
+}
+
+test "with a normal line height, each font in a line counts" {
+    let normal = Span { line_height: .Normal, ..test_span() }
+    // 8 + 2 px in the first font, and 11 + 3 px with a gap of 3 px in the other one.
+    let found = paragraph_of(.Normal, [normal], [(0, "ab 中文 cd")])
+    let heights: Vec<(i64, i64)> = []
+    for line in found.lines(20_000, .None).lines { heights.push((line.height, line.baseline)) }
+    assert heights == [(10_000, 8_000), (17_000, 22_000), (10_000, 35_000)]
+    // The first font still counts, and so does each span for itself.
+    let high = Span { ascent: 15_000, ..normal }
+    assert paragraph_of(.Normal, [high], [(0, "中")]).lines(90_000, .None).lines[0].height == 20_000
+    let fixed = paragraph_of(.Normal, [normal, test_span()], [(0, "a"), (1, "中")])
+    assert fixed.lines(90_000, .None).height == 20_000
+    assert paragraph_of(.Normal, [test_span(), normal], [(0, "中"), (1, "a")]).lines(90_000, .None).height == 20_000
+}
+
+test "an empty text has no lines" {
+    let found = paragraph(.Normal, " \n ")
+    let lines = found.lines(10_000, .None)
+    assert lines.lines.is_empty() && lines.height == 0 && found.widths() == (0, 0)
+    assert found.place(lines, .Left, Caret { at: 0, side: .After }).x == 0 && found.caret_at(lines, .Left, 5, 5).at == 0
+}
+
+/// The x of a caret in a text with one line.
+priv fn x_at(found: Paragraph, at: u64, side: Side) -> i64 { found.place(found.lines(1_000_000, .None), .Left, Caret { at, side }).x }
+
+test "carets" {
+    let found = paragraph(.Normal, "ab e\u{301}f gh")
+    let lines = found.lines(50_000, .None)
+    assert lines.lines.len() == 2
+    assert found.place(lines, .Left, Caret { at: 1, side: .After }) == Place { line: 0, x: 10_000, baseline: 13_000 }
+    // Inside of a character it stands before it.
+    assert x_at(found, 4, .After) == 30_000 && x_at(found, 6, .After) == 40_000
+    // At the end of the first line, at the start of the second one, and at the end of the text.
+    assert found.place(lines, .Right, Caret { at: 8, side: .Before }) == Place { line: 0, x: 50_000, baseline: 13_000 }
+    assert found.place(lines, .Right, Caret { at: 8, side: .After }) == Place { line: 1, x: 30_000, baseline: 33_000 }
+    assert found.place(lines, .Right, Caret { at: 10, side: .After }).x == 50_000
+    assert found.caret_at(lines, .Left, 4_999, -5) == Caret { at: 0, side: .After }
+    assert found.caret_at(lines, .Left, 5_000, 0) == Caret { at: 1, side: .After }
+    assert found.caret_at(lines, .Left, 36_000, 19_999) == Caret { at: 6, side: .After }
+    // Right of a line, the caret stays on it.
+    assert found.caret_at(lines, .Left, 99_000, 0) == Caret { at: 7, side: .Before }
+    assert found.caret_at(lines, .Left, 99_000, 99_000) == Caret { at: 10, side: .Before }
+}
+
+test "letters of a ligature share its width" {
+    let found = Paragraph.new(Content.new(.Normal, [(0, "ffi")]), [test_span()], [], [Cluster { from: 0, advance: 10_000 }])
+    assert drawn(found, 9_000, .None, .Ellipsis) == "ffi…"
+    assert x_at(found, 1, .After) == 3_333 && x_at(found, 2, .After) == 6_666 && x_at(found, 3, .After) == 10_000
+}
+
+test "a caret where the direction changes" {
+    // It looks like "ab גבא c".
+    let found = paragraph(.Normal, "ab אבג c")
+    assert x_at(found, 3, .After) == 30_000 && x_at(found, 5, .After) == 50_000 && x_at(found, 9, .After) == 60_000
+    let lines = found.lines(1_000_000, .None)
+    let offsets: Vec<u64> = []
+    for x in [29_000i64, 31_000, 36_000, 46_000, 59_000, 61_000] { offsets.push(found.caret_at(lines, .Left, x, 0).at) }
+    assert offsets == [3, 3, 7, 5, 9, 9]
+}
+
+test "a caret beside a number between letters from right to left" {
+    // It looks like "a 12 בא", and the place before "ב" is also the one after the last character.
+    let found = paragraph(.Normal, "a אב 12")
+    assert x_at(found, 7, .After) == 20_000
+    assert x_at(found, 9, .Before) == 40_000 && x_at(found, 9, .After) == 70_000
+    let lines = found.lines(1_000_000, .None)
+    assert found.caret_at(lines, .Left, 39_000, 0) == Caret { at: 9, side: .Before }
+    assert found.caret_at(lines, .Left, 69_000, 0) == Caret { at: 9, side: .After }
+}
+
+test "both ends of a line follow the base direction" {
+    let found = paragraph(.Normal, "אב גד")
+    assert x_at(found, 0, .After) == 0 && x_at(found, 9, .Before) == 50_000
+    let lines = found.lines(20_000, .None)
+    assert found.caret_at(lines, .Left, 1_000, 25_000) == Caret { at: 5, side: .After }
+    assert found.caret_at(lines, .Left, 19_000, 0) == Caret { at: 4, side: .After }
+    assert found.place(lines, .Left, Caret { at: 4, side: .After }) == Place { line: 0, x: 20_000, baseline: 13_000 }
+    assert found.place(lines, .Left, Caret { at: 4, side: .Before }) == Place { line: 0, x: 20_000, baseline: 13_000 }
+}
+
+test "a selection has a part for each direction" {
+    let found = paragraph(.Normal, "ab אבג c")
+    let lines = found.lines(1_000_000, .None)
+    assert found.selection(lines, .Left, 1, 5) == [Selected { line: 0, x: 10_000, width: 20_000 }, Selected { line: 0, x: 50_000, width: 10_000 }]
+    assert found.selection(lines, .Left, 3, 3).is_empty()
+    let wrapped = found.lines(30_000, .None)
+    assert found.selection(wrapped, .Left, 0, 11).len() == 3
+}
+
+test "fragments from right to left" {
+    let found = paragraph_of(.Normal, [test_span(), test_span()], [(0, "a אב"), (1, "גד"), (0, " 12")])
+    let shown: Vec<str> = []
+    for part in found.fragments(found.lines(1_000_000, .None), .Left, .Clip) { shown.push("${found.content.text[part.from.to_u64()..part.to.to_u64()]}@${part.x}") }
+    // The number belongs to the letters before it, and runs from left to right in them.
+    assert std.text.join(shown, " ") == "a @0 12@20000  @40000 גד@50000 אב@70000"
+}
+
+test "a hyphen is at the left of letters from right to left" {
+    let found = paragraph(.Normal, "אב\u{AD}גד")
+    let part = found.fragments(found.lines(30_000, .None), .Left, .Clip)[0]
+    assert part.is_right_to_left && part.x == 10_000 && part.width == 20_000 && part.hyphen == 10_000
+}
+
+test "spaces of break-spaces at a wrapped line end keep their direction" {
+    let found = paragraph(.BreakSpaces, "אב גד ")
+    let lines = found.lines(30_000, .None)
+    // "אב " and "גד ". Only the end of the text follows the base direction.
+    let shown: Vec<(u32, u32, i64)> = []
+    for part in found.fragments(lines, .Left, .Clip) { shown.push((part.line, part.from, part.x)) }
+    assert shown == [(0, 0, 0), (1, 5, 0), (1, 9, 20_000)]
+}
+
+/// What is drawn of a text, line by line.
+priv fn drawn(found: Paragraph, width: i64, max_lines: Option<u32>, overflow: Overflow) -> str {
+    let shown = ""
+    let line: u32 = 0
+    for part in found.fragments(found.lines(width, max_lines), .Left, overflow) {
+        while line < part.line {
+            shown.push("|")
+            line += 1
+        }
+        shown.push(if part.is_ellipsis { "…" } else { found.content.text[part.from.to_u64()..part.to.to_u64()] })
+        if part.hyphen > 0 { shown.push("-") }
+    }
+    shown
+}
+
+test "a line that is too long ends in an ellipsis" {
+    let found = paragraph(.Normal, "a bcdefg h")
+    assert drawn(found, 40_000, .None, .Clip) == "a|bcdefg|h"
+    assert drawn(found, 40_000, .None, .Ellipsis) == "a|bcd…|h"
+    // It fits, and the first character always stays.
+    assert drawn(found, 60_000, .None, .Ellipsis) == "a|bcdefg|h"
+    assert drawn(found, 5_000, .None, .Ellipsis) == "a…|b…|h…"
+    assert drawn(paragraph(.Nowrap, "ab\u{E9}"), 20_000, .None, .Ellipsis) == "a…"
+}
+
+test "the last of the most lines ends in an ellipsis" {
+    let found = paragraph(.PreLine, "ab cd ef\n\ngh")
+    assert drawn(found, 30_000, .Some(1), .Clip) == "ab…"
+    assert drawn(found, 20_000, .Some(2), .Clip) == "ab|c…"
+    assert drawn(found, 90_000, .Some(2), .Clip) == "ab cd ef|…"
+    assert drawn(found, 90_000, .Some(3), .Clip) == "ab cd ef||gh"
+    let lines = found.lines(30_000, .Some(2))
+    assert lines.is_cut && lines.height == 40_000 && lines.lines.len() == 2
+    // The line stays where it is without the ellipsis.
+    let parts = found.fragments(lines, .Center, .Clip)
+    assert parts[1].x == 5_000 && parts[2].is_ellipsis && parts[2].x == 25_000 - 10_000
+    // Carets behind the last line are at its end.
+    assert found.place(lines, .Left, Caret { at: 12, side: .After }) == Place { line: 1, x: 20_000, baseline: 33_000 }
+}
+
+test "an ellipsis cuts what is at the right" {
+    // It looks like "a דגב".
+    let mixed = paragraph(.Nowrap, "a אבגד")
+    assert drawn(mixed, 40_000, .None, .Ellipsis) == "a ד…"
+    let spans = paragraph_of(.Nowrap, [test_span(), test_span()], [(0, "ab"), (1, "cd"), (0, "ef")])
+    let parts = spans.fragments(spans.lines(40_000, .None), .Left, .Ellipsis)
+    assert parts.len() == 3 && parts[1].width == 10_000 && parts[2].span == 0 && parts[2].x == 30_000
+    // A hyphen goes first.
+    let hyphen = paragraph(.Normal, "abc\u{AD}def")
+    assert drawn(hyphen, 40_000, .Some(1), .Clip) == "abc\u{AD}…" && drawn(hyphen, 50_000, .Some(1), .Clip) == "abc\u{AD}-…"
+}
+
+test "brackets run as what is in them" {
+    // N0, isolates, and white space at the end, which follows the base.
+    assert levels("a (ב) c") == "0:0 3:1 5:0"
+    assert levels("א(ב)ג 1") == "0:1 9:2"
+    assert levels("a\u{2067}b\u{2069}א") == "0:0 4:2 5:0 8:1"
+    assert levels("א\tב") == "0:1 2:0 3:1"
+    assert levels("\u{202B}\u{202C}") == "0:0"
+    assert levels("א ") == "0:1 2:0" && levels("א \u{202B} ") == "0:1 2:0"
+}
+
+priv fn levels(text: str) -> str {
+    let shown: Vec<str> = []
+    for level in levels_of(text) { shown.push("${level.from}:${level.level}") }
+    std.text.join(shown, " ")
+}
+
+test "words that need a dictionary end at sure places" {
+    assert paragraph(.Normal, "ภาษา").needs_dictionary && paragraph(.Normal, "a ພາ").needs_dictionary
+    assert !paragraph(.Normal, "a \u{4E00}").needs_dictionary
+    assert broken(.Normal, "ภาษา ภาษา", 10_000) == "ภาษา |ภาษา"
+}

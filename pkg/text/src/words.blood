@@ -1,0 +1,128 @@
+/// Shaped words, kept for the next text that has them. Shaping is the slow part of a text, and most of its
+/// words are the ones of before.
+namespace breact.text
+
+/// What a shaper is asked for.
+@derive(Eq, Hash, Show)
+pub struct Word {
+    /// The `font` of the span.
+    pub font: u32
+    /// Brackets look the other way from right to left.
+    pub is_right_to_left: bool
+    pub text: str
+}
+
+/// The words that have to be shaped and added before a text can be laid out.
+pub struct Missing {
+    pub words: Vec<Word>
+}
+
+/// The clusters of a word, and its glyphs in the order of the text. `x` of a glyph is from the left end of its cluster.
+priv struct Shaped {
+    clusters: Vec<Cluster>
+    glyphs: Vec<ShapedGlyph> = []
+}
+
+/// Words that no text used for a while are dropped: when `recent` is full it becomes `older`, and `older` is gone.
+pub struct Words {
+    priv recent: Map<Word, Shaped>
+    priv older: Map<Word, Shaped>
+    /// The clusters in `recent`.
+    priv size: u64 = 0
+}
+
+const MOST_CLUSTERS: u64 = 32_768
+
+pub fn Words.new() -> Words { Words { recent: Map.new(), older: Map.new() } }
+
+/// Keeps what a shaper outside of this program found, such as a browser that draws the text itself. `from` counts
+/// from the start of the word.
+pub fn Words.add(mut words: Words, move word: Word, move clusters: Vec<Cluster>) {
+    keep_shaped(mut words, move word, Shaped { clusters })
+}
+
+priv fn keep_shaped(mut words: Words, move word: Word, move shaped: Shaped) {
+    words.size += shaped.clusters.len()
+    words.recent.insert(move word, move shaped)
+}
+
+/// The clusters of a text, or the words that have to be shaped and added first. Words that were added are
+/// there for the next call, however many they are.
+pub fn Words.clusters(mut words: Words, content: Content, spans: [Span]) -> Vec<Cluster> fails { Missing } {
+    let glyphs: Vec<ShapedGlyph> = []
+    find(mut words, content, spans, mut glyphs)?
+}
+
+/// The same, and the glyphs. Their `from` counts from the start of the text.
+priv fn find(mut words: Words, content: Content, spans: [Span], mut glyphs: Vec<ShapedGlyph>) -> Vec<Cluster> fails { Missing } {
+    if words.size > MOST_CLUSTERS {
+        words.older = std.mem.replace(mut words.recent, Map.new())
+        words.size = 0
+    }
+    let found: Vec<Cluster> = []
+    let missing: Set<Word> = Set.new()
+    let run: u64 = 0
+    let at: u64 = 0
+    // Where what is shaped alike ends.
+    let limit: u64 = 0
+    while at < content.text.len() {
+        while run + 1 < content.runs.len() && content.runs[run + 1].from.to_u64() <= at { run += 1 }
+        let span = spans[content.runs[run].span.to_u64()]
+        let byte = content.text.byte(at)
+        if is_space(byte) {
+            found.push(Cluster { from: at.to_u32(), advance: if byte == 32 { span.space } else { 0 } })
+            at += 1
+            continue
+        }
+        if at >= limit { limit = shape_end(content, spans, run) }
+        let end = word_end(content.text, at, limit)
+        let word = Word { font: span.font, is_right_to_left: is_odd(content.runs[run].level), text: content.text[at..end].clone() }
+        if !push_known(mut words, mut found, mut glyphs, word, at.to_u32()) { let _ = missing.insert(word) }
+        at = end
+    }
+    if missing.len() > 0 { fail Missing { words: missing.items_view().to_vec() } }
+    found
+}
+
+/// Adds what is known of a word that starts at `at`, if it was shaped.
+priv fn push_known(mut words: Words, mut found: Vec<Cluster>, mut glyphs: Vec<ShapedGlyph>, word: Word, at: u32) -> bool {
+    if !words.recent.contains(word) {
+        let .Some(shaped) = words.older.remove(word) else { return false }
+        keep_shaped(mut words, word.clone(), move shaped)
+    }
+    let .Some(shaped) = words.recent.get_view(word) else { return false }
+    for i in 0..shaped.clusters.len() { found.push(Cluster { from: at + shaped.clusters[i].from, ..shaped.clusters[i] }) }
+    for i in 0..shaped.glyphs.len() { glyphs.push(ShapedGlyph { from: at + shaped.glyphs[i].from, ..shaped.glyphs[i] }) }
+    true
+}
+
+/// Where the letters end that are shaped with the ones of `run`: a color does not change the shape of a word.
+priv fn shape_end(content: Content, spans: [Span], run: u64) -> u64 {
+    let first = content.runs[run]
+    for next in run + 1..content.runs.len() {
+        let after = content.runs[next]
+        let is_same = spans[after.span.to_u64()].font == spans[first.span.to_u64()].font && is_odd(after.level) == is_odd(first.level)
+        if !is_same { return after.from.to_u64() }
+    }
+    content.text.len()
+}
+
+/// A word ends at white space and between two ideographs, which have no spaces and never change each other.
+priv fn word_end(text: str, from: u64, limit: u64) -> u64 {
+    let at = from
+    let was_ideograph = false
+    while at < limit && !is_space(text.byte(at)) {
+        if text.byte(at) < 0x80 {
+            was_ideograph = false
+            at += 1
+            continue
+        }
+        let char = std.text.decode_char(text, at)
+        let found = properties(char.c)
+        let is_ideograph = line_class(found) == LINE_ID && !is_pictographic(found)
+        if is_ideograph && was_ideograph { break }
+        was_ideograph = is_ideograph
+        at += char.len
+    }
+    at
+}

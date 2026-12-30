@@ -203,7 +203,7 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -223,6 +223,12 @@ jobs:
 
       - name: Retained tree against the reference model
         run: node scripts/compare-tree.mjs
+
+      - name: Lines of text against the recorded ones of Chromium
+        run: node scripts/compare-text.mjs
+
+      - name: Text fields against the recorded ones of a Mac
+        run: node scripts/compare-field.mjs
 
       - name: Scheduler of one root against the reference model
         run: node scripts/compare-scheduler.mjs
@@ -434,6 +440,9 @@ jobs:
           node scripts/compare-tree.mjs --wasm
           node scripts/compare-scheduler.mjs --wasm --seeds 200
           node scripts/compare-lane.mjs --wasm --seeds 420
+
+      - name: Lines of text on Wasm against the native ones
+        run: node scripts/compare-text.mjs --wasm
 
       - name: Scheduler and lane on Wasm in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood --wasm

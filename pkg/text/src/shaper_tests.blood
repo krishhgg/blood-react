@@ -1,0 +1,26 @@
+namespace breact.text
+
+test "a layer shapes in both directions and numbers its fonts" {
+    provide { Shaper.Fixed } {
+        let small = Shaper.font(FontRequest { families: "sans-serif", size: 16_000 })
+        let large = Shaper.font(FontRequest { families: "sans-serif", size: 20_000, letter_spacing: 500 })
+        assert small != large
+        assert Shaper.font(FontRequest { families: "sans-serif", size: 16_000 }) == small
+        assert Shaper.span(large).space == 10_500
+
+        let clusters: Vec<Cluster> = []
+        let glyphs: Vec<ShapedGlyph> = []
+        Shaper.shape(small, "a日b", false, mut clusters, mut glyphs)
+        assert clusters.len() == 3 && clusters[2] == Cluster { from: 4, advance: 8_000 }
+        assert clusters[1] == Cluster { from: 1, advance: 16_000, metrics: clusters[1].metrics } && clusters[1].metrics > 0
+        assert glyphs[1].face != small && glyphs[2] == ShapedGlyph { from: 4, face: small, id: 98, x: 24_000 }
+        assert Shaper.metrics(clusters[1].metrics).ascent == 18_000
+
+        // It adds to the lists. The last letter is at the left.
+        Shaper.shape(small, "a日b", true, mut clusters, mut glyphs)
+        assert clusters.len() == 6 && clusters[3].from == 0
+        assert glyphs[3] == ShapedGlyph { from: 4, face: small, id: 98, x: 0 }
+        assert glyphs[4].from == 1 && glyphs[4].x == 8_000
+        assert glyphs[5] == ShapedGlyph { from: 0, face: small, id: 97, x: 24_000 }
+    }
+}

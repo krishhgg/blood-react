@@ -1,0 +1,200 @@
+/// The glyphs of a paragraph: from the shaper to the places where they are drawn.
+namespace breact.text
+
+/// A glyph of a paragraph. `x` is from the left end of its stop, together with the stops that are joined to it.
+@derive(Copy)
+priv struct PlacedGlyph {
+    stop: u32
+    face: u32
+    id: u32
+    x: i32
+    y: i32
+}
+
+/// A glyph to be drawn. Its origin is at `x` from the left and `y` from the top of the text.
+@derive(Copy, Eq, Show)
+pub struct DrawnGlyph {
+    /// The span that gives it its color.
+    pub span: u32
+    /// The font as `Shaper` numbers it.
+    pub face: u32
+    pub id: u32
+    pub x: i64
+    pub y: i64
+}
+
+/// The glyphs of a text of its own that a paragraph may need: a hyphen or an ellipsis.
+priv struct Mark {
+    font: u32
+    glyphs: Vec<ShapedGlyph>
+}
+
+const HYPHEN: str = "\u{2010}"
+const ELLIPSIS: str = "\u{2026}"
+
+/// From the strings of the spans to a paragraph. Only words that are not kept are shaped.
+pub fn Paragraph.shape(mut words: Words, move content: Content, move spans: Vec<Span>) -> Paragraph needs { Shaper } {
+    let glyphs: Vec<ShapedGlyph> = []
+    let clusters = try {
+        find(mut words, content, spans, mut glyphs)?
+    } catch {
+        Missing { words: missing } => {
+            for word in missing { shape_word(mut words, word) }
+            glyphs.clear()
+            find(mut words, content, spans, mut glyphs) ?? []
+        }
+    }
+    let metrics = metrics_of(mut clusters)
+    let paragraph = Paragraph.new(move content, move spans, move metrics, clusters)
+    place_glyphs(mut paragraph, clusters, glyphs)
+    let first = paragraph.spans[0].font
+    paragraph.ellipsis = shape_mark(mut words, first, ELLIPSIS)
+    if paragraph.content.text.contains("\u{AD}") {
+        for i in 0..paragraph.spans.len() {
+            let font = paragraph.spans[i].font
+            let is_known = paragraph.hyphens.any { mark => mark.font == font }
+            if !is_known { paragraph.hyphens.push(Mark { font, glyphs: shape_mark(mut words, font, HYPHEN) }) }
+        }
+    }
+    paragraph
+}
+
+/// The glyphs of a text that is a word of its own.
+priv fn shape_mark(mut words: Words, font: u32, text: str) -> Vec<ShapedGlyph> needs { Shaper } {
+    let word = Word { font, is_right_to_left: false, text: text.clone() }
+    let clusters: Vec<Cluster> = []
+    let glyphs: Vec<ShapedGlyph> = []
+    if !push_known(mut words, mut clusters, mut glyphs, word, 0) {
+        shape_word(mut words, word)
+        let _ = push_known(mut words, mut clusters, mut glyphs, word, 0)
+    }
+    glyphs
+}
+
+/// Shapes a word and keeps it.
+priv fn shape_word(mut words: Words, word: Word) needs { Shaper } {
+    let clusters: Vec<Cluster> = []
+    let glyphs: Vec<ShapedGlyph> = []
+    Shaper.shape(word.font, word.text, word.is_right_to_left, mut clusters, mut glyphs)
+    glyphs.sort_by { a, b => if a.from == b.from { a.x.cmp(b.x) } else { a.from.cmp(b.from) } }
+    let x: i32 = 0
+    if word.is_right_to_left { for cluster in clusters { x += cluster.advance } }
+    let next: u64 = 0
+    for i in 0..clusters.len() {
+        if word.is_right_to_left { x -= clusters[i].advance }
+        while next < glyphs.len() && (i + 1 == clusters.len() || glyphs[next].from < clusters[i + 1].from) {
+            glyphs[next].x -= x
+            next += 1
+        }
+        if !word.is_right_to_left { x += clusters[i].advance }
+    }
+    keep_shaped(mut words, word.clone(), Shaped { clusters, glyphs })
+}
+
+/// The metrics of the fallback fonts that the clusters name. Afterwards they name places in this list.
+priv fn metrics_of(mut clusters: Vec<Cluster>) -> Vec<Metrics> needs { Shaper } {
+    let numbers: Vec<u32> = []
+    let metrics: Vec<Metrics> = []
+    for cluster in mut clusters {
+        if cluster.metrics == 0 { continue }
+        let place: u64 = 0
+        while place < numbers.len() && numbers[place] != cluster.metrics { place += 1 }
+        if place == numbers.len() {
+            numbers.push(cluster.metrics)
+            metrics.push(Shaper.metrics(cluster.metrics))
+        }
+        cluster.metrics = place.to_u32() + 1
+    }
+    metrics
+}
+
+/// Gives each glyph to the stop where its cluster starts.
+priv fn place_glyphs(mut paragraph: Paragraph, clusters: [Cluster], glyphs: [ShapedGlyph]) {
+    let length = paragraph.content.text.len().to_u32()
+    let placed: Vec<PlacedGlyph> = Vec.with_capacity(glyphs.len())
+    let (stop, next, cluster) = (0u64, 0u64, 0u64)
+    while stop < paragraph.stops.len() {
+        let after = after_joined(paragraph, stop)
+        let limit = if after < paragraph.stops.len() { paragraph.stops[after].at } else { length }
+        // Nearly always one cluster. A shaper can also cut a character into several.
+        let first = cluster
+        while cluster < clusters.len() && clusters[cluster].from < limit { cluster += 1 }
+        let is_left = is_odd(paragraph.stops[stop].level)
+        let x: i32 = 0
+        if is_left { for i in first..cluster { x += clusters[i].advance } }
+        for i in first..cluster {
+            if is_left { x -= clusters[i].advance }
+            let end = if i + 1 < clusters.len() { clusters[i + 1].from } else { length }
+            while next < glyphs.len() && glyphs[next].from < end {
+                let ShapedGlyph { face, id, .. } = glyphs[next]
+                placed.push(PlacedGlyph { stop: stop.to_u32(), face, id, x: x + glyphs[next].x, y: glyphs[next].y })
+                next += 1
+            }
+            if !is_left { x += clusters[i].advance }
+        }
+        stop = after
+    }
+    paragraph.glyphs = placed
+}
+
+/// The stop after `stop` that is not in a ligature with it.
+priv fn after_joined(paragraph: Paragraph, stop: u64) -> u64 {
+    let after = stop + 1
+    while after < paragraph.stops.len() && paragraph.stops[after].is_joined { after += 1 }
+    after
+}
+
+/// What to draw, line by line from left to right, with the hyphens and ellipses that the text does not have.
+pub fn Paragraph.glyphs(paragraph: Paragraph, lines: Lines, align: Align, overflow: Overflow) -> Vec<DrawnGlyph> {
+    let found: Vec<DrawnGlyph> = []
+    for number in 0..lines.lines.len() {
+        let (pieces, ellipsis) = shown_pieces(paragraph, lines, number, align, overflow)
+        let y = lines.lines[number].baseline
+        for piece in pieces {
+            push_glyphs(paragraph, piece, y, mut found)
+            if piece.hyphen > 0 {
+                let x = if is_odd(piece.level) { piece.x } else { piece.x + piece.width }
+                let font = paragraph.spans[piece.span.to_u64()].font
+                for mark in paragraph.hyphens { if mark.font == font { push_mark(mark.glyphs, piece.span, x, y, mut found) } }
+            }
+        }
+        if ellipsis is .Some(x) { push_mark(paragraph.ellipsis, 0, x, y, mut found) }
+    }
+    found
+}
+
+priv fn push_glyphs(paragraph: Paragraph, piece: Piece, y: i64, mut found: Vec<DrawnGlyph>) {
+    let next = first_glyph(paragraph, piece.from)
+    let is_left = is_odd(piece.level)
+    let passed: i64 = 0
+    for stop in piece.from..piece.to {
+        let advance = advance_at(paragraph, stop, piece.start + passed)
+        if next == paragraph.glyphs.len() { return }
+        let left = piece.x + passed
+        if is_left {
+            left = piece.x + piece.hyphen + piece.width - passed - advance
+            for joined in stop + 1..after_joined(paragraph, stop) { left -= paragraph.stops[joined].advance.to_i64() }
+        }
+        while next < paragraph.glyphs.len() && paragraph.glyphs[next].stop.to_u64() == stop {
+            let glyph = paragraph.glyphs[next]
+            found.push(DrawnGlyph { span: piece.span, face: glyph.face, id: glyph.id, x: left + glyph.x.to_i64(), y: y + glyph.y.to_i64() })
+            next += 1
+        }
+        passed += advance
+    }
+}
+
+/// The first glyph that belongs to `stop` or one after it.
+priv fn first_glyph(paragraph: Paragraph, stop: u64) -> u64 {
+    let low: u64 = 0
+    let high = paragraph.glyphs.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if paragraph.glyphs[middle].stop.to_u64() < stop { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+priv fn push_mark(glyphs: [ShapedGlyph], span: u32, x: i64, y: i64, mut found: Vec<DrawnGlyph>) {
+    for glyph in glyphs { found.push(DrawnGlyph { span, face: glyph.face, id: glyph.id, x: x + glyph.x.to_i64(), y: y + glyph.y.to_i64() }) }
+}
