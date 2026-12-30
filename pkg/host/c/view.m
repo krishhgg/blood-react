@@ -231,7 +231,16 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     if (count) memcpy(event->values, values, count * sizeof(int32_t));
     if (insertAt < 0) [queue addObject:event];
     else [queue insertObject:event atIndex:(NSUInteger)insertAt++];
+    // The mouse and the keys come as events, and those let Blood's poll return. Text also comes without one, for
+    // example from the picker for emoji, and so do the menu and the focus.
+    if (insertAt < 0 && kind >= INSERT) [self wake];
     return event;
+}
+
+// Lets Blood's poll return.
+- (void)wake {
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                    windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
 #define PUSH(kind_, ...) [self push:(kind_) values:(int32_t[]){ __VA_ARGS__ } count:sizeof((int32_t[]){ __VA_ARGS__ }) / sizeof(int32_t)]
 #define PUSH_PLAIN(kind_) [self push:(kind_) values:NULL count:0]
@@ -456,9 +465,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 - (void)tick:(id)sender {
     (void)sender;
     ticks++;
-    // Lets Blood's poll return.
-    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
-                                    windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    [self wake];
 }
 
 @end

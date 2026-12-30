@@ -268,6 +268,29 @@ test "an input method composes at the caret, and the field keeps or replaces its
     }
 }
 
+test "text that comes without an event of the system ends the wait" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.set_text_target(field(0))
+        for step in 0..3 {
+            // Nothing from before may end the wait.
+            let _ = window.wakes()
+            match step {
+                0 => window.drive_preedit("に", 1, 1)
+                1 => window.drive_unmark()
+                _ => window.drive_insert("H")
+            }
+            let start = std.perf.now_ns()
+            window.wait(2000)
+            let waited = (std.perf.now_ns() - start) / 1_000_000
+            std.test.assert_msg(waited < 1000, "step $step waited $waited ms")
+            assert window.next() is .Some(_)
+        }
+    }
+}
+
 test "a window has the size of its content, a title bar, and closes when the user wants" {
     if !is_mac() { return }
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, EventWake } {
