@@ -305,7 +305,7 @@ To see whether the checks of the stand-in work, we broke the code in six ways, w
 
 3,000 runs passed in a row: 2,695,253 comparisons, 848,918 frames, 1,098,055 inputs. 250 runs with the address sanitizer and 250 with the thread sanitizer gave no report.
 
-We broke the code in 16 ways, with 300 runs each, and 15 were found. In the rarest two, only 2 and 4 of the 300 runs failed. **One was not:** keeping hovered nodes that are gone. That only sends an event to a node that is not there, which the lane refuses. A unit test of `pkg/view` finds it.
+We broke the code in 16 ways, with 300 runs each, and 15 were found. In the rarest two, only 2 and 4 of the 300 runs failed. **One was not:** keeping hovered nodes that are gone. The lane refuses an event to a node that is not there, so nothing needed the line that forgot them, and it is gone.
 
 The app uses the React renderer of the tests, and not `packages/core`. The letters are those of a simple font. After a lost commit, the focus and scroll offsets are gone.
 
