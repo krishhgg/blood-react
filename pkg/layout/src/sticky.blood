@@ -51,8 +51,8 @@ pub fn Layout.sticky<S: Source>(layout: Layout, source: S, at: u32) -> Option<St
         y += layout.cells[scroller.to_u64()].rect.y.to_i64()
         scroller = if is_out(outer) { layout.container(scroller) } else { source.parent(scroller) }
     }
-    let view = content_box(layout, source, scroller)
-    let around_it = content_box(layout, source, parent)
+    let view = content_area(layout, source, scroller)
+    let around_it = content_area(layout, source, parent)
     let limits = if parent == scroller {
         // Its content is all that one can scroll to.
         let inner = padding_box(source.style(parent), layout.cells[parent.to_u64()].rect)
@@ -95,11 +95,36 @@ priv fn track_of(style: Style, start: u64, end: u64, width: i64, own: (i64, i64)
     }
 }
 
+/// Where the content of a node is in its border box: its lines, if it is a text. Nothing is above or left of it but the
+/// border and the padding. Good after a run that is done, for a node that is displayed.
+pub fn Layout.content_box<S: Source>(layout: Layout, source: S, at: u32) -> Rect {
+    let area = content_area(layout, source, at)
+    Rect {
+        x: stored(area.left),
+        y: stored(area.top),
+        width: stored(std.num.max(area.right - area.left, 0)),
+        height: stored(std.num.max(area.bottom - area.top, 0)),
+    }
+}
+
+/// The slot whose answer gave the node its box. A text or an image has no children in places, so there the parent
+/// knows it.
+priv fn used_slot<S: Source>(layout: Layout, source: S, at: u32) -> Option<u64> {
+    let cell = layout.cells[at.to_u64()]
+    if cell.placed != NO_SLOT { return .Some(cell.placed.to_u64()) }
+    let asker = if at == ROOT || is_out(source.style(at)) { 0u8 } else { layout.cells[source.parent(at).to_u64()].placed }
+    if asker == NO_SLOT { return .None }
+    for slot in 0..KEPT {
+        if (cell.kept[slot].users & place_user(asker.to_u64())) != 0 { return .Some(slot) }
+    }
+    .None
+}
+
 /// From the border edge.
-priv fn content_box<S: Source>(layout: Layout, source: S, at: u32) -> Area {
+priv fn content_area<S: Source>(layout: Layout, source: S, at: u32) -> Area {
     let cell = layout.cells[at.to_u64()]
     let style = source.style(at)
-    let containing = if cell.placed == NO_SLOT { 0i64 } else { cell.kept[cell.placed.to_u64()].given.across.containing.to_i64() }
+    let containing = if used_slot(layout, source, at) is .Some(slot) { cell.kept[slot].given.across.containing.to_i64() } else { 0 }
     Area {
         left: edge(style, LEFT, containing),
         top: edge(style, TOP, containing),
