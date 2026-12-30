@@ -23,7 +23,7 @@ priv fn check_page(text: str) -> str {
     let progress = layout.run(mut page, WIDTH * 1000, HEIGHT * 1000)
     assert progress == .Done
     let maker = breact.view.Maker.new()
-    let scene = maker.scene(page, layout, WIDTH * 1000, HEIGHT * 1000)
+    let scene = maker.scene(mut page, scrolls_of(page), layout, WIDTH * 1000, HEIGHT * 1000)
     let found = under_all_points(scene)
     let wrong = check_moves(mut page, layout, mut maker, mut scene)
     if wrong.is_empty() { found } else { "wrong: $wrong" }
@@ -104,6 +104,6 @@ priv fn check_moves(mut page: Page, layout: breact.layout.Layout, mut maker: bre
         let (x, y) = scroller.offset
         page.nodes[scroller.at.to_u64()].scroll = breact.view.Scroll { x, y }
     }
-    let fresh = maker.scene(page, layout, WIDTH * 1000, HEIGHT * 1000)
+    let fresh = maker.scene(mut page, scrolls_of(page), layout, WIDTH * 1000, HEIGHT * 1000)
     if under_all_points(scene) == under_all_points(fresh) { "" } else { "a scene that was moved" }
 }

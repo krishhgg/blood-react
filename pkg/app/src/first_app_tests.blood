@@ -1,0 +1,20 @@
+/// The first app as a user uses it, in a hidden window: real clicks and keys go through the queue of the app.
+/// `BREACT_FIRST_APP` names its bundle and `BREACT_PICTURES` a folder for pictures of the window.
+namespace breact.app
+
+test "the first app" {
+    let (path, pictures) = provide { std.sys.SystemEnv } { (std.sys.Env.var("BREACT_FIRST_APP").unwrap_or(""), std.sys.Env.var("BREACT_PICTURES").unwrap_or("")) }
+    if !is_mac() || path == "" { return }
+    let bundle = provide { std.sys.Host } { std.sys.Fs.read(path)? }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = App.open("app.js", move bundle, Options { is_hidden: true })?
+        defer app.close()
+        app.window.drive_clipboard()
+        let start = std.perf.now_ns()
+        assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
+        let took = (std.perf.now_ns() - start) / 1_000_000
+        assert app.window.screenshot("$pictures/start.png")
+        let lines = app.take_lines()
+        std.test.assert_msg(false, "$took ms, ${app.scene().items.len()} items, $lines")
+    }
+}

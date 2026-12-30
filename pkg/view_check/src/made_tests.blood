@@ -30,7 +30,7 @@ priv fn made(mut page: Page) -> (breact.scene.Scene, breact.view.Maker) {
     let progress = layout.run(mut page, 400_000, 300_000)
     assert progress == .Done
     let maker = breact.view.Maker.new()
-    let scene = maker.scene(page, layout, 400_000, 300_000)
+    let scene = maker.scene(mut page, scrolls_of(page), layout, 400_000, 300_000)
     (move scene, move maker)
 }
 

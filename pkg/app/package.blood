@@ -5,10 +5,10 @@ Package {
     entry: "breact.app.main"
     caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "breact.core" }
         Dep { name: "breact.coretext", allow_ffi: true }
         Dep { name: "breact.host", allow_ffi: true, caps: [.Env, .Stdio, .Scheduler] }
         Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
+        Dep { name: "breact.page", allow_ffi: true, caps: [.Clock, .Scheduler] }
         Dep { name: "breact.paint" }
         Dep { name: "breact.scene" }
         Dep { name: "breact.text" }

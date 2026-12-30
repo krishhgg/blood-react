@@ -27,10 +27,15 @@ pub fn main() -> u8 {
             loop {
                 let end = app.turn(LONGEST_WAIT_MS)
                 for line in app.take_lines() {
-                    if line.is_error { std.sys.Stdio.eprintln(line.text) } else { let _ = try std.sys.Stdio.write_out("${line.text}\n") }
+                    if line.is_error { std.sys.Stdio.eprintln(line.text) } else { print_line(line.text) }
                 }
                 if end is .Some(code) { return code }
             }
         }
     }
+}
+
+/// Nobody may read it any more, and then it is lost.
+priv fn print_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => {} }
 }

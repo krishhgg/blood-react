@@ -1,6 +1,6 @@
 namespace breact.app
 
-priv fn is_mac() -> bool { std.os.target_os() == 1 }
+fn is_mac() -> bool { std.os.target_os() == 1 }
 
 priv fn opened(source: str) -> App
 needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } fails { OpenError } {
@@ -8,8 +8,8 @@ needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView
 }
 
 /// Goes on until the program should end, or `is_done`, or for ten seconds.
-priv fn App.run_until(mut app: App, is_done: App -> bool) -> Option<u8>
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource } {
+fn App.run_until(mut app: App, is_done: App -> bool) -> Option<u8>
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock } {
     let end = std.perf.now_ns() + 10_000_000_000
     while std.perf.now_ns() < end {
         if app.turn(LONGEST_WAIT_MS) is .Some(code) { return .Some(code) }
@@ -22,7 +22,7 @@ priv fn texts(lines: Vec<Line>, is_error: bool) -> str { std.text.join([line.tex
 
 test "an app that loads writes its lines and goes on after a later error" {
     if !is_mac() { return }
-    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Masks } {
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         let app = opened("console.log('one'); console.warn('two'); setTimeout(function later() { throw new Error('three') }, 30)")?
         defer app.close()
         assert app.run_until({ app => app.is_loaded() }) is .None
@@ -38,7 +38,7 @@ test "an app that loads writes its lines and goes on after a later error" {
 
 test "an app that throws while it loads ends with 1 and a stack" {
     if !is_mac() { return }
-    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Masks } {
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         for (source, expected) in [("\nfunction broken() { null.x }\nbroken()", "broken (made.js:2"), ("let = = 1", "made.js:1"), ("throw 'plain'", "plain")] {
             let app = opened(source)?
             defer app.close()
@@ -51,7 +51,7 @@ test "an app that throws while it loads ends with 1 and a stack" {
 
 test "the root has the size of the window, also after it changed" {
     if !is_mac() { return }
-    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Masks } {
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         let app = opened("")?
         defer app.close()
         assert app.run_until({ app => app.is_loaded() }) is .None
@@ -60,7 +60,6 @@ test "the root has the size of the window, also after it changed" {
             let _ = app.run_until({ app => app.size.width.to_i32() == width * 1000 && !app.is_due })
             let size = app.runtime.call { mut lane => lane.thread().roots()[0].root.state().size }
             assert size.width_milli == width * 1000 && size.height_milli == height * 1000
-            assert app.scene.width == width * 1000
             assert app.window.read_pixels().len() == app.size.device_width.to_u64() * app.size.device_height.to_u64() * 4
         }
     }
@@ -68,7 +67,7 @@ test "the root has the size of the window, also after it changed" {
 
 test "closing the window ends the app with 0, also while JavaScript is busy" {
     if !is_mac() { return }
-    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Masks } {
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         for source in ["", "for (;;) {}"] {
             let app = opened(source)?
             defer app.close()

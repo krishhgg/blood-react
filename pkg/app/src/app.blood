@@ -5,15 +5,13 @@ namespace breact.app
 pub linear struct App {
     pub window: breact.host.Window
     priv runtime: breact.js.Runtime
+    priv page: breact.page.Page
     priv painter: breact.paint.Painter
-    /// What the window shows, or shows next.
-    pub scene: breact.scene.Scene
-    /// The size that the root of the app has.
+    /// The size that the page has.
     priv size: breact.host.Size
     priv options: Options
     priv is_loaded: bool = false
-    /// Whether the scene is a frame of the app, and whether the window has yet to draw it.
-    priv has_frame: bool = false
+    /// Whether the window has yet to draw the scene of the page.
     priv is_due: bool = true
     priv is_shown: bool = false
     priv lines: Vec<Line> = []
@@ -40,8 +38,6 @@ pub struct Line {
     pub text: str
 }
 
-const MOUNT: breact.wire.Mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
-
 /// JavaScript can't wake the window yet, so it looks for news this often.
 const LONGEST_WAIT_MS: u64 = 8
 
@@ -60,11 +56,10 @@ needs { std.sys.Threads, breact.js.Engine, ui.WindowHost, breact.host.NativeView
         }
     }
     let size = window.size()
-    let is_mounted = runtime.call { mut lane => lane.mount(breact.core.Root.new(MOUNT, wire_size(size))) }
-    assert is_mounted
+    let page = breact.page.Page.open(runtime, 1, wire_size(size))
     runtime.run_source(name.clone(), move bundle)
     runtime.run_source("loaded.js", std.bytes.of_str("throw '$LOADED'"))
-    App { window: move window, runtime: move runtime, painter: breact.paint.Painter.new(), scene: empty_scene(size), size, options }
+    App { window: move window, runtime: move runtime, page: move page, painter: breact.paint.Painter.new(), size, options }
 }
 
 /// Stops JavaScript wherever it is.
@@ -77,12 +72,14 @@ pub fn App.close(move app: App) needs { ui.WindowHost, breact.host.NativeView, b
 /// Waits until something happens, but not longer than `most_ms`, and does all that there is to do. Gives the code
 /// that the program should end with, once it should.
 pub fn App.turn(mut app: App, most_ms: u64) -> Option<u8>
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource } {
-    app.window.wait(most_ms)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock } {
+    app.window.wait(std.num.min(most_ms, app.sleep_ms()))
     if app.window.is_closing { return .Some(0) }
-    while app.window.next() is .Some(_) {}
+    while app.window.next() is .Some(input) { app.page.input(app.runtime, move input) }
     app.fit()
-    app.run_lane()
+    app.page.turn(app.runtime)
+    if app.page.take_frame() { app.is_due = true }
+    app.window.set_cursor(app.page.cursor())
     if app.read_logs() { return .Some(1) }
     if app.runtime.is_stopped() {
         app.lines.push(Line { is_error: true, text: "there is no memory for JavaScript" })
@@ -103,27 +100,24 @@ pub fn App.take_lines(mut app: App) -> Vec<Line> { std.mem.replace(mut app.lines
 /// Whether the bundle has run to its end.
 pub fn App.is_loaded(app: App) -> bool { app.is_loaded }
 
-/// The root gets the size of the window.
-priv fn App.fit(mut app: App) needs { ui.WindowHost, breact.host.NativeView } {
+/// What the window shows, or shows next.
+pub fn App.scene(app: App) -> view breact.scene.Scene { app.page.scene() }
+
+/// How long the page can wait.
+priv fn App.sleep_ms(app: App) -> u64 needs { std.sys.Clock } {
+    let .Some(next) = app.page.next_turn() else { return std.u64.MAX }
+    let now = std.sys.Clock.now() / 1_000
+    if next <= now { 0 } else { (next - now + 999) / 1_000 }
+}
+
+/// The page gets the size of the window.
+priv fn App.fit(mut app: App) needs { ui.WindowHost, breact.host.NativeView, breact.text.Shaper, std.sys.Clock } {
     let size = app.window.size()
     if size == app.size || size.device_width == 0 || size.device_height == 0 { return }
     app.size = size
-    let _ = app.runtime.call { mut lane => lane.resize(MOUNT, wire_size(size), 0) is .Resized(_) }
-    app.scene = empty_scene(size)
+    app.page.resize(app.runtime, wire_size(size))
+    // There is a new ground to paint, also if the scene has to wait for JavaScript.
     app.is_due = true
-}
-
-priv fn App.run_lane(mut app: App) {
-    loop {
-        match app.runtime.step() {
-            .Lane(.Idle) => return
-            .Lane(.Present { result: .Authorized(_), .. }) => {
-                app.has_frame = true
-                app.is_due = true
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Whether the app threw while it was loading.
@@ -143,7 +137,7 @@ priv fn App.read_logs(mut app: App) -> bool {
 }
 
 priv fn App.draw(mut app: App) needs { ui.WindowHost, breact.host.NativeRenderer, breact.host.NativeView, breact.paint.GlyphSource } {
-    app.painter.paint(app.scene, app.size.scale, app.size.device_width, app.size.device_height)
+    app.painter.paint(app.page.scene(), app.size.scale, app.size.device_width, app.size.device_height)
     match app.window.draw(mut app.painter, breact.host.PresentOptions { offscreen: app.options.is_hidden }) {
         .Ok(.Drawn) => {
             app.is_due = false
@@ -153,8 +147,6 @@ priv fn App.draw(mut app: App) needs { ui.WindowHost, breact.host.NativeRenderer
         _ => app.window.set_frames(true)
     }
 }
-
-priv fn empty_scene(size: breact.host.Size) -> breact.scene.Scene { breact.scene.Scene.new(size.width.to_i32(), size.height.to_i32()) }
 
 priv fn wire_size(size: breact.host.Size) -> breact.wire.Size {
     breact.wire.Size { width_milli: size.width.to_i32(), height_milli: size.height.to_i32(), dpi_scale_milli: size.scale }
