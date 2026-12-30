@@ -1,6 +1,7 @@
 /** What the rules of several classes on one element give together. */
 
 import { conditionText, isState, type StyleCondition } from './conditions.js';
+import { hidesBorder, showsBorder } from './declarations.js';
 import type { StyleEntry, StyleRule, TranslatedClass } from './rules.js';
 
 /**
@@ -11,9 +12,9 @@ export interface StyleConflict {
   readonly className: string;
   readonly otherClass: string;
   readonly reason: string;
+  /** The numbers of the properties whose values can be wrong. */
+  readonly properties: readonly number[];
 }
-
-const BORDER_STYLE = '--tw-border-style';
 
 const stateCount = (rule: StyleRule) => rule.conditions.filter(isState).length;
 
@@ -32,38 +33,38 @@ export function findConflicts(classes: Iterable<TranslatedClass>): StyleConflict
   const all = [...classes].flatMap(({ name, rules }) => rules.map(rule => ({ name, rule })));
   return all.flatMap(({ name, rule }) => all.flatMap(({ name: otherClass, rule: other }) => {
     if (rule === other) return [];
-    const reasons = [...variableConflicts(rule, other), ...borderConflicts(rule, other)];
-    return reasons.map(reason => ({ className: name, otherClass, reason }));
+    const conflicts = [...variableConflicts(rule, other), ...borderConflicts(rule, other)];
+    return conflicts.map(conflict => ({ className: name, otherClass, ...conflict }));
   }));
 }
 
+type RuleConflict = Pick<StyleConflict, 'reason' | 'properties'>;
+
+/** Whether `rule` gets the variable from `other`, which sets it. */
+const isFromOther = (variable: string, rule: StyleRule, other: StyleRule) =>
+  other.links.sets.has(variable) && !(compareRules(rule, other) > 0 && rule.links.sets.has(variable));
+
 /** `md:text-lg` keeps the line height of `leading-6`, because it reads `--tw-leading` first. */
-function variableConflicts(reader: StyleRule, setter: StyleRule): string[] {
-  const readerWins = compareRules(reader, setter) > 0;
-  return setter.links.sets.filter(variable => {
-    const properties = reader.links.reads.get(variable) ?? [];
-    if (properties.length === 0) return false;
-    if (readerWins) return !reader.links.sets.includes(variable);
-    return !properties.every(id => setter.entries.some(entry => entry.property === id));
-  }).map(variable => `it reads ${variable}, which the other class sets`);
+function variableConflicts(rule: StyleRule, other: StyleRule): RuleConflict[] {
+  const wins = compareRules(rule, other) > 0;
+  return [...rule.links.reads].filter(([variable]) => isFromOther(variable, rule, other)).flatMap(([variable, ids]) => {
+    const properties = ids.filter(id => wins || !other.entries.some(({ property }) => property === id));
+    return properties.length === 0 ? [] : [{ reason: `it reads ${variable}, which the other class sets`, properties }];
+  });
 }
 
 /** V1 hides a border by its width, so a stronger rule cannot show it again or keep it hidden. */
-function borderConflicts(rule: StyleRule, hiding: StyleRule): string[] {
-  const wins = compareRules(rule, hiding) > 0;
-  const reason = 'the other class hides a border, and V1 has no border style';
-  // A rule that wins reads its own variable, if it sets one.
-  const readsOther = !(wins && rule.links.sets.includes(BORDER_STYLE));
-  const isHiddenByVariable = hiding.links.canHideBorders && readsOther &&
-    [...rule.links.borders].some(([side, style]) => style === 'shown unless a variable hides it' && (wins || hiding.links.borders.get(side) !== 'hidden'));
-  if (isHiddenByVariable) return [reason];
-  if (!wins) return [];
-  const isWrong = [...hiding.links.borders].some(([side, style]) => {
-    const own = rule.links.borders.get(side);
-    const hasWidth = rule.entries.some(entry => entry.property === side);
-    if (style !== 'hidden' || own === 'hidden' || (own === undefined && !hasWidth)) return false;
-    const staysShown = own === 'shown' || (own !== undefined && !(readsOther && hiding.links.sets.includes(BORDER_STYLE)));
-    return !(hasWidth && staysShown);
+function borderConflicts(rule: StyleRule, other: StyleRule): RuleConflict[] {
+  const wins = compareRules(rule, other) > 0;
+  const byVariable = [...rule.links.borders].filter(([side, { isHidden, reads }]) => (wins || !other.links.borders.has(side)) &&
+    reads.some(variable => {
+      const style = other.links.sets.get(variable) ?? '';
+      return isFromOther(variable, rule, other) && !(isHidden ? hidesBorder(style) : showsBorder(style));
+    }));
+  const byStyle = [...other.links.borders].filter(([side, { isHidden }]) => {
+    const hasWidth = rule.entries.some(({ property }) => property === side);
+    return wins && isHidden && rule.links.borders.has(side) !== hasWidth;
   });
-  return isWrong ? [reason] : [];
+  const properties = [...new Set([...byVariable, ...byStyle].map(([side]) => side))];
+  return properties.length === 0 ? [] : [{ reason: 'the other class changes whether a border is hidden, and V1 has no border style', properties }];
 }

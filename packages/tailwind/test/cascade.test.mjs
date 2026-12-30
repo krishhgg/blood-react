@@ -37,8 +37,15 @@ test('classes that change each other are found', async () => {
     'border-2 border-none hover:border-solid': ['hover:border-solid < border-none'],
     '[border-style:none] md:border-2': [],
     'border-dashed md:border-2': [],
+    '[border-width:4px] md:border-none': [],
+    'border-4 [border-style:var(--tw-leading,solid)]': [],
+    'border-4 md:[border-style:var(--tw-leading,solid)] leading-6': ['md:[border-style:var(--tw-leading,solid)] < leading-6'],
+    '[border-style:var(--tw-leading,none)] [--tw-leading:none]': [],
+    '[border-style:var(--tw-leading,none)] [--tw-leading:solid]': ['[border-style:var(--tw-leading,none)] < [--tw-leading:solid]'],
   };
   for (const [list, expected] of Object.entries(cases)) assert.deepEqual(conflicts(list), expected, list);
+  const [conflict] = findConflicts(plain.translate(['leading-6', 'md:text-lg']).values());
+  assert.deepEqual(conflict.properties, [STYLE_PROPERTIES['line-height'].id]);
   // This one hides its own border at the top, and those of other classes at all sides.
   const own = await loadTranslator('@utility veil { @apply border-t-4; --tw-border-style: hidden; } @utility unveil { @apply border-t-4; --tw-border-style: solid; }');
   const ofOwn = list => findConflicts(own.translate(list.split(' ')).values()).map(({ className, otherClass }) => `${className} < ${otherClass}`);

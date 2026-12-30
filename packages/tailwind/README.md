@@ -19,7 +19,7 @@ The theme is CSS for Tailwind: `@theme`, and also `@utility` and `@custom-varian
 
 ## Classes that change each other
 
-A few classes change what another class gives, through a CSS variable or the style of a border. In `leading-6 md:text-lg` the line height stays that of `leading-6`, and in `border-none md:border-2` there is no border. The rules of a single class cannot say this. `findConflicts` finds such classes in the list of one element. `finalValues` gives the values of a list under a set of conditions, but is wrong for the classes that `findConflicts` names.
+A few classes change what another class gives, through a CSS variable or the style of a border. In `leading-6 md:text-lg` the line height stays that of `leading-6`, and in `border-none md:border-2` there is no border. The rules of a single class cannot say this. `findConflicts` finds such classes in the list of one element, with the properties that they change. `finalValues` gives the values of a list under a set of conditions, but can be wrong for the properties that `findConflicts` names, and where a class has a gap.
 
 ## How it works
 
@@ -40,6 +40,6 @@ For the values it uses four packages of [CSSTools](https://github.com/csstools/p
 ```sh
 corepack pnpm install --frozen-lockfile --ignore-scripts
 corepack pnpm test                         # tests, with the recorded answers of Chromium
-corepack pnpm test:breaks                  # breaks the code in 132 ways and expects each to be noticed
+corepack pnpm test:breaks                  # breaks the code in 137 ways and expects each to be noticed
 node test/chromium.mjs "$CHROMIUM" --check # compares again with a browser
 ```

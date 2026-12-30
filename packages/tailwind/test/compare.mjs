@@ -93,7 +93,7 @@ function isSame(expected, found) {
   return expected.rgba.every((channel, i) => Math.abs(Math.min(Math.max(found.rgba[i], 0), 255) - channel) <= 0.525);
 }
 
-/** The properties that differ. All 60 are compared, also those that no class sets. */
+/** The properties that differ, by number. All 60 are compared, also those that no class sets. */
 export function differences(values, answer, plain) {
   const plainValues = Object.fromEntries(contract.properties.map(property =>
     [cssName(property), fromChromium(property, plain[cssName(property)])]));
@@ -110,6 +110,6 @@ export function differences(values, answer, plain) {
     const css = cssName(property);
     // Chromium writes flex-end as flow-end, also in `style/v1/chromium.json`.
     const found = fromChromium(property, (answer[css] ?? plain[css]).replace(/\bflow-(start|end)$/, 'flex-$1'));
-    return isSame(expected[css], found) ? [] : [`${css}: ${JSON.stringify(expected[css])}, but Chromium says ${JSON.stringify(found)}`];
+    return isSame(expected[css], found) ? [] : [{ property: property.id, text: `${css}: ${JSON.stringify(expected[css])}, but Chromium says ${JSON.stringify(found)}` }];
   });
 }

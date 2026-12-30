@@ -8,10 +8,12 @@
  *   node test/chromium.mjs CHROMIUM --check  # also ask about more lists and every class that gives a value, write nothing
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { compile } from 'tailwindcss';
+import { STYLE_PROPERTIES } from '../dist/style/v1/constants.js';
 import { tailwindInput } from '../dist/packages/tailwind/src/tailwind.js';
 import { askChromium, versionOf } from './browser.mjs';
 import { THEME, buildCases, translateCases } from './cases.mjs';
@@ -20,40 +22,41 @@ import { COLORS, PROPERTIES, differences } from './compare.mjs';
 export const RECORD = new URL('./chromium.json', import.meta.url);
 
 /** The CSS that an app would load, with Preflight. */
-async function tailwindCss(cases) {
+export async function tailwindCss(cases) {
   const preflight = fs.readFileSync(createRequire(import.meta.url).resolve('tailwindcss/preflight.css'), 'utf8');
   const compiler = await compile(`${await tailwindInput(THEME)}\n@layer base {\n${preflight}\n}`);
   return compiler.build(cases.flatMap(({ classes }) => classes));
 }
 
-/** `-webkit-line-clamp` needs a `display` that the contract drops. */
-const LINE_CLAMP_DISPLAY = /^display: /;
+/** Changes with everything that an answer depends on: the version of Tailwind, the theme, the cases and the properties. */
+export const questionHash = (css, cases) => createHash('sha256').update(JSON.stringify([css, cases, PROPERTIES, COLORS])).digest('hex');
 
-/** Compares each case. Where two classes conflict, a difference is allowed and counted. */
+/**
+ * Compares each case. A property that a conflict names may differ, which is counted.
+ * `-webkit-line-clamp` needs a `display` that the contract drops, so that is not compared.
+ */
 export async function compareCases(cases, { plain, answers }) {
   const problems = [];
   const counts = { cases: cases.length, values: 0, conflicting: 0, 'conflicting and different': 0 };
   const translated = await translateCases(cases);
   translated.forEach(({ values, conflicts }, i) => {
     const { classes, width, dark, states } = cases[i];
-    let found = differences(values, answers[i], plain);
-    if (classes.some(name => name.includes('line-clamp-'))) found = found.filter(text => !LINE_CLAMP_DISPLAY.test(text));
+    const isClamped = classes.some(name => name.includes('line-clamp-'));
+    const found = differences(values, answers[i], plain).filter(({ property }) => !(isClamped && property === STYLE_PROPERTIES.display.id));
+    const allowed = new Set(conflicts.flatMap(({ properties }) => properties));
+    const where = `${classes.join(' ')} (${[`${width}px`, ...dark ? ['dark'] : [], ...states].join(', ')})`;
+    problems.push(...found.filter(({ property }) => !allowed.has(property)).map(({ text }) => `${where}: ${text}`));
     counts.values += values.size;
-    if (conflicts.length > 0) {
-      counts.conflicting++;
-      if (found.length > 0) counts['conflicting and different']++;
-    } else {
-      const where = `${classes.join(' ')} (${[`${width}px`, ...dark ? ['dark'] : [], ...states].join(', ')})`;
-      problems.push(...found.map(text => `${where}: ${text}`));
-    }
+    if (conflicts.length > 0) counts.conflicting++;
+    if (found.some(({ property }) => allowed.has(property))) counts['conflicting and different']++;
   });
   return { problems, counts };
 }
 
 /** One line for each case, so that a change is easy to read. */
-function format({ browser, plain, cases, answers }) {
+function format({ browser, question, plain, cases, answers }) {
   const lines = cases.map((item, i) => `    ${JSON.stringify({ ...item, answer: answers[i] })}`);
-  return `{\n  "browser": ${JSON.stringify(browser)},\n  "plain": ${JSON.stringify(plain)},\n  "cases": [\n${lines.join(',\n')}\n  ]\n}\n`;
+  return `{\n  "browser": ${JSON.stringify(browser)},\n  "question": ${JSON.stringify(question)},\n  "plain": ${JSON.stringify(plain)},\n  "cases": [\n${lines.join(',\n')}\n  ]\n}\n`;
 }
 
 async function main() {
@@ -65,8 +68,9 @@ async function main() {
   const isCheck = rest.includes('--check');
   const cases = await buildCases({ thorough: isCheck });
   const browser = versionOf(executable);
-  const result = await askChromium(executable, await tailwindCss(cases), cases, PROPERTIES, COLORS);
-  if (!isCheck) fs.writeFileSync(RECORD, format({ browser, cases, ...result }));
+  const css = await tailwindCss(cases);
+  const result = await askChromium(executable, css, cases, PROPERTIES, COLORS);
+  if (!isCheck) fs.writeFileSync(RECORD, format({ browser, question: questionHash(css, cases), cases, ...result }));
   const { problems, counts } = await compareCases(cases, result);
   for (const problem of problems.slice(0, 40)) console.error(`  - ${problem}`);
   console.log(`${browser}: ${JSON.stringify(counts)}`);
