@@ -46,23 +46,48 @@ const listSteps = [
   { name: 'Tab to an entry out of sight', actions: Array.from({ length: 9 }, () => ['tab']) },
 ];
 
+const TAB_AT_TOP = 'Tab begins at the top of the page, and not where the button was that is gone';
+
 /**
  * `record` is the file for what Chromium shows, and `pictures` are the files for its pixels after some steps.
- * `not_yet` is the first step that the host cannot do yet. `findings` are known mistakes of the host: what is wrong
- * after a step, and how each difference looks. A step without its mistake fails too, so that none stays here.
+ * `findings` are known mistakes of the host: what is wrong after a step, and how each difference looks. A step
+ * without its mistake fails too, so that none stays here.
  */
 export const APPS = [
   {
     entry: 'demos/first-app/src/main.tsx', record: 'first-app.json', size: [800, 600], steps,
-    pictures: { 'the app has started': 'started.png', 'scrolled the list': 'scrolled.png', 'a narrow window': 'narrow.png' },
-    not_yet: { step: 'typed a text', why: 'no typing into fields' },
-    findings: {},
+    pictures: { 'the app has started': 'started.png' },
+    findings: {
+      'the key Tab gives the focus to a button': { what: TAB_AT_TOP, looks: /: (fill|rect) / },
+      'Enter clicks it': { what: TAB_AT_TOP, looks: /^77 nodes, in Chromium 72$/ },
+      'a narrow window': { what: TAB_AT_TOP, looks: /^77 nodes, in Chromium 72$/ },
+    },
   },
   {
-    entry: 'demos/first-app/test/full-list.tsx', record: 'full-list.json', size: [800, 600], steps: listSteps, pictures: {},
+    entry: 'demos/first-app/test/full-list.tsx', record: 'full-list.json', size: [800, 600], steps: listSteps,
+    pictures: { 'scrolled the list': 'scrolled.png', 'a narrow window': 'narrow.png' },
     findings: {
-      'Tab after the focused button is gone': { what: 'Tab begins at the top of the page, and not where the button was', looks: /\(button\): fill / },
+      'Tab after the focused button is gone': { what: TAB_AT_TOP, looks: /\(button\): fill / },
       'Tab to an entry out of sight': { what: 'the list does not scroll to the focus', looks: /: rect / },
     },
+  },
+];
+
+/** What the pictures of a real window show, which the test of pkg/app and `scripts/compare-window.mjs` both do. */
+export const WINDOWS = [
+  {
+    entry: 'demos/first-app/src/main.tsx', size: [800, 600],
+    steps: [
+      { name: '1-start', actions: [] },
+      { name: '2-pressed', actions: [['point', 'More'], ['press']] },
+      { name: '3-typed', actions: [['release'], ...click('New entry'), ['type', 'Buy milk']] },
+    ],
+  },
+  {
+    entry: 'demos/first-app/test/full-list.tsx', size: [800, 600],
+    steps: [
+      { name: '4-scrolled', actions: [['point', 'Entries'], ['wheel', 130]] },
+      { name: '5-narrow', actions: [['resize', [420, 500]]] },
+    ],
   },
 ];

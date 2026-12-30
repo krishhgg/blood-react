@@ -12,6 +12,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { addSurroundings, comparePictures } from '../pkg/app_check/web/pictures.mjs';
+import { readPng } from '../pkg/app_check/web/png.mjs';
 import { APPS } from '../pkg/app_check/web/steps.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
 
@@ -31,7 +33,7 @@ function readNode(line) {
   const rect = numbers.slice(0, 4);
   if (kind === 'none') return null;
   if (kind === 'text') return { rect, color: colorOf(numbers[4]), size: numbers[5] / 1000, weight: numbers[6], text: words.slice(7).join(' ') };
-  return { rect, fill: colorOf(numbers[4]), radius: numbers[5] / 1000, border: numbers.slice(6, 10).map((width) => width / 1000), border_color: colorOf(numbers[10]) };
+  return { rect, fill: colorOf(numbers[4]), radius: numbers[5] / 1000, border: numbers.slice(6, 10).map((width) => width / 1000), border_color: colorOf(numbers[10]), letters: words.slice(11).join(' ') };
 }
 
 /** Whether the host has to have a node: one that has a size, and is not far outside of the box that scrolls it. */
@@ -68,6 +70,7 @@ function differencesOf(found, node) {
   check('fill', isColor(found.fill, expected.fill));
   check('radius', found.radius === expected.radius);
   check('border', expected.border.every((width, i) => width === found.border[i]));
+  if (expected.kind === 'input') check('letters', found.letters === (expected.value || expected.placeholder).replaceAll(' ', ''));
   if (expected.border.some((width) => width > 0)) check('border_color', isColor(found.border_color, expected.border_color));
   return wrong;
 }
@@ -81,35 +84,29 @@ function compareNodes(lines, nodes) {
   return wrong;
 }
 
-/** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
-function addSurroundings(nodes) {
-  let window = null;
-  let line = null;
-  return nodes.map((node) => {
-    if (node.text !== undefined) return { ...node, window, line };
-    line = node.rect;
-    const own = { ...node, window };
-    if (node.scrolls) window = node.rect;
-    return own;
-  });
-}
-
 /** Whether every step is as in Chromium, but for the known mistakes, which must be there. */
-function compareApp(program, { entry, record: file, not_yet: notYet, findings }, dir) {
-  const { browser, size, steps: all } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
-  const steps = notYet ? all.slice(0, all.findIndex(({ name }) => name === notYet.step)) : all;
+function compareApp(program, { entry, record: file, pictures, findings }, dir) {
+  const { browser, size, steps } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
   const app = path.join(dir, `${file}.js`);
   execFileSync(process.execPath, [path.join(REPO_ROOT, 'packages/cli/dist/packages/cli/src/main.js'), 'build', path.join(REPO_ROOT, entry), '--out', app], { stdio: 'inherit' });
-  const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ actions }) => [...actions.map((action) => action.flat().join(' ')), 'look'])].join('\n'));
+  const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ name, actions }) => [...actions.map((action) => action.flat().join(' ')), ...(pictures[name] ? ['draw'] : []), 'look'])].join('\n'));
   const length = Buffer.alloc(4);
   length.writeUInt32LE(words.length);
-  const run = spawnSync(program, { input: Buffer.concat([length, words, fs.readFileSync(app)]), encoding: 'utf8', timeout: 55_000 });
+  const run = spawnSync(program, { input: Buffer.concat([length, words, fs.readFileSync(app)]), encoding: 'utf8', maxBuffer: 2 ** 26, timeout: 55_000 });
   if (run.status !== 0) throw new Error(`the program ended with ${run.signal ?? run.status}\n${run.stderr}`);
   const looks = run.stdout.split('done\n').slice(0, -1).map((text) => text.trimEnd().split('\n'));
   let failed = 0;
   let count = 0;
   steps.forEach(({ name, nodes }, i) => {
+    const picture = pictures[name] && looks[i].shift();
     const differences = compareNodes(looks[i], addSurroundings(nodes));
+    if (picture) {
+      const [, width, height, hex] = picture.split(' ');
+      const drawn = { width: Number(width), height: Number(height), rgb: Buffer.from(hex, 'hex') };
+      const { summary, wrong } = comparePictures(drawn, readPng(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', pictures[name]))), addSurroundings(nodes));
+      console.log(`${pictures[name]}: ${summary}`);
+      if (wrong) differences.push(`${pictures[name]}: ${wrong}`);
+    }
     const known = findings[name];
     const unknown = known ? differences.filter((each) => !known.looks.test(each)) : differences;
     if (known && differences.length === 0) unknown.push(`as in Chromium now, so this is no finding any more: ${known.what}`);
@@ -120,7 +117,6 @@ function compareApp(program, { entry, record: file, not_yet: notYet, findings },
   });
   if (failed > 0) console.error(`${entry}: ${failed} of ${steps.length} steps differ`);
   else console.log(`ok: ${entry}: ${steps.length - Object.keys(findings).length} steps with ${count} nodes are as in ${browser}`);
-  if (notYet) console.log(`not compared: ${all.length - steps.length} steps from "${notYet.step}" on, because of ${notYet.why}`);
   return failed === 0;
 }
 

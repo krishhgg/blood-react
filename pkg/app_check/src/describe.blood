@@ -2,7 +2,8 @@
 /// window, colors 0xRRGGBBAA.
 namespace breact.app_check
 
-/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR`, and strings
+/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR TEXT` with the glyphs of
+/// a field, and strings
 /// `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`, with the text of the glyphs. `none` is a node that is not in the scene.
 priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
     // An app that has not rendered yet has no nodes at all.
@@ -37,9 +38,19 @@ priv fn box_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
         let (x, y) = scene.origin(box.group)
         let rect = box.rect
         let border = box.border
-        return "box ${x + rect.x.to_i64()} ${y + rect.y.to_i64()} ${rect.width} ${rect.height} ${box.fill} ${box.radius[0]} ${border[0]} ${border[1]} ${border[2]} ${border[3]} ${box.border_color}"
+        return "box ${x + rect.x.to_i64()} ${y + rect.y.to_i64()} ${rect.width} ${rect.height} ${box.fill} ${box.radius[0]} ${border[0]} ${border[1]} ${border[2]} ${border[3]} ${box.border_color} ${letters_of(scene, node)}"
     }
     "none"
+}
+
+priv fn letters_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+    let letters: Vec<str> = []
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        if text.node != node { continue }
+        for glyph in scene.glyphs[text.from.to_u64()..text.to.to_u64()] { letters.push(std.text.from_scalar(glyph.id)) }
+    }
+    std.text.join(letters, "")
 }
 
 /// The glyphs of the test font are numbered as their letters. The `…` of a line that is cut off belongs to the
