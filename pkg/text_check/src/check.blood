@@ -42,10 +42,9 @@ priv enum Question {
 priv fn check(text: str) -> str {
     try {
         let case = read_case(text)?
-        answer(case)?
+        answer(case)
     } catch {
         Wrong { what } => "wrong $what",
-        breact.text.Refused.WordsWithoutSpaces => "refused words without spaces",
     }
 }
 
@@ -144,13 +143,14 @@ priv fn clusters_of(case: Case, content: breact.text.Content) -> Vec<breact.text
     clusters
 }
 
-priv fn answer(case: Case) -> str fails { breact.text.Refused } {
+priv fn answer(case: Case) -> str {
     let align = case.align
     let original = ""
     for (_, text) in case.texts { original.push(text) }
     let content = breact.text.Content.new(case.white_space, case.texts)
     let clusters = clusters_of(case, content)
-    let paragraph = breact.text.Paragraph.new(move content, case.spans.clone(), case.metrics.clone(), clusters)?
+    let paragraph = breact.text.Paragraph.new(move content, case.spans.clone(), case.metrics.clone(), clusters)
+    if paragraph.needs_dictionary { return "refused words without spaces" }
     let (min, max) = paragraph.widths()
     let out = "$min $max"
     let lines = paragraph.lines(0, .None)

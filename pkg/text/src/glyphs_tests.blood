@@ -1,0 +1,148 @@
+namespace breact.text
+
+/// The text itself and the spans in it, all with a font of 16 px but the third one, which has 20 px.
+priv fn shaped_spans() -> Vec<Span> needs { Shaper } {
+    let small = Shaper.span(Shaper.font(FontRequest { families: "", size: 16_000 }))
+    let large = Shaper.span(Shaper.font(FontRequest { families: "", size: 20_000 }))
+    [small, small, Span { parent: 1, ..large }]
+}
+
+priv fn shaped(mut words: Words, white_space: WhiteSpace, texts: Vec<(u32, str)>) -> Paragraph needs { Shaper } {
+    Paragraph.shape(mut words, Content.new(white_space, texts), shaped_spans())
+}
+
+/// Each glyph with its place in px.
+priv fn glyph_places(paragraph: Paragraph, width: i64, align: Align, overflow: Overflow, most: Option<u32>) -> str {
+    let shown: Vec<str> = []
+    for glyph in paragraph.glyphs(paragraph.lines(width, most), align, overflow) {
+        let char = std.text.from_scalar(glyph.id)
+        shown.push("$char${glyph.x / 1_000},${glyph.y / 1_000}")
+    }
+    std.text.join(shown, " ")
+}
+
+test "glyphs stand on their lines" {
+    provide { Shaper.Fixed } {
+        let words = Words.new()
+        // A line is 20 px high and its baseline is at 16.
+        let paragraph = shaped(mut words, .Normal, [(0, "ab cd")])
+        assert glyph_places(paragraph, 100_000, .Left, .Clip, .None) == "a0,16 b8,16 c24,16 d32,16"
+        assert glyph_places(paragraph, 30_000, .Right, .Clip, .None) == "a14,16 b22,16 c14,36 d22,36"
+        // The ellipsis takes the room of one letter.
+        assert glyph_places(paragraph, 100_000, .Left, .Clip, .Some(1)) == "a0,16 b8,16 c24,16 d32,16"
+        assert glyph_places(paragraph, 24_000, .Left, .Clip, .Some(1)) == "a0,16 b8,16 …16,16"
+        let hyphenated = shaped(mut words, .Normal, [(0, "ab\u{AD}cd")])
+        assert glyph_places(hyphenated, 24_000, .Left, .Clip, .None) == "a0,16 b8,16 ‐16,16 c0,36 d8,36"
+    }
+}
+
+test "glyphs name their span and their font" {
+    provide { Shaper.Fixed } {
+        let words = Words.new()
+        let paragraph = shaped(mut words, .Normal, [(0, "a"), (1, "b日"), (2, "c")])
+        let glyphs = paragraph.glyphs(paragraph.lines(1_000_000, .None), .Left, .Clip)
+        assert glyphs.len() == 4
+        assert glyphs[0].span == 0 && glyphs[1].span == 1 && glyphs[2].span == 1 && glyphs[3].span == 2
+        assert glyphs[0].face == glyphs[1].face && glyphs[2].face != glyphs[1].face && glyphs[3].face != glyphs[1].face
+        // The larger font makes the line higher, and the fallback counts too.
+        assert glyphs[3].x == 32_000 && glyphs[3].y == 20_000
+        assert paragraph.lines(1_000_000, .None).height == 26_000
+    }
+}
+
+test "each glyph is where a selection of its character starts" {
+    provide { Shaper.Fixed } {
+        let letters = ["a", "b", " ", "א", "ב", "日", "1", "(", "\u{AD}", "\t"]
+        let random: u64 = 7
+        let glyph_count: u64 = 0
+        for round in 0..400 {
+            let texts: Vec<(u32, str)> = []
+            for span in [0u32, 1, 2, 1] {
+                let text = ""
+                for _ in 0..round % 9 {
+                    random = random * 48_271 % 2_147_483_647
+                    text.push(letters[random % letters.len()])
+                }
+                texts.push((span, text))
+            }
+            let words = Words.new()
+            let paragraph = shaped(mut words, if round % 2 == 0 { .Normal } else { .PreWrap }, texts)
+            let lines = paragraph.lines(60_000, .None)
+            let expected: Vec<(u32, i64, i64)> = []
+            for stop in paragraph.stops {
+                let from = stop.at.to_u64()
+                let char = std.text.decode_char(paragraph.content.text, from)
+                let code: u32 = char.c
+                if code <= 32 || code == SOFT_HYPHEN { continue }
+                for part in paragraph.selection(lines, .Center, from, from + char.len) {
+                    expected.push((code, part.x, lines.lines[part.line.to_u64()].baseline))
+                }
+            }
+            let found: Vec<(u32, i64, i64)> = []
+            for glyph in paragraph.glyphs(lines, .Center, .Clip) {
+                if glyph.id != 0x2010 { found.push((glyph.id, glyph.x, glyph.y)) }
+            }
+            expected.sort()
+            found.sort()
+            assert found == expected
+            glyph_count += found.len()
+        }
+        assert glyph_count > 4_000
+    }
+}
+
+/// `fi` is one cluster with one glyph, 1 px from its left end, and so is `אב`. A combining acute is a cluster of its own,
+/// and its glyph lies over the letter before it.
+layer Shaper.Joining: Shaper {
+    fn font(request: FontRequest) -> u32 { 0 }
+    fn span(font: u32) -> Span { Span { ascent: 10_000, descent: 0, space: 10_000, least_tab: 0, hyphen: 0, ellipsis: 0 } }
+    fn metrics(number: u32) -> Metrics { Metrics { ascent: 0, descent: 0 } }
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<Cluster>, mut glyphs: Vec<ShapedGlyph>) {
+        let x: i32 = 0
+        let at: u64 = 0
+        let first = glyphs.len()
+        while at < text.len() {
+            let from = at.to_u32()
+            let char = std.text.decode_char(text, at)
+            let is_joined = text[at..text.len()].starts_with("fi") || text[at..text.len()].starts_with("אב")
+            let is_mark = char.c == 0x301
+            let advance = if is_joined { 15_000 } else if is_mark { 2_000 } else { 10_000 }
+            clusters.push(Cluster { from, advance })
+            // From right to left, the place is counted from the right end at first.
+            let left = if is_right_to_left { 0 - x - advance } else { x }
+            glyphs.push(ShapedGlyph { from, face: 0, id: char.c, x: left + if is_joined { 1_000 } else if is_mark { -5_000 } else { 0 }, y: if is_mark { -3_000 } else { 0 } })
+            x += advance
+            at += if is_joined { char.len * 2 } else { char.len }
+        }
+        if is_right_to_left { for i in first..glyphs.len() { glyphs[i].x += x } }
+    }
+}
+
+test "ligatures and marks" {
+    provide { Shaper.Joining } {
+        let words = Words.new()
+        let span = Shaper.span(0)
+        let paragraph = Paragraph.shape(mut words, Content.new(.Normal, [(0, "afie\u{301}b")]), [span])
+        assert glyph_places(paragraph, 100_000, .Left, .Clip, .None) == "a0,10 f11,10 e25,10 \u{301}30,7 b37,10"
+        // From the right: a letter, the two joined ones, and one with a mark.
+        let mirrored = Paragraph.shape(mut words, Content.new(.Normal, [(0, "גאבד\u{301}")]), [span])
+        assert glyph_places(mirrored, 100_000, .Left, .Clip, .None) == "ג27,10 א13,10 ד2,10 \u{301}-5,7"
+        // A color that starts inside of a ligature does not cut it. The glyph has the color of its start.
+        let cut = Paragraph.shape(mut words, Content.new(.Normal, [(0, "f"), (1, "ib")]), [span, span])
+        let glyphs = cut.glyphs(cut.lines(100_000, .None), .Left, .Clip)
+        assert glyphs.len() == 2 && glyphs[0].span == 0 && glyphs[0].x == 1_000 && glyphs[1].span == 1 && glyphs[1].x == 15_000
+    }
+}
+
+test "a word is shaped once, and an old one keeps its glyphs" {
+    provide { Shaper.Fixed } {
+        let words = Words.new()
+        let _ = shaped(mut words, .Normal, [(0, "ab ab")])
+        // The third cluster is the ellipsis.
+        assert words.size == 3
+        // This makes the words the older ones.
+        words.size = MOST_CLUSTERS + 1
+        let paragraph = shaped(mut words, .Normal, [(0, "ab")])
+        assert words.size == 3 && glyph_places(paragraph, 100_000, .Left, .Clip, .None) == "a0,16 b8,16"
+    }
+}

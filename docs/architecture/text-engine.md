@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, carets and selections are, in both directions. Only tests call it. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. Only tests call it, and no system implements its `Shaper` yet. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
@@ -18,13 +18,13 @@ Shaping is the slow step, and its answer does not depend on the width. So a word
 
 ### The border
 
-A **cluster** is `{from, advance, metrics}`: the text from `from` to the next cluster moves the pen by `advance`. `metrics` is a place in a list of `{ascent, descent, line_gap}`, counted from 1, and 0 is the first font of the span. That is all that lines need. Glyph numbers and offsets stay with the shaper. The painter gives it a fragment and gets glyphs, so a layout in Wasm never sees one.
+A **cluster** is `{from, advance, metrics}`: the text from `from` to the next cluster moves the pen by `advance`. `metrics` is a place in a list of `{ascent, descent, line_gap}`, counted from 1, and 0 is the first font of the span. That is all that lines need. Glyphs come beside them. `Paragraph` keeps each at the left end of its cluster, and `glyphs` says where they are drawn, with the hyphens and ellipses that the text does not have. Those are shaped together with the text, so drawing never calls the shaper. A browser draws the text itself and gives none.
 
 A **span** brings what the shaper knows of its font: ascent, descent and line gap in whole px, and the advances of a space, a hyphen and the least tab. Its `font` is one number for all that changes shapes: families, size, weight, style and `letter-spacing`.
 
 `letter-spacing` is part of the advances. Only the shaper can add it: it turns ligatures off, and Chromium gives none to cursive scripts such as Arabic.
 
-**On the web** a browser is the shaper, and it answers later. `Words.clusters` therefore gives either the clusters or the words that are missing. The caller shapes them, adds them and asks again. In a browser that is one round for a whole commit, and layout sees `Pending` until then. On desktop it happens at once. A browser may answer with one cluster for a whole word. Only a caret inside of a word needs more, and asks for it then.
+**On the web** a browser is the shaper, and it answers later. `Words.clusters` therefore gives either the clusters or the words that are missing. The caller shapes them, adds them and asks again. In a browser that is one round for a whole commit, and layout sees `Pending` until then. On desktop it happens at once: [`Shaper`](../../pkg/text/src/shaper.blood) is the service that a system implements, and everything is shaped before layout starts. A browser may answer with one cluster for a whole word. Only a caret inside of a word needs more, and asks for it then.
 
 ## White space and lines
 
@@ -130,11 +130,7 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 **Selection:** `selection(from, to)` gives one rectangle for each fragment that has a part of it, as high as the line. A selection across a change of direction has a gap, as in browsers.
 
-What builds on these, and is not there yet:
-
-- **Up and down:** `caret_at` with the x of the first caret and the baseline of the next line. By character: the next stop. By word: the word rules of UAX 29, which need another property.
-- **Input** is a text with `pre`, one line that scrolls. **TextArea** is one with `pre-wrap` and `overflow-wrap: break-word`. It has a last empty line after a line end.
-- **IME:** the composed text is put into the value at the selection as a span with an underline. It has the same font, so the shapes don't change. Layout sees an ordinary text.
+What builds on these, and is not there yet: up and down, words, the state of an `Input` and a `TextArea`, and what an input method composes.
 
 ## Numbers
 
@@ -181,7 +177,7 @@ Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 m
 
 The small build is made with `--opt z --lto full`, the other with `--release` alone. Native has 1,000 samples in each run. Chromium has 31 batches, because its clock is coarse, and the small build had only one run, at twice the load. Node 22 has an older V8 and takes up to 30% longer than Chromium.
 
-**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes. They are from before the last changes to `pkg/core`, which add about 26,000 bytes to each module of the normal build.
+**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes. They are from before the last changes to `pkg/core`, which add about 26,000 bytes to each module of the normal build. The word classes came later too, with 2,960 bytes of tables.
 
 | Module | `--release` | gzip | Brotli | `--opt z --lto full` | gzip | Brotli |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -243,7 +239,7 @@ Five smaller causes have 2 to 34 texts each. 76 texts are not explained.
 
 ## What is missing
 
-Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find words.
+Thai, Lao, Khmer and Burmese need a dictionary to find words. Without one, their lines end only at spaces and other sure places, and `needs_dictionary` says so.
 
 Steps 1 to 7 are what this page describes, and they exist.
 

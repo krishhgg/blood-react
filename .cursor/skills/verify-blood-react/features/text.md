@@ -7,8 +7,8 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-recorded` compares the texts in `text/v1/chromium.json` with `pkg/text`: 141 cases and 300 random ones, in Latin, CJK, Arabic, Hebrew, Devanagari and emoji. The advances come from the same browser, so only the rules are compared. It covers lines, sizes, heights with fallback fonts, offsets at points, selections in both directions, `max-lines` and `text-overflow`.
 - `text-wasm` expects the same bytes from Wasm as from native for the recorded texts.
 - `text-live` compares more random texts with a live Chromium.
-- `text-refused` expects Thai, Lao, Khmer and Burmese to be refused by name.
-- `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, refusals and kept words on native and VM targets.
+- `text-refused` expects the comparison to leave out Thai, Lao, Khmer and Burmese by name, because their lines need a dictionary. An app would show them, but with fewer places to break.
+- `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, words, kept words and the places of glyphs on native and VM targets.
 
 ## How to get to it (user POV)
 
@@ -27,7 +27,6 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 ## Gotchas
 
 - If you change the random texts, record them again.
-- A text that `pkg/text` cannot lay out is refused with the reason. Remove the refusal only together with the feature.
 - Kerning and `text-spacing-trim` are off in the record, because they depend on what is on both sides of a line break.
 - The oracle leaves out what Chromium does not show or decides in several ways. [Text engine](../../../../docs/architecture/text-engine.md#the-oracle) lists them.
 - After new Unicode data, run `node scripts/gen-text-tables.mjs DIR`, then all of the above.
