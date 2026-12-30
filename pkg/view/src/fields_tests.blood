@@ -229,8 +229,16 @@ test "tab selects all of a line, and does not type into it" {
         on.input(.KeyUp { key: "Tab", code: "Tab", mods: 0 })
         on.input(insert("x"))
         assert value_of(on, 1) == "x"
+        on.draw()
         on.input(key("Tab"))
-        assert on.view.focus().index == 2 && selected(on) == (0, 0)
+        // The caret is in another field, so there has to be a new scene.
+        assert on.view.focus().index == 2 && selected(on) == (0, 0) && on.view.needs_draw
+        on.input(.KeyUp { key: "Tab", code: "Tab", mods: 0 })
+        // A text area keeps its caret.
+        on.input(insert("ab"))
+        on.input(key("Tab"))
+        on.input(.KeyDown { key: "Tab", code: "Tab", mods: breact.wire.MOD_SHIFT, is_repeat: false })
+        assert on.view.focus().index == 2 && selected(on) == (2, 2)
     }
 }
 
@@ -258,7 +266,13 @@ test "dragging selects, a double click takes a word, and shift moves the end" {
         on.input(release(9, 5))
         on.input(.PointerDown { x: 41_000, y: 5_000, button: breact.wire.POINTER_BUTTON_LEFT, clicks: 1, mods: PRESSED | breact.wire.MOD_SHIFT })
         assert selected(on) == (1, 5)
-        on.input(release(41, 5))
+        // Without the left button the pointer does not select, although another one is still down.
+        on.input(.PointerDown { x: 41_000, y: 5_000, button: breact.wire.POINTER_BUTTON_RIGHT, clicks: 1, mods: PRESSED | breact.wire.MOD_BUTTON_RIGHT })
+        on.input(.PointerUp { x: 41_000, y: 5_000, button: breact.wire.POINTER_BUTTON_LEFT, mods: breact.wire.MOD_BUTTON_RIGHT })
+        let _ = on.read()
+        on.input(.PointerMove { x: 57_000, y: 5_000, mods: breact.wire.MOD_BUTTON_RIGHT })
+        assert selected(on) == (1, 5)
+        on.input(.PointerUp { x: 41_000, y: 5_000, button: breact.wire.POINTER_BUTTON_RIGHT, mods: 0 })
         // The right button does not take the selection away.
         on.input(.PointerDown { x: 60_000, y: 5_000, button: breact.wire.POINTER_BUTTON_RIGHT, clicks: 1, mods: breact.wire.MOD_BUTTON_RIGHT })
         assert selected(on) == (1, 5)
@@ -323,6 +337,16 @@ test "enter makes a line in a text area only" {
         on.input(wheel(30, -100))
         on.draw()
         assert before == "onetwo cd three" && shown_letters(on) == "onetwo ab three"
+        // A gesture that began there does not go over to the page at the end of the text.
+        let tall = Ops {}
+        add_box(mut tall, 0, 4, 400, false)
+        on.commit(tall)
+        on.draw()
+        for phase in [breact.wire.SCROLL_PHASE_BEGAN, breact.wire.SCROLL_PHASE_CHANGED, breact.wire.SCROLL_PHASE_CHANGED] {
+            on.input(.Wheel { x: 5_000, y: 30_000, delta_x: 0, delta_y: 90_000, phase, mods: 0 })
+        }
+        on.draw()
+        assert shown_letters(on) == "onetwo cd three"
     }
 }
 
