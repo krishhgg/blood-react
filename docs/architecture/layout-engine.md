@@ -289,7 +289,7 @@ The next three comparisons are older than this table and were built without `--l
 
 With rows of inline boxes and last baselines, layout became 7% to 12% slower in the median, and 17% to 24% for a text whose height changes: three runs of each version in turn, on the same machine. A second line of text moves the last baseline, so one node more has to answer. The version with one kept answer was 4% to 20% faster still, but could show wrong boxes after some edits.
 
-Images made it 6% to 11% slower in the median, also in pages without images, because a node now keeps its widths for two heights: again three runs of each version in turn. Grids made no difference to these trees, which have none.
+Images made it 6% to 11% slower in the median, also in pages without images, because a node now keeps its widths for two heights: again three runs of each version in turn.
 
 Then we looked for what costs most, again with both versions in turn, two runs each. Comparing sizes with `is` in place of `==`, a shorter way for answers of boxes that do not scroll, and leaving items alone that nothing stretches took off 5% to 16%, with the same boxes on 20,000 pages. The size of a cell hardly matters for the time: with 40 bytes more, layout took at most 1% longer. So the few fields that only images and baselines need stay in it. Skipping the search for baselines in lines without any, and the limits of a stretched item without any, gave only 1% to 3% together. We left that out.
 
@@ -306,15 +306,33 @@ Then we looked for what costs most, again with both versions in turn, two runs e
 
 A box that moves is asked again, with its title. The other 1,999 and the flow do nothing. When the canvas moves, its boxes stay in it, so they do nothing either. When the canvas itself gets another style or another size, each of them is placed again, but no text is measured.
 
-**Pages without such boxes:** Three runs of each version in turn, by their best minimum. From nothing layout became 2% faster, with a text of the same height 3% slower, and 14% slower where the height of a row changes, because each child is asked for its `position` when it gets another place. With another width of the window nothing changed.
+Without `--lto=full` boxes outside of the flow made all pages 11% slower, because the compiler no longer inlined functions that both passes call. `@inline(always)` on 16 of them repaired that. With `--lto=full` they gained at most 4% in one step and cost up to 4% in another, so we left them out.
 
-Without `--lto=full` it was 11% slower in all steps, because the compiler no longer inlined functions that both passes call. `@inline(always)` on 16 of them repaired that. With `--lto=full` they gained at most 4% in one step and cost up to 4% in another, so we left them out.
+**What overflows** costs all pages something, because each child is compared with the box around it. For the canvas it was 20% from nothing, 14% where one box moves, 22% for a text, 22% for another size and 28% (0.1 µs) where the canvas moves, by the best minimum of three runs of each version in turn. We left out each part of this work in turn. No part takes more than about 3% from nothing.
 
-**What overflows** costs all pages something, because each child is compared with the box around it. Three runs of each version in turn, by their best minimum, for the list with 1,000 nodes: 8% from nothing, 11% where the height of a row changes, and 7% for a text of the same height and for another width of the window. For the canvas it was 20% from nothing, 13% where one box moves, 21% for a text, 24% for another size and 28% (0.1 µs) where the canvas moves. We left out each part of this work in turn. No part takes more than about 3% from nothing.
-
-**`sticky`** costs pages without it at most 2% on the lists, and 2% to 5% on the canvas: four runs of each version in turn, by their best minimum. At first it was 4% to 7% on the lists. The engine was not to blame: in a program that never calls `sticky(at)`, the same engine was as fast as before. As soon as a program calls it, the compiler no longer puts `answer` into its only caller. One `@inline(always)` there repaired that.
+**`sticky`** costs the canvas 2% to 5%. At first it also cost the lists 4% to 7%. The engine was not to blame: in a program that never calls `sticky(at)`, the same engine was as fast as before. As soon as a program calls it, the compiler no longer puts `answer` into its only caller. One `@inline(always)` there repaired that.
 
 The third line of each size shows the limit of this design: a list whose rows move goes over all its children, here about 1,400. It computes few answers but looks at many. For long lists the answer is virtual scrolling.
+
+### What each feature costs a page without it
+
+The lists from above, with 1,000 and with 10,000 nodes. Each line is a version of this engine, and the numbers are the change from the line above, by the best minimum of three runs. All versions ran in turn, on the same quiet machine and built with `--lto=full`. The first version had no relayout, so after each change it laid out everything.
+
+| Version with | From nothing | Other window | Other height | Same height |
+| --- | ---: | ---: | ---: | ---: |
+| blocks and flex | 299 µs, 3,057 µs | 230 µs, 2,346 µs | whole layout | whole layout |
+| relayout | +8%, +9% | +7%, +7% | 20.2 µs, 202 µs | 0.72 µs, 0.73 µs |
+| rows of inline boxes | +3%, +3% | +2%, +2% | +1%, 0% | +3%, +2% |
+| images | +9%, +6% | +5%, +3% | +8%, +9% | +4%, +5% |
+| grids | +5%, +6% | +8%, +8% | +10%, +8% | +4%, +4% |
+| boxes outside of the flow | −2%, −1% | 0%, 0% | +14%, +15% | +2%, +1% |
+| what overflows | +9%, +8% | +7%, +8% | +12%, +9% | +7%, +8% |
+| `sticky` | −1%, −1% | 0%, 0% | −2%, 0% | +1%, 0% |
+| all of it now | 407 µs, 4,115 µs | 307 µs, 3,101 µs | 30.2 µs, 298 µs | 0.88 µs, 0.89 µs |
+
+Differences of 1% or 2% say nothing. From nothing, everything after relayout costs 23% to 26% together, and 48% to 50% where the height of a row changes, because the rows below it move and each of these features looks at them again.
+
+**A shorter way for plain nodes** did not pay off. The idea was one test for each node, kept until a style changes: neither it nor its children have a baseline, an image, a place outside of the flow, a limit or something to scroll. First we measured the most that it could gain, with an engine that takes every node as plain and does not test it. It was 16% to 18% faster on these lists, and 23% to 25% where the height of a row changes, but wrong for other pages. A prototype with the test gained at most 4%, and still made mistakes after some edits. It still has to see whether a child sticks out, and to pass on baselines that a container further up may need, and the test costs time itself. So we left it out.
 
 ## Rejected
 
