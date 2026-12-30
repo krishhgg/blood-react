@@ -370,12 +370,13 @@ priv fn Painter.add_text(mut painter: Painter, scene: breact.scene.Scene, text: 
     if place.fade == 0.0 || place.bounds.is_empty() || is_clear(text.color) { return true }
     painter.enter_layer(place.layer)
     let color = faded(text.color, place.fade)
+    let shade = GlyphSource.shade((color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8())
     for at in text.from..text.to {
         let glyph = scene.glyphs[at.to_u64()]
         let quarters = device(place.x + glyph.x.to_i64(), scale, 4)
         let x = quarters >> 2
         let y = device(place.y + glyph.y.to_i64(), scale, 1)
-        let key = GlyphKey { face: text.font, id: glyph.id, scale, place: (quarters - x * 4).to_u32() }
+        let key = GlyphKey { face: text.font, id: glyph.id, scale, place: (quarters - x * 4).to_u32(), shade }
         let placed = match painter.glyphs.find(key, mut restarts) {
             .Placed(placed) => placed
             .Restarted => { return false }

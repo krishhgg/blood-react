@@ -1,0 +1,14 @@
+Package {
+    name: "breact.paint_check"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.paint_check.main"
+    caps: [.Env, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "breact.host", allow_ffi: true, caps: [.Env, .Stdio, .Scheduler] },
+        Dep { name: "breact.paint" },
+        Dep { name: "breact.scene" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}
