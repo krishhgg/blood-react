@@ -1,0 +1,399 @@
+/// A scene in device px, as tables that a renderer draws in order. A renderer knows no scene and no fonts.
+namespace breact.paint
+
+/// Says that a quad or clip is inside of no rounded clip.
+pub const NO_CLIP: u32 = 0xFFFF_FFFF
+
+/// Groups with an opacity in each other. Below that, the opacity goes to each item instead.
+pub const MAX_LAYERS: u32 = 8
+
+/// A box. Its edges are on whole device px, so only its corners need smoothing.
+@repr(C, nopad) @derive(Copy, Eq, Show)
+pub struct Quad {
+    /// x, y, width, height.
+    pub rect: [f32; 4]
+    /// Top left, top right, bottom right, bottom left.
+    pub radius: [f32; 4]
+    /// Top, right, bottom, left.
+    pub border: [f32; 4]
+    /// Colors are 0xRRGGBBAA in sRGB, not multiplied.
+    pub fill: u32
+    pub border_color: u32
+    pub clip: u32
+    pub opacity: f32
+}
+
+/// A part of an atlas, drawn px for px.
+@repr(C, nopad) @derive(Copy, Eq, Show)
+pub struct Sprite {
+    /// x, y, width, height.
+    pub rect: [f32; 4]
+    /// Its top left corner in the atlas.
+    pub u: f32
+    pub v: f32
+    pub color: u32
+    pub clip: u32
+}
+
+/// What a group is cut off by. An item is inside of `bounds` and of all rounded rectangles from here on.
+@repr(C, nopad) @derive(Copy, Eq, Show)
+pub struct ClipShape {
+    /// On whole device px: left, top, right, bottom.
+    pub bounds: [f32; 4]
+    pub rect: [f32; 4]
+    pub radius: [f32; 4]
+    /// 1 if `rect` and `radius` count.
+    pub is_round: u32
+    /// The next clip around this one that counts, or `NO_CLIP`.
+    pub outer: u32
+    pub pad: [u32; 2]
+}
+
+pub const DRAW_QUADS: u32 = 1
+pub const DRAW_GLYPHS: u32 = 2
+pub const DRAW_COLOR_GLYPHS: u32 = 3
+/// What follows goes into an empty layer, until the `LAYER_END` that belongs to it.
+pub const LAYER_START: u32 = 4
+pub const LAYER_END: u32 = 5
+
+/// One step of a frame.
+@repr(C, nopad) @derive(Copy, Eq, Show)
+pub struct Step {
+    pub kind: u32
+    /// The part of the table with quads or sprites.
+    pub from: u32 = 0
+    pub to: u32 = 0
+    /// How much of a layer shows.
+    pub opacity: f32 = 1.0
+    /// All that a layer has is inside of this: left, top, right, bottom.
+    pub bounds: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+pub struct Frame {
+    /// In device px.
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub background: u32 = 0xFFFF_FFFF
+    pub quads: Vec<Quad> = []
+    pub sprites: Vec<Sprite> = []
+    pub clips: Vec<ClipShape> = []
+    pub steps: Vec<Step> = []
+    /// The most layers that are open at once.
+    pub layers: u32 = 0
+    /// Glyphs that no atlas has room for, so they are missing.
+    pub lost_glyphs: u32 = 0
+}
+
+/// One px of a device has this many thousandths of a CSS px times thousandths of the scale.
+priv const UNIT: i64 = 1_000_000
+
+/// Far outside of any window, but still exact as `f32`.
+priv const FAR: i64 = 1 << 22
+
+priv fn divide_down(value: i64, by: i64) -> i64 {
+    let whole = value / by
+    if value % by < 0 { whole - 1 } else { whole }
+}
+
+/// The nearest `1 / parts` of a device px, counted in those. Halves go up.
+priv fn device(length: i64, scale: u32, parts: i64) -> i32 {
+    let limit = (FAR * UNIT) / std.num.max(scale.to_i64(), 1)
+    let near = std.num.clamp(length, 0 - limit, limit)
+    divide_down(near * scale.to_i64() * parts * 2 + UNIT, UNIT * 2).to_i32()
+}
+
+@derive(Copy, Eq, Show)
+priv struct Edges {
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+}
+
+priv fn Edges.is_empty(edges: Edges) -> bool { edges.left >= edges.right || edges.top >= edges.bottom }
+
+priv fn Edges.within(edges: Edges, other: Edges) -> Edges {
+    Edges {
+        left: std.num.max(edges.left, other.left)
+        top: std.num.max(edges.top, other.top)
+        right: std.num.min(edges.right, other.right)
+        bottom: std.num.min(edges.bottom, other.bottom)
+    }
+}
+
+priv fn Edges.around(edges: Edges, other: Edges) -> Edges {
+    if edges.is_empty() { return other }
+    Edges {
+        left: std.num.min(edges.left, other.left)
+        top: std.num.min(edges.top, other.top)
+        right: std.num.max(edges.right, other.right)
+        bottom: std.num.max(edges.bottom, other.bottom)
+    }
+}
+
+priv fn Edges.as_bounds(edges: Edges) -> [f32; 4] {
+    [edges.left.to_f32(), edges.top.to_f32(), edges.right.to_f32(), edges.bottom.to_f32()]
+}
+
+priv fn Edges.as_rect(edges: Edges) -> [f32; 4] {
+    [edges.left.to_f32(), edges.top.to_f32(), (edges.right - edges.left).to_f32(), (edges.bottom - edges.top).to_f32()]
+}
+
+/// Each edge goes to its nearest px, so boxes that touch still do.
+priv fn snapped(rect: breact.scene.Rect, x: i64, y: i64, scale: u32) -> Edges {
+    let (left, top) = (x + rect.x.to_i64(), y + rect.y.to_i64())
+    Edges {
+        left: device(left, scale, 1)
+        top: device(top, scale, 1)
+        right: device(left + rect.width.to_i64(), scale, 1)
+        bottom: device(top + rect.height.to_i64(), scale, 1)
+    }
+}
+
+priv fn in_px(length: i32, scale: u32) -> f32 {
+    (std.num.max(length, 0).to_f64() * scale.to_f64() / 1_000_000.0).to_f32()
+}
+
+/// The radii in device px, made smaller together if the snapped box has no room for them.
+priv fn radii(radius: [i32; 4], edges: Edges, scale: u32) -> [f32; 4] {
+    let r = [in_px(radius[0], scale), in_px(radius[1], scale), in_px(radius[2], scale), in_px(radius[3], scale)]
+    let (width, height) = ((edges.right - edges.left).to_f32(), (edges.bottom - edges.top).to_f32())
+    let fit = 1.0f32
+    for sides in [(width, r[0] + r[1]), (width, r[2] + r[3]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
+        let (room, sum) = sides
+        if sum > room { fit = std.num.min(fit, room / sum) }
+    }
+    [r[0] * fit, r[1] * fit, r[2] * fit, r[3] * fit]
+}
+
+/// Whole px, but at least one if there is a border at all.
+priv fn border_px(width: i32, scale: u32) -> f32 {
+    if width <= 0 { return 0.0 }
+    let px = width.to_i64() * scale.to_i64() / UNIT
+    std.num.clamp(px, 1, FAR).to_f32()
+}
+
+/// A group of the scene as the frame needs it.
+@derive(Copy)
+priv struct Place {
+    /// Its origin, in thousandths of a CSS px.
+    x: i64
+    y: i64
+    bounds: Edges
+    /// In `Frame.clips`.
+    clip: u32
+    /// The nearest group from here up that is a layer, or 0.
+    layer: u32
+    /// The next layer around that, how many there are, and how much of this one shows.
+    outer: u32
+    depth: u32
+    opacity: f32
+    /// For its items, if there are too many layers.
+    fade: f32
+}
+
+@derive(Copy)
+priv struct Open {
+    group: u32
+    /// Its `LAYER_START`.
+    step: u64
+    bounds: Edges
+}
+
+/// Turns scenes into frames, and keeps what the next one can use.
+pub struct Painter {
+    pub frame: Frame
+    pub glyphs: GlyphCache
+    priv places: Vec<Place>
+    priv open: Vec<Open>
+}
+
+pub fn Painter.new() -> Painter {
+    Painter { frame: Frame {}, glyphs: GlyphCache.new(), places: [], open: [] }
+}
+
+/// Makes `painter.frame`. `scale` is device px per CSS px in thousandths, `width` and `height` are the size of
+/// the target in device px.
+pub fn Painter.paint(mut painter: Painter, scene: breact.scene.Scene, scale: u32, width: u32, height: u32) needs { GlyphSource } {
+    // Each new start but the first makes an atlas larger, and there is a largest one. So this ends.
+    let restarts = [0u32, 0]
+    while !painter.try_paint(scene, scale, width, height, mut restarts) {}
+}
+
+priv fn Painter.try_paint(mut painter: Painter, scene: breact.scene.Scene, scale: u32, width: u32, height: u32, mut restarts: [u32; 2]) -> bool needs { GlyphSource } {
+    painter.frame.width = width
+    painter.frame.height = height
+    painter.frame.background = scene.background
+    painter.frame.quads.clear()
+    painter.frame.sprites.clear()
+    painter.frame.clips.clear()
+    painter.frame.steps.clear()
+    painter.frame.layers = 0
+    painter.frame.lost_glyphs = 0
+    painter.open.clear()
+    painter.place_groups(scene, scale)
+    for item in scene.items {
+        match item {
+            .Box(box) => painter.add_box(box, scale)
+            .Text(text) => if !painter.add_text(scene, text, scale, mut restarts) { return false }
+        }
+    }
+    painter.enter_layer(0)
+    true
+}
+
+priv fn Painter.place_groups(mut painter: Painter, scene: breact.scene.Scene, scale: u32) {
+    painter.places.clear()
+    let window = Edges { left: 0, top: 0, right: std.num.min(painter.frame.width, 1 << 22).to_i32(), bottom: std.num.min(painter.frame.height, 1 << 22).to_i32() }
+    painter.places.push(Place { x: 0, y: 0, bounds: window, clip: 0, layer: 0, outer: 0, depth: 0, opacity: 1.0, fade: 1.0 })
+    painter.frame.clips.push(ClipShape { bounds: window.as_bounds(), rect: [0.0, 0.0, 0.0, 0.0], radius: [0.0, 0.0, 0.0, 0.0], is_round: 0, outer: NO_CLIP, pad: [0, 0] })
+    for at in 1..scene.groups.len() {
+        let group = scene.groups[at]
+        assert group.parent.to_u64() < at
+        let place = painter.places[group.parent.to_u64()]
+        if group.clip is .Some(clip) {
+            let edges = snapped(clip.rect, place.x, place.y, scale)
+            let bounds = edges.within(place.bounds)
+            let radius = radii(clip.radius, edges, scale)
+            let is_round = !edges.is_empty() && (radius[0] > 0.0 || radius[1] > 0.0 || radius[2] > 0.0 || radius[3] > 0.0)
+            let around = painter.frame.clips[place.clip.to_u64()]
+            let outer = if around.is_round == 1 { place.clip } else { around.outer }
+            place.bounds = bounds
+            place.clip = painter.frame.clips.len().to_u32()
+            painter.frame.clips.push(ClipShape { bounds: bounds.as_bounds(), rect: edges.as_rect(), radius, is_round: if is_round { 1 } else { 0 }, outer, pad: [0, 0] })
+        }
+        place.x += group.x.to_i64()
+        place.y += group.y.to_i64()
+        let opacity = std.num.clamp(group.opacity, 0.0, 1.0)
+        if !(opacity > 0.0) {
+            place.fade = 0.0
+        } else if opacity < 1.0 {
+            if place.depth < MAX_LAYERS {
+                place.outer = place.layer
+                place.layer = at.to_u32()
+                place.depth += 1
+                place.opacity = opacity
+            } else {
+                place.fade *= opacity
+            }
+        }
+        painter.places.push(place)
+    }
+}
+
+/// Closes and opens layers until `group` is the innermost one. Items of a layer follow each other in the scene.
+/// If others are between them, the layer is drawn in two parts.
+priv fn Painter.enter_layer(mut painter: Painter, group: u32) {
+    let shared = 0u64
+    let depth = if group == 0 { 0u64 } else { painter.places[group.to_u64()].depth.to_u64() }
+    // From the inside out, find the innermost layer that is open and around `group`.
+    let at = group
+    let level = depth
+    while level > 0 {
+        if level <= painter.open.len() && painter.open[level - 1].group == at { shared = level }
+        if shared > 0 { break }
+        at = painter.places[at.to_u64()].outer
+        level -= 1
+    }
+    while painter.open.len() > shared {
+        let closed = painter.open[painter.open.len() - 1]
+        painter.open.truncate(painter.open.len() - 1)
+        if closed.step + 1 == painter.frame.steps.len() {
+            // Nothing came after its start.
+            painter.frame.steps.truncate(closed.step)
+            continue
+        }
+        let bounds = closed.bounds.as_bounds()
+        painter.frame.steps[closed.step].bounds = bounds
+        painter.frame.steps.push(Step { kind: LAYER_END, opacity: painter.places[closed.group.to_u64()].opacity, bounds })
+        painter.cover(closed.bounds)
+    }
+    for deeper in shared..depth {
+        let layer = group
+        for _ in deeper + 1..depth { layer = painter.places[layer.to_u64()].outer }
+        painter.open.push(Open { group: layer, step: painter.frame.steps.len(), bounds: Edges { left: 0, top: 0, right: 0, bottom: 0 } })
+        painter.frame.steps.push(Step { kind: LAYER_START })
+    }
+    painter.frame.layers = std.num.max(painter.frame.layers, painter.open.len().to_u32())
+}
+
+/// Something was drawn into the innermost layer.
+priv fn Painter.cover(mut painter: Painter, edges: Edges) {
+    if painter.open.is_empty() { return }
+    let last = painter.open.len() - 1
+    painter.open[last].bounds = painter.open[last].bounds.around(edges)
+}
+
+/// Draws what is at `at` in its table, together with what is before it if that is of the same kind.
+priv fn Painter.draw(mut painter: Painter, kind: u32, at: u64) {
+    if painter.frame.steps.len() > 0 {
+        let last = painter.frame.steps.len() - 1
+        if painter.frame.steps[last].kind == kind {
+            painter.frame.steps[last].to = at.to_u32() + 1
+            return
+        }
+    }
+    painter.frame.steps.push(Step { kind, from: at.to_u32(), to: at.to_u32() + 1 })
+}
+
+priv fn is_clear(color: u32) -> bool { (color & 0xFF) == 0 }
+
+priv fn Painter.add_box(mut painter: Painter, box: breact.scene.Box, scale: u32) {
+    let place = painter.places[box.group.to_u64()]
+    let edges = snapped(box.rect, place.x, place.y, scale)
+    let seen = edges.within(place.bounds)
+    let border = [border_px(box.border[0], scale), border_px(box.border[1], scale), border_px(box.border[2], scale), border_px(box.border[3], scale)]
+    let has_border = !is_clear(box.border_color) && (border[0] > 0.0 || border[1] > 0.0 || border[2] > 0.0 || border[3] > 0.0)
+    if place.fade == 0.0 || edges.is_empty() || seen.is_empty() || (is_clear(box.fill) && !has_border) { return }
+    painter.enter_layer(place.layer)
+    painter.cover(seen)
+    painter.draw(DRAW_QUADS, painter.frame.quads.len())
+    painter.frame.quads.push(Quad {
+        rect: edges.as_rect()
+        radius: radii(box.radius, edges, scale)
+        border
+        fill: box.fill
+        border_color: if has_border { box.border_color } else { 0 }
+        clip: place.clip
+        opacity: place.fade
+    })
+}
+
+priv fn faded(color: u32, fade: f32) -> u32 {
+    let alpha = ((color & 0xFF).to_f32() * fade + 0.5).to_u32()
+    (color & 0xFFFF_FF00) | std.num.min(alpha, 255)
+}
+
+/// False if an atlas was full, so what the frame has so far points to nowhere.
+priv fn Painter.add_text(mut painter: Painter, scene: breact.scene.Scene, text: breact.scene.Text, scale: u32, mut restarts: [u32; 2]) -> bool needs { GlyphSource } {
+    let place = painter.places[text.group.to_u64()]
+    if place.fade == 0.0 || place.bounds.is_empty() || is_clear(text.color) { return true }
+    painter.enter_layer(place.layer)
+    let color = faded(text.color, place.fade)
+    let shade = GlyphSource.shade((color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8())
+    for at in text.from..text.to {
+        let glyph = scene.glyphs[at.to_u64()]
+        let quarters = device(place.x + glyph.x.to_i64(), scale, 4)
+        let x = quarters >> 2
+        let y = device(place.y + glyph.y.to_i64(), scale, 1)
+        let key = GlyphKey { face: text.font, id: glyph.id, scale, place: (quarters - x * 4).to_u32(), shade }
+        let placed = match painter.glyphs.find(key, mut restarts) {
+            .Placed(placed) => placed
+            .Restarted => { return false }
+            .TooLarge => {
+                painter.frame.lost_glyphs += 1
+                continue
+            }
+        }
+        let mask = placed.mask
+        if mask.width == 0 { continue }
+        let (left, top) = (x + mask.left, y + mask.top)
+        let edges = Edges { left, top, right: left + mask.width.to_i32(), bottom: top + mask.height.to_i32() }
+        let seen = edges.within(place.bounds)
+        if seen.is_empty() { continue }
+        painter.cover(seen)
+        painter.draw(if mask.is_color { DRAW_COLOR_GLYPHS } else { DRAW_GLYPHS }, painter.frame.sprites.len())
+        painter.frame.sprites.push(Sprite { rect: edges.as_rect(), u: placed.x.to_f32(), v: placed.y.to_f32(), color, clip: place.clip })
+    }
+    true
+}

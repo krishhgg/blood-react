@@ -1,0 +1,65 @@
+/// Draws the scenes of `scripts/compare-paint.mjs`, for the comparison with pictures of Chromium.
+namespace breact.paint_check
+
+/// The first line of the input is the scale. Then each line is a scene: its background, how many groups it has, the groups, and
+/// the boxes. A group is its parent, x, y, opacity in thousandths, whether it has a clip, and the rect and the radii of that.
+/// A box is its group, rect, radii, fill, borders and their color. The output has a line for each scene: two hex digits each
+/// for red, green and blue of each px, and for whether an edge that is not on whole px goes through it.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    let lines = input.trim().split("\n")
+    let scale = std.num.parse_u64(lines[0])?.to_u32()
+    for i in 1..lines.len() {
+        let numbers: Vec<i64> = []
+        for word in lines[i].split(" ") { numbers.push(std.num.parse_i64(word)?) }
+        let scene = scene_of(numbers)
+        let side = (scene.width.to_i64() * scale.to_i64()) / 1_000_000
+        let picture = provide { RandomGlyphs } { draw_slowly(scene, scale, side, side) }
+        let bytes: Vec<u8> = []
+        for at in 0..(side * side).to_u64() {
+            let px = picture.at(at)
+            for channel in [px[2], px[1], px[0]] { bytes.push((channel + 0.5).to_u8()) }
+            bytes.push(if picture.curved[at] { 1 } else { 0 })
+        }
+        std.sys.Stdio.write_out("${std.enc.hex_str(bytes)}\n")?
+    }
+    0
+}
+
+priv fn scene_of(numbers: [i64]) -> breact.scene.Scene {
+    let scene = breact.scene.Scene.new(96_000, 96_000)
+    scene.background = numbers[0].to_u32()
+    let at = 2u64
+    for _ in 0..numbers[1] {
+        let clip = breact.scene.Clip { rect: rect_at(numbers, at + 5), radius: four_at(numbers, at + 9) }
+        scene.groups.push(breact.scene.Group {
+            parent: numbers[at].to_u32()
+            x: numbers[at + 1].to_i32()
+            y: numbers[at + 2].to_i32()
+            opacity: numbers[at + 3].to_f32() / 1000.0
+            clip: if numbers[at + 4] == 1 { .Some(clip) } else { .None }
+        })
+        at += 13
+    }
+    while at < numbers.len() {
+        scene.items.push(.Box(breact.scene.Box {
+            node: NODE
+            group: numbers[at].to_u32()
+            rect: rect_at(numbers, at + 1)
+            radius: four_at(numbers, at + 5)
+            fill: numbers[at + 9].to_u32()
+            border: four_at(numbers, at + 10)
+            border_color: numbers[at + 14].to_u32()
+        }))
+        at += 15
+    }
+    scene
+}
+
+priv fn four_at(numbers: [i64], at: u64) -> [i32; 4] {
+    [numbers[at].to_i32(), numbers[at + 1].to_i32(), numbers[at + 2].to_i32(), numbers[at + 3].to_i32()]
+}
+
+priv fn rect_at(numbers: [i64], at: u64) -> breact.scene.Rect {
+    breact.scene.Rect { x: numbers[at].to_i32(), y: numbers[at + 1].to_i32(), width: numbers[at + 2].to_i32(), height: numbers[at + 3].to_i32() }
+}
