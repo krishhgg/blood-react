@@ -1,6 +1,6 @@
 # Text on the Mac
 
-**Status: shaping and drawing of glyphs work.** [`pkg/coretext`](../../pkg/coretext/src/shaper.blood) is the `Shaper` of the [text engine](text-engine.md) and the `GlyphSource` of the painter for macOS. No app uses them yet.
+**Status: shaping and drawing of glyphs work.** [`pkg/coretext`](../../pkg/coretext/src/shaper.blood) is the `Shaper` of the [text engine](text-engine.md) and the `GlyphSource` of the painter for macOS. The program in `pkg/app` uses both.
 
 ## How it works
 
@@ -19,7 +19,7 @@ If no family of a list is there, we take the font of the system. Chrome takes Ti
 
 The weight of a family is the nearest one by the rules of CSS Fonts. The font of the system has every weight from 1 to 1000. Bold and italic are not faked.
 
-Heights are rounded to whole px. Times, Helvetica and Courier get 15% more ascent, as in browsers on the Mac.
+Heights are rounded to device px, see below. Times, Helvetica and Courier get 15% more ascent, as in browsers on the Mac.
 
 ## Drawing glyphs
 
@@ -30,7 +30,7 @@ Chrome's smoothing on the Mac depends on the color of the text, but not on what 
 - The first two bits of each channel give a lightness with four steps, `shade` 1 to 4.
 - CoreText draws the glyph in black on white with its smoothing, which makes it thicker.
 - A curve for each step turns that into coverage. It undoes a gamma of 2, and then corrects for sRGB as if the text had a lightness of 0, 1/7, 2/7 or 3/7 on its opposite. This gives the measured curves to 1 of 255.
-- `shade` 0 is the plain coverage. Chrome takes it for `-webkit-font-smoothing: antialiased`. **Not supported yet:** the class `antialiased` of Tailwind, and `-webkit-font-smoothing`. Text is always smoothed.
+- `shade` 0 is the plain coverage. Chrome takes it for `-webkit-font-smoothing: antialiased`. **Not supported yet:** the class `antialiased` of Tailwind, and `-webkit-font-smoothing`. An app always gets smoothed text, and only the tests and the comparison use `shade` 0.
 
 Emoji are drawn with the font in the size that they have on the screen, as small ones have other proportions.
 
