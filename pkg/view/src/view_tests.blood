@@ -697,6 +697,23 @@ test "the nodes after a rebuild are other ones, although they have the same numb
     }
 }
 
+test "the wheel scrolls nothing until the nodes after a rebuild are drawn" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 300, false)
+        on.commit(ops)
+        on.draw()
+        // As if the scene were still of the tree before.
+        let shown = std.mem.replace(mut on.view.shown_epoch, 0)
+        on.input(wheel(5, 30))
+        assert top_of(mut on, 1) == 0
+        on.view.shown_epoch = shown
+        on.input(wheel(5, 30))
+        assert top_of(mut on, 1) == -30_000
+    }
+}
+
 test "the pointer is where the button went up" {
     provide { breact.text.Shaper.Fixed } {
         let on = two_buttons(64)
