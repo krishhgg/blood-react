@@ -253,6 +253,8 @@ read() -> pixels
 
 [`pkg/paint`](../../pkg/paint/src/frame.blood) turns a scene into a `frame`: tables of quads, sprites and clips, the pixels of the glyphs, and steps that say what to draw in paint order. A renderer knows no node, style or tree. It copies what it gets, so the caller keeps nothing. If no image is free, it answers `skipped`, and the clock tries again at the next tick. Each edge goes to the nearest device pixel, a border is whole pixels wide but at least one, and a glyph starts at a quarter of a pixel.
 
+**The first frame** compiles the shaders. On an M-series MacBook it took 4.4 to 5.1 ms and once 39.5 ms (5 fresh processes), and 112 to 151 ms (5 more) with shaders that macOS had not seen before, as at the first start of all. Each later frame of the same scene, one button, took 0.3 to 0.4 ms. The program draws the first frame before it shows its window.
+
 **On the Mac we draw ourselves,** in [`renderer.m`](../../pkg/host/c/renderer.m). Blood 0.0.23 still opens the window and presents its frames. Its own shapes and text cannot show a scene:
 
 - Colors mix in linear light. Half black on white is 188 in Blood and 128 in CSS (measured; 127 with us, as 0x80 is a little more than half).

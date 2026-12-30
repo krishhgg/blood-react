@@ -530,7 +530,7 @@ priv fn asked(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name).un
 
 test "a visible window gets the focus, each input once, and the frames of the display" {
     // It takes the focus for some seconds, so it only runs if asked to.
-    let (is_asked, picture, is_virtual) = provide { std.sys.SystemEnv } { (asked("BREACT_RUN_VISIBLE_TESTS") == "1", asked("BREACT_PICTURE"), asked("BREACT_VIRTUAL_DISPLAY") == "1") }
+    let (is_asked, picture) = provide { std.sys.SystemEnv } { (asked("BREACT_RUN_VISIBLE_TESTS") == "1", asked("BREACT_PICTURE")) }
     if !is_mac() || !is_asked { return }
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, NoGlyphs } {
         let window = hidden()
@@ -547,7 +547,8 @@ test "a visible window gets the focus, each input once, and the frames of the di
         let start = std.perf.now_ns()
         while std.perf.now_ns() - start < 500_000_000 { window.wait(100) }
         let without = NativeView.frames(window.view) - before
-        // The first frame waits for the renderer to start, so it says nothing about the pace.
+        // The first frame waits for the shaders, so it says nothing about the pace. An app draws it before it shows its
+        // window.
         let start = std.perf.now_ns()
         let size = window.size()
         painter.paint(a_button(), size.scale, size.device_width, size.device_height)
@@ -582,11 +583,10 @@ test "a visible window gets the focus, each input once, and the frames of the di
         window.type_key(KEY_E)
         let keys = window.real_inputs(11)
 
-        // The virtual display of a CI runner has a rate of its own. Any other one has at least 60 frames a second.
-        let least: u32 = if is_virtual { 1 } else { 15 }
-        let keeps_up = drawn + 2 >= ticks && drawn >= least && (ticks + 2) * 4 >= without * 3
+        let keeps_up = drawn + 2 >= ticks && drawn >= 15 && (ticks + 2) * 4 >= without * 3
         let frames = "display link: $has_link, in 500 ms $without frames without drawing, then $first us for the first one, then $ticks and $drawn drawn, at most ${longest / 1000} us each"
-        provide { std.sys.Host } { std.sys.Stdio.eprintln(frames) }
+        // Blood shows no output of a test that passes.
+        if picture != "" { provide { std.sys.Host } { std.sys.Fs.write("$picture.txt", std.bytes.of_str("$frames\n"))? } }
         std.test.assert_msg(focus == [.WindowFocus(true)] && has_link && has_first && keeps_up && idle <= 8 && is_saved,
             "focus: $focus, $frames, then $idle in 300 ms, picture: $is_saved, $size. Is the screen on and unlocked? Then: $pointer, $keys")
         expect(pointer, [
