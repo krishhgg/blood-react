@@ -17,7 +17,7 @@ Run the tests from the checkout root on a Mac. In a text field, a user gets the 
 
 Preconditions: Use macOS and Blood 0.0.23, and a keyboard layout named U.S., ABC or ABC – Extended.
 
-- Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext_ime_check/`. Expect 7 tests to pass, with zero skips and refusals, and no line that starts with `LEFT OUT`.
+- Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/host_ime_check/`. Expect 7 tests to pass, with zero skips and refusals, and no line that starts with `LEFT OUT`.
 
 ## Gotchas
 

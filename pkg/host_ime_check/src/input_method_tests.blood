@@ -1,14 +1,14 @@
 /// Tests the input view of `breact.host` from outside: with keys that go through the queue of the app and the keyboard
 /// layout, and with the calls of input methods. The window stays hidden, and nothing goes to other apps.
-namespace breact.coretext_ime_check
+namespace breact.host_ime_check
 
 extern service Keys {
-    fn is_us() -> i32 = "breact_coretext_ime_check_is_us"
-    fn press(key_code: u32, is_option: i32) -> i32 = "breact_coretext_ime_check_press"
-    fn mark(text: [u8], from: i32, length: i32, replaced_from: i32, replaced_length: i32) -> i32 = "breact_coretext_ime_check_mark"
-    fn commit(text: [u8], replaced_from: i32, replaced_length: i32) -> i32 = "breact_coretext_ime_check_commit"
-    fn unmark() -> i32 = "breact_coretext_ime_check_unmark"
-    fn ask(mut out: [i32]) -> i32 = "breact_coretext_ime_check_ask"
+    fn is_us() -> i32 = "breact_host_ime_check_is_us"
+    fn press(key_code: u32, is_option: i32) -> i32 = "breact_host_ime_check_press"
+    fn mark(text: [u8], from: i32, length: i32, replaced_from: i32, replaced_length: i32) -> i32 = "breact_host_ime_check_mark"
+    fn commit(text: [u8], replaced_from: i32, replaced_length: i32) -> i32 = "breact_host_ime_check_commit"
+    fn unmark() -> i32 = "breact_host_ime_check_unmark"
+    fn ask(mut out: [i32]) -> i32 = "breact_host_ime_check_ask"
 }
 
 // Where the keys are, whatever the layout says they mean.

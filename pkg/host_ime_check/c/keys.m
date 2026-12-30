@@ -37,7 +37,7 @@ static NSRange range(int32_t from, int32_t length) {
     return from < 0 ? NSMakeRange(NSNotFound, 0) : NSMakeRange((NSUInteger)from, (NSUInteger)length);
 }
 
-int32_t breact_coretext_ime_check_is_us(void) {
+int32_t breact_host_ime_check_is_us(void) {
     TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
     NSString *name = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
     BOOL is_us = [@[@"com.apple.keylayout.US", @"com.apple.keylayout.ABC", @"com.apple.keylayout.USExtended"] containsObject:name];
@@ -46,7 +46,7 @@ int32_t breact_coretext_ime_check_is_us(void) {
     return is_us;
 }
 
-int32_t breact_coretext_ime_check_press(uint32_t key_code, int32_t is_option) {
+int32_t breact_host_ime_check_press(uint32_t key_code, int32_t is_option) {
     NSWindow *window = newest();
     NSView *view = client();
     if (!view) return 0;
@@ -67,22 +67,22 @@ int32_t breact_coretext_ime_check_press(uint32_t key_code, int32_t is_option) {
     return 1;
 }
 
-int32_t breact_coretext_ime_check_mark(const uint8_t *text, size_t len, int32_t from, int32_t length, int32_t replaced_from, int32_t replaced_length) {
+int32_t breact_host_ime_check_mark(const uint8_t *text, size_t len, int32_t from, int32_t length, int32_t replaced_from, int32_t replaced_length) {
     [client() setMarkedText:string(text, len) selectedRange:range(from, length) replacementRange:range(replaced_from, replaced_length)];
     return client() != nil;
 }
 
-int32_t breact_coretext_ime_check_commit(const uint8_t *text, size_t len, int32_t replaced_from, int32_t replaced_length) {
+int32_t breact_host_ime_check_commit(const uint8_t *text, size_t len, int32_t replaced_from, int32_t replaced_length) {
     [client() insertText:string(text, len) replacementRange:range(replaced_from, replaced_length)];
     return client() != nil;
 }
 
-int32_t breact_coretext_ime_check_unmark(void) {
+int32_t breact_host_ime_check_unmark(void) {
     [client() unmarkText];
     return client() != nil;
 }
 
-int32_t breact_coretext_ime_check_ask(int32_t *out, size_t len) {
+int32_t breact_host_ime_check_ask(int32_t *out, size_t len) {
     NSView<NSTextInputClient> *view = client();
     if (!view || len < 8) return 0;
     NSRange selected = view.selectedRange, marked = view.markedRange;
