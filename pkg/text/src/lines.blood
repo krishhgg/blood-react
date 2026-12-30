@@ -1,0 +1,210 @@
+/// Breaks a paragraph into lines and says how large it is.
+namespace breact.text
+
+@derive(Copy, Eq, Show)
+pub enum Align { Left, Center, Right }
+
+@derive(Copy, Eq, Show)
+pub struct Line {
+    /// The first stop, and the one after the last.
+    priv from: u32
+    priv to: u32
+    /// Where the white space starts that `white-space: normal` drops at the end.
+    priv dropped: u32
+    /// The width of a hyphen at the end that the text does not have, or 0.
+    pub hyphen: i64
+    /// What counts for `text-align` and for the width of the text.
+    pub width: i64
+    /// The white space in `width` that may stick out.
+    priv hanging: i64
+    pub top: i64
+    pub height: i64
+    /// From the top of the text.
+    pub baseline: i64
+}
+
+/// The lines at one width.
+pub struct Lines {
+    pub lines: Vec<Line> = []
+    pub width: i64 = 0
+    pub height: i64 = 0
+    /// Whether there are more lines than were asked for. The last one ends in an ellipsis then.
+    pub is_cut: bool = false
+}
+
+/// The widest part that cannot be broken, and the width without other line ends than those in the text.
+pub fn Paragraph.widths(paragraph: Paragraph) -> (i64, i64) {
+    let (min, max) = (0i64, 0i64)
+    let x: i64 = 0
+    for i in 0..paragraph.segments.len() {
+        let segment = paragraph.segments[i]
+        let (width, spaces) = widths_at(paragraph, segment, 0)
+        min = std.num.max(min, width + segment.hyphen.to_i64() + wide_spaces(paragraph, segment, width))
+        let (here, spaces_here) = if segment.has_tab { widths_at(paragraph, segment, x) } else { (width, spaces) }
+        x += here + spaces_here
+        if !ends_line(segment) { continue }
+        max = std.num.max(max, if collapses(paragraph.content.white_space) { x - spaces_here + wide_spaces(paragraph, segment, x - spaces_here) } else { x })
+        x = 0
+    }
+    // Without a place to break, the white space at the end counts for both.
+    (if wraps(paragraph.content.white_space) { min } else { max }, max)
+}
+
+/// The width of the white space that starts at `x`, up to the last ideographic space in it. Browsers count that for
+/// both widths of a text, but not for `text-align`.
+priv fn wide_spaces(paragraph: Paragraph, segment: Segment, x: i64) -> i64 {
+    width_between(paragraph, segment.spaces.to_u64(), after_wide_spaces(paragraph, segment), x)
+}
+
+priv fn after_wide_spaces(paragraph: Paragraph, segment: Segment) -> u64 {
+    let (from, to) = (segment.spaces.to_u64(), segment.to.to_u64())
+    while to > from && paragraph.stops[to - 1].kind != .WideSpace { to -= 1 }
+    to
+}
+
+priv fn ends_line(segment: Segment) -> bool { segment.end is .Newline | .Text }
+
+/// The width of a segment that starts at `x`, and of the white space at its end.
+priv fn widths_at(paragraph: Paragraph, segment: Segment, x: i64) -> (i64, i64) {
+    if !segment.has_tab { return (segment.width, segment.space_width) }
+    let width = width_between(paragraph, segment.from.to_u64(), segment.spaces.to_u64(), x)
+    (width, width_between(paragraph, segment.spaces.to_u64(), segment.to.to_u64(), x + width))
+}
+
+/// The lines at a width, up to `max_lines` of them. What cannot be broken sticks out of its line.
+pub fn Paragraph.lines(paragraph: Paragraph, width: i64, max_lines: Option<u32>) -> Lines {
+    let found = Lines { width }
+    let first: u64 = 0
+    while first < paragraph.segments.len() {
+        if max_lines is .Some(most) && found.lines.len() >= most.to_u64() {
+            found.is_cut = true
+            break
+        }
+        let end = line_end(paragraph, first, width)
+        let line = line_of(paragraph, first, end)
+        line.top = found.height
+        line.baseline += found.height
+        found.height += line.height
+        found.lines.push(line)
+        first = end
+    }
+    found
+}
+
+/// Chromium counts in 1/64 px. It rounds the letters up, the space down, and lets a line be one unit too long.
+/// This decision is the only one where that can be seen, so we do the same.
+priv fn fits(length: i64, width: i64) -> bool { (length * 64 + 999) / 1_000 <= width * 64 / 1_000 + 1 }
+
+/// The segment after the last one that fits.
+priv fn line_end(paragraph: Paragraph, first: u64, width: i64) -> u64 {
+    let end = first
+    let x: i64 = 0
+    for i in first..paragraph.segments.len() {
+        let segment = paragraph.segments[i]
+        let (visible, spaces) = widths_at(paragraph, segment, x)
+        if !fits(x + visible, width) { break }
+        if fits(x + visible + segment.hyphen.to_i64(), width) { end = i + 1 }
+        if ends_line(segment) { break }
+        x += visible + spaces
+    }
+    std.num.max(end, first + 1)
+}
+
+priv fn line_of(paragraph: Paragraph, first: u64, end: u64) -> Line {
+    let last = paragraph.segments[end - 1]
+    let x: i64 = 0
+    for i in first..end - 1 {
+        let (visible, spaces) = widths_at(paragraph, paragraph.segments[i], x)
+        x += visible + spaces
+    }
+    let (visible, spaces) = widths_at(paragraph, last, x)
+    // White space before a newline counts if it was not dropped.
+    let counts_spaces = ends_line(last) && !collapses(paragraph.content.white_space)
+    let from = paragraph.segments[first].from
+    let (above, below) = height_of(paragraph, from, last.to)
+    let width = x + visible + last.hyphen.to_i64() + (if counts_spaces { spaces } else { 0 })
+    Line {
+        from,
+        to: last.to,
+        dropped: after_wide_spaces(paragraph, last).to_u32(),
+        hyphen: last.hyphen.to_i64(),
+        width,
+        hanging: if counts_spaces && wraps(paragraph.content.white_space) { spaces } else { 0 },
+        top: 0,
+        height: above + below,
+        baseline: above,
+    }
+}
+
+/// How far a line reaches above and below its baseline. Each span in it counts, with all spans around it, and each
+/// font that a span with a normal line height uses.
+priv fn height_of(paragraph: Paragraph, from: u32, to: u32) -> (i64, i64) {
+    let highest = height_of_fallbacks(paragraph, from, to, reach(paragraph.spans[0]))
+    if paragraph.spans.len() == 1 { return highest }
+    let last: u32 = 0
+    for i in from.to_u64()..to.to_u64() {
+        let span = paragraph.stops[i].span
+        if span == last { continue }
+        last = span
+        while span != 0 {
+            highest = higher(highest, reach(paragraph.spans[span.to_u64()]))
+            span = paragraph.spans[span.to_u64()].parent
+        }
+    }
+    highest
+}
+
+priv fn height_of_fallbacks(paragraph: Paragraph, from: u32, to: u32, highest: (i64, i64)) -> (i64, i64) {
+    let found = highest
+    let low: u64 = 0
+    let high = paragraph.fallbacks.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if paragraph.fallbacks[middle].to <= from { low = middle + 1 } else { high = middle }
+    }
+    for i in low..paragraph.fallbacks.len() {
+        if paragraph.fallbacks[i].from >= to { break }
+        found = higher(found, normal_reach(paragraph.metrics[paragraph.fallbacks[i].metrics.to_u64() - 1]))
+    }
+    found
+}
+
+priv fn higher(a: (i64, i64), b: (i64, i64)) -> (i64, i64) { (std.num.max(a.0, b.0), std.num.max(a.1, b.1)) }
+
+priv fn reach(span: Span) -> (i64, i64) {
+    let metrics = Metrics { ascent: span.ascent, descent: span.descent, line_gap: span.line_gap }
+    match span.line_height {
+        .Normal => normal_reach(metrics),
+        .Px(px) => reach_with(metrics, px.to_i64()),
+    }
+}
+
+priv fn normal_reach(metrics: Metrics) -> (i64, i64) {
+    reach_with(metrics, metrics.ascent.to_i64() + metrics.descent.to_i64() + metrics.line_gap.to_i64())
+}
+
+/// Half of what the line height adds goes above the letters, rounded down to whole px as in Chromium.
+priv fn reach_with(metrics: Metrics, height: i64) -> (i64, i64) {
+    let half = height - metrics.ascent.to_i64() - metrics.descent.to_i64()
+    let over = (half - (half % 2_000 + 2_000) % 2_000) / 2
+    (metrics.ascent.to_i64() + over, height - metrics.ascent.to_i64() - over)
+}
+
+/// Where a line starts. One that is too wide starts at the left.
+priv fn line_left(paragraph: Paragraph, lines: Lines, line: Line, align: Align) -> i64 {
+    let free = std.num.max(lines.width - line.width, 0)
+    match align {
+        .Left => 0,
+        .Center => free / 2,
+        .Right => free,
+    }
+}
+
+/// The offsets in the text at which a line starts and ends. White space at its end belongs to it.
+pub fn Paragraph.line_range(paragraph: Paragraph, line: Line) -> (u64, u64) {
+    (offset_of(paragraph, line.from.to_u64()), offset_of(paragraph, line.to.to_u64()))
+}
+
+priv fn offset_of(paragraph: Paragraph, stop: u64) -> u64 {
+    if stop < paragraph.stops.len() { paragraph.stops[stop].at.to_u64() } else { paragraph.content.text.len() }
+}

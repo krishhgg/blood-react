@@ -6,6 +6,7 @@ Workspace {
         "pkg/style",
         "pkg/host",
         "pkg/web_text_probe",
+        "pkg/text",
         "pkg/js",
         "pkg/js/spike",
     ]
