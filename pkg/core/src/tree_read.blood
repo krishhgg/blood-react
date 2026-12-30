@@ -15,6 +15,15 @@ pub fn Tree.position(tree: Tree, node_id: breact.wire.NodeId) -> Option<u32> {
 
 pub fn Tree.id_at(tree: Tree, at: u32) -> breact.wire.NodeId { tree.slots[at.to_u64()].id }
 
+/// False for a node that is gone. A node that is only detached is live, and so is the container.
+pub fn Tree.is_live_at(tree: Tree, at: u32) -> bool { tree.slots[at.to_u64()].state == breact.wire.SLOT_STATE_LIVE }
+
+/// One of `breact.wire.NODE_KIND_*`, or 0 for the container.
+pub fn Tree.kind_at(tree: Tree, at: u32) -> u8 { tree.slots[at.to_u64()].content.kind }
+
+/// Sorted by property.
+pub fn Tree.style_at(tree: Tree, at: u32) -> view Vec<StyleOverride> { tree.slots[at.to_u64()].content.overrides }
+
 /// `NONE` for the container and for a node that is not in the tree.
 pub fn Tree.parent_at(tree: Tree, at: u32) -> u32 { tree.slots[at.to_u64()].parent }
 
