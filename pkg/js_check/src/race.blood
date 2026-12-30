@@ -3,6 +3,9 @@
 ///
 /// The seed fixes the random numbers of both sides, but not how the two threads meet. They only talk through
 /// `Runtime`. JavaScript logs a line if it wants something, and the host answers with a script.
+///
+/// The host also lays out and draws every frame that JavaScript may see, while JavaScript goes on: in a third of the
+/// runs with the real view (window.blood), and in the others with stand-ins (screen.blood). Each frame must be the one that its tree gives when nothing else happens.
 namespace breact.js_check
 
 /// Any wait that takes this long missed its ring.
@@ -23,11 +26,24 @@ priv struct Seen {
     sizes: u32 = 0
     events: u32 = 0
     waits: u32 = 0
+    /// Authorized frames of a commit that the host had drawn already. Only for these could it have waited.
+    repeated: u32 = 0
+    /// Frames that the host made again without JavaScript.
+    redrawn: u32 = 0
+    /// Frames during which JavaScript used the lane.
+    raced: u32 = 0
+    /// What a user did in the real view.
+    inputs: u32 = 0
 }
+
+/// JavaScript has all the time that it needs before each.
+const MOST_DELAYS: u32 = 100
 
 priv struct Race {
     random: u64
     mounts: Vec<breact.wire.Mount> = []
+    way: Way
+    screens: Vec<Screen> = []
     /// The width of each root, at its ID.
     widths: Vec<i32> = [0, 0, 0, 0]
     /// The last edit of each root's input, with its epoch.
@@ -38,14 +54,16 @@ priv struct Race {
     /// What JavaScript said last, and whether the host has done nothing since it asked.
     last_answer: str = ""
     was_idle: bool = false
+    /// How often both sides were at rest but for what the user did.
+    delays: u32 = 0
     done: bool = false
     failure: str = ""
     seen: Seen = Seen {}
 }
 
 priv fn run_race(seed: u32, script: Vec<u8>) -> str
-needs { std.sys.Threads, std.sys.Clock, breact.js.Engine } fails { breact.js.StartError } {
-    let race = Race { random: seed.to_u64() + 1 }
+needs { std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.text.Shaper } fails { breact.js.StartError } {
+    let race = Race { random: seed.to_u64() + 1, way: match seed % 6 { 0 | 1 => .Lend, 2 | 3 => .Copy, _ => .View } }
     let lane = breact.core.LaneConfig { slots: 1 + below(mut race, 3), events: 2 + below(mut race, 5) }
     let runtime = breact.js.Runtime.start(breact.js.Config { lane })?
     runtime.run_source("seed.js", std.bytes.of_str("globalThis.raceSeed = $seed"))
@@ -65,7 +83,7 @@ needs { std.sys.Threads, std.sys.Clock, breact.js.Engine } fails { breact.js.Sta
     if race.failure != "" { return "seed $seed: FAIL ${race.failure}" }
     let end = if race.done { "ok" } else { "stopped" }
     let seen = race.seen
-    "seed $seed: $end accepted=${seen.accepted} rejected=${seen.rejected} measured=${seen.measured} ended=${seen.ended} presented=${seen.presented} resynced=${seen.resynced} closed=${seen.closed} fonts=${seen.fonts} sizes=${seen.sizes} events=${seen.events} waits=${seen.waits}"
+    "seed $seed: $end accepted=${seen.accepted} rejected=${seen.rejected} measured=${seen.measured} ended=${seen.ended} presented=${seen.presented} resynced=${seen.resynced} closed=${seen.closed} fonts=${seen.fonts} sizes=${seen.sizes} events=${seen.events} waits=${seen.waits} repeated=${seen.repeated} redrawn=${seen.redrawn} raced=${seen.raced} inputs=${seen.inputs}"
 }
 
 /// xorshift64
@@ -85,12 +103,13 @@ priv fn mount(mut race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mou
     assert runtime.call { mut lane => lane.mount(breact.core.Root.new(mount, size)) }
     race.mounts.retain { each => each.root_id != mount.root_id }
     race.mounts.push(mount)
+    race.screens.push(Screen { mount, way: race.way, view: breact.view.View.new(mount) })
     race.widths[mount.root_id.to_u64()] = size.width_milli
     run_script(runtime, "openRoot(${mount.root_id}, ${mount.root_incarnation}n)")
 }
 
 /// One entry, and before it perhaps something from outside.
-priv fn take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock } {
+priv fn take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
     if !race.calm && below(mut race, 4) == 0 { disturb(mut race, runtime) }
     if below(mut race, 6) == 0 { std.sys.Clock.sleep(std.time.nanos(below(mut race, 200_000).to_u64())) }
     if runtime.is_blocked() { race.seen.waits += 1 }
@@ -108,22 +127,84 @@ priv fn take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Cl
             handle(mut race, runtime, step)
         }
     }
+    redraw(mut race, runtime)
+    if race.way is .View { for screen in mut race.screens { send_waiting(mut screen, runtime) } }
+    free_screens(mut race, runtime)
     read_logs(mut race, runtime)
 }
 
-priv fn handle(mut race: Race, runtime: breact.js.Runtime, step: breact.core.LaneStep) {
+/// Draws a root again now and then, as for hover, scrolling or a new size.
+priv fn redraw(mut race: Race, runtime: breact.js.Runtime) needs { breact.text.Shaper } {
+    if race.screens.is_empty() || below(mut race, 4) != 0 { return }
+    let mount = race.screens[below(mut race, race.screens.len().to_u32()).to_u64()].mount
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return }
+    if !can_redraw(state) { return }
+    draw_frame(mut race, runtime, mount, state.size)
+    race.seen.redrawn += 1
+}
+
+priv fn free_screens(mut race: Race, runtime: breact.js.Runtime) {
+    let open = [screen.mount for screen in race.screens if runtime.call { mut lane => find_open(lane, screen.mount).is_some() }]
+    race.screens.retain { screen => open.contains(screen.mount) }
+}
+
+priv fn find_screen(race: Race, mount: breact.wire.Mount) -> Option<u64> {
+    race.screens.find_index { screen => screen.mount == mount }
+}
+
+priv fn draw_frame(mut race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mount, size: breact.wire.Size) needs { breact.text.Shaper } {
+    let .Some(i) = find_screen(race, mount) else { return }
+    let pause = below(mut race, 1_000_000)
+    let problem = draw(mut race.screens[i], runtime, size, pause)
+    if problem != "" { race.failure = problem }
+    race.seen.raced += std.mem.replace(mut race.screens[i].raced, 0)
+    if !(race.way is .View) { check_width(mut race, runtime, i) }
+}
+
+/// The app writes the width it knows into its second node. In a root that has measured, each frame must
+/// have this width.
+priv fn check_width(mut race: Race, runtime: breact.js.Runtime, i: u64) {
+    let list: view List = race.screens[i].list
+    let mount = race.screens[i].mount
+    let measured = runtime.call { mut lane => if state_of(lane, mount) is .Some(state) { state.measured } else { false } }
+    // The input is first, then the view with the text.
+    if !measured || list.boxes.len() < 3 { return }
+    let shown = list.boxes[2]
+    let text = std.text.from_utf8_lossy(list.texts.view_of()[shown.text_start.to_u64()..(shown.text_start + shown.text_len).to_u64()])
+    if text != "width ${list.width}" { race.failure = "a frame of the width ${list.width} shows '$text'" }
+}
+
+priv fn shows_commit(race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mount) -> bool {
+    let .Some(i) = find_screen(race, mount) else { return false }
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return false }
+    race.screens[i].structural_epoch == state.structural_epoch && race.screens[i].commit_seq == state.applied_commit
+}
+
+priv fn show_authorized(mut race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mount, size: breact.wire.Size) needs { breact.text.Shaper } {
+    race.seen.presented += 1
+    if shows_commit(race, runtime, mount) { race.seen.repeated += 1 }
+    draw_frame(mut race, runtime, mount, size)
+}
+
+priv fn handle(mut race: Race, runtime: breact.js.Runtime, step: breact.core.LaneStep) needs { breact.text.Shaper } {
     match step {
-        .Commit { result, .. } => match result {
-            .Accepted(_) => race.seen.accepted += 1,
+        .Commit { mount, result } => match result {
+            .Accepted(accepted) => {
+                race.seen.accepted += 1
+                if race.way is .View && find_screen(race, mount) is .Some(i) { race.screens[i].view.take_answers(accepted.event_acks) }
+            }
             .Rejected(_) => race.seen.rejected += 1,
             _ => {}
         },
-        .Present { result, .. } => if result is .Authorized(_) { race.seen.presented += 1 },
+        .Present { mount, result: .Authorized(size) } => show_authorized(mut race, runtime, mount, size),
         .Resync { result, .. } => if result is .Resynced { race.seen.resynced += 1 },
         .Measure(request) => {
             // Anything can come between the question and the answer.
             if !race.calm && below(mut race, 3) == 0 { disturb(mut race, runtime) }
-            let rect = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 120_000, height_milli: 40_000 }
+            let rect = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
+            if find_screen(race, request.epoch.mount) is .Some(i) {
+                rect = measure_node(mut race.screens[i], runtime, request.node_id)
+            }
             if (runtime.call { mut lane => lane.finish_measure(request, rect) }) { race.seen.measured += 1 } else { race.seen.ended += 1 }
         }
         .Closed { .. } => race.seen.closed += 1,
@@ -132,7 +213,7 @@ priv fn handle(mut race: Race, runtime: breact.js.Runtime, step: breact.core.Lan
 }
 
 /// What a window or a user does.
-priv fn disturb(mut race: Race, runtime: breact.js.Runtime) {
+priv fn disturb(mut race: Race, runtime: breact.js.Runtime) needs { breact.text.Shaper } {
     if race.mounts.is_empty() { return }
     let mount = race.mounts[below(mut race, race.mounts.len().to_u32()).to_u64()]
     let choice = below(mut race, 40)
@@ -147,6 +228,8 @@ priv fn disturb(mut race: Race, runtime: breact.js.Runtime) {
         if (runtime.call { mut lane => lane.resize(mount, size, 0) is .Ignored }) { return }
         race.widths[mount.root_id.to_u64()] = width_milli
         race.seen.sizes += 1
+    } else if race.way is .View {
+        if find_screen(race, mount) is .Some(i) { use_view(mut race, runtime, i) }
     } else if choice < 28 {
         let key = breact.wire.TreeInput.Key { phase: breact.wire.KEY_PHASE_DOWN, flags: 0, mods: 0, key_code: 65, key: "a", code: "KeyA" }
         let old_epoch = below(mut race, 8) == 0
@@ -230,11 +313,13 @@ priv fn be_idle(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Cloc
         run_script(runtime, "rest()")
     }
     let began = std.sys.Clock.now()
+    // Then JavaScript also wakes the host when it makes room for an event.
+    let _ = runtime.rest { mut _lane => true }
     runtime.wait(LATE_NS)
     if std.sys.Clock.now() - began >= LATE_NS { race.failure = "the host slept for too long" }
 }
 
-priv fn read_logs(mut race: Race, runtime: breact.js.Runtime) {
+priv fn read_logs(mut race: Race, runtime: breact.js.Runtime) needs { breact.text.Shaper } {
     for log in runtime.take_logs() {
         if !(log.level is .Info) {
             race.failure = log.text.clone()
@@ -258,10 +343,17 @@ priv fn number_in(word: str) -> u64 {
     number ?? 0
 }
 
-priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) {
+priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) needs { breact.text.Shaper } {
     race.asked = false
     if answer == "busy" || answer != race.last_answer || !race.was_idle {
         race.last_answer = answer.clone()
+        return
+    }
+    // A key that had no room until now still gets its answer, and a last frame can move things under the pointer.
+    if race.way is .View && (race.screens.any({ screen => screen.view.is_waiting() }) || runtime.call({ mut lane => lane.unread_events().len() > 0 })) {
+        race.delays += 1
+        if race.delays > MOST_DELAYS { race.failure = "JavaScript has nothing to do, but does not take what the user did" }
+        race.last_answer = ""
         return
     }
     race.asked = true
@@ -270,6 +362,22 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) {
         race.failure = problem
         return
     }
+    for i in 0..race.screens.len() {
+        let mount = race.screens[i].mount
+        let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { continue }
+        if race.screens[i].commit_seq != state.presented.commit_seq { race.failure = "root ${mount.root_id} never drew its last frame" }
+        if race.way is .View {
+            // What React rendered is compared from the top.
+            put_in(mut race.screens[i], runtime, .Wheel { x: 1_000, y: 300_000, delta_x: 0, delta_y: -1_000_000_000, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 })
+            draw_frame(mut race, runtime, mount, state.size)
+            run_script(runtime, "checkLetters(${mount.root_id}, ${letters_json(race.screens[i].view.scene)})")
+            continue
+        }
+        // The user may have typed since.
+        draw_frame(mut race, runtime, mount, state.size)
+        run_script(runtime, "checkFrame(${mount.root_id}, ${state.size.width_milli}, ${state.size.height_milli}, ${frame_json(race.screens[i].list)})")
+    }
+    if race.failure != "" { return }
     for mount in race.mounts {
         let bytes = runtime.call { mut lane => canonical_bytes(lane, mount) }
         if !bytes.is_empty() { run_script(runtime, "check(${mount.root_id}, ${mount.root_incarnation}n, '${std.enc.hex_str(bytes)}', ${race.widths[mount.root_id.to_u64()]})") }

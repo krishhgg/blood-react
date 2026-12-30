@@ -25,6 +25,7 @@ function propValue(value) {
 }
 
 function styleValue(value) {
+  if (value.kind) return value;
   if (Array.isArray(value)) return { kind: 'ColorRGBA8', value };
   return typeof value === 'string' ? { kind: 'String', value } : { kind: 'MilliPx', value };
 }
