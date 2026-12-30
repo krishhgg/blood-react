@@ -1,0 +1,347 @@
+/// What the user does with a root: the pointer, the focus, the keys and how far boxes are scrolled.
+///
+/// Each input first becomes one or more steps, with the target that was under the pointer at that time. Then
+/// `go_on` takes the steps in their order. It stops where an event has no room in the lane, or where JavaScript
+/// may still prevent what a key does, and goes on from there later. So nothing is lost and nothing overtakes.
+///
+/// JavaScript bubbles the events itself. The host sends one if any node on the way to the root wants it.
+namespace breact.view
+
+pub struct Interaction {
+    priv mount: breact.wire.Mount
+    /// The node that gets the keys, or the null node.
+    pub focus: breact.wire.NodeId = breact.wire.NodeId { index: 0, gen: 0 }
+    pub scrolls: Scrolls
+    /// Where the pointer is, if it is in the window.
+    priv pointer: Option<Pointer> = .None
+    /// The nodes under the pointer that are told when it leaves, from the outside in.
+    priv hovered: Vec<breact.wire.NodeId> = []
+    /// What was under the pointer when a button went down. It gets the moves until all buttons are up.
+    priv held: Option<breact.wire.NodeId> = .None
+    /// The scroller that a gesture began in.
+    priv scrolling: Option<breact.wire.NodeId> = .None
+    /// The scroller whose bars show, and when it last moved.
+    priv bars: Option<(breact.wire.NodeId, u64)> = .None
+    priv steps: Vec<Step> = []
+    /// The number of a key event that JavaScript can still prevent.
+    priv awaited: Option<u64> = .None
+    /// Whether it did.
+    priv is_prevented: bool = false
+    /// Whether what the system makes of the last key is given up.
+    priv gives_up: bool = false
+}
+
+@derive(Copy)
+priv struct Pointer {
+    x: i32
+    y: i32
+    mods: u32
+}
+
+priv enum Step {
+    Send { event: Outgoing, or: breact.wire.NodeId }
+    /// Moves the focus. The null node takes it away.
+    Focus { to: breact.wire.NodeId, time: u64 }
+    KeyDown { event: Outgoing }
+    KeyUp { event: Outgoing }
+    /// What the view does for a key if nobody prevents it.
+    KeyDefault { key: str, mods: u32, time: u64 }
+    WindowFocus { is_gained: bool, time: u64 }
+}
+
+/// An event with the frame that it was aimed at.
+priv struct Outgoing {
+    epoch: breact.wire.Epoch
+    time: u64
+    target: breact.wire.NodeId
+    input: breact.wire.TreeInput
+}
+
+pub fn Interaction.new(mount: breact.wire.Mount) -> Interaction { Interaction { mount, scrolls: Scrolls.new() } }
+
+/// Takes an input of the pointer or the keyboard. `target` is what `epoch` shows under the pointer, or the null
+/// node. Call `go_on` after it.
+pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: breact.wire.Epoch, target: breact.wire.NodeId, move input: Input, time: u64) {
+    match move input {
+        .PointerMove { x, y, mods } => {
+            user.pointer = .Some(Pointer { x, y, mods })
+            user.hover(tree, epoch, target, time)
+            user.send_move(epoch, user.held ?? target, Pointer { x, y, mods }, time)
+        }
+        .PointerDown { x, y, button, mods, .. } => {
+            let pointer = Pointer { x, y, mods }
+            user.pointer = .Some(pointer)
+            user.hover(tree, epoch, target, time)
+            if user.held.is_none() { user.held = .Some(target) }
+            send(mut user, epoch, target, target, pointer_event(breact.wire.POINTER_PHASE_DOWN, button, pointer), time)
+            user.steps.push(.Focus { to: focusable_around(tree, target), time })
+        }
+        .PointerUp { x, y, button, mods } => {
+            let pointer = Pointer { x, y, mods }
+            // The node that saw the press hears of the end too, if it only listens for that.
+            send(mut user, epoch, target, user.held ?? target, pointer_event(breact.wire.POINTER_PHASE_UP, button, pointer), time)
+            if (mods & BUTTONS) == 0 { user.held = .None }
+            user.hover(tree, epoch, target, time)
+        }
+        .PointerLeave => user.leave(epoch, time),
+        .PointerCancel => {
+            let pointer = user.pointer ?? Pointer { x: 0, y: 0, mods: 0 }
+            let from = user.held ?? target
+            user.held = .None
+            send(mut user, epoch, from, from, pointer_event(breact.wire.POINTER_PHASE_CANCEL, 0, pointer), time)
+            user.leave(epoch, time)
+        }
+        .KeyDown { key, code, mods, is_repeat } => {
+            let flags = if is_repeat { breact.wire.KEY_FLAG_REPEAT } else { 0 }
+            let sent = breact.wire.TreeInput.Key { phase: breact.wire.KEY_PHASE_DOWN, flags, mods, key_code: 0, key, code }
+            user.steps.push(.KeyDown(Outgoing { epoch, time, target, input: sent }))
+        }
+        .KeyUp { key, code, mods } => {
+            let sent = breact.wire.TreeInput.Key { phase: breact.wire.KEY_PHASE_UP, flags: 0, mods, key_code: 0, key, code }
+            user.steps.push(.KeyUp(Outgoing { epoch, time, target, input: sent }))
+        }
+        .WindowFocus(is_gained) => user.steps.push(.WindowFocus { is_gained, time }),
+        _ => {}
+    }
+}
+
+const BUTTONS: u32 = 0x70
+
+priv fn pointer_event(phase: u8, button: u8, pointer: Pointer) -> breact.wire.TreeInput {
+    let Pointer { x, y, mods } = pointer
+    .Pointer { phase, button, pointer_type: breact.wire.POINTER_TYPE_MOUSE, pointer_id: 1, mods, x_milli: x, y_milli: y }
+}
+
+/// `or` is a node that also counts when we look whether anybody wants the event.
+priv fn send(mut user: Interaction, epoch: breact.wire.Epoch, target: breact.wire.NodeId, or: breact.wire.NodeId, move input: breact.wire.TreeInput, time: u64) {
+    user.steps.push(.Send { event: Outgoing { epoch, time, target, input }, or })
+}
+
+/// Only the newest of several moves waits.
+priv fn Interaction.send_move(mut user: Interaction, epoch: breact.wire.Epoch, target: breact.wire.NodeId, pointer: Pointer, time: u64) {
+    if user.steps.len() > 0 && is_move(user.steps[user.steps.len() - 1]) { user.steps.truncate(user.steps.len() - 1) }
+    send(mut user, epoch, target, target, pointer_event(breact.wire.POINTER_PHASE_MOVE, 0, pointer), time)
+}
+
+priv fn is_move(step: Step) -> bool {
+    let .Send { event, .. } = step else { return false }
+    event.input is .Pointer { phase: breact.wire.POINTER_PHASE_MOVE, .. }
+}
+
+/// What is under the pointer now. Also for a new frame, because things can move under a pointer that rests.
+pub fn Interaction.hover(mut user: Interaction, tree: breact.core.Tree, epoch: breact.wire.Epoch, target: breact.wire.NodeId, time: u64) {
+    let .Some(pointer) = user.pointer else { return }
+    let path: Vec<breact.wire.NodeId> = []
+    let at = tree.position(target) ?? breact.core.ROOT
+    while at != breact.core.ROOT && at != breact.core.NONE {
+        if wants(tree, at, breact.wire.EVENT_MASK_POINTER_ENTER_LEAVE) { path.push(tree.id_at(at)) }
+        at = tree.parent_at(at)
+    }
+    path.reverse()
+    let i = user.hovered.len()
+    while i > 0 {
+        i -= 1
+        if !path.contains(user.hovered[i]) { user.cross(epoch, user.hovered[i], breact.wire.POINTER_PHASE_LEAVE, pointer, time) }
+    }
+    for node in path {
+        if !user.hovered.contains(node) { user.cross(epoch, node, breact.wire.POINTER_PHASE_ENTER, pointer, time) }
+    }
+    user.hovered = path
+}
+
+priv fn Interaction.leave(mut user: Interaction, epoch: breact.wire.Epoch, time: u64) {
+    let pointer = user.pointer ?? Pointer { x: 0, y: 0, mods: 0 }
+    let i = user.hovered.len()
+    while i > 0 {
+        i -= 1
+        user.cross(epoch, user.hovered[i], breact.wire.POINTER_PHASE_LEAVE, pointer, time)
+    }
+    user.hovered.clear()
+    user.pointer = .None
+}
+
+priv fn Interaction.cross(mut user: Interaction, epoch: breact.wire.Epoch, node: breact.wire.NodeId, phase: u8, pointer: Pointer, time: u64) {
+    send(mut user, epoch, node, node, pointer_event(phase, 0, pointer), time)
+}
+
+/// Where the pointer is in the window, to find what a new frame has there.
+pub fn Interaction.pointer(user: Interaction) -> Option<(i32, i32)> {
+    let .Some(Pointer { x, y, .. }) = user.pointer else { return .None }
+    .Some((x, y))
+}
+
+priv fn wants(tree: breact.core.Tree, at: u32, bit: u32) -> bool { (tree.masks_at(at).bubble & bit) != 0 }
+
+/// Whether the node or one around it wants the event.
+priv fn is_wanted(tree: breact.core.Tree, node: breact.wire.NodeId, bit: u32) -> bool {
+    let at = tree.position(node) ?? breact.core.NONE
+    while at != breact.core.NONE {
+        if wants(tree, at, bit) { return true }
+        at = tree.parent_at(at)
+    }
+    false
+}
+
+/// The node itself or the next one around it that can have the focus, or the null node.
+priv fn focusable_around(tree: breact.core.Tree, node: breact.wire.NodeId) -> breact.wire.NodeId {
+    let at = tree.position(node) ?? breact.core.NONE
+    while at != breact.core.NONE && at != breact.core.ROOT {
+        if tree.is_focusable_at(at) { return tree.id_at(at) }
+        at = tree.parent_at(at)
+    }
+    breact.wire.NULL_NODE_ID
+}
+
+/// Tells the view what a commit left of the tree. What is gone hears nothing any more.
+pub fn Interaction.keep(mut user: Interaction, tree: breact.core.Tree) {
+    if user.focus != breact.wire.NULL_NODE_ID && focusable_around(tree, user.focus) != user.focus { user.focus = breact.wire.NULL_NODE_ID }
+    user.hovered.retain { node => tree.position(node).is_some() }
+    if user.held is .Some(node) { if tree.position(node).is_none() { user.held = .Some(breact.wire.NULL_NODE_ID) } }
+    user.scrolls.retain(tree)
+}
+
+/// The answers to events that a commit brought.
+pub fn Interaction.take_answers(mut user: Interaction, answers: [breact.core.EventDisposition]) {
+    for answer in answers {
+        if user.awaited != .Some(answer.event_seq) { continue }
+        user.awaited = .None
+        user.is_prevented = answer.prevented
+    }
+}
+
+/// Whether something waits for room in the lane or for an answer. Then call `go_on` when JavaScript did something.
+pub fn Interaction.is_waiting(user: Interaction) -> bool { !user.steps.is_empty() }
+
+/// Takes as many steps as it can. `is_shown` says of a position whether the node has a box that one sees.
+pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, is_shown: (u32) -> bool) {
+    while !user.steps.is_empty() {
+        let .Some(at) = find_open(lane, user.mount) else {
+            user.steps.clear()
+            return
+        }
+        if user.awaited is .Some(seq) {
+            // A rebuild forgets the question, and the node with it.
+            if lane.thread().roots()[at].root.tree().pending_acks().any({ ack => ack.event_seq == seq }) { return }
+            user.awaited = .None
+        }
+        if !take_step(mut user, mut lane, at, is_shown) { return }
+    }
+}
+
+priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u64> {
+    let roots = lane.thread().roots()
+    for at in 0..roots.len() {
+        let state = roots[at].root.state()
+        if state.mount == mount && !(state.phase is .Closed) { return .Some(at) }
+    }
+    .None
+}
+
+/// Returns `false` if the first step has to wait.
+priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, is_shown: (u32) -> bool) -> bool {
+    if user.steps.len() == 1 && is_move(user.steps[0]) && has_unread_move(lane, user.mount) { return false }
+    let step = user.steps[0].clone()
+    match move step {
+        .Send { event, or } => {
+            if !(dispatch(mut lane, at, event, or) is .Some(_)) { return false }
+            let _ = user.steps.try_remove(0)
+        }
+        .Focus { to, time } => {
+            let _ = user.steps.try_remove(0)
+            user.move_focus(lane, at, to, time)
+        }
+        .KeyDown(event) => {
+            let (key, mods, time) = if event.input is .Key { key, mods, .. } { (key.clone(), mods, event.time) } else { ("", 0u32, event.time) }
+            user.gives_up = false
+            user.is_prevented = false
+            let aimed = Outgoing { target: user.focus, epoch: epoch_at(lane, at, user.mount), ..event }
+            let .Some(sent) = dispatch(mut lane, at, aimed, aimed.target) else { return false }
+            if sent is .Delivered { needs_ack: true } { user.awaited = .Some(lane.thread().roots()[at].root.state().last_event_seq) }
+            user.steps[0] = .KeyDefault { key, mods, time }
+        }
+        .KeyUp(event) => {
+            let aimed = Outgoing { target: user.focus, epoch: epoch_at(lane, at, user.mount), ..event }
+            if !(dispatch(mut lane, at, aimed, aimed.target) is .Some(_)) { return false }
+            let _ = user.steps.try_remove(0)
+            user.gives_up = false
+        }
+        .KeyDefault { key, mods, time } => {
+            let _ = user.steps.try_remove(0)
+            user.gives_up = user.is_prevented
+            if user.is_prevented || key != "Tab" || (mods & (breact.wire.MOD_CTRL | breact.wire.MOD_ALT | breact.wire.MOD_META)) != 0 { return true }
+            let to = next_focus(lane.thread().roots()[at].root.tree(), user.focus, (mods & breact.wire.MOD_SHIFT) != 0, is_shown)
+            user.move_focus(lane, at, to, time)
+        }
+        .WindowFocus { is_gained, time } => {
+            let kind = if is_gained { breact.wire.FOCUS_WINDOW_GAINED } else { breact.wire.FOCUS_WINDOW_LOST }
+            let event = Outgoing { epoch: epoch_at(lane, at, user.mount), time, target: user.focus, input: .Focus { related: breact.wire.NULL_NODE_ID, kind } }
+            if !(dispatch(mut lane, at, event, user.focus) is .Some(_)) { return false }
+            let _ = user.steps.try_remove(0)
+        }
+    }
+    true
+}
+
+priv fn epoch_at(lane: breact.core.Lane, at: u64, mount: breact.wire.Mount) -> breact.wire.Epoch {
+    breact.wire.Epoch { mount, structural_epoch: lane.thread().roots()[at].root.state().structural_epoch }
+}
+
+priv fn has_unread_move(lane: breact.core.Lane, mount: breact.wire.Mount) -> bool {
+    lane.unread_events().any { event => event.epoch.mount == mount && event.input is .Pointer { phase: breact.wire.POINTER_PHASE_MOVE, .. } }
+}
+
+/// `.None` if the event has to wait for room. An event that nobody wants, or whose node is gone, is done.
+priv fn dispatch(mut lane: breact.core.Lane, at: u64, event: Outgoing, or: breact.wire.NodeId) -> Option<breact.core.EventResult> {
+    let nobody = breact.core.EventResult.Refused { code: breact.wire.ERR_NODE_NOT_FOUND }
+    let bit = event.input.mask_bit()
+    let tree: view breact.core.Tree = lane.thread().roots()[at].root.tree()
+    if !is_wanted(tree, event.target, bit) && !is_wanted(tree, or, bit) { return .Some(nobody) }
+    let input = event.input.clone()
+    if event.input is .Focus { related, kind } && tree.position(related).is_none() { input = .Focus { related: breact.wire.NULL_NODE_ID, kind } }
+    let result = lane.dispatch(event.epoch, event.time, event.target, move input)
+    if result is .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED } { .None } else { .Some(result) }
+}
+
+/// The old node hears of it first. Each knows of the other.
+priv fn Interaction.move_focus(mut user: Interaction, lane: breact.core.Lane, at: u64, to: breact.wire.NodeId, time: u64) {
+    let from = user.focus
+    if from == to { return }
+    user.focus = to
+    let epoch = epoch_at(lane, at, user.mount)
+    let steps: Vec<Step> = []
+    if from != breact.wire.NULL_NODE_ID { steps.push(focus_step(epoch, time, from, to, breact.wire.FOCUS_LOST)) }
+    if to != breact.wire.NULL_NODE_ID { steps.push(focus_step(epoch, time, to, from, breact.wire.FOCUS_GAINED)) }
+    for step in user.steps { steps.push(step.clone()) }
+    user.steps = steps
+}
+
+priv fn focus_step(epoch: breact.wire.Epoch, time: u64, target: breact.wire.NodeId, related: breact.wire.NodeId, kind: u8) -> Step {
+    .Send { event: Outgoing { epoch, time, target, input: .Focus { related, kind } }, or: target }
+}
+
+/// Where Tab leads: the next one in the order of the tree, and around at the end.
+priv fn next_focus(tree: breact.core.Tree, from: breact.wire.NodeId, is_back: bool, is_shown: (u32) -> bool) -> breact.wire.NodeId {
+    let first = breact.wire.NULL_NODE_ID
+    let before = breact.wire.NULL_NODE_ID
+    let last = breact.wire.NULL_NODE_ID
+    let after = breact.wire.NULL_NODE_ID
+    let is_past = false
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        let shows = is_shown(at)
+        if shows && tree.is_focusable_at(at) {
+            let node = tree.id_at(at)
+            if first == breact.wire.NULL_NODE_ID { first = node }
+            if node == from { is_past = true } else if !is_past { before = node } else if after == breact.wire.NULL_NODE_ID { after = node }
+            last = node
+        }
+        let next = if shows { tree.first_child_at(at) } else { breact.core.NONE }
+        while next == breact.core.NONE && at != breact.core.ROOT {
+            next = tree.next_at(at)
+            at = tree.parent_at(at)
+        }
+        at = next
+    }
+    let found = if is_back { if is_past { before } else { last } } else { after }
+    if found != breact.wire.NULL_NODE_ID { found } else if is_back { last } else { first }
+}

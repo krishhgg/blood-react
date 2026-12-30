@@ -8,6 +8,7 @@ Workspace {
         "pkg/paint",
         "pkg/view",
         "pkg/view_check",
+        "pkg/page",
         "pkg/layout",
         "pkg/layout_check",
         "pkg/host",
