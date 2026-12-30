@@ -123,8 +123,8 @@ pub fn Page.frame(mut page: Page, runtime: breact.js.Runtime) needs { breact.tex
 }
 
 /// Whether anybody can see the window. A hidden one draws nothing, and its animation callbacks wait. All else goes on.
+/// Call `turn` after it.
 pub fn Page.set_hidden(mut page: Page, is_hidden: bool) {
-    if page.is_hidden && !is_hidden { page.view.needs_draw = true }
     page.is_hidden = is_hidden
 }
 

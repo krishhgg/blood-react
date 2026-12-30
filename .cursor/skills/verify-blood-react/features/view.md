@@ -37,3 +37,4 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - Style tables, `hover` and other conditions are not there yet. A node has only the values that `OP_SET_STYLE` gives it.
 - The names of font families are not checked.
 - [Native bridge](../../../../docs/architecture/native-bridge.md#limits) lists what works differently from a browser.
+- `pkg/page_check` fails if nothing wakes its loop within 20 seconds, although the right picture comes then. So a failure can take that long.

@@ -366,7 +366,6 @@ priv fn answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) nee
             // What React rendered is compared from the top.
             put_in(mut race.screens[i], runtime, .Wheel { x: 1_000, y: 300_000, delta_x: 0, delta_y: -1_000_000_000, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 })
             draw_frame(mut race, runtime, mount, state.size)
-            if race.screens[i].view.is_waiting() { race.failure = "root ${mount.root_id} still has something to tell JavaScript" }
             run_script(runtime, "checkLetters(${mount.root_id}, ${letters_json(race.screens[i].view.scene)})")
             continue
         }

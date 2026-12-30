@@ -60,7 +60,9 @@ priv fn check(mut session: Session, runtime: breact.js.Runtime) -> str needs { s
     let most = (std.sys.Clock.now() / 1_000 - start) / 8_000 + (session.ticks - ticks).to_u64() + 1
     if (session.frames - frames).to_u64() > most { return "20 fast clicks drew ${session.frames - frames} frames, and the display had time for $most" }
     let ticks = session.ticks
-    // The app waits for three frames with `requestAnimationFrame` when it sees a key.
+    // The app prevents Tab, so the button still has the focus. It waits for three frames with `requestAnimationFrame`
+    // when it sees the next key there.
+    session.page.input(runtime, .KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false })
     session.page.input(runtime, .KeyDown { key: "f", code: "KeyF", mods: 0, is_repeat: false })
     if !session.run_until(runtime, "clicks:21,frames:3,width:200") { return "after animation frames it shows '${shown(session)}'" }
     if session.ticks < ticks + 3 { return "three animation frames came with ${session.ticks - ticks} frames of the display" }
@@ -73,11 +75,7 @@ priv fn check(mut session: Session, runtime: breact.js.Runtime) -> str needs { s
     if problem != "" { return problem }
     session.page.close(runtime)
     if session.page.is_open() { return "the page is still open" }
-    let end = std.sys.Clock.now() / 1_000 + PATIENCE_US
-    while !session.logs.contains("closed") {
-        if std.sys.Clock.now() / 1_000 > end { return "JavaScript never heard that the page closed" }
-        session.go_on(runtime)
-    }
+    if !session.run_to(runtime, { now => now.logs.contains("closed") }) { return "JavaScript never heard that the page closed" }
     ""
 }
 
@@ -86,11 +84,9 @@ priv fn check_hidden(mut session: Session, runtime: breact.js.Runtime) -> str ne
     session.page.set_hidden(true)
     let (frames, commit) = (session.frames, commits(runtime))
     session.click(runtime, 10, 10)
-    let end = std.sys.Clock.now() / 1_000 + PATIENCE_US
-    while commits(runtime) == commit {
-        if std.sys.Clock.now() / 1_000 > end { return "React does nothing in a hidden window" }
-        session.go_on(runtime)
-    }
+    if !session.run_to(runtime, { _now => commits(runtime) != commit }) { return "React does nothing in a hidden window" }
+    session.page.input(runtime, .KeyDown { key: "f", code: "KeyF", mods: 0, is_repeat: false })
+    if !session.run_to(runtime, { _now => runtime.wants_frame() }) { return "a key does nothing in a hidden window" }
     // What React wants to show comes with the commit or just after it.
     for _ in 0..5 {
         let _ = Loop.sleep(FRAME_MS)
@@ -100,7 +96,7 @@ priv fn check_hidden(mut session: Session, runtime: breact.js.Runtime) -> str ne
     if session.frames != frames { return "a hidden window drew ${session.frames - frames} frames" }
     if session.page.wants_frames(runtime) { return "a hidden window asks for frames of the display" }
     session.page.set_hidden(false)
-    if !session.run_until(runtime, "clicks:22,frames:3,width:300") { return "after it was hidden it shows '${shown(session)}'" }
+    if !session.run_until(runtime, "clicks:22,frames:6,width:300") { return "after it was hidden it shows '${shown(session)}'" }
     ""
 }
 
@@ -118,31 +114,33 @@ priv fn check_rest(mut session: Session, runtime: breact.js.Runtime) -> str need
     "the page never came to rest"
 }
 
-/// What the loop of a window does each time it wakes, and its next sleep.
-priv fn Session.go_on(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper, Loop } {
-    session.page.turn(runtime)
-    session.count_frame()
-    for log in runtime.take_logs() { session.logs.push(log.text.clone()) }
-    let wait: u64 = if session.page.next_turn() is .Some(time) { time.saturating_sub(std.sys.Clock.now() / 1_000) / 1_000 } else { PATIENCE_US / 1_000 }
-    if session.page.wants_frames(runtime) {
-        let _ = Loop.sleep(std.num.min(wait.to_u32(), FRAME_MS))
-        session.ticks += 1
-        session.page.frame(runtime)
+/// Does what the loop of a window does, until it is so. Returns false if nothing wakes it in time.
+priv fn Session.run_to(mut session: Session, runtime: breact.js.Runtime, is_done: (Session) -> bool) -> bool needs { std.sys.Clock, breact.text.Shaper, Loop } {
+    let end = std.sys.Clock.now() / 1_000 + PATIENCE_US
+    loop {
+        // What comes only now was not told in time.
+        let now = std.sys.Clock.now() / 1_000
+        if now >= end { return false }
+        session.page.turn(runtime)
         session.count_frame()
-        return
+        for log in runtime.take_logs() { session.logs.push(log.text.clone()) }
+        if is_done(session) { return true }
+        let wait = std.num.min(session.page.next_turn() ?? end, end).saturating_sub(now) / 1_000
+        if session.page.wants_frames(runtime) {
+            let _ = Loop.sleep(std.num.min(wait.to_u32(), FRAME_MS))
+            session.ticks += 1
+            session.page.frame(runtime)
+            session.count_frame()
+        } else {
+            let _ = Loop.sleep(wait.to_u32())
+        }
     }
-    let _ = Loop.sleep(wait.to_u32())
 }
 
 priv fn Session.count_frame(mut session: Session) { if session.page.take_frame() { session.frames += 1 } }
 
 priv fn Session.run_until(mut session: Session, runtime: breact.js.Runtime, text: str) -> bool needs { std.sys.Clock, breact.text.Shaper, Loop } {
-    let end = std.sys.Clock.now() / 1_000 + PATIENCE_US
-    while shown(session) != text {
-        if std.sys.Clock.now() / 1_000 >= end { return false }
-        session.go_on(runtime)
-    }
-    true
+    session.run_to(runtime, { now => shown(now) == text })
 }
 
 priv fn Session.click(mut session: Session, runtime: breact.js.Runtime, left: i32, top: i32) needs { std.sys.Clock, breact.text.Shaper } {

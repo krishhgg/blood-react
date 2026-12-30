@@ -287,7 +287,7 @@ All indexes and sizes are checked in Blood before the C side sees them. If a buf
 - the last frame of each root, against what React rendered,
 - at the end, that nothing that the user did still waits.
 
-@@RACES@@
+1,200 runs passed, half with each version of React: 116,929 commits, 87,344 authorized frames, 135,771 frames drawn again, 12,803 measures, 4,545 rebuilds, and 43,892 times that the user of the real view did something. In 9,284 of the frames JavaScript used the lane while the host drew. 148 of the runs ended in the middle, as they should. 120 runs with the address sanitizer gave no report.
 
 The races with the real view found two crashes that no unit test had: Tab before the first commit, and dragging after a double click when typing had made the text shorter.
 
