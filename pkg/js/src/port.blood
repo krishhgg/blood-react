@@ -1,0 +1,206 @@
+/// The place where JavaScript's thread and the host's thread meet.
+///
+/// `Lane` has no lock, so `Port` holds it in one, and every call of either thread goes through `enter`.
+/// A thread that has to wait first says for what, inside the lock. Whichever call ends that wait rings
+/// its bell, also when it is the call that began it. A bell counts, so a ring before the sleep is not
+/// lost. A thread can find a ring that is out of date, so it looks again after each one.
+namespace breact.js
+
+priv struct Port {
+    lane: breact.core.Lane
+    js_wait: JsWait = .None
+    host_waits: bool = false
+    /// The last font epoch that the host has heard of.
+    seen_font: u64
+    /// The roots that JavaScript reads messages for. `next_root` is the first one to ask.
+    listening: Vec<breact.wire.Mount> = []
+    next_root: u64 = 0
+    /// The message that JavaScript works on, or that did not fit into its buffer. Only a tree event can
+    /// need more than the space it starts with.
+    message: Vec<u8> = Vec.with_capacity(MESSAGE_BYTES)
+    message_taken: bool = false
+    /// The root that this message is about. A font is about all of them.
+    message_mount: Option<breact.wire.Mount> = .None
+    scripts: Vec<Script> = []
+    frame_due: bool = false
+    logs: Vec<Log> = []
+    lost_logs: u64 = 0
+    /// JavaScript's thread runs nothing any more.
+    stopped: bool = false
+}
+
+/// JavaScript's thread waits for one thing at a time.
+@derive(Copy)
+priv enum JsWait {
+    None
+    /// For anything that the event loop runs.
+    Work
+    /// For room for a chunk of this root.
+    Slot(breact.wire.Mount)
+    MeasureReply
+}
+
+priv enum Script {
+    Source { name: str, source: Vec<u8> }
+    Bytecode(Vec<u8>)
+}
+
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Info
+    Warning
+    Error
+    /// Nothing caught it.
+    Exception
+}
+
+/// What JavaScript wrote to the console, or an error.
+@derive(Eq, Show)
+pub struct Log {
+    pub level: LogLevel
+    pub text: str
+}
+
+const MESSAGE_BYTES: u64 = 256
+
+/// Lines that the host has not taken.
+const MOST_LOGS: u64 = 1000
+
+/// Each thread has one.
+priv linear struct Line {
+    port: std.sync.Shared<std.sync.Mutex<Port>>
+    js_bell: std.sync.Shared<std.sync.Semaphore>
+    host_bell: std.sync.Shared<std.sync.Semaphore>
+    /// The runtime closes. Outside the lock, because JavaScript asks all the time.
+    closing: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+priv fn new_line(move lane: breact.core.Lane) -> Line {
+    let seen_font = lane.thread().font_epoch()
+    Line {
+        port: std.sync.Shared.new_mutex(Port { lane, seen_font }),
+        js_bell: std.sync.Shared.new(std.sync.Semaphore.new(0)),
+        host_bell: std.sync.Shared.new(std.sync.Semaphore.new(0)),
+        closing: std.sync.Shared.new_atomic(false),
+    }
+}
+
+priv fn share_line(line: Line) -> Line {
+    Line {
+        port: line.port.share(),
+        js_bell: line.js_bell.share(),
+        host_bell: line.host_bell.share(),
+        closing: line.closing.share(),
+    }
+}
+
+priv fn drop_line(move line: Line) {
+    let Line { port, js_bell, host_bell, closing } = move line
+    std.sync.Shared.release_mutex(move port)
+    std.sync.Shared.release(move js_bell)
+    std.sync.Shared.release(move host_bell)
+    std.sync.Shared.release_atomic(move closing)
+}
+
+/// Lets one call in, and then wakes each thread whose wait is over.
+priv fn enter<R: std.Storable>(line: Line, work: (mut Port) -> R) -> R {
+    let (result, wakes_js, wakes_host) = line.port.with_mutex { mut port =>
+        let result = work(mut port)
+        let wakes_js = is_js_wait_over(port, is_closing(line))
+        let wakes_host = port.host_waits && has_host_work(port)
+        if wakes_js { port.js_wait = .None }
+        if wakes_host { port.host_waits = false }
+        (result, wakes_js, wakes_host)
+    }
+    if wakes_js { line.js_bell.with { bell => bell.release(1) } }
+    if wakes_host { line.host_bell.with { bell => bell.release(1) } }
+    result
+}
+
+priv fn is_closing(line: Line) -> bool {
+    line.closing.with { closing => closing.load(.Acquire) }
+}
+
+priv fn is_js_wait_over(port: Port, closing: bool) -> bool {
+    match port.js_wait {
+        .None => false,
+        .Work => closing || port.frame_due || !port.scripts.is_empty() || has_message(port),
+        .Slot(mount) => closing || port.lane.free_slots() > 0 || !is_open(port.lane, mount),
+        .MeasureReply => closing || port.lane.measure_reply().is_some(),
+    }
+}
+
+/// The host has to answer a measure that has started, so that is no news.
+priv fn has_host_work(port: Port) -> bool {
+    if port.stopped || !port.logs.is_empty() || port.lane.thread().font_epoch() != port.seen_font { return true }
+    let entries = port.lane.entries()
+    !entries.is_empty() && !(entries[0] is .Measure { started: true, .. })
+}
+
+priv fn is_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> bool {
+    lane.thread().roots().any { each => each.root.state().mount == mount && !(each.root.state().phase is .Closed) }
+}
+
+/// Sleeps until `enter` rings, or for `most_ns`. Returns early if an old ring is left.
+priv fn sleep(bell: std.sync.Shared<std.sync.Semaphore>, most_ns: u64) {
+    if most_ns == FOREVER {
+        bell.with { bell => bell.acquire(1) }
+    } else {
+        let time = std.time.nanos(std.num.min(most_ns, LONGEST_SLEEP_NS))
+        let _ = bell.with { bell => bell.acquire_timeout(1, time) }
+    }
+}
+
+const FOREVER: u64 = 0xFFFF_FFFF_FFFF_FFFF
+const LONGEST_SLEEP_NS: u64 = 3_600_000_000_000
+
+/// JavaScript has not finished the last message, or there are new ones.
+priv fn has_message(port: Port) -> bool {
+    !port.message.is_empty() || port.listening.any { mount => port.lane.has_message(mount) }
+}
+
+/// Copies the next message into `inbox`, and returns its length or 0. Taking one says that the last
+/// one is done. If a message is longer than `inbox`, it stays for the next call.
+priv fn read_message(mut port: Port, mut inbox: [u8]) -> u64 {
+    if port.message_taken {
+        port.message.clear()
+        port.message_taken = false
+    }
+    if port.message.is_empty() { fetch_message(mut port) }
+    let len = port.message.len()
+    if len == 0 || len > inbox.len() { return len }
+    for i in 0..len { inbox[i] = port.message[i] }
+    port.message_taken = true
+    len
+}
+
+/// The roots take turns, so a busy one can't hold up the others.
+priv fn fetch_message(mut port: Port) {
+    for _ in 0..port.listening.len() {
+        if port.next_root >= port.listening.len() { port.next_root = 0 }
+        let mount = port.listening[port.next_root]
+        if port.lane.read(mount) is .Some(message) {
+            breact.wire.push_message(mut port.message, message)
+            port.message_mount = if message is .FontEpoch(_) { .None } else { .Some(mount) }
+            if message is .Event(.Close(_)) { stop_listening(mut port, mount) } else { port.next_root += 1 }
+            return
+        }
+        port.next_root += 1
+    }
+}
+
+priv fn stop_listening(mut port: Port, mount: breact.wire.Mount) {
+    port.listening.retain { each => each != mount }
+}
+
+/// JavaScript closes a root, and so reads nothing more from it (spec §9.7).
+priv fn close_mount(mut port: Port, mount: breact.wire.Mount) {
+    stop_listening(mut port, mount)
+    if !port.message_taken && port.message_mount == .Some(mount) { port.message.clear() }
+    let _ = port.lane.close(mount)
+}
+
+/// The rest of the lines is counted, so that a script can't fill the memory.
+priv fn add_log(mut port: Port, move log: Log) {
+    if port.logs.len() < MOST_LOGS { port.logs.push(move log) } else { port.lost_logs += 1 }
+}

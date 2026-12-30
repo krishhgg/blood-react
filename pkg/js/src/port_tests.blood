@@ -1,0 +1,198 @@
+/// The orders in which a ring and a sleep can meet, one at a time and on one thread.
+namespace breact.js
+
+/// The commit of one view, as the bridge encodes it.
+const FIRST_FRAME: str = "4252573101000000010000000100000000000000010000000000000001000000000000000000000000000000000000000100000002000000260000000101000000010000000100000002000000000000000001000000010000000000000000000000"
+
+priv fn test_line(slots: u32) -> Line {
+    let lane = breact.core.Lane.new(breact.core.LaneConfig { slots, events: 4 })
+    assert lane.mount(breact.core.Root.new(MOUNT, SIZE))
+    assert lane.mount(breact.core.Root.new(OTHER, SIZE))
+    new_line(move lane)
+}
+
+/// Takes a ring if there is one.
+priv fn has_rung(bell: std.sync.Shared<std.sync.Semaphore>) -> bool {
+    bell.with { bell => bell.acquire_timeout(1, std.time.nanos(0)) }
+}
+
+priv fn begin_wait(line: Line, wait: JsWait) {
+    enter(line) { mut port => port.js_wait = wait }
+}
+
+priv fn call_frame(line: Line) {
+    enter(line) { mut port => port.frame_due = true }
+}
+
+priv fn add_chunk(line: Line, mount: breact.wire.Mount) -> bool {
+    let epoch = breact.wire.Epoch { mount, structural_epoch: 1 }
+    let binding = breact.core.Binding { epoch, commit_seq: .Some(1) }
+    let frame: [u8; 3] = [0; 3]
+    enter(line) { mut port => port.lane.send_chunk(binding, frame) is .Queued }
+}
+
+test "work that came before the wait ends it" {
+    let line = test_line(1)
+    call_frame(line)
+    assert !has_rung(line.js_bell)
+    begin_wait(line, .Work)
+    assert has_rung(line.js_bell)
+    drop_line(move line)
+}
+
+test "work that comes between the wait and the sleep ends the sleep" {
+    let line = test_line(1)
+    begin_wait(line, .Work)
+    assert !has_rung(line.js_bell)
+    call_frame(line)
+    provide { std.sys.Clock.Live } {
+        let begin = std.sys.Clock.now()
+        sleep(line.js_bell, PATIENCE_NS)
+        assert std.sys.Clock.now() - begin < PATIENCE_NS / 4
+    }
+    drop_line(move line)
+}
+
+test "two reasons at once ring once" {
+    let line = test_line(1)
+    assert add_chunk(line, MOUNT)
+    begin_wait(line, .Slot(MOUNT))
+    assert !has_rung(line.js_bell)
+    enter(line) { mut port =>
+        let _ = port.lane.step()
+        let _ = port.lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER)
+    }
+    call_frame(line)
+    assert has_rung(line.js_bell) && !has_rung(line.js_bell)
+    drop_line(move line)
+}
+
+test "a ring after the time ran out only costs one more look" {
+    let line = test_line(1)
+    begin_wait(line, .Work)
+    sleep(line.js_bell, 1)
+    call_frame(line)
+    begin_wait(line, .None)
+    enter(line) { mut port => port.frame_due = false }
+    // The old ring is still there. The next wait looks again, and then stands.
+    begin_wait(line, .Work)
+    assert has_rung(line.js_bell) && !has_rung(line.js_bell)
+    assert enter(line) { mut port => port.js_wait is .Work }
+    drop_line(move line)
+}
+
+test "each wait ends for its own reasons only" {
+    let line = test_line(1)
+    assert add_chunk(line, OTHER)
+    begin_wait(line, .Slot(MOUNT))
+    call_frame(line)
+    enter(line) { mut port => { let _ = port.lane.close_root(OTHER, breact.wire.CLOSE_REASON_USER) } }
+    assert !has_rung(line.js_bell)
+    enter(line) { mut port => { let _ = port.lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER) } }
+    assert has_rung(line.js_bell)
+    begin_wait(line, .MeasureReply)
+    enter(line) { mut port => { let _ = port.lane.step() } }
+    assert !has_rung(line.js_bell)
+    line.closing.with { closing => closing.store(true, .Release) }
+    enter(line) { mut _port => () }
+    assert has_rung(line.js_bell)
+    drop_line(move line)
+}
+
+test "the host wakes for entries, logs, a new font and the end, but not for its own open measure" {
+    let line = test_line(1)
+    enter(line) { mut port => port.host_waits = true }
+    assert !has_rung(line.host_bell)
+    assert add_chunk(line, MOUNT)
+    assert has_rung(line.host_bell)
+    enter(line) { mut port =>
+        let _ = port.lane.step()
+        port.host_waits = true
+    }
+    assert !has_rung(line.host_bell)
+    enter(line) { mut port => add_log(mut port, Log { level: .Info, text: "line" }) }
+    assert has_rung(line.host_bell)
+    enter(line) { mut port =>
+        port.logs.clear()
+        port.host_waits = true
+        let _ = port.lane.change_font(2000, 0)
+    }
+    assert has_rung(line.host_bell)
+    enter(line) { mut port =>
+        port.seen_font = 2
+        port.host_waits = true
+        port.stopped = true
+    }
+    assert has_rung(line.host_bell)
+    drop_line(move line)
+}
+
+test "the host sleeps while it works on a measure" {
+    let line = test_line(1)
+    let epoch = breact.wire.Epoch { mount: MOUNT, structural_epoch: 1 }
+    let frame: Vec<u8> = []
+    assert (frame.push_hex_decoded(FIRST_FRAME) ?? 0) == FIRST_FRAME.len() / 2
+    let node_id = breact.wire.NodeId { index: 1, gen: 1 }
+    let request = breact.wire.MeasureRequest { epoch, resize_epoch: 1, commit_seq: 1, request_id: 1, node_id }
+    assert enter(line) { mut port =>
+        assert port.lane.send_chunk(breact.core.Binding { epoch, commit_seq: .Some(1) }, frame) is .Queued
+        assert port.lane.step() is .Commit { result: .Accepted(_), .. }
+        assert port.lane.measure(request)
+        port.host_waits = true
+        true
+    }
+    assert has_rung(line.host_bell)
+    enter(line) { mut port =>
+        assert port.lane.step() is .Measure(_)
+        port.host_waits = true
+    }
+    assert !has_rung(line.host_bell)
+    drop_line(move line)
+}
+
+test "a root that is mounted again does not keep the old one waiting" {
+    let line = test_line(1)
+    assert add_chunk(line, OTHER)
+    begin_wait(line, .Slot(MOUNT))
+    enter(line) { mut port =>
+        assert port.lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER)
+        assert port.lane.mount(breact.core.Root.new(breact.wire.Mount { root_incarnation: 2, ..MOUNT }, SIZE))
+    }
+    assert has_rung(line.js_bell)
+    drop_line(move line)
+}
+
+test "nobody asks for messages of a closed root" {
+    let line = test_line(1)
+    enter(line) { mut port =>
+        port.listening = [MOUNT, OTHER]
+        assert port.lane.close_root(MOUNT, breact.wire.CLOSE_REASON_USER)
+    }
+    let inbox: [u8; 200] = [0; 200]
+    assert enter(line) { mut port => read_message(mut port, mut inbox) } > 0
+    assert enter(line) { mut port => port.listening == [OTHER] }
+    drop_line(move line)
+}
+
+test "roots take turns with their messages" {
+    let line = test_line(4)
+    enter(line) { mut port => port.listening = [MOUNT, OTHER] }
+    let inbox: [u8; 200] = [0; 200]
+    let order: Vec<u8> = []
+    for _ in 0..3 {
+        for mount in [MOUNT, OTHER] {
+            enter(line) { mut port => { let _ = port.lane.resize(mount, SIZE, 0) } }
+        }
+        let first = enter(line) { mut port => read_message(mut port, mut inbox) }
+        order.push(inbox[16])
+        // The first root has news again. The other one is next all the same.
+        enter(line) { mut port => { let _ = port.lane.resize(MOUNT, SIZE, 0) } }
+        let second = enter(line) { mut port => read_message(mut port, mut inbox) }
+        order.push(inbox[16])
+        assert first > 0 && second > 0
+        while (enter(line) { mut port => read_message(mut port, mut inbox) }) > 0 {}
+    }
+    assert order.len() == 6
+    for i in 0..3 { assert order[2 * i] != order[2 * i + 1] }
+    drop_line(move line)
+}

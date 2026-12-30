@@ -1,0 +1,213 @@
+/// A JavaScript thread, and what its host does with it.
+///
+/// The thread runs QuickJS and nothing else. There can be several in one process, and nothing is shared
+/// between them. No call here waits for JavaScript, except `Runtime.wait`, which has a time limit, and
+/// `Runtime.close`, which interrupts it.
+namespace breact.js
+
+pub linear struct Runtime {
+    priv line: Line
+    priv thread: std.sys.Thread<u64>
+}
+
+@derive(Copy)
+pub struct Config {
+    pub lane: breact.core.LaneConfig = breact.core.LaneConfig { slots: 8, events: 256 }
+    pub stack_bytes: u64 = 4_194_304
+    /// The most that JavaScript's own memory may take. 0 is no limit.
+    pub memory_limit: u64 = 0
+    /// The address of a C function `void setup(JSContext *)`, or 0. It runs before any script, and can
+    /// add functions of your own.
+    pub setup: u64 = 0
+}
+
+/// The system gave no thread.
+@derive(Eq, Show)
+pub struct StartError {
+    pub text: str
+}
+
+/// What the host did, or must do, next.
+pub enum HostStep {
+    /// The font of this epoch now counts for all layout and measuring. No entry was handled.
+    Font(u64)
+    Lane(breact.core.LaneStep)
+}
+
+pub shareable extern service Engine {
+    fn open(port: u64, stack_bytes: u64, memory_limit: u64, setup: u64) -> u64 = "breact_js_open"
+    fn close(js: u64) = "breact_js_close"
+    fn run_source(js: u64, name: [u8], source: [u8]) = "breact_js_run_source"
+    fn run_bytecode(js: u64, data: [u8]) = "breact_js_run_bytecode"
+    fn compile(js: u64, name: [u8], source: [u8]) -> i32 = "breact_js_compile"
+    fn output_len(js: u64) -> u64 = "breact_js_output_len"
+    fn take_output(js: u64, mut out: [u8]) = "breact_js_take_output"
+    fn turn(js: u64, has_messages: i32) -> u64 = "breact_js_turn"
+    fn frame(js: u64) = "breact_js_frame"
+}
+
+/// What the stack keeps for the functions that JavaScript calls.
+const NATIVE_STACK_BYTES: u64 = 524_288
+
+pub fn Runtime.start(move config: Config) -> Runtime needs { std.sys.Threads, Engine } fails { StartError } {
+    let line = new_line(breact.core.Lane.new(config.lane))
+    let options = std.sys.Thread.Options { name: .Some("javascript"), stack_bytes: .Some(config.stack_bytes) }
+    match std.sys.Thread.spawn((share_line(line), config), options, { move arg => run_thread(move arg) }) {
+        .Ok(thread) => Runtime { line, thread },
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let (theirs, _) = move arg
+            drop_line(move theirs)
+            drop_line(move line)
+            fail StartError { text: "the system gave no thread" }
+        }
+    }
+}
+
+/// Stops JavaScript wherever it is, and ends its thread. Nothing sent before is handled any more.
+pub fn Runtime.close(move runtime: Runtime) {
+    let Runtime { line, thread } = move runtime
+    line.closing.with { closing => closing.store(true, .Release) }
+    enter(line) { mut _port => () }
+    let _ = std.sys.Thread.join(move thread)
+    drop_line(move line)
+}
+
+/// Runs calls of lane_host.blood and `Lane.mount`. JavaScript has to stand still if it needs the lane
+/// meanwhile, so do no layout and no drawing in `work`. Use `Runtime.step` instead of `Lane.step`.
+pub fn Runtime.call<R: std.Storable>(runtime: Runtime, work: (mut breact.core.Lane) -> R) -> R {
+    enter(runtime.line) { mut port => work(mut port.lane) }
+}
+
+/// Handles the first entry of the lane, unless there is a new font that the host has not heard of.
+pub fn Runtime.step(runtime: Runtime) -> HostStep {
+    enter(runtime.line) { mut port =>
+        let font_epoch = port.lane.thread().font_epoch()
+        if font_epoch != port.seen_font {
+            port.seen_font = font_epoch
+            HostStep.Font(font_epoch)
+        } else {
+            HostStep.Lane(port.lane.step())
+        }
+    }
+}
+
+/// Sleeps until there is something to step, a log or the end of the thread, but not longer than `most_ns`.
+/// For a host without an event loop of its own.
+pub fn Runtime.wait(runtime: Runtime, most_ns: u64) {
+    enter(runtime.line) { mut port => port.host_waits = true }
+    sleep(runtime.line.host_bell, most_ns)
+    enter(runtime.line) { mut port => port.host_waits = false }
+}
+
+/// Scripts run in this order, each as a task of its own.
+pub fn Runtime.run_source(runtime: Runtime, move name: str, move source: Vec<u8>) {
+    add_script(runtime, .Source { name, source })
+}
+
+/// Runs what `compile` returned. Only run bytecode that you made yourself: QuickJS trusts it.
+pub fn Runtime.run_bytecode(runtime: Runtime, move bytecode: Vec<u8>) {
+    add_script(runtime, .Bytecode(move bytecode))
+}
+
+priv fn add_script(runtime: Runtime, move script: Script) {
+    let waiting = Option<Script>.Some(move script)
+    enter(runtime.line) { mut port => if waiting.take() is .Some(next) { port.scripts.push(move next) } }
+}
+
+/// The host is about to draw. The callbacks of `requestAnimationFrame` run once, however often this is
+/// called before JavaScript gets to it.
+pub fn Runtime.frame(runtime: Runtime) {
+    enter(runtime.line) { mut port => port.frame_due = true }
+}
+
+pub fn Runtime.take_logs(runtime: Runtime) -> Vec<Log> {
+    enter(runtime.line) { mut port =>
+        let logs = std.mem.replace(mut port.logs, [])
+        if port.lost_logs > 0 { logs.push(Log { level: .Warning, text: "${port.lost_logs} more lines are lost" }) }
+        port.lost_logs = 0
+        logs
+    }
+}
+
+/// JavaScript could not start, because there was no memory for it.
+pub fn Runtime.is_stopped(runtime: Runtime) -> bool {
+    enter(runtime.line) { mut port => port.stopped }
+}
+
+@derive(Eq, Show)
+pub struct CompileError {
+    pub text: str
+}
+
+/// Compiles a script on the caller's thread. The result only fits this build of QuickJS.
+pub fn compile(name: str, source: [u8]) -> Vec<u8> needs { Engine } fails { CompileError } {
+    let js = Engine.open(0, NATIVE_STACK_BYTES, 0, 0)
+    if js == 0 { fail CompileError { text: "no memory for JavaScript" } }
+    defer Engine.close(js)
+    let is_compiled = Engine.compile(js, std.bytes.of_str(name), source) != 0
+    let output = Vec.filled(Engine.output_len(js), 0u8)
+    Engine.take_output(js, mut output)
+    if !is_compiled { fail CompileError { text: std.text.from_utf8_lossy(output) } }
+    output
+}
+
+priv fn run_thread(move arg: (Line, Config)) -> u64 needs { Engine } {
+    let (line, config) = move arg
+    let port = match std.hot.try_box_new(move line) {
+        .Ok(port) => port,
+        .Err(line) => {
+            enter(line) { mut port => port.stopped = true }
+            drop_line(move line)
+            return 0
+        }
+    }
+    let stack_bytes = config.stack_bytes - std.num.min(config.stack_bytes / 2, NATIVE_STACK_BYTES)
+    let js = Engine.open(port, stack_bytes, config.memory_limit, config.setup)
+    if js != 0 {
+        while run_tasks(port, js) {}
+        Engine.close(js)
+    }
+    let line = std.hot.box_into_inner<Line>(port)
+    enter(line) { mut port => port.stopped = true }
+    drop_line(move line)
+    0
+}
+
+/// What one round of the event loop has to do besides JavaScript's own tasks.
+priv struct Work {
+    script: Option<Script>
+    frame_due: bool
+    has_message: bool
+}
+
+/// One round of the event loop. Returns `false` when the runtime closes.
+priv fn run_tasks(port: u64, js: u64) -> bool needs { Engine } {
+    let .Some(work) = with_line(port, Option<Work>.None) { line => take_work(line) } else { return false }
+    match work.script {
+        .Some(.Source { name, source }) => Engine.run_source(js, std.bytes.of_str(name), source),
+        .Some(.Bytecode(data)) => Engine.run_bytecode(js, data),
+        .None => {}
+    }
+    if work.frame_due { Engine.frame(js) }
+    let rest_ns = Engine.turn(js, if work.has_message { 1 } else { 0 })
+    if rest_ns > 0 { with_line(port, ()) { line => wait_for_work(line, rest_ns) } }
+    true
+}
+
+priv fn take_work(line: Line) -> Option<Work> {
+    if is_closing(line) { return .None }
+    let work = enter(line) { mut port =>
+        let script: Option<Script> = if port.scripts.is_empty() { .None } else { port.scripts.try_remove(0) }
+        let frame_due = port.frame_due
+        port.frame_due = false
+        Work { script, frame_due, has_message: has_message(port) }
+    }
+    .Some(work)
+}
+
+priv fn wait_for_work(line: Line, most_ns: u64) {
+    enter(line) { mut port => port.js_wait = .Work }
+    sleep(line.js_bell, most_ns)
+    enter(line) { mut port => port.js_wait = .None }
+}
