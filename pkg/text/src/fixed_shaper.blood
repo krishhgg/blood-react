@@ -14,7 +14,7 @@ pub layer Shaper.Fixed: Shaper {
     fn span(font: u32) -> Span {
         let (size, letter_spacing) = parts_of(font)
         let letter = size / 2
-        Span { font, ascent: size, descent: size / 4, space: letter + letter_spacing, least_tab: letter / 2, hyphen: letter, ellipsis: letter }
+        Span { font, ascent: size, descent: size / 4, space: if size == 0 { 0 } else { letter + letter_spacing }, least_tab: letter / 2, hyphen: letter, ellipsis: letter }
     }
 
     fn metrics(number: u32) -> Metrics {
@@ -30,9 +30,10 @@ pub layer Shaper.Fixed: Shaper {
         while at < text.len() {
             let char = std.text.decode_char(text, at)
             let is_wide = char.c > 0x2E7F
-            let advance = if is_wide { size } else { size / 2 } + letter_spacing
+            let is_shown = size > 0 && char.c != SOFT_HYPHEN
+            let advance = if !is_shown { 0 } else { if is_wide { size } else { size / 2 } + letter_spacing }
             clusters.push(Cluster { from: at.to_u32(), advance, metrics: if is_wide { font | 1 } else { 0 } })
-            glyphs.push(ShapedGlyph { from: at.to_u32(), face: if is_wide { font | 1 } else { font }, id: char.c, x: width })
+            if is_shown { glyphs.push(ShapedGlyph { from: at.to_u32(), face: if is_wide { font | 1 } else { font }, id: char.c, x: width }) }
             width += advance
             at += char.len
         }

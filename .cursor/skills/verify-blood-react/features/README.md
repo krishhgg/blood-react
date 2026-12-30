@@ -58,5 +58,6 @@ Keep internal implementation details out of the map. Name only user entry points
 - [Text on the Mac](./coretext.md) covers the fonts, widths, heights and pixels of text shaped and drawn with CoreText, compared with Chrome.
 - [The input method on the Mac](./input-method.md) covers dead keys, text that is not final yet, and what the window of Blood lacks for it.
 - [Painting](./painting.md) covers how a scene of boxes, borders, clips, faded groups and glyphs becomes pixels with Metal, compared with a slow painter on the CPU.
+- [View](./view.md) covers the resolved style of each node of a tree: its own values, what it inherits, and which nodes a commit changes.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
   The decoder checks include reassembled commit limits, error precedence and UTF-8 boundaries.
