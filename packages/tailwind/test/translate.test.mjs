@@ -109,6 +109,8 @@ test('conditions', () => {
     'max-md:p-1', 'min-[700px]:p-1', 'first:p-1', 'peer-hover:p-1', 'not-hover:p-1', 'has-checked:p-1', 'in-focus:p-1', '*:p-1', 'space-x-2',
     'before:p-1', 'focus-within:p-1', 'print:p-1', '@md:p-1', 'data-[a^=b]:p-1', 'data-[a=b_i]:p-1', 'group-[.is-x]:p-1', '[&>p]:p-1',
     'supports-[display:grid]:p-1',
+    // One ancestor has to meet both, and conditions of V1 could be met by two.
+    'group-[&[data-a][data-b]]:p-1', 'group-[&:focus:active]/card:p-1',
     // Without (hover: hover) it would also hold after a touch.
     '[&:hover]:p-1', '[@media(hover:hover)]:p-1',
   ];
@@ -237,6 +239,8 @@ test('utilities of the app', async () => {
     @utility cut { display: grid; -webkit-line-clamp: 2; width: 5px; }
     @utility upright { display: grid; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     @utility uncut { display: block; -webkit-line-clamp: unset; }
+    @utility strong-box { display: grid; display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+    @utility strong-grid { display: grid !important; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
     @utility local { --number: 5px; width: var(--number); }
     @utility root { --base: 5px; width: var(--same); }
     @utility spaced { z-index: var( --number /**/); }
@@ -249,6 +253,15 @@ test('utilities of the app', async () => {
   assert.deepEqual(values('uncut', own), { display: ['enum', 3], 'max-lines': ['enum', 1001] });
   const width = name => translate(name, own).rules.flatMap(rule => rule.entries).map(({ property, value }) => [contract.properties[property - 1].css, value]);
   assert.deepEqual(width('upright'), [['display', 4], ['max-lines', 2]]);
+  // Only the declarations that count make a clamp, and no important one is dropped without a word.
+  assert.deepEqual(width('strong-box'), [['display', 4], ['max-lines', 3]]);
+  assert.deepEqual(reasons('strong-box', own), ['V1 has no !important', '-webkit-box-orient is not planned']);
+  assert.deepEqual(width('strong-grid'), [['max-lines', 3]]);
+  assert.deepEqual(reasons('strong-grid', own), ['V1 has no !important']);
+  assert.deepEqual(values('line-clamp-[calc(1+2)]'), values('line-clamp-3'));
+  // Without a number of lines there is no clamp, and the box stays.
+  for (const name of ['line-clamp-[none]', 'line-clamp-[-1]']) assert.ok(reasons(name).includes('-webkit-box-orient is not planned'), name);
+  assert.deepEqual(reasons('line-clamp-3!'), Array(4).fill('V1 has no !important'));
   assert.deepEqual(width('local'), [['width', 5000]]);
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);

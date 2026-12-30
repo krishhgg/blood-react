@@ -130,7 +130,7 @@ function translateDeclarations(
 ): UnplacedRule {
   const own = declarations.filter(({ property }) => property.startsWith('--tw-'));
   const variables = { ...context, own: ownVariables(declarations), elsewhere: new Set(others.map(({ property }) => property)) };
-  const isLineClamp = hasLineClamp(declarations);
+  const isLineClamp = hasLineClamp(declarations, variables);
   const entries = new Map<number, StyleEntry>();
   const reads = new Map<string, number[]>();
   const borders = new Map<number, BorderState>();
@@ -142,11 +142,11 @@ function translateDeclarations(
       else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
       continue;
     }
-    if (isLineClamp && (property === 'display' || property === '-webkit-box-orient')) continue;
     if (important) {
       report(declaration, 'V1 has no !important');
       continue;
     }
+    if (isLineClamp && (property === 'display' || property === '-webkit-box-orient')) continue;
     try {
       checkProperty(property);
       if (sharesBorder(declaration, declarations, others)) throw new Unsupported('another rule of the class sets this border too');
@@ -187,11 +187,23 @@ function ownVariables(declarations: readonly Declaration[]): Map<string, string>
 }
 
 /** Whether the rule has the box that a clamp needs in CSS, as in `line-clamp-*`. `max-lines` needs none. */
-function hasLineClamp(declarations: readonly Declaration[]): boolean {
-  const values = new Map(declarations.map(({ property, value }) => [property, value]));
+function hasLineClamp(declarations: readonly Declaration[], variables: Variables): boolean {
+  const values = new Map(declarations.filter(({ important }) => !important).map(({ property, value }) => [property, value]));
   const clamp = values.get('-webkit-line-clamp');
+  if (clamp === undefined) return false;
   const [display, orient] = clamp === 'unset' ? ['block', 'horizontal'] : ['-webkit-box', 'vertical'];
-  return clamp !== undefined && values.get('display') === display && values.get('-webkit-box-orient') === orient;
+  if (values.get('display') !== display || values.get('-webkit-box-orient') !== orient) return false;
+  // Without a number of lines the box is one that V1 does not have.
+  return clamp === 'unset' || isNumberOfLines(clamp, variables);
+}
+
+function isNumberOfLines(value: string, variables: Variables): boolean {
+  try {
+    return translateDeclaration('-webkit-line-clamp', resolveVariables(value, variables).text).some(([, style]) => style.kind === 'int32');
+  } catch (error) {
+    if (error instanceof Unsupported) return false;
+    throw error;
+  }
 }
 
 const idOf = (css: StyleProperty): number => STYLE_PROPERTIES[css].id;

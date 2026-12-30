@@ -68,7 +68,8 @@ function readSelector(selector: string, name: string): StyleCondition[] | undefi
   const groupStates = readStates(inside.slice(marker.length, space));
   const inner = readSelector(inside.slice(space + 1), name);
   const own = readStates(selector.slice(end + 1));
-  if (group === null || !groupStates || groupStates.length === 0 || !inner || !own) return undefined;
+  // Conditions hold on their own, so two states of one group could be met by two ancestors.
+  if (group === null || groupStates?.length !== 1 || !inner || !own) return undefined;
   const ofGroup = groupStates.map(state =>
     ({ ...state, name: `group-${state.name}` as ConditionName, ...group !== undefined && { group } }));
   return [...ofGroup, ...inner, ...own];
