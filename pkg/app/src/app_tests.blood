@@ -153,15 +153,26 @@ test "a covered window rests and draws nothing, but the app goes on" {
 test "opening and closing an app many times takes no more memory" {
     if !is_mac() { return }
     provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        // No view, renderer or window of ours stays, on every Mac.
+        let none = breact.host.Live { views: 0, renderers: 0, windows: 0 }
         // The first ones fill the caches of the system. The other 30 leave about 20 KiB, and 110 if only the view stays.
         let first = (0u64, 0u64)
         for i in 0..40 {
             let app = opened("console.log('up')")?
             assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None
+            assert breact.host.NativeDriver.live_views() == 1 && breact.host.NativeDriver.live_renderers() == 1
             app.close()
+            let live = breact.host.drive_live(none)
+            std.test.assert_msg(live == none, "$live after closing app ${i + 1}")
             if i == 9 { first = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024) }
         }
         let (heap, gpu) = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024)
-        std.test.assert_msg(first.0 > 1_000 && heap + gpu < first.0 + first.1 + 70, "heap ${first.0} KiB, and then $heap, and GPU ${first.1} KiB, and then $gpu")
+        let sizes = "heap ${first.0} KiB, and then $heap, and GPU ${first.1} KiB, and then $gpu"
+        if breact.host.NativeDriver.is_virtual_gpu() == 1 {
+            // Both go up and down by MiB there, also with nothing kept, so only the count can tell something.
+            provide { std.sys.Host } { std.sys.Stdio.eprintln("a virtual GPU, so these are not compared: $sizes") }
+            return
+        }
+        std.test.assert_msg(first.0 > 1_000 && heap + gpu < first.0 + first.1 + 70, sizes)
     }
 }

@@ -226,6 +226,8 @@ jobs:
           # Not in one run, which would open both at the same time. Only one program has the focus.
           blood test --timeout 60 "breact.app.the first app"
           blood test --timeout 60 "breact.app.pictures of the first app"
+          # It says how large the heap and the GPU's memory are, which it doesn't compare on this virtual Mac.
+          blood test --timeout 60 --show-output "breact.app.opening and closing an app many times takes no more memory"
 
       - name: The pictures of the first app against Chromium
         if: runner.os == 'macOS' && !cancelled()
