@@ -181,7 +181,7 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/ pkg/view_check/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -213,6 +213,9 @@ jobs:
 
       - name: Layout against the recorded boxes of Chromium
         run: node scripts/compare-layout.mjs
+
+      - name: Boxes under a point against the recorded ones of Chromium
+        run: node scripts/compare-scene.mjs
 
       - name: What the random pages of layout have
         run: node --test scripts/layout-pages.test.mjs

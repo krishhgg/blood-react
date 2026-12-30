@@ -1,0 +1,29 @@
+/// What the host reads of a tree to handle input. Positions are as in `tree_read.blood`.
+namespace breact.core
+
+pub fn Tree.masks_at(tree: Tree, at: u32) -> breact.wire.EventMasks { tree.slots[at.to_u64()].content.masks }
+
+pub fn Tree.is_focusable_at(tree: Tree, at: u32) -> bool {
+    (tree.slots[at.to_u64()].content.flags & breact.wire.NODE_FLAG_FOCUSABLE) != 0 && !tree.has_prop_at(at, "disabled")
+}
+
+/// Whether a property is `true`.
+pub fn Tree.has_prop_at(tree: Tree, at: u32, key: str) -> bool {
+    for prop in tree.slots[at.to_u64()].content.props.items {
+        if prop.key == key { return prop.value is .Bool(true) }
+    }
+    false
+}
+
+pub fn Tree.text_prop_at(tree: Tree, at: u32, key: str) -> str {
+    for prop in tree.slots[at.to_u64()].content.props.items {
+        if prop.key == key && prop.value is .String(text) { return text.clone() }
+    }
+    ""
+}
+
+/// The text field state: the revision of the last edit, and the selection.
+pub fn Tree.edit_at(tree: Tree, at: u32) -> (u64, breact.wire.Selection) {
+    let edit = tree.slots[at.to_u64()].content.edit
+    (edit.rev, edit.selection)
+}
