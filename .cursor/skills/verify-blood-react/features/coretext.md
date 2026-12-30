@@ -10,7 +10,7 @@ Contributors can check that `pkg/coretext` shapes and draws text with the instal
 - `coretext-chrome` compares the widths and heights of 1,836 texts with Chrome: 12 font lists, 7 sizes, 8 weights and `letter-spacing` in Latin, and other scripts and emoji in three lists.
 - `coretext-pixels` compares the pixels of 362 words and emoji with Chrome, at 1x and at 2x.
 - `coretext-fields` compares the pixels of 154 text fields with Chrome, at 1x and at 2x: caret, selection, composition, placeholder, scrolling, text areas and other scripts. The rules of the look, such as when the caret blinks, are tests of `pkg/view`.
-- `coretext-app` compares the pixels of the running first app with Chrome at 2x, also after clicks.
+- `coretext-app` compares the pixels of the running first app with Chrome at 1x and at 2x, also after clicks, typing, a composition, a selection and added entries.
 
 ## How to get to it (user POV)
 
@@ -23,7 +23,7 @@ Preconditions: Use macOS, Node 22 and Blood 0.0.23. A GPU is needed for `coretex
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext/ pkg/coretext_check/`. Expect all tests to pass, with zero skips and refusals.
 - **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 10 seconds. It lists each text and each word that differs and exits with 1 if there are any. Compare the counts and the kinds of texts with the known differences.
 - **Text fields:** Run `node scripts/compare-fields.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`, and `blood test pkg/view` for the rules. The script lists each field that differs and exits with 1 if there are any. Compare the counts with the table of the known differences. With a directory as the second argument it writes each pair that differs as a picture, ours above.
-- **The first app:** Run `demos/first-app/build.sh`, and then `node scripts/compare-app-text.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 12 seconds. Expect 8 of 9 texts to be the same in each of the three pictures. The text field differs until the app draws it. With a directory as the second argument it writes our picture, the one of Chrome and the differing px.
+- **The first app:** Run `demos/first-app/build.sh`, and then `node scripts/compare-app-text.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 25 seconds and ends with 1, because some texts differ. Expect the counts of the table in `docs/architecture/coretext.md` for the 12 steps at 1x and at 2x. With a directory as the second argument it writes our picture, the one of Chrome and the differing px.
 
 ## Gotchas
 

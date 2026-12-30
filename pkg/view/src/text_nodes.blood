@@ -344,7 +344,7 @@ priv fn span_in(mut texts: Texts, styles: Styles, style: TextStyle) -> breact.te
     let TextStyle { families, size, weight, letter_spacing, .. } = style
     let font = Font { families, size, weight, letter_spacing }
     if texts.fonts.get_cloned(font) is .Some(span) { return span }
-    let number = breact.text.Shaper.font(breact.text.FontRequest { families: styles.families(families).to_owned(), size, weight, letter_spacing })
+    let number = breact.text.Shaper.font(breact.text.FontRequest { families: styles.families(families).to_owned(), size, weight, letter_spacing, scale: styles.scale })
     let span = breact.text.Shaper.span(number)
     if texts.fonts.len() >= MOST_FONTS { texts.fonts.clear() }
     texts.fonts.insert(font, span)

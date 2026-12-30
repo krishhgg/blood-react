@@ -544,3 +544,20 @@ priv fn first_of(parents: [u32], parent: u32, at_end: bool) -> u32 {
     for i in 1..parents.len() { if parents[i] == parent { return i.to_u32() } }
     0
 }
+
+/// A font whose number is the scale.
+layer Scaled: breact.text.Shaper {
+    fn font(request: breact.text.FontRequest) -> u32 { request.scale }
+    fn span(font: u32) -> breact.text.Span { breact.text.Span { font, ascent: 0, descent: 0, space: 0, least_tab: 0, hyphen: 0, ellipsis: 0 } }
+    fn metrics(number: u32) -> breact.text.Metrics { breact.text.Metrics { ascent: 0, descent: 0 } }
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<breact.text.Cluster>, mut glyphs: Vec<breact.text.ShapedGlyph>) {}
+}
+
+test "fonts are asked for with the scale of the screen" {
+    provide { Scaled } {
+        for scale in [1_000u32, 2_000] {
+            let texts = Texts.new()
+            assert span_in(mut texts, Styles.new(scale), TextStyle {}).font == scale
+        }
+    }
+}
