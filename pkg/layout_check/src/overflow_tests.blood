@@ -149,12 +149,12 @@ test "two new nodes never share the data of an old one, also if a run had to sto
 /// Boxes in boxes that scroll or clip, with texts that are too long, rows, items and grids.
 const STICKS_OUT: str = "1 position:relative;overflow:hidden;height:60px;padding-top:5px;padding-right:5px;padding-bottom:5px;padding-left:5px\n2 height:20px\n3 width:30px\tsome words\n3 position:absolute;left:50%;top:10px;width:300px\ta\n2 overflow:clip;height:10px\n3 display:inline-block;margin-top:5px;margin-right:5px;margin-bottom:5px;margin-left:5px\tb c\n3 display:inline-block\td\n1 display:flex;flex-direction:row-reverse;overflow:auto;width:100px;height:40px\n2 width:80px;flex-shrink:0;margin-left:10px\te\n2 position:relative;left:-20px;flex-shrink:0;width:70px\n3 position:absolute;top:30px;right:-10px\tf g\n1 display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:hidden;height:30px;row-gap:5px;column-gap:5px\n2 \th\n2 \ti\n2 position:fixed;top:90%\tj\n"
 
-test "random changes of what sticks out, part 1" { assert changes(STICKS_OUT, [0, 1, 2, 3], KINDS)? == "" }
-test "random changes of what sticks out, part 2" { assert changes(STICKS_OUT, [4, 5, 6, 7], KINDS)? == "" }
-test "random changes of what sticks out, part 3" { assert changes(STICKS_OUT, [8, 9, 10, 11], KINDS)? == "" }
+test "random changes of what sticks out, part 1" { assert changes(STICKS_OUT, [0, 1, 2, 3], 28)? == "" }
+test "random changes of what sticks out, part 2" { assert changes(STICKS_OUT, [4, 5, 6, 7], 28)? == "" }
+test "random changes of what sticks out, part 3" { assert changes(STICKS_OUT, [8, 9, 10, 11], 28)? == "" }
 
 /// Rows beside other children, some without an area, with something that sticks out of them or lies before the start.
 const ROWS_BESIDE: str = "1 width:0px;height:50px\n2 display:inline-block;width:10px;height:0px\n3 width:50px;height:10px\n2 display:inline-block;width:0px;height:60px\n2 height:10px;margin-bottom:20px\n2 display:inline-block\n3 \ta b\n1 overflow:hidden;width:50px;height:40px\n2 height:20px;margin-top:-60px\n2 display:inline-block;width:40px;height:20px\n3 width:80px;height:10px\n2 display:inline-block;width:10px\n3 width:5px;height:90px\n2 position:absolute;top:0px;width:5px;height:5px\n2 height:10px\n1 height:100px;align-content:end\n2 height:10px\n2 display:inline-flex;width:10px;height:0px\n3 width:20px;height:10px\n"
 
-test "random changes of rows that stick out, part 1" { assert changes(ROWS_BESIDE, [0, 1, 2, 3], 28)? == "" }
-test "random changes of rows that stick out, part 2" { assert changes(ROWS_BESIDE, [4, 5, 6, 7], 28)? == "" }
+test "random changes of rows that stick out, part 1" { assert changes(ROWS_BESIDE, [0, 1, 2, 3], 29)? == "" }
+test "random changes of rows that stick out, part 2" { assert changes(ROWS_BESIDE, [4, 5, 6, 7], 29)? == "" }

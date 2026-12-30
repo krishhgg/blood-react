@@ -165,7 +165,9 @@ priv fn blocked_bit(cell: Cell, question: Question) -> u8 {
     if question is .Size(given) && slot_of(cell, given) is .Some(slot) { slot_bit(slot) } else { WIDTHS_BIT }
 }
 
-/// Stores the answer, unless something is missing.
+/// Stores the answer, unless something is missing. Without `@inline`, layout is 5% slower in programs that also call
+/// `Layout.sticky`, because the compiler then puts less into its only caller.
+@inline(always)
 priv fn answer<S: Source>(mut layout: Layout, mut source: S, at: u32, question: Question) {
     let .Size(given) = question else {
         if question is .Widths(height) { answer_widths(mut layout, mut source, at, height) }

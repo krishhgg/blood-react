@@ -16,7 +16,6 @@ const NEVER_MADE = {
   'height': ['min-content', 'max-content', 'fit-content'],
   'min-height': ['min-content', 'max-content', 'fit-content'],
   'max-height': ['min-content', 'max-content', 'fit-content'],
-  'position': ['sticky'],
   'text-align': ['end'],
   'white-space': ['pre', 'pre-line', 'break-spaces'],
 };
@@ -39,12 +38,13 @@ test('the values that random pages never have are the ones listed here', () => {
 });
 
 /** Each box with its parent, in the form that `LEFT_OUT` takes. */
-function* withParents(boxes, parent = { style: [] }) {
+function* withParents(boxes, parent = { style: [], stickyAround: 0 }) {
   for (const box of boxes) {
     const own = {
       style: longhands(box[0]).split(';'),
       isImage: box[1]?.image !== undefined,
       isInGrid: parent.isInGrid || /display:(inline-)?grid/.test(parent.style.join(';')),
+      stickyAround: parent.stickyAround + (parent.style.includes('position:sticky') ? 1 : 0),
       isInScroller: parent.isInScroller || /overflow/.test(parent.style.join(';')),
     };
     yield [own, parent];

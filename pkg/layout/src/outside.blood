@@ -53,6 +53,8 @@ priv struct Extra {
     area: Rect = Rect {}
     /// Only for the first box of some rows, see `note_rows`.
     row_box: Option<RowBox> = .None
+    /// Whether something in it can move out of `area`, with a `sticky` box.
+    roams: bool = false
     /// The padding box and what the children in the flow need, if they were placed since the node has an extra.
     flow: Rect = Rect {}
     /// Only for a text: its widest line in each kept answer, or 0 if that fits in the box.
@@ -234,7 +236,7 @@ priv fn set_box<S: Source>(mut layout: Layout, source: S, at: u32, rect: Rect, w
     note_margins(mut layout, style, rect, moved, width)
     if source.kind(at) == .Text { note_text(mut layout, style, at, rect, width) }
     set_rect(mut layout, at, moved)
-    note_reach(mut layout, source, at)
+    note_reach(mut layout, source, style, at)
 }
 
 priv fn moved_box(style: Style, rect: Rect, width: i64, height: Option<i64>) -> Rect {
@@ -501,7 +503,7 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     }
     if source.kind(at) == .Text { note_text(mut layout, style, at, rect, width) }
     set_rect(mut layout, at, rect)
-    tell_around(mut layout, source, at, old_reach)
+    tell_around(mut layout, source, at, old_reach, roams_from(layout, source, at))
 }
 
 /// The room between two insets. If both are `auto`, the box stands at the spot of the flow. If there is less than

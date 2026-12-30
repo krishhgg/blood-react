@@ -76,15 +76,26 @@ function scrollsAsFar(box, found, expected, tolerance) {
   });
 }
 
-/** What is wrong with the boxes of a page, or null. */
-function differenceOf(page, line, expected, tolerance, scroll = SCROLL) {
+/** What is wrong with the shifts of the `sticky` boxes, or null. After the boxes, a line has them for each step. */
+function shiftsDifferenceOf({ shifts = [] }, lines, tolerance) {
+  const found = lines.map((line) => parseBoxes(line.trim()));
+  const step = shifts.findIndex((expected, i) => expected.length !== found[i]?.length || expected.some((shift, j) => (shift === null || found[i][j] === null
+    ? shift !== found[i][j] : shift.some((value, axis) => !(Math.abs(value - found[i][j][axis]) <= tolerance)))));
+  if (step < 0 && found.length === shifts.length) return null;
+  return `step ${step} of the sticky boxes: expected ${JSON.stringify(shifts[step])}, found ${JSON.stringify(found[step])}`;
+}
+
+/** What is wrong with a line for a page, or null. */
+function differenceOf(expectation, line, tolerance, scroll = SCROLL) {
   if (/^[a-z]/.test(line)) return line;
-  const found = parseBoxes(line);
+  const { page, boxes: expected } = expectation;
+  const [first, ...steps] = line.split(' |');
+  const found = parseBoxes(first);
   const boxes = boxesOf(page);
   const wrong = expected.findIndex((box, i) => (box === null || found[i] === null
     ? box !== found[i] : box.slice(0, 4).some((value, j) => !(Math.abs(value - found[i][j]) <= tolerance))
       || !scrollsAsFar(boxes[i].box, found[i], box, scroll)));
-  if (wrong < 0 && found.length === expected.length) return null;
+  if (wrong < 0 && found.length === expected.length) return shiftsDifferenceOf(expectation, steps, tolerance);
   return `box ${wrong} (${boxes[wrong]?.box[0]}): expected ${JSON.stringify(expected[wrong])}, found ${JSON.stringify(found[wrong])}`;
 }
 
@@ -92,10 +103,10 @@ function differenceOf(page, line, expected, tolerance, scroll = SCROLL) {
 const MOST_CUTS = 3;
 
 /** Whether the boxes agree with a little more or less room for each line. Then a text just fits, or just does not. */
-function isAtEdge(program, page, boxes) {
+function isAtEdge(program, page) {
   const rooms = Array.from({ length: 2 * MOST_CUTS + 1 }, (_, i) => i - MOST_CUTS);
   const inputs = rooms.map((room) => `0 ${room}\n${encodePage(page)}`);
-  return runProgram(program, inputs).some((line) => differenceOf(page, line, boxes, LIVE) === null);
+  return runProgram(program, inputs).some((line) => differenceOf(page, line, LIVE) === null);
 }
 
 /**
@@ -103,20 +114,21 @@ function isAtEdge(program, page, boxes) {
  * comes from cutting: three rows of 50/3 px leave 1/64 px to an empty fourth one. Such a box counts for scrolling, and one
  * without an area does not.
  */
-function hasSliver(page, line, boxes) {
-  if (differenceOf(page, line, boxes, LIVE, Infinity) !== null) return false;
-  const found = parseBoxes(line);
-  return boxes.some((box, i) => box !== null && [2, 3].some((side) => found[i][side] === 0 && box[side] > 0 && box[side] <= MOST_CUTS / 64));
+function hasSliver(page, line) {
+  if (differenceOf(page, line, LIVE, Infinity) !== null) return false;
+  const found = parseBoxes(line.split(' |')[0]);
+  return page.boxes.some((box, i) => box !== null && [2, 3].some((side) => found[i][side] === 0 && box[side] > 0 && box[side] <= MOST_CUTS / 64));
 }
 
 /** Compares pages with the boxes they should have. Returns whether all agree. */
 function compare(pages, lines, toleranceOf) {
   let failed = 0;
-  for (const [i, { name, page, boxes }] of pages.entries()) {
-    const difference = differenceOf(page, lines[i], boxes, toleranceOf(name), name.startsWith('random') ? SCROLL : SCROLL_IN_CASES);
+  for (const [i, page] of pages.entries()) {
+    const { name } = page;
+    const difference = differenceOf(page, lines[i], toleranceOf(name), name.startsWith('random') ? SCROLL : SCROLL_IN_CASES);
     if (difference === null) continue;
     failed++;
-    if (failed <= 10) console.error(`FAIL: ${name}: ${difference}\n  ${JSON.stringify(page)}`);
+    if (failed <= 10) console.error(`FAIL: ${name}: ${difference}\n  ${JSON.stringify(page.page)}`);
   }
   if (failed > 0) console.error(`FAIL: ${failed} of ${pages.length} pages differ`);
   return failed === 0;
@@ -133,7 +145,7 @@ function expectedPages() {
 
 /** The cases, and enough random pages for a test that runs in the VM as well. */
 function fixtureSource(pages, lines) {
-  const kept = pages.map(({ name, page }, i) => ({ name, page, line: lines[i] }))
+  const kept = pages.map((page, i) => ({ ...page, line: lines[i] }))
     .filter(({ name }) => !name.startsWith('random') || Number(name.split(' ')[1]) <= 60);
   const quoted = (text) => JSON.stringify(text);
   return [
@@ -145,8 +157,8 @@ function fixtureSource(pages, lines) {
     '',
     'priv fn recorded_pages() -> Vec<(str, str, str)> {',
     '    let pages: Vec<(str, str, str)> = []',
-    ...kept.map(({ name, page, line }) =>
-      `    pages.push((${quoted(name)}, ${quoted(encodePage(page).slice(0, -1))}, ${quoted(line)}))`),
+    ...kept.map((page) =>
+      `    pages.push((${quoted(page.name)}, ${quoted(encodePage(page).slice(0, -1))}, ${quoted(page.line)}))`),
     '    pages',
     '}',
     '',
@@ -155,9 +167,9 @@ function fixtureSource(pages, lines) {
 
 function compareRecorded(program, write) {
   const pages = expectedPages();
-  const lines = runProgram(program, pages.map(({ page }) => encodePage(page)));
+  const lines = runProgram(program, pages.map(encodePage));
   if (!compare(pages, lines, (name) => (name in ROUNDED_PAGES ? ROUNDED : EXACT))) return false;
-  const needless = pages.filter(({ name, page, boxes }, i) => name in ROUNDED_PAGES && differenceOf(page, lines[i], boxes, EXACT) === null);
+  const needless = pages.filter((page, i) => page.name in ROUNDED_PAGES && differenceOf(page, lines[i], EXACT) === null);
   if (needless.length > 0) {
     console.error(`FAIL: ${needless.map(({ name }) => name).join(', ')} agree within ${EXACT} px; take them out of ROUNDED_PAGES`);
     return false;
@@ -179,23 +191,24 @@ function compareRecorded(program, write) {
 function compareLive(program, chromium, first, seeds) {
   const made = Array.from({ length: seeds }, (_, i) => ({ name: `random ${first + i}`, page: randomPage(first + i) }));
   const answers = askChromium(chromium, made.map(({ page }) => page));
-  const all = runProgram(program, made.map(({ page }) => encodePage(page)));
+  const asked = made.map((page, i) => ({ ...page, ...answers[i] }));
+  const all = runProgram(program, asked.map(encodePage));
   const isRefused = (line) => line.startsWith('refused');
-  const whyNot = ({ page }, line, boxes) => {
+  const whyNot = (page, line) => {
     if (isRefused(line)) return 'refused';
-    if (differenceOf(page, line, boxes, LIVE) === null) return null;
-    if (hasSliver(page, line, boxes)) return 'a box without a size has 1/64 px of it in Chromium';
-    return isAtEdge(program, page, boxes) ? 'a line of text just fits or just does not' : null;
+    if (differenceOf(page, line, LIVE) === null) return null;
+    if (hasSliver(page, line)) return 'a box without a size has 1/64 px of it in Chromium';
+    return isAtEdge(program, page) ? 'a line of text just fits or just does not' : null;
   };
-  const reasons = made.map((page, i) => whyNot(page, all[i], answers[i]));
+  const reasons = asked.map((page, i) => whyNot(page, all[i]));
   const isOut = reasons.map((reason) => reason !== null);
   for (const [i, { name }] of made.entries()) {
     if (isOut[i] && !isRefused(all[i])) console.log(`not compared, ${reasons[i]}: ${name}`);
   }
-  const pages = made.map((page, i) => ({ ...page, boxes: answers[i] })).filter((_, i) => !isOut[i]);
+  const pages = asked.filter((_, i) => !isOut[i]);
   const lines = all.filter((_, i) => !isOut[i]);
   if (!compare(pages, lines, () => LIVE)) return false;
-  const rounded = pages.filter(({ page, boxes }, i) => differenceOf(page, lines[i], boxes, EXACT) !== null).length;
+  const rounded = pages.filter((page, i) => differenceOf(page, lines[i], EXACT) !== null).length;
   console.log(`ok: ${pages.length} of ${seeds} random pages from seed ${first} agree with Chromium within ${EXACT} px, ` +
     `${rounded} of them only within ${LIVE} px`);
   for (const what of new Set(all.filter(isRefused))) console.log(`${all.filter((line) => line === what).length} ${what}`);

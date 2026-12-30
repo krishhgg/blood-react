@@ -27,7 +27,7 @@ const LARGEST_FACTOR: i64 = 4_398_046_511_104
 pub enum Display { None, Block, Flex, Grid, InlineBlock, InlineFlex, InlineGrid }
 
 @derive(Copy, Eq, Show)
-pub enum Position { Static, Relative, Absolute, Fixed }
+pub enum Position { Static, Relative, Sticky, Absolute, Fixed }
 
 @derive(Copy, Eq, Show)
 pub enum TextAlign { Left, Center, Right }
