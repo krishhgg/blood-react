@@ -76,7 +76,7 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 
 After a rebuild all nodes are other ones, also with the same IDs. The view then lets go of focus, hover, scroll offsets and editors.
 
-The caret, the selection and the line below a composition have the places and sizes of Chrome on the Mac ([`field_look.blood`](../../pkg/view/src/field_look.blood)). A comparison with it comes with CoreText.
+The caret, the selection and the line below a composition have the places and sizes of Chrome on the Mac ([`field_look.blood`](../../pkg/view/src/field_look.blood)). [Text on the Mac](coretext.md) compares them with it.
 
 ## The checks
 

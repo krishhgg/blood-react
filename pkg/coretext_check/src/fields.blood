@@ -1,0 +1,74 @@
+/// Draws text fields as a window shows them, for `scripts/compare-fields.mjs`, which compares the pictures with Chrome.
+namespace breact.coretext_check
+
+priv const FIELD: breact.wire.NodeId = breact.wire.NodeId { index: 1, gen: 1 }
+
+/// The size of each picture, and where the field is in it, in 1/1000 CSS px.
+const PAGE: (i32, i32) = (240_000, 80_000)
+const CORNER: i32 = 10_000
+
+/// What Chrome's debugging protocol puts behind a text that is composed. No input method does that.
+const PROTOCOL_MARK: u32 = 0xFFDD_55FF
+
+/// Each line is a field: its scale in thousandths, families, size, weight, `line-height` or 0 for `normal`, `text-align`
+/// as 0 to 2, the colors of the text and of the box, 1 for a `TextArea`, width and height of its box, the padding, 1 if
+/// the field has the focus and 1 if the window has it, the start and the end of the selection, the text, the
+/// placeholder, and what is composed. Lengths are in 1/1000 px, and `↵` is a line end. The answer has B, G, R, A for
+/// each px of the pictures at 1x, and then of those at 2x.
+priv fn draw_fields(asked: str) needs { std.sys.Stdio, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.text.Shaper, breact.paint.GlyphSource } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    for scale in [1_000u32, 2_000] {
+        let window = breact.host.Window.open_picture((PAGE.0 / 1_000).to_f32(), (PAGE.1 / 1_000).to_f32(), if scale == 1_000 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x })
+        defer window.close()
+        let size = window.size()
+        let painter = breact.paint.Painter.new()
+        let words = breact.text.Words.new()
+        for line in asked.lines() {
+            if !line.starts_with("$scale\t") { continue }
+            let scene = scene_of(mut words, line)?
+            painter.paint(scene, size.scale, size.device_width, size.device_height)
+            assert window.draw(mut painter, breact.host.PresentOptions { offscreen: true }) is .Ok(.Drawn)
+            std.sys.Stdio.write_out(window.read_pixels())?
+        }
+    }
+}
+
+priv fn scene_of(mut words: breact.text.Words, line: str) -> breact.scene.Scene needs { breact.text.Shaper } fails { std.Malformed, std.Overflow } {
+    let parts = line.split("\t")
+    let numbers = [std.num.parse_i64(part)? for part in parts[2..19]]
+    let scale = std.num.parse_i64(parts[0])?.to_u32()
+    let lengths = [number.to_i32() for number in numbers[7..13]]
+    let font = breact.text.Shaper.font(breact.text.FontRequest { families: parts[1].clone(), size: numbers[0].to_i32(), weight: numbers[1].to_u32(), scale })
+    let line_height = if numbers[2] == 0 { breact.text.LineHeight.Normal } else { breact.text.LineHeight.Px(numbers[2].to_i32()) }
+    let look = breact.view.FieldLook {
+        span: breact.text.Span { line_height, ..breact.text.Shaper.span(font) },
+        align: [breact.text.Align.Left, breact.text.Align.Center, breact.text.Align.Right][numbers[3].to_u64()],
+        color: numbers[4].to_u32(),
+        placeholder: parts[20].clone(),
+        padding: [lengths[2], lengths[3], lengths[4], lengths[5]],
+        is_focused: numbers[13] == 1,
+        is_window_focused: numbers[14] == 1,
+    }
+    let editor = breact.text.Editor.new(parts[19].replace("↵", "\n"), numbers[6] == 1)
+    editor.select(numbers[15].to_u64(), numbers[16].to_u64())
+    let scene = breact.scene.Scene.new(PAGE.0, PAGE.1)
+    let box = breact.scene.Rect { x: CORNER, y: CORNER, width: lengths[0], height: lengths[1] }
+    scene.items.push(.Box(breact.scene.Box { node: FIELD, rect: box, fill: numbers[5].to_u32() }))
+    let rect = breact.scene.Rect { x: box.x + lengths[5], y: box.y + lengths[2], width: box.width - lengths[3] - lengths[5], height: box.height - lengths[2] - lengths[4] }
+    let field = breact.view.Field.new(mut words, editor, look, rect.width.to_i64(), rect.height.to_i64(), 0)
+    let composed = parts[21]
+    if !composed.is_empty() {
+        // After the first look, since typing scrolls less far than a caret that was moved.
+        editor.compose(composed, composed.len(), composed.len(), .None)
+        field.update(mut words, editor, look, rect.width.to_i64(), rect.height.to_i64(), 0)
+    }
+    if editor.marked is .Some((from, to)) {
+        let caret = field.caret_rect(editor, rect)
+        scene.groups.push(breact.scene.Group { clip: .Some(breact.scene.Clip { rect: breact.scene.Rect { y: box.y, height: box.height, ..rect } }) })
+        for part in field.layout.parts(from, to) {
+            let mark = breact.scene.Rect { x: rect.x + (part.x - field.scroll.0).to_i32(), y: caret.y, width: part.width.to_i32(), height: caret.height }
+            scene.items.push(.Box(breact.scene.Box { node: FIELD, group: 1, rect: mark, fill: PROTOCOL_MARK }))
+        }
+    }
+    field.draw(FIELD, editor, look, breact.view.ContentPlace { group: 0, rect, visible: rect }, 0, mut scene)
+    scene
+}

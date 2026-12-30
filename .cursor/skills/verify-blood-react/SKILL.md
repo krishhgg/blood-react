@@ -26,6 +26,7 @@ This skill drives compiled Blood React executables and tests and captures reprod
   - [React app with Tailwind](./features/react-app.md) builds apps in TSX into a file for the QuickJS runtime and checks their classes and states. Only Node 22 and Corepack are needed.
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
+  - [Text on the Mac](./features/coretext.md) checks which fonts `pkg/coretext` takes, how wide and high texts are and their pixels, and the look of text fields, against the Chrome of the same Mac. It needs macOS, Node 22, Blood, Clang and Chrome, but no window.
   - [View](./features/view.md) checks the resolved styles and boxes that the host makes of a tree, and what a user does with them. Only Blood is needed.
   - [Scene](./features/scene.md) checks what the host paints in which order and what is under a point, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium.
   - [Scenes as pixels](./features/scene-pixels.md) paints scenes on the CPU and compares them with pictures of Chromium. It needs Node 22 and Blood, but no window and no GPU.
