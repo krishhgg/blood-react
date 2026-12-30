@@ -27,6 +27,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
   - [View](./features/view.md) checks the resolved styles that the host makes of a tree. Only Blood is needed.
+  - [Scene](./features/scene.md) checks what the host paints in which order and what is under a point, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium.
   - [Painting](./features/painting.md) draws random scenes with Metal and compares all pixels with a slow painter on the CPU. It needs Blood and a Mac with a GPU, but no visible window.
   - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
   - [QuickJS React runtime](./features/quickjs-react-runtime.md) builds `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), runs React 18 and 19 in it from source and from bytecode, shows the first frame through Blood `ui`, and prints how long each part took.
