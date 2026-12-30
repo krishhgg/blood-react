@@ -7,7 +7,7 @@ App developers write React 19 components with Tailwind classes and build them in
 - `app-classes` finds every class list in the source and stops with file, line and column where it cannot.
 - `app-gaps` warns about each class that the host cannot show, with the reason.
 - `app-states` changes the style for `hover:`, `active:`, `focus:`, `focus-visible:`, `disabled:`, `sm:` to `2xl:` and `dark:` without rendering a component.
-- `app-events` runs `onClick`, `onKeyDown`, `onFocus`, `onBlur` and `onChange`, for controlled and uncontrolled inputs.
+- `app-events` runs `onClick`, `onKeyDown`, `onFocus`, `onBlur` and `onChange`, for controlled and uncontrolled fields: `TextInput` for one line and `TextArea` for many.
 - `app-errors` gives an error in the host's log its file, line and column in the source.
 
 ## How to get to it (user POV)
@@ -23,6 +23,7 @@ Preconditions: Use Node 22.18 or newer with Corepack. Install and build `package
 - **The first app:** Run `demos/first-app/build.sh`, then `corepack pnpm test` and `corepack pnpm test:native` in `demos/first-app`. Expect no warning from the build, no failures, and `ok: N tests make the same steps in Node, in QuickJS and in Blood`.
 - **Start:** Run `blood-react start demos/first-app/src/main.tsx` on another system than macOS. Expect exit code 1 and one line that says that it only works on macOS so far. `start.test.mjs` runs the rest against a stand-in for the toolchain.
 - **The first app against Chromium:** Run `demos/first-app/build.sh`, put `blood` on `PATH`, and run `node scripts/compare-app.mjs`. React runs in QuickJS, and the host lays out its tree with a test font. Expect a line with `ok:` for each app. It names the known mistakes and the steps that are not compared yet, and fails when a known mistake is gone or another one is there. The input goes through the view of the host: pointer, wheel, typing and keys. After three steps the pixels are compared too, but not under texts, and each picture has a line with how many px that were. `node pkg/app_check/web/record.mjs CHROMIUM` records Chromium again, with real Tailwind.
+- **Fields against Chromium:** The same command runs `demos/first-app/test/fields.tsx`, whose fields change what is typed: to upper case, to five letters, to digits only, to nothing after Enter. A user types, selects, cuts, pastes, undoes and composes. After each step the text, the selection, the focus and the events of the handlers are compared, in their order. Expect six lines with `different on purpose after`, each with its reason, and `ok:` with 55 steps.
 - **The real window against Chrome:** On a Mac, after the test of `pkg/app` has saved its pictures, run `node scripts/compare-window.mjs CHROME PICTURE...`. Chrome does the same steps with the same system font. Expect one line for each picture with how many px were compared, and `ok: N pictures are as in ...`.
 - **A mistake in an app:** Build a file with `<View className={'p-' + Math.random()} />`. Expect exit code 1, no output file, and one line `FILE:LINE:COLUMN: error: the build cannot know the classes of ...`.
 - **A class that the host cannot show:** Build one with `className="shadow-md"`. Expect exit code 0 and the warning ``FILE:LINE:COLUMN: warning: `shadow-md` does not all work: V1 has no box-shadow``.

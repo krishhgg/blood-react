@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { openPage } from '../../../packages/tailwind/test/browser.mjs';
 import { testFont } from './font.mjs';
 import { readPng } from './png.mjs';
+import { keyOf } from './steps.mjs';
 
 const REPO = join(import.meta.dirname, '../../..');
 const { build } = createRequire(join(REPO, 'packages/cli/package.json'))('esbuild');
@@ -46,6 +47,7 @@ function look(hasTestFont) {
     canvas.fillRect(0, 0, 1, 1);
     return [...canvas.getImageData(0, 0, 1, 1).data];
   };
+  const isField = ({ localName }) => localName === 'input' || localName === 'textarea';
   const milli = ({ x, y, width, height }) => [x, y, width, height].map(length => Math.round(length * 1000));
   const nodes = [];
   /** Where a field can have letters. Those of the test font are half as wide as their size. */
@@ -68,7 +70,7 @@ function look(hasTestFont) {
     nodes.push({
       kind: node.localName, rect: milli(node.getBoundingClientRect()), fill: colorOf(style.backgroundColor), radius: parseFloat(style.borderTopLeftRadius),
       border: ['Top', 'Right', 'Bottom', 'Left'].map(side => parseFloat(style[`border${side}Width`])), border_color: colorOf(style.borderTopColor),
-      ...(node.localName === 'input' ? { value: node.value, placeholder: node.placeholder, text_rect: milli(textRectOf(node, style)) } : {}),
+      ...(isField(node) ? { value: node.value, selection: [node.selectionStart, node.selectionEnd], placeholder: node.placeholder, text_rect: milli(textRectOf(node, style)) } : {}),
       ...(node === document.activeElement ? { has_focus: true } : {}),
       ...(style.overflowY === 'auto' ? { scrolls: true } : {}),
       ...(node.scrollTop > 0 ? { scrolled: node.scrollTop } : {}),
@@ -81,16 +83,27 @@ function look(hasTestFont) {
 
 /** Runs in the page: the middle of the element with this label or text, on whole px. */
 function placeOf(name) {
-  const all = [...document.querySelectorAll('button, input, [aria-label]')];
+  const all = [...document.querySelectorAll('button, input, textarea, [aria-label]')];
   const found = all.find(each => each.getAttribute('aria-label') === name) ?? all.find(each => each.textContent === name);
   if (!found) throw new Error(`nothing is called ${name}`);
   const { x, y, width, height } = found.getBoundingClientRect();
   return [Math.round(x + width / 2), Math.round(y + height / 2)];
 }
 
+/** Runs in the page: where a letter of a field begins, in columns of the test font and in lines. */
+function placeInField(name, column, line = 0) {
+  const field = document.getElementById(name);
+  const { x, y } = field.getBoundingClientRect();
+  const style = getComputedStyle(field);
+  const px = property => parseFloat(style[property]);
+  const height = field.localName === 'input' ? field.clientHeight : px('lineHeight');
+  return [Math.round(x + field.clientLeft + px('paddingLeft') - field.scrollLeft + column * px('fontSize') / 2), Math.round(y + field.clientTop - field.scrollTop + (line + 0.5) * height)];
+}
+
 /**
  * Runs an app and does the steps of a user. After each step it calls `use` with the name, the actions with the places
- * of the pointer, the nodes, and a function that gives the px. Without `hasTestFont` the texts have the font of the
+ * of the pointer, the nodes, what the app wrote to the console, whether an input
+ * method composes, and a function that gives the px. Without `hasTestFont` the texts have the font of the
  * system, and `scale` is px for each CSS px.
  */
 export async function runInChromium(executable, { entry, size, steps, scale = 1, hasTestFont = true }, use) {
@@ -108,24 +121,48 @@ export async function runInChromium(executable, { entry, size, steps, scale = 1,
       document.head.appendChild(document.createElement('style')).textContent = ${JSON.stringify(css + OWN + (hasTestFont ? FONT : ''))};
       document.body.innerHTML = '<div id="root" class="h-full font-sans leading-normal"></div>'; document.compatMode`).then(mode => { if (mode !== 'CSS1Compat') throw new Error(`the page is in ${mode}`); });
     if (hasTestFont) await send('Runtime.evaluate', { expression: `document.fonts.load('16px Test').then(fonts => { if (fonts.length !== 1) throw new Error('the font is missing'); })`, awaitPromise: true });
+    await evaluate(`addEventListener('keyup', event => { globalThis.isComposing = event.isComposing; }, true);
+      globalThis.written = []; console.log = (...words) => { written.push(words.join(' ')); }`);
     await evaluate(script);
 
     let at = [0, 0];
-    const mouse = (type, more = {}) => send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], ...more });
-    const left = { button: 'left', clickCount: 1 };
-    const key = async (name, code, text) => {
-      const event = { key: name, code: name, windowsVirtualKeyCode: code, ...(text ? { text } : {}) };
-      await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event });
+    let isDown = false;
+    const mouse = (type, more = {}) => send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], buttons: isDown ? 1 : 0, ...more });
+    const move = async (place) => {
+      at = place;
+      await mouse('mouseMoved', isDown ? { button: 'left' } : {});
+      return ['point', ...at];
+    };
+    const button = (type, clickCount = 1) => {
+      isDown = type === 'mousePressed';
+      return mouse(type, { button: 'left', clickCount });
+    };
+    /** `does` is what the system makes of the key. */
+    const press = async ({ key, code, mods, windowsCode, text, command }, does) => {
+      const event = { key, code, windowsVirtualKeyCode: windowsCode, modifiers: (mods & 1 ? 8 : 0) | (mods & 4 ? 1 : 0) | (mods & 8 ? 4 : 0) };
+      await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}), ...(command ? { commands: [command] } : {}) });
+      await does?.();
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     };
+    const wordsOf = ({ key, code, mods }, meaning) => ['key', key, code, mods, ...meaning.split(/ (.*)/s).filter(word => word !== '')];
     const does = {
-      point: async name => { at = name === null ? [1, 1] : await evaluate(`(${placeOf})(${JSON.stringify(name)})`); await mouse('mouseMoved'); return at; },
-      press: () => mouse('mousePressed', left),
-      release: () => mouse('mouseReleased', left),
+      point: async name => move(name === null ? [1, 1] : await evaluate(`(${placeOf})(${JSON.stringify(name)})`)),
+      at: async place => move(await evaluate(`(${placeInField})(...${JSON.stringify(place)})`)),
+      press: clicks => button('mousePressed', clicks),
+      release: clicks => button('mouseReleased', clicks),
       type: text => send('Input.insertText', { text }),
-      enter: () => key('Enter', 13, '\r'),
-      tab: () => key('Tab', 9),
-      backspace: () => key('Backspace', 8),
+      key: async name => {
+        const key = keyOf(name);
+        await press(key);
+        return wordsOf(key, key.meaning);
+      },
+      compose: ([text, selectionStart, selectionEnd]) => send('Input.imeSetComposition', { text, selectionStart, selectionEnd }),
+      // The input method uses the key and gives the text. 229 is what Chromium sees then.
+      confirm: async text => {
+        const key = { ...keyOf('Enter'), windowsCode: 229, text: undefined };
+        await press(key, () => send('Input.insertText', { text }));
+        return wordsOf(key, `insert ${text}`);
+      },
       wheel: deltaY => mouse('mouseWheel', { deltaX: 0, deltaY }),
       resize: async size => { [width, height] = size; await resize(); },
     };
@@ -133,14 +170,16 @@ export async function runInChromium(executable, { entry, size, steps, scale = 1,
     for (const { name, actions } of steps) {
       const done = [];
       for (const [action, value] of actions) {
-        const place = await does[action](value);
+        const words = await does[action](value);
         await settle();
-        done.push(action === 'point' ? ['point', place] : [action, ...(value === undefined ? [] : [value])]);
+        done.push(Array.isArray(words) ? words : [action, ...(value === undefined ? [] : [value].flat())]);
       }
       const title = await evaluate('document.title');
       if (title) throw new Error(title);
       const takePicture = async () => readPng(Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
-      await use({ name, actions: done, nodes: await evaluate(`(${look})(${hasTestFont})`), takePicture });
+      // `compositionend` does not come when a script ends the composition, but each key tells. The app has nothing for keys that go up.
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'F13', code: 'F13', windowsVirtualKeyCode: 124 });
+      await use({ name, actions: done, nodes: await evaluate(`(${look})(${hasTestFont})`), written: await evaluate('written.splice(0)'), isComposing: await evaluate('isComposing'), takePicture });
     }
   } finally {
     await page.close();
