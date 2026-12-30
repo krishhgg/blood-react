@@ -53,32 +53,29 @@ interface Declaration { readonly property: string; readonly value: string; reado
 export function translateNodes(
   className: string, nodes: readonly CssNode[], theme: Variables['theme'], firstOrder: number,
 ): { rules: StyleRule[]; gaps: StyleGap[] } {
-  const initial = registeredVariables(nodes);
+  const registered = registeredVariables(nodes);
   const blocks: Block[] = [];
   collectBlocks(nodes, '', [], blocks);
   const rules: StyleRule[] = [];
   const gaps: StyleGap[] = [];
   for (const block of blocks) {
     const others = blocks.filter(other => other !== block).flatMap(({ declarations }) => declarations);
-    const translated = translateBlock(className, block, others, { theme, initial });
+    const translated = translateBlock(className, block, others, { theme, registered });
     gaps.push(...translated.gaps);
     if (translated.rule) rules.push({ ...translated.rule, order: firstOrder + rules.length });
   }
   return { rules, gaps };
 }
 
-/** The initial values of `@property`. */
-function registeredVariables(nodes: readonly CssNode[]): Map<string, string> {
-  const initial = new Map<string, string>();
+/** The variables of `@property`, with their initial values. Tailwind registers its own ones, so that no child inherits them. */
+function registeredVariables(nodes: readonly CssNode[]): Map<string, string | undefined> {
+  const registered = new Map<string, string | undefined>();
   for (const node of nodes) {
     if (node.kind !== 'at-rule' || node.name !== '@property') continue;
-    for (const child of node.nodes) {
-      if (child.kind === 'declaration' && child.property === 'initial-value' && child.value !== undefined) {
-        initial.set(node.params, child.value);
-      }
-    }
+    const descriptors = new Map(node.nodes.flatMap(child => child.kind === 'declaration' ? [[child.property, child.value] as const] : []));
+    if (descriptors.get('inherits') === 'false') registered.set(node.params, descriptors.get('initial-value'));
   }
-  return initial;
+  return registered;
 }
 
 function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly string[], blocks: Block[]): void {
@@ -102,8 +99,10 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
 }
 
 type UnplacedRule = Omit<StyleRule, 'order'>;
-type Context = Pick<Variables, 'theme' | 'initial'>;
+type Context = Pick<Variables, 'theme' | 'registered'>;
 const NO_IMPORTANT = 'V1 has no !important';
+/** `border-dashed` sets it, and `border` reads and registers it. */
+const BORDER_STYLE = '--tw-border-style';
 
 type Report = (declaration: Declaration, reason: string) => void;
 
@@ -140,9 +139,9 @@ function translateDeclarations(
   for (const declaration of declarations) {
     const { property, value, important } = declaration;
     if (property.startsWith('--')) {
-      if (!property.startsWith('--tw-')) report(declaration, 'V1 has no CSS variables');
-      else if (important) report(declaration, NO_IMPORTANT);
+      if (important) report(declaration, NO_IMPORTANT);
       else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
+      else if (!context.registered.has(property) && property !== BORDER_STYLE) report(declaration, 'V1 has no CSS variables');
       continue;
     }
     if (important) {

@@ -81,6 +81,8 @@ test('values without a form give a reason', () => {
   const cases = [
     ['width', ''], ['width', '1px 2px'], ['width', 'calc(0)'], ['width', '-1px'], ['width', 'fit-content(3px)'], ['width', 'constructor'],
     ['width', '-0.0001px'], ['width', '-0.0001%'], ['flex-grow', '-0.1'], ['width', 'calc(1px+-2px)'], ['z-index', 'sign(1fr)'], ['z-index', 'sign(1px-2)'], ['left', 'round(-1+1rem, 1px)'], ['left', 'calc(1rem 1rem)'],
+    // The escape makes % a unit, which it is not without.
+    ['width', String.raw`50\25`], ['width', String.raw`calc(50\25 * 1)`], ['color', String.raw`rgb(50\25 0 0)`],
     // With a font size of 0 these are not what they are with any other.
     ['width', 'calc(sign(1em) * 100px)'], ['z-index', 'sign(-1EM)'], ['line-height', 'sign(1em)'], ['color', 'rgb(calc(sign(1em) * 255) 0 0)'],
     ['color', 'rgb(calc(sign(1fr) * 255) 0 0)'], ['color', 'rgb(calc(1+-2) 0 0)'], ['color', 'rgb(calc(1e999 * 0 + 9) 0 0)'],

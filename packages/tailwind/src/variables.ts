@@ -11,8 +11,8 @@ export interface Variables {
   readonly own: ReadonlyMap<string, string>;
   /** The variables that other rules of the same class set. */
   readonly elsewhere: ReadonlySet<string>;
-  /** The initial values of `@property`. */
-  readonly initial: ReadonlyMap<string, string>;
+  /** The variables that `@property` keeps from children, with their initial values. */
+  readonly registered: ReadonlyMap<string, string | undefined>;
 }
 
 export interface Resolved {
@@ -54,7 +54,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     if (own !== NONE && variables.elsewhere.has(name)) throw new Unsupported(`another rule of the class sets ${name}`);
     const isTailwinds = name.startsWith('--tw-');
     // With `prefix(tw)` the variables of the theme start with --tw- too.
-    const theme = own.has(name) || variables.initial.has(name) ? undefined : variables.theme(name);
+    const theme = own.has(name) || variables.registered.has(name) ? undefined : variables.theme(name);
     if (theme !== undefined) return resolveText(theme, { own: NONE, open: [...open, name] });
     if (isTailwinds && own !== NONE) reads.push(name);
     const value = ownValue(name, own.get(name)?.trim());
@@ -66,7 +66,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
 
   /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
   function ownValue(name: string, value: string | undefined): string | undefined {
-    if (value === undefined || value.toLowerCase() === 'initial') return variables.initial.get(name);
+    if (value === undefined || value.toLowerCase() === 'initial') return variables.registered.get(name);
     if (isWideKeyword(value)) throw new Unsupported(`V1 has no CSS variables, and ${name} is ${value}`);
     return value;
   }

@@ -185,8 +185,8 @@ function evaluate(text: string): Quantity {
   if (node === undefined || nodes.length > 1 || !(isFunctionNode(node) || (isTokenNode(node) && isNumeric(node)))) {
     throw noForm(text);
   }
-  if (isTokenNode(node)) return writtenNumber(node);
   checkMath(node.tokens(), LENGTHS);
+  if (isTokenNode(node)) return writtenNumber(node);
   const result = calc(forCalc(node.toString()), { precision: 17, toCanonicalUnits: true });
   const { value, unit } = readResult(result, text);
   // The font size can be 0, and then sign(1em) is 0 and not 1.
