@@ -234,6 +234,13 @@ jobs:
         timeout-minutes: 6
         run: node packages/cli/test/start-on-mac.mjs
 
+      # Temporary, see the file.
+      - name: What the GPU of this Mac keeps of frames that are gone
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          clang -fobjc-arc -O1 scripts/gpu-memory-probe.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/gpu-memory-probe"
+          "$RUNNER_TEMP/gpu-memory-probe" | tee "$RUNNER_TEMP/gpu-memory.txt"
+
       - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
         uses: actions/upload-artifact@v4
