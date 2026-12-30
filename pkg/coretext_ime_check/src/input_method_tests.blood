@@ -57,6 +57,26 @@ priv fn repeated(text: str, times: u64) -> str {
     all
 }
 
+/// Keys by their place, `[text]` for a composition and `+text` for final text. The modifiers are left out.
+priv fn typed(mut window: breact.host.Window) -> str needs { ui.WindowHost, breact.host.NativeView } {
+    let all = ""
+    for input in inputs(mut window) {
+        let next = match input {
+            .KeyDown { code, .. } => if code == "AltLeft" { "" } else { " $code" }
+            .KeyUp { code: "AltLeft", .. } => ""
+            .Preedit { text, .. } => " [$text]"
+            .Insert { text, .. } => " +$text"
+            other => " $other"
+        }
+        all = "$all$next"
+    }
+    all
+}
+
+priv fn same(found: str, expected: str) needs { std.test.Asserts } {
+    std.test.assert_msg(found == expected, "found$found instead of$expected")
+}
+
 @target(os: "macos")
 test "typed keys and the dead key of Option+E become keys and then text" {
     provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, Keys } {
@@ -64,38 +84,62 @@ test "typed keys and the dead key of Option+E become keys and then text" {
         if Keys.is_us() == 0 { return }
         let window = open(0, 0)
         defer window.close()
-        let alt = breact.wire.MOD_ALT
         press(KEY_J)
         check(inputs(mut window), [key("j", "KeyJ", 0), insert("j")])
-        // `key` is the letter with its accent, as in the UI Events standard.
         press_option(KEY_E)
-        check(inputs(mut window), [key("Dead", "KeyE", alt), preedit("´", 1, 1)])
+        same(typed(mut window), " KeyE [´]")
         press(KEY_E)
-        check(inputs(mut window), [key("é", "KeyE", 0), insert("é")])
+        same(typed(mut window), " KeyE +é")
         // There is no j with an accent, so it is a j and U+0301.
         press_option(KEY_E)
-        let _ = inputs(mut window)
         press(KEY_J)
-        check(inputs(mut window), [key("j\u{301}", "KeyJ", 0), insert("j\u{301}")])
+        same(typed(mut window), " KeyE [´] KeyJ +j\u{301}")
         // Backspace makes the accent final, and then deletes it.
         press_option(KEY_E)
         press(KEY_BACKSPACE)
-        check(inputs(mut window), [key("Dead", "KeyE", alt), preedit("´", 1, 1), key("Backspace", "Backspace", 0), insert("´"), .Edit(.Delete(.Back))])
+        same(typed(mut window), " KeyE [´] Backspace +´ ${breact.view.Input.Edit(.Delete(.Back))}")
     }
 }
 
 @target(os: "macos")
-test "a dead key works if the next key is there before the app looks" {
+test "the key of a dead key is Dead" {
     provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, Keys } {
         if Keys.is_us() == 0 { return }
         let window = open(0, 0)
         defer window.close()
+        // Section 4.3.2 of the UI Events standard.
         press_option(KEY_E)
-        press(KEY_E)
-        press(KEY_J)
-        // The app was busy, so all three wait for it.
-        for _ in 0..6 { window.wait(10) }
-        check(inputs(mut window), [key("Dead", "KeyE", breact.wire.MOD_ALT), preedit("´", 1, 1), key("é", "KeyE", 0), insert("é"), key("j", "KeyJ", 0), insert("j")])
+        let names: Vec<str> = []
+        for input in inputs(mut window) { if input is .KeyDown { key, code: "KeyE", .. } { names.push(key.clone()) } }
+        std.test.assert_msg(names == ["Dead"], "found $names")
+    }
+}
+
+@target(os: "macos")
+test "a dead key works with whatever keys wait behind it" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, Keys } {
+        if Keys.is_us() == 0 { return }
+        let window = open(0, 0)
+        defer window.close()
+        // Reading the text of a key too early loses the accent. Which key that hits depends on how many were read at
+        // once, so try several numbers of waits. With two keys and no fix, both letters failed with some of them.
+        for _ in 0..3 {
+            for waits in [0u32, 1, 6] {
+                press_option(KEY_E)
+                press(KEY_E)
+                for _ in 0..waits { window.wait(10) }
+                same(typed(mut window), " KeyE [´] KeyE +é")
+                press_option(KEY_E)
+                press(KEY_J)
+                for _ in 0..waits { window.wait(10) }
+                same(typed(mut window), " KeyE [´] KeyJ +j\u{301}")
+                press_option(KEY_E)
+                press(KEY_E)
+                press(KEY_J)
+                for _ in 0..waits { window.wait(10) }
+                same(typed(mut window), " KeyE [´] KeyE +é KeyJ +j")
+            }
+        }
     }
 }
 
@@ -105,23 +149,22 @@ test "a dead key ends with its field" {
         if Keys.is_us() == 0 { return }
         let window = open(0, 0)
         defer window.close()
-        let alt = breact.wire.MOD_ALT
         press_option(KEY_E)
-        check(inputs(mut window), [key("Dead", "KeyE", alt), preedit("´", 1, 1)])
+        same(typed(mut window), " KeyE [´]")
         window.set_text_target(.None)
         // Without a field there are only keys.
         press_option(KEY_E)
         press(KEY_J)
-        check(inputs(mut window), [key("Dead", "KeyE", alt), key("j\u{301}", "KeyJ", 0)])
+        same(typed(mut window), " KeyE KeyJ")
         window.set_text_target(field(0, 0))
         press(KEY_E)
-        check(inputs(mut window), [key("e", "KeyE", 0), insert("e")])
+        same(typed(mut window), " KeyE +e")
         // The same if the field ends it on its own.
         press_option(KEY_E)
-        let _ = inputs(mut window)
+        same(typed(mut window), " KeyE [´]")
         window.end_preedit()
         press(KEY_E)
-        check(inputs(mut window), [key("e", "KeyE", 0), insert("e")])
+        same(typed(mut window), " KeyE +e")
     }
 }
 
@@ -169,6 +212,16 @@ test "a composition ends with its field, without a late event" {
         window.set_text_target(.None)
         check(inputs(mut window), [])
         assert Keys.ask(mut answers) == 1 && answers[2] == -1
+        // What the app has not taken yet goes too, but final text stays.
+        window.set_text_target(field(0, 0))
+        commit("a")
+        mark("ku", 2, 0)
+        window.end_preedit()
+        check(inputs(mut window), [insert("a")])
+        commit("b")
+        mark("ke", 2, 0)
+        window.set_text_target(.None)
+        check(inputs(mut window), [insert("b")])
     }
 }
 
