@@ -35,7 +35,7 @@ const names: Readonly<Record<ElementType, string>> = {
 
 const pressEvents = wire.EVENT_MASK_POINTER_DOWN | wire.EVENT_MASK_POINTER_UP | wire.EVENT_MASK_POINTER_CANCEL;
 const focusEvents = wire.EVENT_MASK_FOCUS | wire.EVENT_MASK_BLUR;
-/** What the element needs without any handler. The root hears of every press, so none is left without its end. */
+/** What the element needs without any handler. Only these can have the focus. The root hears of every press, so none is left without its end. */
 const ownEvents: Readonly<Partial<Record<ElementType, number>>> = {
   root: pressEvents,
   button: pressEvents | focusEvents | wire.EVENT_MASK_KEY_DOWN | wire.EVENT_MASK_KEY_UP,
@@ -157,9 +157,7 @@ function eventsOf(type: ElementType, props: HostProps, { bits }: ClassStyle): nu
   return (ownEvents[type] ?? 0)
     | (props.onClick || bits & conditionBits.active ? pressEvents : 0)
     | (bits & conditionBits.hover ? wire.EVENT_MASK_POINTER_ENTER_LEAVE : 0)
-    | (props.onKeyDown ? wire.EVENT_MASK_KEY_DOWN : 0)
-    | (props.onFocus ? wire.EVENT_MASK_FOCUS : 0)
-    | (props.onBlur ? wire.EVENT_MASK_BLUR : 0);
+    | (props.onKeyDown ? wire.EVENT_MASK_KEY_DOWN : 0);
 }
 
 const isTrue: PropValue = { kind: 'Bool', value: true };

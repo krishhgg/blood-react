@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { C } from '../../core/test/window.mjs';
-import { selectionIn } from '../../reconciler/test/record-sim.mjs';
+import { selectionIn, typeOver } from '../../reconciler/test/record-sim.mjs';
 import { open } from './open-app.mjs';
 
 const kindsOf = node => [node.kind, node.text, ...node.children.map(kindsOf)];
@@ -56,14 +56,47 @@ test('a click goes up through the handlers, with its place', async () => {
   assert.deepEqual(window.log.map(([name, , target]) => [name, target]), [['top', 'top']]);
 });
 
+test('each event sees what the one before it changed, even if both come at once', async () => {
+  const window = await open(`
+    function App() {
+      const [count, setCount] = useState(0);
+      const [text, setText] = useState('');
+      return <><Button onClick={() => { log.push(count); setCount(count + 1); }}>more</Button>
+        <TextInput aria-label="text" value={text} onChange={event => setText(event.target.value)} /><Button onClick={() => log.push(text)}>add</Button></>;
+    }
+    render(<App />);`);
+  const more = window.find('more');
+  await window.atOnce(async () => { for (let i = 0; i < 3; i++) await window.click(more); });
+  assert.deepEqual(window.log.splice(0), [0, 1, 2]);
+  await window.click(window.labelled('text'));
+  await window.atOnce(async () => {
+    window.edit(input => typeOver(input, 'a'));
+    window.edit(input => typeOver(input, 'b'));
+    await window.click(window.find('add'));
+  });
+  assert.deepEqual(window.log, ['ab']);
+});
+
 test('a disabled button does nothing, and the right button does not click', async () => {
-  const window = await open(`render(<View onClick={() => log.push('view')}><Button disabled onClick={() => log.push('off')}>off</Button><Button onClick={() => log.push('on')}>on</Button></View>);`);
+  const window = await open(`render(<View onClick={() => log.push('view')}><Button disabled onClick={() => log.push('off')}>off</Button><Button className="active:pt-1" onClick={() => log.push('on')}>on</Button></View>);`);
   await window.click(window.find('off'));
   assert.deepEqual(window.log, []);
   assert.equal(window.focused, undefined);
+  const on = window.find('on');
   window.button = C.POINTER_BUTTON_RIGHT;
-  await window.click(window.find('on'));
+  await window.point(on);
+  await window.press();
+  assert.deepEqual(window.styleOf(window.live(on))['padding-top'], undefined, 'it looks pressed');
+  await window.release();
   assert.deepEqual(window.log, []);
+  window.button = C.POINTER_BUTTON_LEFT;
+  await window.press();
+  window.button = C.POINTER_BUTTON_RIGHT;
+  await window.release();
+  assert.deepEqual(window.log, [], 'the left button is still down');
+  window.button = C.POINTER_BUTTON_LEFT;
+  await window.release();
+  assert.deepEqual(window.log, ['on', 'view']);
 });
 
 test('Enter and Space click a button that has the focus', async () => {
@@ -78,10 +111,31 @@ test('Enter and Space click a button that has the focus', async () => {
   assert.deepEqual(window.log.splice(0), ['a']);
   await window.keyDown(' ');
   await window.tab();
+  await window.keyDown(' ', { key_flags: C.KEY_FLAG_REPEAT });
   await window.keyUp(' ');
   assert.deepEqual(window.log, [], 'the focus went away in between');
+  await window.tab();
+  await window.keyDown(' ');
+  await window.tab();
+  await window.tab();
+  await window.keyUp(' ');
+  assert.deepEqual(window.log, [], 'the focus went away and came back');
+  await window.tab();
   await window.keyDown('Enter');
   assert.deepEqual(window.log, [], 'the app prevented it');
+});
+
+test('a button that is disabled while it has the focus does nothing more', async () => {
+  const window = await open(`
+    function App() {
+      const [isOff, setOff] = useState(false);
+      return <Button disabled={isOff} onClick={() => { log.push('click'); setOff(true); }} onKeyDown={event => log.push(event.key)}>a</Button>;
+    }
+    render(<App />);`);
+  await window.tab();
+  await window.keyDown('Enter');
+  await window.keyDown('Enter');
+  assert.deepEqual(window.log, ['Enter', 'click']);
 });
 
 test('focus and blur are told, also to what is around', async () => {
@@ -103,6 +157,7 @@ test('an uncontrolled input keeps what is typed', async () => {
     render(<App />);`);
   const input = window.labelled('name');
   assert.equal(input.props.get('placeholder').value, 'Name');
+  assert.equal(input.text, 'ab');
   await window.click(input);
   window.edit(({ edit_rev }) => ({ edit_rev, text: 'ab', ...selectionIn('ab', 2) }));
   await window.type('cd');
@@ -117,7 +172,7 @@ test('a controlled input shows what React says', async () => {
     function App() {
       const [text, setText] = useState('');
       return <><TextInput aria-label="upper" value={text} onChange={event => { log.push(event.target.value); if (!event.target.value.includes('!')) setText(event.target.value.toUpperCase()); }} />
-        <TextInput aria-label="fixed" value="fixed" /><Text>{'shows ' + text}</Text><Button onClick={() => setText('')}>clear</Button></>;
+        <TextInput aria-label="fixed" value="fixed" readOnly /><Text>{'shows ' + text}</Text><Button onClick={() => setText('')}>clear</Button></>;
     }
     render(<App />);`);
   await window.click(window.labelled('upper'));
@@ -127,6 +182,7 @@ test('a controlled input shows what React says', async () => {
   window.find('shows ABC');
   await window.click(window.find('clear'));
   assert.equal(textIn(window, 'upper'), '');
+  assert.equal(window.labelled('fixed').props.get('readOnly').value, true);
   await window.click(window.labelled('fixed'));
   await window.type('x');
   assert.equal(textIn(window, 'fixed'), 'fixed');

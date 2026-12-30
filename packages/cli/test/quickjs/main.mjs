@@ -1,7 +1,8 @@
 // The script of one test in QuickJS. `testApps` has the files that the build made for it.
 import '../../../reconciler/adapters/quickjs/globals.mjs';
 import { nativeHost } from '../../../reconciler/test/native-lane.mjs';
-import { cases } from './all.mjs';
+import './all.mjs';
+import { cases } from './cases.mjs';
 import { runCase } from './run-case.mjs';
 
 const { bloodLane: lane, hostRun, hostLater, hostResult, hostDone, scenarioNumber } = globalThis;

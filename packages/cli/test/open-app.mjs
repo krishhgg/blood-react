@@ -21,7 +21,7 @@ export async function withFiles(files, use) {
 export const build = (source, options, files) =>
   withFiles({ 'app.tsx': source, ...files }, dir => bundle(join(dir, 'app.tsx'), options));
 
-const start = `
+const imports = `
   import { useEffect, useRef, useState } from 'react';
   import { Button, ScrollView, Text, TextInput, View, clsx, render } from '@blood-react/core';
 `;
@@ -32,9 +32,14 @@ export const useHost = each => { Host = each; };
 /** What was built, for quickjs/run.mjs. */
 export const opened = [];
 
-/** `body` is the module of the app without its imports. What it puts into \`log\` is in \`window.log\`. */
-export async function open(body, options) {
-  const { code, problems, gaps } = await build(`${start}\nconst log = globalThis.appLog;\n${body}`, options);
+/** `body` is the module of the app without its imports. What it puts into `log` is in `window.log`. */
+export const open = async (body, options) =>
+  start(await build(`${imports}\nconst log = globalThis.appLog;\n${body}`, options));
+
+/** `path` is that of the app's entry from the root of the repository. */
+export const openFile = async path => start(await bundle(join(import.meta.dirname, '../../..', path)));
+
+async function start({ code, problems, gaps }) {
   assert.deepEqual(problems, []);
   opened.push({ code, gaps });
   const window = new TestWindow(Host);

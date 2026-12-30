@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /** `blood-react build APP.tsx --out FILE` */
 
-import { writeFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { bundle } from './bundle.js';
 import type { Problem } from './find-classes.js';
@@ -25,7 +25,10 @@ try {
   gaps.forEach(show('warning'));
   problems.forEach(show('error'));
   if (code === undefined) process.exitCode = 1;
-  else writeFileSync(values.out, code);
+  else {
+    mkdirSync(dirname(values.out), { recursive: true });
+    writeFileSync(values.out, code);
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

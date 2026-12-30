@@ -13,3 +13,4 @@ export async function open() {
   await window.settle();
   return window;
 }
+export const openFile = open;

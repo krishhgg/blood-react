@@ -14,6 +14,7 @@ const pressBits = C.EVENT_MASK_POINTER_DOWN | C.EVENT_MASK_POINTER_UP | C.EVENT_
 export class TestWindow {
   under = []; // The nodes under the pointer, from the deepest up.
   isDown = false;
+  isHurried = false; // In `atOnce`.
   button = C.POINTER_BUTTON_LEFT; // The one that `press` and `click` use.
   focusedId = null;
   #message = null; // Read from the model, but not by JavaScript.
@@ -65,13 +66,29 @@ export class TestWindow {
     };
   }
 
+  /** Everything that the user does in `run` happens before the app hears of any of it. */
+  async atOnce(run) {
+    this.isHurried = true;
+    try {
+      await run();
+    } finally {
+      this.isHurried = false;
+    }
+    await this.settle();
+  }
+
   /** Lets the host and the app finish everything. */
   async settle() {
+    if (this.isHurried) return;
     for (let quiet = 0; quiet < 4;) {
       const { length } = this.lane.log;
       const isBusy = this.lane.queue.length > 0 || this.lane.hasMessage;
       this.lane.runHost();
-      this.#receive();
+      // Between two messages that wait there is only time for microtasks, as the thread's timers may come after both.
+      do {
+        this.#receive();
+        for (let i = 0; i < 10; i++) await null;
+      } while (this.lane.hasMessage);
       await new Promise(resolve => setTimeout(resolve));
       quiet = isBusy || this.lane.log.length !== length ? 0 : quiet + 1;
     }

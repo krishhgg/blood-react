@@ -26,9 +26,9 @@ const timedModules = { 'tree-record.js': './node-fields.js', 'root-bridge.js': '
 
 /**
  * Returns the source of `entry` with everything it imports. `react` is `react18` or `react19`. With
- * `timed`, the bridge has the timers that measure-split.mjs reads. `replace` has other files for some imports.
+ * `timed`, the bridge has the timers that measure-split.mjs reads. `replace` gives the file for an import, or null.
  */
-export async function bundle(entry, react, mode, { minify = false, timed = false, replace = {} } = {}) {
+export async function bundle(entry, react, mode, { minify = false, timed = false, replace = () => null } = {}) {
   const { outputFiles: [{ contents }] } = await build({
     entryPoints: [entry],
     bundle: true,
@@ -41,7 +41,10 @@ export async function bundle(entry, react, mode, { minify = false, timed = false
     plugins: [{
       name: 'quickjs',
       setup({ onResolve, onLoad }) {
-        onResolve({ filter: /.*/ }, ({ path }) => (Object.hasOwn(replace, path) ? { path: replace[path] } : undefined));
+        onResolve({ filter: /.*/ }, ({ path }) => {
+          const file = replace(path);
+          return file ? { path: file } : undefined;
+        });
         onResolve({ filter: /^react-of-this-bundle$/ }, ({ path }) => ({ path, namespace: 'react' }));
         onLoad({ filter: /.*/, namespace: 'react' }, () => ({ contents: reactSource, resolveDir: join(here, '..', react) }));
         if (timed) {

@@ -1,11 +1,14 @@
 // The states of elements, in whole apps on the reference model of the host.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { STYLE_PROPERTIES } from '../../../style/v1/constants.ts';
 import { C } from '../../core/test/window.mjs';
 import { open } from './open-app.mjs';
 
 /** As in `p-1`. */
 const padding = (window, node) => window.styleOf(window.live(node))['padding-top'] / 4;
+
+const keyword = (property, name) => STYLE_PROPERTIES[property].accepts.enum[name];
 
 test('hover, active and focus change the style without React', async () => {
   const window = await open(`
@@ -44,6 +47,31 @@ test('hover, active and focus change the style without React', async () => {
   await window.keyUp(' ');
   assert.deepEqual(now(), [1, 5]);
   assert.deepEqual(window.log, ['render']);
+});
+
+test('the pointer can leave while no class asks for it', async () => {
+  const window = await open(`
+    function App() {
+      const [step, setStep] = useState(0);
+      return <><Text className={step === 1 ? 'p-1' : 'p-1 hover:p-2'}>a</Text><Button onFocus={() => setStep(step + 1)}>b</Button><Button onFocus={() => setStep(step + 1)}>c</Button></>;
+    }
+    render(<App />);`);
+  const text = window.find('a');
+  await window.point(text);
+  assert.equal(padding(window, text), 2);
+  await window.tab();
+  assert.equal(padding(window, text), 1);
+  await window.point(null);
+  await window.tab();
+  assert.equal(padding(window, text), 1);
+});
+
+test('a class wins over what the element has of its own', async () => {
+  const window = await open(`render(<><ScrollView className="overflow-y-hidden">a</ScrollView><Button className="text-end">b</Button><ScrollView>c</ScrollView></>);`);
+  const [a, b, c] = ['a', 'b', 'c'].map(text => window.styleOf(window.find(text)));
+  assert.equal(a['overflow-y'], keyword('overflow-y', 'hidden'));
+  assert.equal(b['text-align'], keyword('text-align', 'end'));
+  assert.equal(c['overflow-y'], keyword('overflow-y', 'auto'));
 });
 
 test('a press that ends elsewhere ends, also outside of the window', async () => {
