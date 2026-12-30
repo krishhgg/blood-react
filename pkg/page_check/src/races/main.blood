@@ -5,8 +5,8 @@
 /// breact.page and breact.view), and what was typed with a small model of a text field. Now and then both sides come
 /// to rest. Then the tree must be the one that React committed, and nothing may happen any more.
 ///
-/// A seed fixes what each side tries. In every fourth one the two sides take turns, so nearly all of it is the same
-/// again. In the others JavaScript goes on while the page works, and the threads meet as they like.
+/// A seed fixes what each side tries. In every fourth one the two sides take turns, so most of it is the same again.
+/// In the others JavaScript goes on while the page works, and the threads meet as they like.
 namespace breact.page_check.races
 
 /// Any wait that takes this long missed its wake.
@@ -36,6 +36,8 @@ priv struct Seen {
     /// Compositions that the page ended by itself.
     ended: u32 = 0
     copied: u32 = 0
+    /// Edits that React took back.
+    restored: u32 = 0
     focused: u32 = 0
     /// Turns in which something that the user did had to wait for JavaScript.
     waited: u32 = 0
@@ -63,11 +65,11 @@ pub struct Race {
     loses_commits: bool
     rounds: u32
     last_answer: str = ""
-    /// Whether nothing was on its way to JavaScript when it was asked.
-    asked_idle: bool = false
     done: bool = false
     failure: str = ""
     seen: Seen = Seen {}
+    /// What JavaScript said and nobody has handled yet.
+    logs: Vec<breact.js.Log> = []
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads } fails { std.sys.IoError, breact.js.StartError } {
@@ -107,7 +109,7 @@ needs { std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.page_check.Loop
     if race.failure != "" { return "seed $seed: FAIL in turn $turns: ${race.failure}\nThe page: ${race.page.describe()}" }
     let seen = race.seen
     let end = if seen.closed > 0 { "stopped" } else { "ok" }
-    "seed $seed: $end checks=${seen.checks} frames=${seen.frames} ticks=${seen.ticks} rests=${seen.rests} inputs=${seen.inputs} typed=${seen.typed} composed=${seen.composed} ended=${seen.ended} copied=${seen.copied} focused=${seen.focused} waited=${seen.waited} sizes=${seen.sizes} closed=${seen.closed}"
+    "seed $seed: $end checks=${seen.checks} frames=${seen.frames} ticks=${seen.ticks} rests=${seen.rests} inputs=${seen.inputs} typed=${seen.typed} composed=${seen.composed} ended=${seen.ended} copied=${seen.copied} restored=${seen.restored} focused=${seen.focused} waited=${seen.waited} sizes=${seen.sizes} closed=${seen.closed}"
 }
 
 priv fn run_script(runtime: breact.js.Runtime, source: str) { runtime.run_source("host.js", std.bytes.of_str(source)) }
@@ -119,7 +121,6 @@ priv fn random_size(mut dice: Dice) -> breact.wire.Size {
 
 priv fn Race.start_round(mut race: Race, runtime: breact.js.Runtime) {
     race.stage = .Running
-    race.user.taken_back.clear()
     run_script(runtime, if race.takes_turns { "go(1)" } else { "go(15)" })
 }
 
@@ -194,13 +195,26 @@ priv fn Race.look(mut race: Race, runtime: breact.js.Runtime) needs { breact.tex
 
 /// Call it when the page has all of what the user did.
 priv fn Race.compare_field(mut race: Race, runtime: breact.js.Runtime) {
+    race.take_logs(runtime)
     if race.failure != "" || !race.page.is_open() { return }
     let fault = race.user.compare(race.page, runtime, mut race.seen.typed, mut race.seen.composed)
     if fault != "" { race.failure = "$fault, after ${race.user.done()}" }
 }
 
-priv fn Race.read_logs(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.page_check.Loop, breact.text.Shaper } {
+/// JavaScript says that it puts an old text back before it sends that.
+priv fn Race.take_logs(mut race: Race, runtime: breact.js.Runtime) {
     for log in runtime.take_logs() {
+        if std.text.starts_with(log.text, "restored ") {
+            race.seen.restored += 1
+            race.user.note_restored(std.text.split(log.text, " ")[1])
+        } else { race.logs.push(log.clone()) }
+    }
+}
+
+priv fn Race.read_logs(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.page_check.Loop, breact.text.Shaper } {
+    race.take_logs(runtime)
+    let logs = std.mem.replace(mut race.logs, [])
+    for log in logs {
         if !(log.level is .Info) {
             if log.text == "on purpose" { continue }
             race.failure = "${race.failure}${log.text}, after ${race.user.done()}\n"
@@ -210,7 +224,6 @@ priv fn Race.read_logs(mut race: Race, runtime: breact.js.Runtime) needs { std.s
         let words = std.text.split(log.text, " ")
         match words[0] {
             "quiet" => race.calm_down(runtime),
-            "back" => race.user.taken_back.push(words[1].clone()),
             "rest" => race.answer_rest(runtime, words[1]),
             "checked" => race.end_round(runtime),
             // The host closes a root if the commit that makes the tree again is lost too.
@@ -227,17 +240,16 @@ priv fn Race.calm_down(mut race: Race, runtime: breact.js.Runtime) needs { std.s
     race.page.input(runtime, .WindowFocus(false))
     race.stage = .Asked
     race.last_answer = ""
-    race.asked_idle = false
     run_script(runtime, "rest()")
 }
 
-/// JavaScript rests if it says so twice, and nothing happened in between and nothing was on its way to it.
+/// JavaScript rests if it says so twice and nothing happened in between. An answer does not count while the page still
+/// has something: JavaScript could say it again before it hears of that.
 priv fn Race.answer_rest(mut race: Race, runtime: breact.js.Runtime, answer: str) needs { std.sys.Clock, breact.page_check.Loop, breact.text.Shaper } {
     let is_empty = runtime.call { mut lane => lane.entries().is_empty() && lane.unread_events().is_empty() }
-    let is_idle = is_empty && !race.page.is_waiting()
-    let was_idle = std.mem.replace(mut race.asked_idle, is_idle)
-    if answer == "busy" || answer != race.last_answer || !is_idle || !was_idle {
-        race.last_answer = answer.clone()
+    let is_idle = answer != "busy" && is_empty && !race.page.is_waiting() && !race.page.has_new_frame()
+    if !is_idle || answer != race.last_answer {
+        race.last_answer = if is_idle { answer.clone() } else { "" }
         run_script(runtime, "rest()")
         return
     }
@@ -300,7 +312,9 @@ priv fn Race.close(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.C
     let is_told = false
     while !is_told || race.page.is_open() {
         race.page.turn(runtime)
-        for log in runtime.take_logs() {
+        race.take_logs(runtime)
+        let logs = std.mem.replace(mut race.logs, [])
+        for log in logs {
             if log.text == "closed" { is_told = true } else if !(log.level is .Info) && log.text != "on purpose" { race.failure = log.text.clone() }
         }
         if race.failure != "" || (is_told && !race.page.is_open()) { break }

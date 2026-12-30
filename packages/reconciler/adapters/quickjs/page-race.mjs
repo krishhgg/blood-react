@@ -3,7 +3,7 @@
 // frames run. The host gives the input. When both sides rest, the host calls `check`.
 //
 // What the host has to know is in the props of the nodes. A field with `plain` keeps what the user types: the app
-// never changes its text. Of the keys, the app prevents only "q", and only in a node that asks for it.
+// never changes its text, but see `tellRestored`. Of the keys, the app prevents only "q", and only in a node that asks for it.
 import { countTimers, pause } from './count-timers.mjs';
 import * as packages from 'react-of-this-bundle';
 import contract from '../../../../style/v1/contract.json';
@@ -163,9 +163,8 @@ function Item({ item }) {
 
 function Field({ item: { id, way, isArea, text, placeholder, readOnly, disabled }, common }) {
   const isPlain = way === 'own' || way === 'accepts';
-  const props = { ...common, focusable: true, plain: isPlain || undefined, placeholder, readOnly, disabled };
-  // The item can already be gone while React still shows it.
-  const set = next => { Object.assign(itemOf(id) ?? {}, { text: next }); render(); };
+  const props = { ...common, focusable: true, plain: isPlain || undefined, item: id, placeholder, readOnly, disabled };
+  const set = next => { const item = itemOf(id); if (item) { item.text = next; render(); } };
   props.onChange = typed => {
     switch (way) {
       case 'accepts': set(typed); break;
@@ -314,8 +313,9 @@ function act() {
 function onEvent(event) {
   const node = bridge.record.findNode(event.structural_epoch, event.target_node);
   if (event.kind === 'input') {
-    if (node) bridge.handleEdit(node, event, () => { heard.set(node, event.text); change(node, event.text); });
-    if (node) checkText(node);
+    if (!node) return;
+    bridge.handleEdit(node, event, () => { heard.set(node, event.text); change(node, event.text); });
+    if (node.fields.props?.has('plain') && heard.get(node) === event.text) tellRestored(node, event);
     return;
   }
   try {
@@ -331,16 +331,18 @@ function onEvent(event) {
     }
   }
 }
-const heard = new WeakMap(); // The last text that the app heard of each field.
-
-/** React may only take a text back that the app accepted if it hides the field, while something in a Suspense waits. */
-function checkText(node) {
-  if (!node.fields.props?.has('plain') || node.input.text === heard.get(node)) return;
-  let above = node;
-  while (above && !above.hidden) above = above.parent;
-  must(above, `React has '${node.input.text}' instead of '${heard.get(node)}' in a field that shows`);
-  console.log(`back ${bridge.record.nodeId(node)?.index}`);
+/**
+ * React puts back the last value that it committed. That is an old one while a Suspense around the field waits, or if
+ * the app has removed the field and a transition still shows it. Then the host must not expect what the user typed.
+ */
+function tellRestored(node, { text, target_node: { index, gen } }) {
+  if (node.fields.value === undefined || node.fields.value === text || !bridge.record.nodeId(node)) return;
+  let isHidden = false;
+  for (let at = node; at; at = at.parent) isHidden ||= at.hidden;
+  must(isHidden || !itemOf(node.fields.props.get('item').value), `React put '${node.fields.value}' over '${text}'`);
+  console.log(`restored ${index}:${gen}`);
 }
+const heard = new WeakMap(); // The last text that the app heard of each field.
 
 const pauses = [
   () => null,
@@ -399,7 +401,8 @@ function check(hex, places, rested) {
     const measured = [x_milli, y_milli, width_milli, height_milli];
     must(status === wire.MEASURE_STATUS_OK && measured.join() === place.join(), `${index}:${gen} is measured at ${measured} and shown at ${place}, in ${around(node)}`);
   }
-  const error = errors.find(({ error: found }) => found !== onPurpose && found?.cause !== onPurpose);
+  // React 19 can wrap one if it renders again at once.
+  const error = errors.find(({ error }) => error !== onPurpose && error?.cause !== onPurpose);
   if (error) throw error.error;
   console.log('checked');
 }

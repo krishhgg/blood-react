@@ -151,7 +151,10 @@ priv fn View.find_other_scene(mut view: View, mut fresh: Boxes) -> str {
     let maker = Maker.new()
     let scene = maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
     std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
-    if scene.groups != view.scene.groups { return "the scene has the groups ${view.scene.groups}, and a new one ${scene.groups}" }
+    if scene.groups.len() != view.scene.groups.len() { return "the scene has ${view.scene.groups.len()} groups, and a new one ${scene.groups.len()}" }
+    for i in 0..scene.groups.len() {
+        if scene.groups[i] != view.scene.groups[i] { return "the group $i of the scene is ${view.scene.groups[i]}, and in a new one ${scene.groups[i]}" }
+    }
     for i in 0..std.num.min(scene.items.len(), view.scene.items.len()) {
         if scene.items[i] != view.scene.items[i] { return "the scene has ${view.scene.items[i]}, and a new one ${scene.items[i]}" }
     }
