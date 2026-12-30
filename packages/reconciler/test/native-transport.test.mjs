@@ -1,4 +1,5 @@
-// The native transport on a stand-in for the host's functions. pkg/js_check runs it on the real ones.
+// The native transport on a stand-in for the host's functions. pkg/js_check runs it on the real
+// ones, except for `receive`: there the scenarios decide when JavaScript reads.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -217,24 +218,51 @@ test('a root that is closed hears nothing more, also if it is mounted again', ()
   assert.deepEqual([heard, later], [[], []]);
 });
 
-test('a rejection is not lost when there is no memory to schedule the rebuild', () => {
+function bridgeWithoutMemory() {
   const { lane, listener, transport } = open();
   const tasks = [];
-  let memory = true;
+  const reasons = [];
+  const host = { memory: false };
   const bridge = new RootBridge({
-    ...root, transport, flushSync: work => { work(); }, onResize() {}, onClose() {},
+    ...root, transport, flushSync: work => { work(); }, onResize() {}, onClose: reason => { reasons.push(reason.close_reason); },
     schedule: work => {
-      if (!memory) throw new Error('no memory');
+      if (!host.memory) throw new Error('no memory');
       tasks.push(work);
     },
   });
   listener.receive = message => { bridge.receive(message); };
-  memory = false;
+  return { lane, bridge, tasks, reasons, host };
+}
+
+test('a rejection is not lost when there is no memory to schedule the rebuild', () => {
+  const { lane, tasks, host } = bridgeWithoutMemory();
   lane.queue.push(encodeControlFrame({ ...rejected, structural_epoch: 1n }));
   assert.equal(lane.runTask().message, 'no memory');
-  memory = true;
+  host.memory = true;
   lane.receive();
   assert.equal(tasks.length, 1);
   tasks.shift()();
   assert.ok(lane.calls.some(([name]) => name === 'resync'));
+});
+
+test('the owner hears of the close when there was no memory to schedule that', () => {
+  const { lane, tasks, reasons, host } = bridgeWithoutMemory();
+  lane.queue.push(closed);
+  assert.equal(lane.runTask().message, 'no memory');
+  host.memory = true;
+  lane.receive();
+  assert.equal(tasks.length, 1);
+  tasks.shift()();
+  assert.deepEqual(reasons, [C.CLOSE_REASON_USER]);
+});
+
+test('an owner can close again when there was no memory for it', () => {
+  const { bridge, tasks, reasons, host } = bridgeWithoutMemory();
+  assert.throws(() => bridge.close(C.CLOSE_REASON_USER), /no memory/);
+  host.memory = true;
+  bridge.close(C.CLOSE_REASON_USER);
+  bridge.close(C.CLOSE_REASON_USER);
+  assert.equal(tasks.length, 1);
+  tasks.shift()();
+  assert.deepEqual(reasons, [C.CLOSE_REASON_USER]);
 });

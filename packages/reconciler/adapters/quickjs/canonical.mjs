@@ -2,7 +2,7 @@
 import * as wire from '../../../../wire/v1/constants.js';
 import { decodeUtf8 } from './shims.mjs';
 
-/** Reads the parts that the random runs use. Any other must be empty. */
+/** Reads the parts that the random runs use, except for the revisions of an edit. */
 function readTree(hex) {
   const bytes = Uint8Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(2 * i, 2 * i + 2), 16));
   const view = new DataView(bytes.buffer);
@@ -35,7 +35,9 @@ function readTree(hex) {
     const node = { id: id(), parent: id(), kind: u8(), flags: u8() };
     skip(2);
     Object.assign(node, { children: list(id), text: text() });
-    skip(8 + 8 + 4 * 4 + 4 + 4);
+    skip(8 + 8 + 4 + 4);
+    node.selection = [u32(), u32()];
+    skip(4 + 4);
     node.style = list(style).sort();
     node.props = list(() => `${text()}=${value()}`).sort();
     node.masks = Array.from({ length: 4 }, u32);
@@ -63,7 +65,7 @@ function describeRecord(bridge) {
     nodes.push({
       id: idOf(node), parent, kind: node.kind,
       flags: (node.hidden ? wire.NODE_FLAG_HIDDEN : 0) | (node.focusable ? wire.NODE_FLAG_FOCUSABLE : 0), children: childrenOf(node).map(idOf),
-      text: node.input?.text ?? text, style: [...style].map(([id, { value }]) => `${id}=${value}`).sort(),
+      text: node.input?.text ?? text, selection: node.input?.selection ?? [0, 0], style: [...style].map(([id, { value }]) => `${id}=${value}`).sort(),
       props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
       masks: ['capture', 'bubble', 'passive', 'prevent_default'].map(name => events[`${name}_mask`] ?? 0),
     });

@@ -1,5 +1,5 @@
 /// Where the nodes of a lent tree are. This joins the resolved styles, the texts and `breact.layout`.
-/// docs/architecture/native-bridge.md says when the host does this.
+/// docs/architecture/view.md explains it.
 namespace breact.view
 
 /// The tree as layout and drawing see it.

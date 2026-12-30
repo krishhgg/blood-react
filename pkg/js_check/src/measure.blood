@@ -10,7 +10,8 @@ priv struct Holds {
     commits: Vec<u64> = []
 }
 
-priv fn run_measure(options: str, script: Vec<u8>)
+/// Returns whether the script reached its end.
+priv fn run_measure(options: str, script: Vec<u8>) -> bool
 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine } fails { std.sys.IoError, breact.js.StartError } {
     let runtime = breact.js.Runtime.start(breact.js.Config {})?
     defer runtime.close()
@@ -36,7 +37,7 @@ needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine } fails 
             _ => {}
         }
         for log in runtime.take_logs() {
-            if log.text == "done" { return }
+            if log.text == "done" { return true }
             if log.text == "host skip" || log.text == "host count" {
                 counts = log.text == "host count"
             } else if log.text == "host begin" {
@@ -47,10 +48,11 @@ needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine } fails 
                 holds = Holds {}
             } else {
                 std.sys.Stdio.write_out("${log.text}\n")?
-                if !(log.level is .Info) { return }
+                if !(log.level is .Info) { return false }
             }
         }
     }
+    false
 }
 
 priv fn write_times(what: str, mut times: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
