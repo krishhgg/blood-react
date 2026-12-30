@@ -250,6 +250,25 @@ test('a utility with several rules', async () => {
   assert.deepEqual(css('solid').slice(3), ['border-left-width 1000', 'sm border-top-width 2000', 'sm border-right-width 2000', 'sm border-bottom-width 2000', 'sm border-left-width 2000']);
 });
 
+test('the order of the rules', async () => {
+  const orders = (names, translator) => [...translator.translate(names).values()].map(({ rules }) => rules.map(({ order }) => order));
+  assert.deepEqual(orders(['w-4', 'md:flex', 'w-2', 'p-3'], plain), [[1], [3], [0], [2]]);
+  // The app adds to a class of Tailwind, and the rule of w-2 stands between the two rules.
+  const own = await loadTranslator('@utility w-4 { display: flex; } @utility w-* { height: --value(integer)px; }');
+  assert.deepEqual(orders(['w-4', 'w-2'], own), [[0, 2, 4], [1, 3]]);
+  assert.deepEqual(own.translate(['w-4', 'w-2']).get('w-4').rules.map(({ entries }) => entries.map(({ value }) => value)), [[2], [4000], [16000]]);
+  // With nothing between them they are one rule.
+  assert.deepEqual(orders(['md:w-4', 'p-1', 'flex'], own), [[2], [1], [0]]);
+  assert.deepEqual(own.translate(['md:w-4', 'md:w-2']).get('md:w-4').rules.map(({ conditions }) => conditions.map(conditionText)), [['md'], ['md'], ['md']]);
+  assert.deepEqual(own.translate(['peer-focus:w-4', 'peer-focus:w-2']).get('peer-focus:w-4').gaps.map(({ css, reason }) => [css, reason])[0],
+    ['display: flex', 'V1 has no condition for :is(:where(.peer):focus ~ .peer-focus\\:w-4)']);
+  // Names that sort before and after one with the same properties.
+  for (const [first, second] of [['w-4', 'w-40'], ['w-3.5', 'w-4'], ['w-4', 'w-[4px]']]) {
+    const [[a], [b]] = orders([first, second], plain);
+    assert.ok(a < b, `${first} ${second}`);
+  }
+});
+
 test('variables that another element or stylesheet sets', async () => {
   for (const prefix of ['', 'tw']) {
     const start = prefix && `${prefix}:`, name = prefix ? '--tw-far' : '--far';

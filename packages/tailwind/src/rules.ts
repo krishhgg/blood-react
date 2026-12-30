@@ -3,6 +3,7 @@
 import { STYLE_PROPERTIES } from '../../../style/v1/constants.js';
 import { readConditions, type StyleCondition } from './conditions.js';
 import { borderSides, checkProperty, hidesBorder, translateDeclaration } from './declarations.js';
+import type { PlacedNodes } from './order.js';
 import type { CssNode } from './tailwind.js';
 import { Unsupported, identOf, keywordOf, lowerCase, type StyleProperty, type StyleValue } from './values.js';
 import { resolveVariables, type Variables } from './variables.js';
@@ -47,7 +48,7 @@ export interface TranslatedClass {
   readonly gaps: readonly StyleGap[];
 }
 
-interface Block { readonly selector: string; readonly at: readonly string[]; readonly declarations: Declaration[] }
+interface Block { readonly place: number; readonly selector: string; readonly at: readonly string[]; readonly declarations: Declaration[] }
 interface Declaration {
   /** The name without escapes, and in lower case unless it is a variable. */
   readonly property: string;
@@ -57,19 +58,20 @@ interface Declaration {
   readonly css: string;
 }
 
+/** Rules at one place have the same `order`, and stand in their own order. */
 export function translateNodes(
-  className: string, nodes: readonly CssNode[], theme: Variables['theme'], firstOrder: number,
-): { rules: StyleRule[]; gaps: StyleGap[] } {
-  const registered = registeredVariables(nodes);
+  className: string, placed: readonly PlacedNodes[], theme: Variables['theme'],
+): { rules: (UnplacedRule & { order: number })[]; gaps: StyleGap[] } {
+  const registered = registeredVariables(placed.flatMap(({ nodes }) => nodes));
   const blocks: Block[] = [];
-  collectBlocks(nodes, '', [], blocks);
-  const rules: StyleRule[] = [];
+  for (const { nodes, place } of placed) collectBlocks(nodes, { place, selector: '', at: [] }, blocks);
+  const rules: (UnplacedRule & { order: number })[] = [];
   const gaps: StyleGap[] = [];
   for (const block of blocks) {
     const others = blocks.filter(other => other !== block).flatMap(({ declarations }) => declarations);
     const translated = translateBlock(className, block, others, { theme, registered });
     gaps.push(...translated.gaps);
-    if (translated.rule) rules.push({ ...translated.rule, order: firstOrder + rules.length });
+    if (translated.rule) rules.push({ ...translated.rule, order: block.place });
   }
   return { rules, gaps };
 }
@@ -85,12 +87,13 @@ function registeredVariables(nodes: readonly CssNode[]): Map<string, string | un
   return registered;
 }
 
-function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly string[], blocks: Block[]): void {
+function collectBlocks(nodes: readonly CssNode[], around: Omit<Block, 'declarations'>, blocks: Block[]): void {
+  const { selector, at } = around;
   let block: Block | undefined;
   for (const node of nodes) {
     if (node.kind === 'declaration') {
       if (node.value === undefined) continue;
-      if (!block) blocks.push(block = { selector, at, declarations: [] });
+      if (!block) blocks.push(block = { ...around, declarations: [] });
       const name = identOf(node.property);
       block.declarations.push({
         property: name.startsWith('--') ? name : lowerCase(name), value: node.value, important: node.important,
@@ -100,11 +103,11 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
     }
     block = undefined;
     if (node.kind === 'rule') {
-      collectBlocks(node.nodes, selector === '' ? node.selector : `${selector} { ${node.selector}`, at, blocks);
+      collectBlocks(node.nodes, { ...around, selector: selector === '' ? node.selector : `${selector} { ${node.selector}` }, blocks);
     } else if (node.kind === 'at-rule' && node.name !== '@property') {
-      collectBlocks(node.nodes, selector, [...at, `${node.name} ${node.params}`], blocks);
+      collectBlocks(node.nodes, { ...around, at: [...at, `${node.name} ${node.params}`] }, blocks);
     } else if (node.kind === 'context' || node.kind === 'at-root') {
-      collectBlocks(node.nodes, selector, at, blocks);
+      collectBlocks(node.nodes, around, blocks);
     }
   }
 }

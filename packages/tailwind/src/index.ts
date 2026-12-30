@@ -3,6 +3,7 @@
  * `docs/architecture/style-contract.md` explains the terms.
  */
 
+import { placeRules, type Splits } from './order.js';
 import { translateNodes, type TranslatedClass } from './rules.js';
 import { loadDesign, themeVariables } from './tailwind.js';
 import { Unsupported } from './values.js';
@@ -25,20 +26,13 @@ export async function loadTranslator(theme?: string): Promise<Translator> {
     return variables.get(name);
   };
 
+  const splits: Splits = new Map();
+
   function translate(names: Iterable<string>): Map<string, TranslatedClass> {
     const unique = [...new Set(names)];
-    const nodes = new Map(design.candidatesToAst(unique).map((ast, i) => [unique[i]!, ast]));
-    const inOrder = design.getClassOrder(unique)
-      .flatMap(([name, place]) => typeof place === 'bigint' ? [{ name, place }] : [])
-      .sort((a, b) => Number(a.place - b.place));
-    const known = new Map<string, TranslatedClass>();
-    let order = 0;
-    for (const { name } of inOrder) {
-      const { rules, gaps } = translateNodes(name, nodes.get(name)!, themeVariable, order);
-      order += rules.length;
-      known.set(name, { name, isKnown: true, rules, gaps });
-    }
-    return new Map(unique.map(name => [name, known.get(name) ?? { name, isKnown: false, rules: [], gaps: [] }]));
+    const known = new Map([...placeRules(design, unique, splits)].map(([name, placed]) => [name, translateNodes(name, placed, themeVariable)]));
+    [...known.values()].flatMap(({ rules }) => rules).sort((a, b) => a.order - b.order).forEach((rule, i) => { rule.order = i; });
+    return new Map(unique.map(name => [name, { name, isKnown: known.has(name), ...known.get(name) ?? { rules: [], gaps: [] } }]));
   }
 
   return { translate };
