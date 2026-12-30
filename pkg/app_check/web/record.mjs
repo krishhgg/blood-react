@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Runs demos/first-app in Chromium with real Tailwind, does the steps of a user with real mouse and key events, and
+ * Runs the apps of steps.mjs in Chromium with real Tailwind, does the steps of a user with real mouse and key events, and
  * writes down what is where after each of them. `scripts/compare-app.mjs` compares that with our own host.
  *
  *   node pkg/app_check/web/record.mjs CHROMIUM
@@ -15,10 +15,9 @@ import { join } from 'node:path';
 import { openPage } from '../../../packages/tailwind/test/browser.mjs';
 import { testFont } from './font.mjs';
 import { readPng, writePng } from './png.mjs';
-import { PICTURES, SIZE, steps } from './steps.mjs';
+import { APPS } from './steps.mjs';
 
 const REPO = join(import.meta.dirname, '../../..');
-const RECORD = join(import.meta.dirname, '../first-app.json');
 const { build } = createRequire(join(REPO, 'packages/cli/package.json'))('esbuild');
 const tailwind = join(REPO, 'packages/tailwind/node_modules/tailwindcss');
 const { compile } = await import(join(tailwind, 'dist/lib.mjs'));
@@ -88,59 +87,64 @@ function placeOf(name) {
 
 const executable = process.argv[2];
 if (!executable) throw new Error('usage: node pkg/app_check/web/record.mjs CHROMIUM');
-const profile = fs.mkdtempSync(join(os.tmpdir(), 'app-chromium-'));
-const page = await openPage(executable, profile, ['--disable-lcd-text']);
-try {
-  const { send, evaluate } = page;
-  let [width, height] = SIZE;
-  const resize = () => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  await resize();
-  const { script, css } = await pageOf('demos/first-app/src/main.tsx');
-  await evaluate(`document.open(); document.write('<!doctype html><title></title><body></body>'); document.close();
-    document.head.appendChild(document.createElement('style')).textContent = ${JSON.stringify(css + own(testFont()))};
-    document.body.innerHTML = '<div id="root" class="h-full font-sans leading-normal"></div>'; document.compatMode`).then(mode => { if (mode !== 'CSS1Compat') throw new Error(`the page is in ${mode}`); });
-  await send('Runtime.evaluate', { expression: `document.fonts.load('16px Test').then(fonts => { if (fonts.length !== 1) throw new Error('the font is missing'); })`, awaitPromise: true });
-  await evaluate(script);
+const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
 
-  let at = [0, 0];
-  const mouse = (type, more = {}) => send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], ...more });
-  const left = { button: 'left', clickCount: 1 };
-  const key = async (name, code, text) => {
-    const event = { key: name, code: name, windowsVirtualKeyCode: code, ...(text ? { text } : {}) };
-    await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-  };
-  const does = {
-    point: async name => { at = name === null ? [1, 1] : await evaluate(`(${placeOf})(${JSON.stringify(name)})`); await mouse('mouseMoved'); return at; },
-    press: () => mouse('mousePressed', left),
-    release: () => mouse('mouseReleased', left),
-    type: text => send('Input.insertText', { text }),
-    enter: () => key('Enter', 13, '\r'),
-    tab: () => key('Tab', 9),
-    backspace: () => key('Backspace', 8),
-    wheel: deltaY => mouse('mouseWheel', { deltaX: 0, deltaY }),
-    resize: async size => { [width, height] = size; await resize(); },
-  };
-  const settle = () => send('Runtime.evaluate', { expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', awaitPromise: true });
-  const record = [];
-  for (const { name, actions } of steps) {
-    const done = [];
-    for (const [action, value] of actions) {
-      const place = await does[action](value);
-      await settle();
-      done.push(action === 'point' ? ['point', place] : [action, ...(value === undefined ? [] : [value])]);
+async function recordApp({ entry, record: file, size, steps, pictures }) {
+  const profile = fs.mkdtempSync(join(os.tmpdir(), 'app-chromium-'));
+  const page = await openPage(executable, profile, ['--disable-lcd-text']);
+  try {
+    const { send, evaluate } = page;
+    let [width, height] = size;
+    const resize = () => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await resize();
+    const { script, css } = await pageOf(entry);
+    await evaluate(`document.open(); document.write('<!doctype html><title></title><body></body>'); document.close();
+      document.head.appendChild(document.createElement('style')).textContent = ${JSON.stringify(css + own(testFont()))};
+      document.body.innerHTML = '<div id="root" class="h-full font-sans leading-normal"></div>'; document.compatMode`).then(mode => { if (mode !== 'CSS1Compat') throw new Error(`the page is in ${mode}`); });
+    await send('Runtime.evaluate', { expression: `document.fonts.load('16px Test').then(fonts => { if (fonts.length !== 1) throw new Error('the font is missing'); })`, awaitPromise: true });
+    await evaluate(script);
+
+    let at = [0, 0];
+    const mouse = (type, more = {}) => send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], ...more });
+    const left = { button: 'left', clickCount: 1 };
+    const key = async (name, code, text) => {
+      const event = { key: name, code: name, windowsVirtualKeyCode: code, ...(text ? { text } : {}) };
+      await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    };
+    const does = {
+      point: async name => { at = name === null ? [1, 1] : await evaluate(`(${placeOf})(${JSON.stringify(name)})`); await mouse('mouseMoved'); return at; },
+      press: () => mouse('mousePressed', left),
+      release: () => mouse('mouseReleased', left),
+      type: text => send('Input.insertText', { text }),
+      enter: () => key('Enter', 13, '\r'),
+      tab: () => key('Tab', 9),
+      backspace: () => key('Backspace', 8),
+      wheel: deltaY => mouse('mouseWheel', { deltaX: 0, deltaY }),
+      resize: async size => { [width, height] = size; await resize(); },
+    };
+    const settle = () => send('Runtime.evaluate', { expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', awaitPromise: true });
+    const record = [];
+    for (const { name, actions } of steps) {
+      const done = [];
+      for (const [action, value] of actions) {
+        const place = await does[action](value);
+        await settle();
+        done.push(action === 'point' ? ['point', place] : [action, ...(value === undefined ? [] : [value])]);
+      }
+      const title = await evaluate('document.title');
+      if (title) throw new Error(title);
+      const picture = pictures[name];
+      if (picture) fs.writeFileSync(join(import.meta.dirname, '..', picture), writePng(readPng(Buffer.from((await send('Page.captureScreenshot')).data, 'base64'))));
+      record.push({ name, actions: done, nodes: await evaluate(`(${look})()`) });
     }
-    const title = await evaluate('document.title');
-    if (title) throw new Error(title);
-    const picture = PICTURES[name];
-    if (picture) fs.writeFileSync(join(import.meta.dirname, '..', picture), writePng(readPng(Buffer.from((await send('Page.captureScreenshot')).data, 'base64'))));
-    record.push({ name, actions: done, nodes: await evaluate(`(${look})()`) });
+    const lines = record.map(({ name, actions, nodes }) => `    {"name": ${JSON.stringify(name)}, "actions": ${JSON.stringify(actions)}, "nodes": [\n${nodes.map(node => `      ${JSON.stringify(node)}`).join(',\n')}\n    ]}`);
+    fs.writeFileSync(join(import.meta.dirname, '..', file), `{\n  "browser": ${JSON.stringify(browser)},\n  "size": ${JSON.stringify(size)},\n  "steps": [\n${lines.join(',\n')}\n  ]\n}\n`);
+    console.log(`ok: recorded ${record.length} steps of ${entry} from ${browser}`);
+  } finally {
+    await page.close();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
   }
-  const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
-  const lines = record.map(({ name, actions, nodes }) => `    {"name": ${JSON.stringify(name)}, "actions": ${JSON.stringify(actions)}, "nodes": [\n${nodes.map(node => `      ${JSON.stringify(node)}`).join(',\n')}\n    ]}`);
-  fs.writeFileSync(RECORD, `{\n  "browser": ${JSON.stringify(browser)},\n  "size": ${JSON.stringify(SIZE)},\n  "steps": [\n${lines.join(',\n')}\n  ]\n}\n`);
-  console.log(`ok: recorded ${record.length} steps from ${browser}`);
-} finally {
-  await page.close();
-  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
 }
+
+for (const app of APPS) await recordApp(app);

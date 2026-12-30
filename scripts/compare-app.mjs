@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Runs demos/first-app without a window: React in QuickJS, the tree, styles, layout, texts and the scene. After each
+ * Runs the first app without a window: React in QuickJS, the tree, styles, layout, texts and the scene. After each
  * step of a user it compares what is where with the same app in Chromium with real Tailwind.
  *
  *   node scripts/compare-app.mjs
@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { APPS } from '../pkg/app_check/web/steps.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
 
 /** In 1/1000 px. Chromium rounds the height of a font, and places letters on whole px. */
@@ -20,12 +21,6 @@ const TOLERANCE_OF_TEXT = 1000;
 /** How far outside of a scroller the host may leave out boxes. */
 const REACH = 300_000;
 
-/** The steps from here on need typing, which the view cannot do yet. */
-const NOT_YET = 'typed a text';
-
-const HERE = path.join(REPO_ROOT, 'pkg/app_check');
-const record = JSON.parse(fs.readFileSync(path.join(HERE, 'first-app.json'), 'utf8'));
-const compared = record.steps.slice(0, record.steps.findIndex(({ name }) => name === NOT_YET));
 const colorOf = (value) => [24, 16, 8, 0].map((shift) => (value / 2 ** shift) & 255);
 const areNear = (found, expected, tolerance) => found.every((each, i) => Math.abs(each - expected[i]) <= tolerance);
 const isColor = (found, expected) => (expected[3] === 0 ? found[3] === 0 : areNear(found, expected, 1));
@@ -77,14 +72,13 @@ function differencesOf(found, node) {
   return wrong;
 }
 
-/** Prints what differs after a step, and returns how much. */
-function compareNodes(name, lines, nodes) {
+/** What differs after a step. */
+function compareNodes(lines, nodes) {
   const wrong = lines.filter((line) => line.startsWith('note '));
   const found = lines.filter((line) => !line.startsWith('note '));
   if (found.length !== nodes.length) wrong.push(`${found.length} nodes, in Chromium ${nodes.length}`);
   else found.forEach((line, i) => wrong.push(...differencesOf(readNode(line), nodes[i]).map((each) => `node ${i} (${nodes[i].text ?? nodes[i].kind}): ${each}`)));
-  for (const each of wrong) console.error(`${name}: ${each}`);
-  return wrong.length;
+  return wrong;
 }
 
 /** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
@@ -100,29 +94,42 @@ function addSurroundings(nodes) {
   });
 }
 
+/** Whether every step is as in Chromium, but for the known mistakes, which must be there. */
+function compareApp(program, { entry, record: file, not_yet: notYet, findings }, dir) {
+  const { browser, size, steps: all } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
+  const steps = notYet ? all.slice(0, all.findIndex(({ name }) => name === notYet.step)) : all;
+  const app = path.join(dir, `${file}.js`);
+  execFileSync(process.execPath, [path.join(REPO_ROOT, 'packages/cli/dist/packages/cli/src/main.js'), 'build', path.join(REPO_ROOT, entry), '--out', app], { stdio: 'inherit' });
+  const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ actions }) => [...actions.map((action) => action.flat().join(' ')), 'look'])].join('\n'));
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(words.length);
+  const run = spawnSync(program, { input: Buffer.concat([length, words, fs.readFileSync(app)]), encoding: 'utf8', timeout: 55_000 });
+  if (run.status !== 0) throw new Error(`the program ended with ${run.signal ?? run.status}\n${run.stderr}`);
+  const looks = run.stdout.split('done\n').slice(0, -1).map((text) => text.trimEnd().split('\n'));
+  let failed = 0;
+  let count = 0;
+  steps.forEach(({ name, nodes }, i) => {
+    const differences = compareNodes(looks[i], addSurroundings(nodes));
+    const known = findings[name];
+    const unknown = known ? differences.filter((each) => !known.looks.test(each)) : differences;
+    if (known && differences.length === 0) unknown.push(`as in Chromium now, so this is no finding any more: ${known.what}`);
+    else if (known) console.log(`known mistake after "${name}": ${known.what} (${differences.length} differences)`);
+    else count += nodes.length;
+    for (const each of unknown) console.error(`${name}: ${each}`);
+    if (unknown.length > 0) failed++;
+  });
+  if (failed > 0) console.error(`${entry}: ${failed} of ${steps.length} steps differ`);
+  else console.log(`ok: ${entry}: ${steps.length - Object.keys(findings).length} steps with ${count} nodes are as in ${browser}`);
+  if (notYet) console.log(`not compared: ${all.length - steps.length} steps from "${notYet.step}" on, because of ${notYet.why}`);
+  return failed === 0;
+}
+
 function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-app-'));
   try {
     const program = path.join(dir, 'app-check');
     execFileSync('blood', ['build', 'breact.app_check.main', '-o', program, '--release'], { cwd: REPO_ROOT, stdio: ['ignore', 'ignore', 'inherit'] });
-    const words = compared.flatMap(({ actions }) => [...actions.map((action) => action.flat().join(' ')), 'look']);
-    const steps = Buffer.from([`size ${record.size.join(' ')}`, ...words].join('\n'));
-    const length = Buffer.alloc(4);
-    length.writeUInt32LE(steps.length);
-    const run = spawnSync(program, { input: Buffer.concat([length, steps, fs.readFileSync(path.join(REPO_ROOT, 'demos/first-app/dist/app.js'))]), encoding: 'utf8', timeout: 55_000 });
-    if (run.status !== 0) throw new Error(`the program ended with ${run.signal ?? run.status}\n${run.stderr}`);
-    const looks = run.stdout.split('done\n').slice(0, -1).map((text) => text.trimEnd().split('\n'));
-    let count = 0;
-    const failed = compared.filter(({ name, nodes }, i) => {
-      count += nodes.length;
-      return compareNodes(name, looks[i], addSurroundings(nodes)) > 0;
-    });
-    if (failed.length > 0) {
-      console.error(`${failed.length} of ${compared.length} steps differ`);
-      process.exitCode = 1;
-    } else {
-      console.log(`ok: after each of ${compared.length} steps (of ${record.steps.length} in the record), ${count} nodes are as ${record.browser} has them`);
-    }
+    if (!APPS.map((app) => compareApp(program, app, dir)).every(Boolean)) process.exitCode = 1;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
