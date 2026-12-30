@@ -112,8 +112,8 @@ test "a weight changes the width, also between the named ones" {
                 last = here
             }
         }
-        // The painter has to tell them apart, also where CoreText gives both the same name.
-        let faces = [shape(breact.text.Shaper.font(breact.text.FontRequest { weight, ..request("system-ui", 40_000) }), "m", false).glyphs[0].face for weight in [640u32, 650]]
+        // The painter has to tell them apart, also at 16 px, where CoreText gives both the same name.
+        let faces = [shape(breact.text.Shaper.font(breact.text.FontRequest { weight, ..request("system-ui", 16_000) }), "m", false).glyphs[0].face for weight in [640u32, 650]]
         assert faces[0] != faces[1]
         let between = [width(shape(breact.text.Shaper.font(breact.text.FontRequest { weight, ..request("system-ui", 40_000) }), "mill", false)) for weight in [600u32, 650, 700]]
         assert between[0] < between[1] && between[1] < between[2]
