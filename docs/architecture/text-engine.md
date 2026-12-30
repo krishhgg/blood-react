@@ -49,9 +49,7 @@ Other choices:
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
 
-**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one.
-
-All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
+**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
 
 **Checked against data:** Of the 19,338 strings in `LineBreakTest.txt`, 3,301 have control characters or a wide space, and 504 have a script that we refuse. Of the 15,533 others, 15,433 break as in Chromium 159, if a cluster is never cut. The rest have a mark after a zero width space, an ideographic space or U+FFFC.
 
@@ -151,7 +149,7 @@ Advances are 1/1000 px in `i32`, sums are `i64`. Nothing is a float.
 
 Chromium rounds each span of a line up, and we round the line once. So a line with several spans can end elsewhere if it is within a few 1/64 px of its space.
 
-**Device pixels:** The painter gets x of a fragment and adds the advances of the glyphs in 1/1000 px. Only then it multiplies with the scale. Baselines go to whole device pixels, and x to a quarter of one, so each glyph has at most four pictures in the atlas. Advances are not hinted. A text then has the same lines at each scale.
+**Device pixels:** The painter gets x of a fragment and adds the advances of the glyphs in 1/1000 px. Only then it multiplies with the scale. Baselines go to whole device pixels, and x to a quarter of one, so each glyph has at most four pictures in the atlas. Advances are not hinted, so a text has the same lines at each scale.
 
 ## Fonts and memory
 
@@ -171,12 +169,11 @@ Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 m
 | How Chromium is asked | Within 0.02 px |
 | --- | --- |
 | `geometricPrecision`, no trimming of CJK punctuation | 79 of 81 |
-| the same without kerning on both sides | 79 of 81 |
 | the same, but HarfBuzz gets single words | 79 of 81 |
 | single words with `letter-spacing: 1.3px` | 75 of 81 |
 | the initial values | 4 of 81 |
 
-The two texts that miss 0.02 px have parts in both directions, and Chromium rounds each up. They are off by 0.023 px at most.
+The two texts that miss 0.02 px have parts in both directions, and Chromium rounds each up. They are off by 0.023 px at most. Color fonts, variable weights, vertical text, CoreText and DirectWrite were not tried.
 
 **`letter-spacing`** turns off the ligatures (`liga`, `clig`, `calt`), and adds the same to each cluster but to joined letters. Latin with ligatures and Arabic words are as in Chromium. The six others are two texts with digits, commas or brackets beside Arabic letters. Chromium gives those no space either. Firefox does, and so does CSS, which only excepts letters that are joined. We follow CSS.
 
@@ -185,8 +182,6 @@ The last row has two reasons:
 - **Hinting.** Chromium on Linux at scale 1 rounds each advance to whole px. That makes a sentence of 673 px 12 px wider. We don't do that. We expect no such difference on macOS, Windows or at higher scales, where Chromium uses fractions, but we have only tried Linux.
 - **`text-spacing-trim`.** Chromium takes half of the space out of CJK punctuation that meets, 26 px in `「引用」、（注）` at 29.5px. We don't at first. It needs the feature `chws` or `halt` in the shaper, and no change behind the border.
 
-Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrite.
-
 ## Speed
 
 `compare.mjs --measure`: 1,000 samples each on an Arm server with 16 cores that did other work, at a load of about 10. From the string to the height, with HarfBuzz and DejaVu Sans, in microseconds. The largest values are other processes.
@@ -194,33 +189,51 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 | Text | Step | min | median | p99 | max |
 | --- | --- | --- | --- | --- | --- |
 | a word | from nothing | 3.0 | 3.2 | 3.4 | 16 |
-| | words kept | 2.1 | 2.2 | 2.3 | 8.2 |
 | | other width | 0.07 | 0.08 | 0.09 | 0.17 |
 | | one keystroke | 3.2 | 3.5 | 4.8 | 15 |
 | 100 characters | from nothing | 19 | 20 | 26 | 41 |
-| | words kept | 6.9 | 7.1 | 7.7 | 13 |
-| | other width | 0.24 | 0.26 | 0.29 | 0.41 |
 | | one keystroke | 9.3 | 9.6 | 14 | 17 |
 | 10,000 characters | from nothing | 1,184 | 1,195 | 1,209 | 1,304 |
 | | words kept | 507 | 512 | 522 | 681 |
 | | other width | 19 | 21 | 24 | 25 |
 | | one keystroke | 607 | 616 | 628 | 699 |
-| 10,000 in one word | from nothing | 934 | 945 | 958 | 1,258 |
-| | one keystroke | 944 | 958 | 1,004 | 1,060 |
 | 10,000 in 1,000 spans | from nothing | 1,231 | 1,242 | 1,260 | 1,409 |
-| | words kept | 542 | 548 | 559 | 616 |
-| | other width | 29 | 32 | 35 | 38 |
 | | one keystroke | 638 | 651 | 661 | 679 |
 
 "From nothing" is without kept words. The font is open. The words come from a list of 2,000, so a long text repeats some. The spans have the same font, as in a code editor that only changes colors, and most start inside of a word.
 
-The metrics of other fonts and the rules for wide spaces cost 0 to 3% in these rows, whose texts have one font: the medians of three runs before and after, in turns, went from 3.10 to 3.20 for a word, from 1,165 to 1,187 for 10,000 characters from nothing, and from 605 to 616 for a keystroke there.
+## On Wasm
+
+`compare-text.mjs --wasm` gives the record to the engine as a Wasm module. All answers are the same bytes as on native.
+
+**Speed:** `compare-text.mjs --measure`, on the same server. Letters have fixed advances here, so this is our own work without a shaper. Medians in microseconds, each the middle one of three runs:
+
+| Text | Step | Native | Chromium 159 | the same, small build |
+| --- | --- | --- | --- | --- |
+| a word | from nothing | 0.69 | 1.9 | 2.3 |
+| | other width | 0.07 | 0.30 | 0.55 |
+| 100 characters | one keystroke | 6.5 | 12 | 11 |
+| 10,000 characters | from nothing | 631 | 960 | 908 |
+| | other width | 21 | 32 | 41 |
+| | one keystroke | 616 | 903 | 839 |
+| 10,000 in 1,000 spans | one keystroke | 649 | 954 | 910 |
+
+The small build is made with `--opt z --lto full`, the other with `--release` alone. Native has 1,000 samples in each run. Chromium has 31 batches, because its clock is coarse, and the small build had only one run, at twice the load. Node 22 has an older V8 and takes up to 30% longer than Chromium.
+
+**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes.
+
+| Module | `--release` | gzip | Brotli | `--opt z --lto full` | gzip | Brotli |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pkg/core` | 375,186 | 123,126 | 95,605 | 218,843 | 85,033 | 69,836 |
+| and `pkg/text` | 475,567 | 161,893 | 125,503 | 298,575 | 117,529 | 95,958 |
+| and `pkg/layout` | 531,037 | 183,278 | 141,625 | 323,716 | 129,329 | 106,215 |
+| and both | 631,224 | 221,799 | 171,538 | 402,949 | 161,896 | 131,887 |
+
+Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20,356 of tables, and most of the rest is code of `std` for its types. All three leave 368,776 of the 1,000,000 bytes, and 597,051 in the small build. On long texts it is as fast but for another width, so it is the better one for the web. Smaller tables would save at most 13,000 bytes, or 1,100 after Brotli, and need work at the start and 19 KB of memory. That is not worth it.
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 134 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record.
-
-The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 134 cases and 300 random texts with 3,986 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
 
 **What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
 
@@ -252,14 +265,8 @@ Measured once, with Firefox 162.0.1 and 1,000 random texts (seeds 9500001 to 950
 | `pre-wrap`: white space that hangs is cut at the edge, or counts for `text-align` | 146 |
 | advances are whole 1/60 px, so long lines differ by up to 1 px | 135 |
 | no line end after a Hebrew hyphen: `בית־ספר` | 44 |
-| no line end in `x-2`, unless the line is too short for it | 34 |
-| small kana and `ー` start no line | 23 |
-| the [caret](#carets-and-selection) where the direction changes | 21 |
-| `pre-wrap`: a tab at the end of a line needs room | 18 |
-| a line can end in `-$` | 2 |
-| not explained | 76 |
 
-The 76 are 29 smallest widths, most with tabs, 16 selections in mixed directions, 12 baselines where the page may take the wrong font, 10 line ends and 9 others.
+Five smaller causes have 2 to 34 texts each. 76 texts are not explained.
 
 **Where both browsers agree against us:** We asked Chromium 159 the same 1,000 texts, and both browsers the 134 cases and 127 texts with wide spaces and stray marks. In the random texts and the cases there was nothing. The other texts showed the two rules for [wide spaces](#white-space-and-lines), which we took over, and one thing that we left: browsers end a line between a space and a combining mark after it. For UAX 29 the two are one character.
 
@@ -269,28 +276,20 @@ The 76 are 29 smallest widths, most with tabs, 16 selections in mixed directions
 - **HarfBuzz in Wasm for the web.** The browser draws the text, and only its own widths match that. It would also need the font files.
 - **Text layout of the system** (CoreText lines, DirectWrite layouts). Each breaks lines in its own way, and the web would have none.
 - **ICU.** Its data alone has about 30 MB in Ubuntu, and Chromium changes its rules anyway.
-- **Hinted advances.** Lines would break differently on each screen.
 
 ## What is missing
 
 Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find words.
 
+Steps 1 to 7 are what this page describes, and they exist.
+
 | Step, each a pull request | Check |
 | --- | --- |
-| 1. Unicode tables and break rules | `LineBreakTest`-like samples on native and VM |
-| 2. White space, lines, carets | unit tests on both |
-| 3. The oracle | 434 recorded texts, CI |
-| 4. Kept words | unit tests |
-| 5. The experiment | `compare.mjs` |
-| 6. `text-overflow` and `max-lines` | more cases for the oracle, `-webkit-line-clamp` in Chromium |
-| 7. UAX 9: order, carets with a side, selection | `BidiTest.txt`, and the Arabic and Hebrew texts of the oracle with places |
 | 8. `Source.measure` for text in the tree, with `Pending` | layout pages with real text against Chromium |
 | 9. The Linux shaper: Fontconfig, fallback, `letter-spacing`, glyphs for the painter | widths against Chromium, memory and start time |
 | 10. CoreText, then DirectWrite | the same widths with the same font files |
 | 11. The browser as shaper | the oracle's texts, in the page |
 | 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
-
-Steps 1 to 7 exist.
 
 **Open questions:**
 
