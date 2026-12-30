@@ -9,7 +9,7 @@
 - The [Blood validator](../../pkg/wire/src/validator.blood) checks frames and operations. It does not decide which commit a bad frame belongs to.
 - The [scheduler of one root](../../pkg/core/src/root.blood) in `pkg/core` does decide it. It is `RootSim` in Blood, on top of the retained tree.
 - The [sizes and fonts](../../pkg/core/src/thread.blood) of several roots and the [lane](../../pkg/core/src/lane.blood) with its reserved space are `ThreadSim` and `LaneSim` in Blood. The calls of [JavaScript's thread](../../pkg/core/src/lane_requests.blood) and those of [the host's thread](../../pkg/core/src/lane_host.blood) are in separate files.
-- The [port](../../pkg/js/src/port.blood) holds a lane for two threads, and the [runtime](../../pkg/js/src/thread.blood) runs QuickJS on one of them. [Two threads](#two-threads) describes both. [`NativeThread`](../../packages/reconciler/src/native-transport.ts) is their TypeScript side, and gives each `RootBridge` its way to the lane. The [recovery scenarios](../../packages/reconciler/adapters/bridge-recovery.scenarios.mjs) run on it with both React versions, in step with the reference model.
+- The [port](../../pkg/js/src/port.blood) holds a lane for two threads, and the [runtime](../../pkg/js/src/thread.blood) runs QuickJS on one of them. [Two threads](#two-threads) describes both. [`NativeThread`](../../packages/reconciler/src/native-transport.ts) is their TypeScript side, and gives each `RootBridge` its way to the lane. The [recovery scenarios](../../packages/reconciler/adapters/bridge-recovery.scenarios.mjs) run on its calls with both React versions, in step with the reference model. They read the messages themselves, so its loop over the messages has [tests of its own](../../packages/reconciler/test/native-transport.test.mjs).
 - The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts, and `LaneSim` its part of [Capacity](#capacity). [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of all four. The verifier also has small models of it, to check both sides together.
 
 ## Who does what
@@ -161,14 +161,14 @@ On a native host, JavaScript has a thread of its own. `Lane` has no lock, so a `
 
 | In microseconds | n | min | p50 | p99 | max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Commit with one changed node, from the render to the acceptance | 10,000 | 46 | 49 | 56 | 2,938 |
+| Commit with one changed node, without React, until the acceptance | 10,000 | 46 | 49 | 56 | 2,938 |
 | Synchronous measurement | 10,000 | 11 | 15 | 20 | 1,089 |
 | Lock held: one chunk of several, 1 MB text | 300 | 2.3 | 4.4 | 40 | 45 |
 | Lock held: one chunk of several, 10,000 new nodes | 380 | 2.4 | 4.5 | 56 | 324 |
 | Lock held: commit that applies 1,000 new nodes | 20 | 367 | 395 | 476 | 476 |
 | Lock held: commit that applies 10,000 new nodes | 20 | 4,162 | 4,247 | 11,089 | 11,089 |
-| The whole commit with 1,000 new nodes | 20 | 22,834 | 25,354 | 26,554 | 26,554 |
-| The whole commit with 10,000 new nodes | 20 | 224,989 | 252,792 | 268,081 | 268,081 |
+| The whole commit with 1,000 new nodes, without `createNode` | 20 | 22,834 | 25,354 | 26,554 | 26,554 |
+| The whole commit with 10,000 new nodes, without `createNode` | 20 | 224,989 | 252,792 | 268,081 | 268,081 |
 | `checkNode` for 1,000 views with 2 properties and 2 styles | 30 | 2,480 | 2,494 | 2,512 | 2,512 |
 | `checkNode` for 10,000 such views | 30 | 24,444 | 24,490 | 24,732 | 24,732 |
 
@@ -179,9 +179,9 @@ The next table has 120 commits per second for 30 seconds, on a tree of 1,000 nod
 | each item | 1 | 0 of 3,600 | 2.2 ms | 2.5 ms | 3.6 ms |
 | each item | 10 | 0 of 3,600 | 2.4 ms | 2.7 ms | 4.9 ms |
 | each item | 100 | 0 of 3,600 | 4.6 ms | 4.9 ms | 7.4 ms |
-| the list, which renders every item again | 1 | 2 of 3,600 | 6.4 ms | 6.5 ms | 7.9 ms |
-| the list, which renders every item again | 10 | 0 of 3,600 | 6.5 ms | 6.8 ms | 8.1 ms |
-| the list, which renders every item again | 100 | 3,600 of 3,600 | 8.4 ms | 8.6 ms | 10.1 ms |
+| the list, which makes the elements of all items again | 1 | 2 of 3,600 | 6.4 ms | 6.5 ms | 7.9 ms |
+| the list, which makes the elements of all items again | 10 | 0 of 3,600 | 6.5 ms | 6.8 ms | 8.1 ms |
+| the list, which makes the elements of all items again | 100 | 3,600 of 3,600 | 8.4 ms | 8.6 ms | 10.1 ms |
 
 An earlier run on the same server, with 11 to 19 threads busy, had 30 to 216 late frames in each of the first five rows, and frames of up to 22 ms. So on a busy machine even these rows miss some frames.
 

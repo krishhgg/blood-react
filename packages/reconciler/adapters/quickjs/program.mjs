@@ -31,14 +31,26 @@ function buildProgram(dir, options) {
 /** The input of the program: some words, and then a script. */
 export const programInput = (words, script) => Buffer.concat([Buffer.from(Uint32Array.from(words).buffer), script]);
 
-/** A failure still has the output up to it. */
-export async function outputOf(program, args, { input, env }) {
+/**
+ * A failure still has the output up to it. With `patience`, a program that writes nothing for so many
+ * seconds has failed too.
+ */
+export async function outputOf(program, args, { input, env, patience }) {
   const running = run(program, args, { ...limits, env: { ...process.env, ...env } });
+  let timer, hangs = false;
+  const wait = () => {
+    clearTimeout(timer);
+    timer = patience && setTimeout(() => { hangs = true; running.child.kill('SIGKILL'); }, patience * 1000);
+  };
+  wait();
+  running.child.stdout.on('data', wait);
   running.child.stdin.on('error', () => {}); // The program ended without reading it all.
   running.child.stdin.end(input);
   try {
     return (await running).stdout;
   } catch ({ stdout, stderr, code, signal }) {
-    return `${stdout}\nended with ${signal ?? code}\n${stderr}`;
+    return `${stdout}\n${hangs ? `wrote nothing for ${patience} s` : `ended with ${signal ?? code}`}\n${stderr}`;
+  } finally {
+    clearTimeout(timer);
   }
 }

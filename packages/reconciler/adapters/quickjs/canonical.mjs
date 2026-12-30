@@ -2,7 +2,7 @@
 import * as wire from '../../../../wire/v1/constants.js';
 import { decodeUtf8 } from './shims.mjs';
 
-/** Reads the parts that the random runs use. Any other must be empty. */
+/** Reads the parts that the random runs use, except for the revisions of an edit. */
 function readTree(hex) {
   const bytes = Uint8Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(2 * i, 2 * i + 2), 16));
   const view = new DataView(bytes.buffer);
@@ -26,10 +26,13 @@ function readTree(hex) {
     const node = { id: id(), parent: id(), kind: u8(), flags: u8() };
     skip(2);
     Object.assign(node, { children: list(id), text: text() });
-    skip(8 + 8 + 4 * 4 + 4 + 4);
+    skip(8 + 8 + 4 + 4);
+    node.selection = [u32(), u32()];
+    skip(4 + 4);
     if (u32() !== 0) throw new Error('a node has a style');
     node.props = list(() => `${text()}=${value()}`).sort();
-    skip(4 * 4 + 1 + 1 + 2 + 4);
+    node.masks = [u32(), u32(), u32(), u32()];
+    skip(1 + 1 + 2 + 4);
     for (let i = 0; i < 3; i++) text();
     for (let i = 0; i < 4; i++) id();
     return node;
@@ -49,10 +52,12 @@ function describeRecord(bridge) {
     return children;
   };
   const visit = (node, parent) => {
-    const { props = new Map(), text = '' } = node.fields;
+    const { props = new Map(), text = '', events = {} } = node.fields;
     nodes.push({
       id: idOf(node), parent, kind: node.kind, flags: node.hidden ? wire.NODE_FLAG_HIDDEN : 0, children: childrenOf(node).map(idOf),
-      text: node.input?.text ?? text, props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
+      text: node.input?.text ?? text, selection: node.input?.selection ?? [0, 0],
+      props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
+      masks: ['capture', 'bubble', 'passive', 'prevent_default'].map(name => events[`${name}_mask`] ?? 0),
     });
     for (const child of childrenOf(node)) visit(child, idOf(node));
   };

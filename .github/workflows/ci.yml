@@ -228,16 +228,95 @@ jobs:
           node scripts/compare-tree.mjs --asan
           node scripts/compare-scheduler.mjs --asan --seeds 200
           node scripts/compare-lane.mjs --asan --seeds 420
-          blood test --asan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
-          blood test --tsan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
+
+      - name: No-webview audit self-test
+        shell: bash
+        run: bash scripts/audit-no-webview.sh --self-test
+
+      - name: Size audit harness self-test
+        shell: bash
+        run: bash benchmarks/harness/run-size-audit.sh --self-test
+
+      - name: Startup harness self-test
+        shell: bash
+        run: node benchmarks/harness/run-startup.mjs --self-test
+
+  react-in-quickjs:
+    name: React in QuickJS on the native lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure Clang 16+
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major=0
+          if command -v clang >/dev/null 2>&1; then
+            clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+            clang_major=${clang_major:-0}
+          fi
+          if [ "$clang_major" -lt 16 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+            clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+            clang_major=${clang_major:-0}
+          fi
+          clang --version
+          if [ "$clang_major" -lt 16 ]; then
+            echo "Clang 16+ is required, found version ${clang_major}" >&2
+            exit 1
+          fi
+
+      - name: Cache Blood release archive
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood-ci
+          key: blood-archive-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: bash scripts/install-blood-ci.sh
+
+      - name: Verify Blood version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_output=$(blood --version)
+          echo "${version_output}"
+          case "${version_output}" in
+            "blood ${BLOOD_VERSION}"|"blood ${BLOOD_VERSION} "*) ;;
+            *)
+              echo "Expected Blood ${BLOOD_VERSION}, got: ${version_output}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Fetch locked Blood packages
+        if: hashFiles('package.lock') != ''
+        run: blood pkg fetch
 
       - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
         with:
           node-version: '22'
 
+      - name: JavaScript's thread under the address and the thread sanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major=$(clang --version | sed -nE 's/.*version ([0-9]+)\..*/\1/p' | head -n 1)
+          if [ ! -e "$(clang -print-file-name=libclang_rt.tsan-$(uname -m).a)" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "libclang-rt-${clang_major}-dev"
+          fi
+          blood test --asan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
+          blood test --tsan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
+
       - name: Bridge recovery with React in QuickJS on the native lane
-        if: runner.os == 'Linux'
         shell: bash
         working-directory: packages/reconciler
         run: |
@@ -251,18 +330,6 @@ jobs:
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
-
-      - name: No-webview audit self-test
-        shell: bash
-        run: bash scripts/audit-no-webview.sh --self-test
-
-      - name: Size audit harness self-test
-        shell: bash
-        run: bash benchmarks/harness/run-size-audit.sh --self-test
-
-      - name: Startup harness self-test
-        shell: bash
-        run: node benchmarks/harness/run-startup.mjs --self-test
 
   wasm-check:
     name: Wasm toolchain check
