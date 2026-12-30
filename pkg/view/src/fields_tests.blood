@@ -1,0 +1,391 @@
+/// Typing into fields, on the lane without JavaScript of `view_tests.blood`. Letters are 8 px wide.
+namespace breact.view
+
+/// Answers an edit as React does: with its own text and selection.
+priv fn op_value(mut ops: Ops, index: u32, ack: u64, text: str, caret: u32) {
+    op_start(mut ops, breact.wire.OP_SET_TEXT, index)
+    ops.bytes.push_u32_le(breact.wire.SET_TEXT_FLAG_HAS_ACK_EDIT_REV.to_u32())
+    ops.bytes.push_u64_le(ack)
+    ops.bytes.push_u32_le(text.len().to_u32())
+    ops.bytes.push_str(text)
+    op_start(mut ops, breact.wire.OP_SET_EDIT_STATE, index)
+    ops.bytes.push_u64_le(ack)
+    for _ in 0..4 { ops.bytes.push_u32_le(caret) }
+    ops.bytes.push_byte(0)
+    ops.bytes.push_byte(breact.wire.EDIT_FLAG_HAS_SELECTION)
+    ops.bytes.push_u16_le(0)
+}
+
+priv fn op_true(mut ops: Ops, index: u32, prop: str) {
+    op_start(mut ops, breact.wire.OP_SET_PROPS, index)
+    ops.bytes.push_u16_le(0)
+    ops.bytes.push_u16_le(1)
+    ops.bytes.push_u32_le(prop.len().to_u32())
+    ops.bytes.push_str(prop)
+    ops.bytes.push_byte(breact.wire.PROP_VAL_SET_BOOL)
+    ops.bytes.push_byte(1)
+}
+
+priv fn add_field(mut ops: Ops, index: u32, kind: u8, text: str) {
+    op_create(mut ops, index, kind)
+    ops.bytes[ops.bytes.len() - 3] = breact.wire.NODE_FLAG_FOCUSABLE
+    op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 0, index, 0)
+    text_op(mut ops, index, text)
+}
+
+/// An `Input` from 0 to 20 px, a `TextArea` of 60 px, and an `Input` below that.
+priv fn form(events: u32) -> Stand needs { breact.text.Shaper } {
+    let on = stand(events)
+    let ops = Ops {}
+    add_field(mut ops, 1, breact.wire.NODE_KIND_INPUT, "one two")
+    add_field(mut ops, 2, breact.wire.NODE_KIND_TEXT_AREA, "")
+    op_style(mut ops, 2, breact.wire.STYLE_PROP_HEIGHT, .Some(.MilliPx(40_000)))
+    add_field(mut ops, 3, breact.wire.NODE_KIND_INPUT, "three")
+    for index in 1u32..4 {
+        op_style(mut ops, index, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(80_000)))
+        listen(mut ops, index, KEYS, 0)
+    }
+    on.commit(ops)
+    on.draw()
+    assert on.read() == ""
+    on
+}
+
+priv fn insert(text: str) -> Input { .Insert { text: text.clone(), replaces: .None } }
+priv fn preedit(text: str) -> Input {
+    let end = text.len().to_u32()
+    .Preedit { text: text.clone(), selection: Range16 { from: end, to: end }, replaces: .None }
+}
+priv fn value_of(on: Stand, index: u32) -> str { on.lane.thread().roots()[0].root.tree().text(breact.wire.NodeId { index, gen: 1 }) ?? "" }
+priv fn selected(on: Stand) -> (u32, u32) {
+    let .Some(target) = on.view.text_target() else { return (99, 99) }
+    (target.selection.from, target.selection.to)
+}
+
+test "a click puts the caret between two letters, and typing goes there without waiting for React" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        assert on.view.text_target().is_none()
+        on.input(press(25, 5))
+        // The start is where the tree has the selection already.
+        assert on.read() == "text:one two(3-3)@1" && selected(on) == (3, 3)
+        on.input(insert("s"))
+        on.input(insert("!"))
+        assert on.read() == "text:ones two(4-4)@1 text:ones! two(5-5)@1"
+        assert value_of(on, 1) == "ones! two" && on.view.needs_draw
+        on.draw()
+        let .Some(target) = on.view.text_target() else { assert false; return }
+        assert target == TextTarget { selection: Range16 { from: 5, to: 5 }, x: 40_000, y: target.y, height: target.height }
+        assert target.y >= 0 && target.height > 0 && target.y + target.height <= 20_000
+        // Offsets count UTF-16 units for the system, and bytes for the tree.
+        on.input(insert("é😀"))
+        assert on.read() == "text:ones!é😀 two(8-8)@1"
+        let (rev, selection) = on.lane.thread().roots()[0].root.tree().edit_at(1)
+        assert rev == 4 && selection.end_utf8 == 11 && selection.end_utf16 == 8
+    }
+}
+
+test "several keys at once each see the text that the one before left" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        let _ = on.read()
+        on.time += 1
+        for input in [insert("a"), .Edit(.Move { by: .Left, extends: false }), insert("b"), .Edit(.Delete(.Back)), .Edit(.Move { by: .LineStart, extends: true })] {
+            on.view.take(on.lane, input.clone(), on.time)
+        }
+        on.go_on()
+        assert on.read() == "text:one twoa(8-8)@1 text:one twoa(7-7)@1 text:one twoba(8-8)@1 text:one twoa(7-7)@1 text:one twoa(7-0)@1"
+    }
+}
+
+test "what React stores wins over what the field had, also before the next key" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(25, 5))
+        on.input(insert("s"))
+        let _ = on.read()
+        let ops = Ops {}
+        op_value(mut ops, 1, 2, "ONES TWO", 4)
+        on.commit(ops)
+        // No frame was drawn since.
+        on.input(insert("!"))
+        assert on.read() == "text:ONES! TWO(5-5)@1"
+        // An answer to an older edit is late, and changes nothing.
+        let late = Ops {}
+        op_value(mut late, 1, 2, "late", 0)
+        on.commit(late)
+        on.input(insert("?"))
+        assert on.read() == "text:ONES!? TWO(6-6)@1"
+    }
+}
+
+test "without room for its event an edit waits, and nothing is lost" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(1)
+        on.input(press(75, 5))
+        let read: Vec<str> = []
+        for letter in ["a", "b", "c"] { on.input(insert(letter)) }
+        assert value_of(on, 1) == "one two" && on.view.is_waiting()
+        loop {
+            let some = on.read()
+            if some.is_empty() { break }
+            read.push(some)
+            on.go_on()
+        }
+        assert read == ["text:one two(7-7)@1", "text:one twoa(8-8)@1", "text:one twoab(9-9)@1", "text:one twoabc(10-10)@1"]
+    }
+}
+
+test "the keys of a composition say so, also the one that ends it" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        let _ = on.read()
+        on.input(key("Dead"))
+        on.input(preedit("´"))
+        assert on.read() == "key:Dead@1 text:one two´(8-8)@1"
+        on.input(key("e"))
+        on.input(insert("é"))
+        on.input(.KeyUp { key: "e", code: "e", mods: 0 })
+        assert on.read() == "key:e(composing)@1 text:one twoé(8-8)@1 key-up:e@1"
+        // An Enter that takes a word of the list is not the one that means "Add".
+        on.input(key("n"))
+        on.input(preedit("ni"))
+        on.input(preedit("你"))
+        on.input(key("Enter"))
+        on.input(insert("你"))
+        on.input(key("Enter"))
+        on.input(.Edit(.NewLine))
+        assert on.read() == "key:n@1 text:one twoéni(10-10)@1 text:one twoé你(9-9)@1 key:Enter(composing)@1 key:Enter@1"
+        assert !on.view.take_end_preedit()
+    }
+}
+
+test "a composition that the view ends is told to the input method, and its text stays" {
+    provide { breact.text.Shaper.Fixed } {
+        // A click elsewhere in the field, Tab, a click into another field, and another text from React.
+        for how in 0..4 {
+            let on = form(64)
+            on.input(press(75, 5))
+            on.input(preedit("ni"))
+            assert !on.view.take_end_preedit()
+            let expected = "one twoni"
+            match how {
+                0 => on.input(press(5, 5)),
+                1 => {
+                    // The input method keeps the Tab for itself.
+                    on.input(key("Tab"))
+                    assert on.view.focus().index == 1
+                    on.input(press(5, 65))
+                }
+                2 => on.input(press(5, 65)),
+                _ => {
+                    let ops = Ops {}
+                    op_value(mut ops, 1, 9, "new", 3)
+                    on.commit(ops)
+                    on.draw()
+                    expected = "new"
+                }
+            }
+            assert on.view.take_end_preedit() && !on.view.take_end_preedit()
+            assert value_of(on, 1) == expected
+            let _ = on.read()
+            on.input(key("a"))
+            assert !on.read().contains("composing")
+        }
+    }
+}
+
+test "a prevented key types nothing, and the next one does" {
+    provide { breact.text.Shaper.Fixed } {
+        for prevented in [false, true] {
+            let on = form(64)
+            let ops = Ops {}
+            listen(mut ops, 1, KEYS, breact.wire.EVENT_MASK_KEY_DOWN)
+            on.commit(ops)
+            on.input(press(75, 5))
+            let _ = on.read()
+            on.input(key("x"))
+            on.input(insert("x"))
+            on.input(.KeyUp { key: "x", code: "x", mods: 0 })
+            assert on.read() == "key:x@1" && value_of(on, 1) == "one two"
+            let seq = on.lane.thread().roots()[0].root.tree().pending_acks()[0].event_seq
+            answer(mut on, 1, seq, prevented)
+            assert on.read() == if prevented { "key-up:x@1" } else { "text:one twox(8-8)@1 key-up:x@1" }
+            // From the emoji picker, without a key.
+            on.input(insert("y"))
+            assert value_of(on, 1) == if prevented { "one twoy" } else { "one twoxy" }
+        }
+    }
+}
+
+test "tab selects all of a line, and does not type into it" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(key("Tab"))
+        on.input(insert("\t"))
+        assert selected(on) == (0, 7) && value_of(on, 1) == "one two"
+        on.input(.KeyUp { key: "Tab", code: "Tab", mods: 0 })
+        on.input(insert("x"))
+        assert value_of(on, 1) == "x"
+        on.input(key("Tab"))
+        assert on.view.focus().index == 2 && selected(on) == (0, 0)
+    }
+}
+
+test "dragging selects, a double click takes a word, and shift moves the end" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(9, 5))
+        assert selected(on) == (1, 1)
+        let _ = on.read()
+        // Moves go on outside of the field and of the window.
+        on.input(.PointerMove { x: 41_000, y: 90_000, mods: PRESSED })
+        assert selected(on) == (1, 5)
+        // JavaScript has not read the last one, so only the newest counts.
+        for x in [33i32, 25] { on.input(.PointerMove { x: x * 1_000, y: 5_000, mods: PRESSED }) }
+        assert selected(on) == (1, 5) && on.read() == "text:one two(1-5)@1"
+        on.go_on()
+        assert selected(on) == (1, 3) && on.read() == "text:one two(1-3)@1"
+        on.input(release(25, 5))
+        on.input(move_to(41, 5))
+        assert selected(on) == (1, 3)
+        on.input(.PointerDown { x: 41_000, y: 5_000, button: breact.wire.POINTER_BUTTON_LEFT, clicks: 2, mods: PRESSED })
+        assert selected(on) == (4, 7)
+        on.input(release(41, 5))
+        on.input(press(9, 5))
+        on.input(release(9, 5))
+        on.input(.PointerDown { x: 41_000, y: 5_000, button: breact.wire.POINTER_BUTTON_LEFT, clicks: 1, mods: PRESSED | breact.wire.MOD_SHIFT })
+        assert selected(on) == (1, 5)
+        on.input(release(41, 5))
+        // The right button does not take the selection away.
+        on.input(.PointerDown { x: 60_000, y: 5_000, button: breact.wire.POINTER_BUTTON_RIGHT, clicks: 1, mods: breact.wire.MOD_BUTTON_RIGHT })
+        assert selected(on) == (1, 5)
+    }
+}
+
+test "copy, cut, paste and undo" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(5, 5))
+        on.input(.Edit(.Copy))
+        assert on.view.take_copied().is_none()
+        on.input(.Edit(.SelectAll))
+        on.input(.Edit(.Copy))
+        assert on.view.take_copied() == .Some("one two") && on.view.take_copied().is_none()
+        on.input(.Edit(.Cut))
+        assert on.view.take_copied() == .Some("one two") && value_of(on, 1) == ""
+        on.input(.Paste { text: "a\nb" })
+        assert value_of(on, 1) == "a b"
+        on.input(.Edit(.Undo))
+        on.input(.Edit(.Undo))
+        assert value_of(on, 1) == "one two"
+        on.input(.Edit(.Redo))
+        assert value_of(on, 1) == ""
+    }
+}
+
+test "a field that is only for reading can be selected and copied" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let ops = Ops {}
+        op_true(mut ops, 1, "readOnly")
+        op_true(mut ops, 3, "disabled")
+        on.commit(ops)
+        on.draw()
+        on.input(press(5, 5))
+        on.input(insert("x"))
+        on.input(preedit("x"))
+        on.input(.Edit(.Delete(.Back)))
+        on.input(.Edit(.SelectAll))
+        on.input(.Edit(.Cut))
+        on.input(.Edit(.Copy))
+        assert value_of(on, 1) == "one two" && on.view.take_copied() == .Some("one two")
+        // The system has nothing to type into.
+        assert on.view.focus().index == 1 && on.view.text_target().is_none()
+        let _ = on.read()
+        on.input(press(20, 65))
+        on.input(insert("x"))
+        assert on.view.focus() == breact.wire.NULL_NODE_ID && value_of(on, 3) == "three" && on.read() == ""
+    }
+}
+
+test "enter makes a line in a text area only" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(5, 25))
+        for input in [insert("a"), .Edit(.NewLine), insert("b"), .Edit(.NewLine), insert("c"), .Edit(.NewLine), insert("d")] { on.input(input.clone()) }
+        assert value_of(on, 2) == "a\nb\nc\nd"
+        on.draw()
+        // It shows two of its four lines, and the wheel moves its text and not the page.
+        let before = shown_letters(on)
+        on.input(wheel(30, -100))
+        on.draw()
+        assert before == "onetwo cd three" && shown_letters(on) == "onetwo ab three"
+    }
+}
+
+/// The letters inside of their box, with a space between the texts. A space has no glyph.
+priv fn shown_letters(on: Stand) -> str {
+    let words: Vec<str> = []
+    for item in on.view.scene.items {
+        let .Text(text) = item else { continue }
+        let word = ""
+        for glyph in on.view.scene.glyphs.view_of()[text.from.to_u64()..text.to.to_u64()] {
+            let y = on.view.scene.origin(text.group).1 + glyph.y.to_i64()
+            if text.node.index != 2 || (y > 20_000 && y <= 60_000) { word = "$word${std.text.from_utf8_lossy([glyph.id.to_u8()])}" }
+        }
+        if !word.is_empty() { words.push(word) }
+    }
+    std.text.join(words, " ")
+}
+
+test "the caret blinks only in the field with the focus, and in a window with the keys" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        assert on.view.next_change() == .None
+        on.time = 1_000_000
+        on.input(press(5, 5))
+        on.time = 1_000_000
+        on.draw()
+        let with_caret = on.view.scene.items.len()
+        let .Some(next) = on.view.next_change() else { assert false; return }
+        assert next == 1_500_000
+        on.view.tick(1_400_000)
+        assert !on.view.needs_draw
+        on.view.tick(1_500_000)
+        // It asks once. If the frame has to wait, nothing may spin.
+        assert on.view.needs_draw && on.view.next_change() == .None
+        on.time = 1_500_000
+        on.draw()
+        assert on.view.scene.items.len() == with_caret - 1 && on.view.next_change() == .Some(2_000_000u64)
+        on.input(.WindowFocus(false))
+        on.draw()
+        assert on.view.next_change() == .None
+    }
+}
+
+test "a field that goes takes its focus, its caret and its composition with it" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.input(preedit("ni"))
+        let ops = Ops {}
+        op_start(mut ops, breact.wire.OP_DELETE_SUBTREE, 1)
+        on.commit(ops)
+        let _ = on.read()
+        on.input(insert("x"))
+        assert on.read() == "" && on.view.text_target().is_none()
+        let more = Ops { gens: [1, 2] }
+        add_field(mut more, 1, breact.wire.NODE_KIND_INPUT, "again")
+        on.commit(more)
+        on.draw()
+        on.input(insert("x"))
+        assert on.read() == "" && on.view.next_change() == .None
+        // Two fields have moved up, and each still has its own editor.
+        on.input(press(75, 45))
+        on.input(insert("x"))
+        assert value_of(on, 3) == "threex"
+    }
+}

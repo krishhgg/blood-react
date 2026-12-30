@@ -1,6 +1,37 @@
 /// How the nodes of a lent tree become the boxes and glyphs of a scene.
 namespace breact.view
 
+/// What a scene is made of. The nodes are only in it meanwhile.
+pub struct Contents {
+    nodes: Nodes
+    fields: Fields
+    time: u64 = 0
+}
+
+pub fn Contents.new() -> Contents { Contents { nodes: Boxes.new().nodes, fields: Fields.new() } }
+
+impl breact.layout.Source for Contents {
+    fn count(source: Contents) -> u64 { source.nodes.count() }
+    fn parent(source: Contents, at: u32) -> u32 { source.nodes.parent(at) }
+    fn first_child(source: Contents, at: u32) -> u32 { source.nodes.first_child(at) }
+    fn next(source: Contents, at: u32) -> u32 { source.nodes.next(at) }
+    fn style(source: Contents, at: u32) -> view breact.layout.Style { source.nodes.style(at) }
+    fn kind(source: Contents, at: u32) -> breact.layout.Kind { source.nodes.kind(at) }
+    fn measure(mut source: Contents, at: u32, space: breact.layout.Space) -> breact.layout.Measured { source.nodes.measure(at, space) }
+}
+
+impl Drawn for Contents {
+    fn id(page: Contents, at: u32) -> breact.wire.NodeId { page.nodes.id(at) }
+    fn paint(page: Contents, at: u32) -> Paint { page.nodes.paint(at) }
+
+    fn draw(mut page: Contents, at: u32, place: ContentPlace, mut scene: breact.scene.Scene) {
+        let .Some(i) = page.fields.find(page.nodes.id(at)) else { return page.nodes.draw(at, place, mut scene) }
+        page.fields.all[i].place = .Some(place)
+        let entry: view FieldEntry = page.fields.all[i]
+        entry.field.draw(entry.node, entry.editor, entry.look, place, millis(page.time), mut scene)
+    }
+}
+
 impl Drawn for Nodes {
     fn id(page: Nodes, at: u32) -> breact.wire.NodeId { page.tree.id_at(at) }
 
