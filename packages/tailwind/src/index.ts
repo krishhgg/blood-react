@@ -4,15 +4,12 @@
  */
 
 import { translateNodes, type TranslatedClass } from './rules.js';
-import { loadDesign } from './tailwind.js';
+import { loadDesign, themeVariables } from './tailwind.js';
 import { Unsupported } from './values.js';
 
 export { conditionText, type ConditionName, type StyleCondition } from './conditions.js';
 export type { StyleEntry, StyleGap, StyleRule, TranslatedClass } from './rules.js';
 export type { StyleValue } from './values.js';
-
-/** One of Tailwind's `ThemeOptions`. */
-const REFERENCE = 2;
 
 export interface Translator {
   /** Translates each name once. The places of the rules only compare within one call. */
@@ -22,13 +19,10 @@ export interface Translator {
 /** `theme` is CSS for Tailwind, such as `@theme { --color-brand: #123456 }`. */
 export async function loadTranslator(theme?: string): Promise<Translator> {
   const design = await loadDesign(theme);
-  // Not `resolveThemeValue`, which takes the end of `--color-brand/1` for an opacity.
-  const variables = new Map(design.theme.entries());
+  const variables = themeVariables(design);
   const themeVariable = (name: string) => {
-    const variable = variables.get(name);
-    // Tailwind doesn't write the variables of `@theme reference`. Another stylesheet has to.
-    if (variable && variable.options & REFERENCE) throw new Unsupported(`V1 has no CSS variables, and the theme only refers to ${name}`);
-    return variable?.value;
+    if (variables.has(name) && variables.get(name) === undefined) throw new Unsupported(`V1 has no CSS variables, and the theme only refers to ${name}`);
+    return variables.get(name);
   };
 
   function translate(names: Iterable<string>): Map<string, TranslatedClass> {

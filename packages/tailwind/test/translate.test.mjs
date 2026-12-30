@@ -284,6 +284,10 @@ test('variables of the theme that Tailwind writes', async () => {
   const special = { '--half\\.5': 13, '--number\\/1': 14, '--numb\\65r\\/1': 14, '--back\\\\slash': 16 };
   for (const [name, number] of Object.entries(special)) assert.deepEqual(values(`z-(${name})`, own), { 'z-index': ['int32', number] }, name);
   assert.deepEqual(values('with-space', own), { 'z-index': ['int32', 15] });
+  const called = await loadTranslator('@theme { --unused: unset; --size: theme(spacing.4, var(--unused)); --spacing-brand: --spacing(3); --color-half: --alpha(#ff0000 / 50%); }');
+  assert.deepEqual(values('w-[var(--size,3px)]', called), { width: ['milli_px', 16000] });
+  assert.deepEqual(values('w-brand', called), { width: ['milli_px', 12000] });
+  assert.deepEqual(values('bg-half', called), { 'background-color': ['color_rgba8', [255, 0, 0, 128]] });
   // The browser does not have these, as Tailwind reads `1*var` as the name of a function.
   const missing = ['[z-index:VAR(--number)]', String.raw`[z-index:v\61r(--number)]`, `[z-index:var(/*'*/--number/*'*/)]`, 'z-(--hidden)', 'tight', '[z-index:max(var(--tw-leading,1),VAR(--number))]'];
   for (const name of missing) assert.deepEqual(reasons(name, own), ['Tailwind does not see that the class uses --number'], name);

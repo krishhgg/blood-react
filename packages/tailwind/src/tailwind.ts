@@ -16,6 +16,27 @@ export async function tailwindInput(theme = ''): Promise<string> {
 export const loadDesign = async (theme?: string): Promise<TailwindDesign> =>
   __unstable__loadDesignSystem(await tailwindInput(theme));
 
+/** One of Tailwind's `ThemeOptions`. */
+const REFERENCE = 2;
+
+/**
+ * The variables of the theme as Tailwind writes them, with functions such as `--spacing(3)` replaced.
+ * It doesn't write those of `@theme reference`, so these have no value. Another stylesheet has to write them.
+ */
+export function themeVariables(design: TailwindDesign): Map<string, string | undefined> {
+  const entries = [...design.theme.entries()];
+  // Tailwind replaces the functions in utilities. No class can have this name, because of the space.
+  const name = 'theme variables';
+  design.utilities.static(name, () => entries.flatMap(([property, { value, options }]) =>
+    options & REFERENCE ? [] : [{ kind: 'declaration', property, value, important: false }]));
+  const nodes = design.candidatesToAst([design.theme.prefix ? `${design.theme.prefix}:${name}` : name]).flat();
+  const written = nodes.flatMap(node => node.kind === 'rule' ? node.nodes : []);
+  return new Map([
+    ...entries.map(([property]) => [property, undefined] as const),
+    ...written.flatMap(node => node.kind === 'declaration' ? [[node.property, node.value] as const] : []),
+  ]);
+}
+
 const variables = (names: string): ReadonlySet<string> => new Set(names.trim().split(/\s+/).map(name => `--tw-${name}`));
 
 /** The variables of Tailwind's own classes that have no value on an element unless a class of that element sets them. */
