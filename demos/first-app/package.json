@@ -1,0 +1,20 @@
+{
+  "name": "first-app",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.2",
+  "scripts": {
+    "build": "tsc && blood-react build src/main.tsx --out dist/app.js",
+    "test": "tsc && node --test test/app.test.mjs",
+    "test:native": "node ../../packages/cli/test/quickjs/run.mjs test/app.test.mjs"
+  },
+  "dependencies": {
+    "@blood-react/core": "link:../../packages/core",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@blood-react/cli": "link:../../packages/cli",
+    "@types/react": "19.2.2",
+    "typescript": "5.9.3"
+  }
+}
