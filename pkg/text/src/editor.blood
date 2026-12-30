@@ -238,6 +238,8 @@ pub fn Editor.drag(mut editor: Editor, layout: FieldLayout, x: i64, y: i64) {
         editor.caret = layout.caret_at(x, y)
     } else {
         let (from, to) = editor.unit_at(layout, x, y)
+        // The user can also type while the button is down.
+        editor.pressed = (character_start(editor.text, editor.pressed.0), character_start(editor.text, editor.pressed.1))
         let is_back = from < editor.pressed.0
         editor.anchor = if is_back { editor.pressed.1 } else { editor.pressed.0 }
         editor.caret = if is_back { Caret { at: from, side: .After } } else { Caret { at: std.num.max(to, editor.pressed.1), side: .Before } }
