@@ -375,6 +375,9 @@ jobs:
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
           node adapters/quickjs/run-page.mjs --asan
+          node adapters/quickjs/run-page-races.mjs
+          node adapters/quickjs/run-page-races.mjs --asan
+          node adapters/quickjs/run-page-races.mjs --tsan
 
       - name: React apps with Tailwind classes in QuickJS on the native lane
         shell: bash
