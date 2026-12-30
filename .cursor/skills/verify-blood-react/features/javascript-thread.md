@@ -22,7 +22,7 @@ Preconditions: Use Blood 0.0.23 and Clang 16 or newer. Set `EVIDENCE_DIR` as in 
 
 - **Tests** — Run the command above. Expect 34 passing tests.
 - **Sanitizers** — Run it again with `--asan` and then with `--tsan`. Expect the same 34 tests and no report. The two need separate `--slot` names to run at the same time.
-- **Transport** — Run `corepack pnpm test` in `packages/reconciler`, as described in [Bridge recovery](./bridge-recovery.md). 11 of its tests are in `test/native-transport.test.mjs`.
+- **Transport** — Run `corepack pnpm test` in `packages/reconciler`, as described in [Bridge recovery](./bridge-recovery.md). 13 of its tests are in `test/native-transport.test.mjs`.
 
 ## Gotchas
 
