@@ -1,0 +1,13 @@
+Package {
+    name: "breact.text_check"
+    version: "0.1.0"
+    src: "src"
+    entry: "breact.text_check.main"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["check_open", "check_next", "check_close", "step_open", "step_prepare", "step_run"]
+    }
+    deps: [
+        Dep { name: "breact.text" }
+    ]
+}

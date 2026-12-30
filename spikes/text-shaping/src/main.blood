@@ -1,0 +1,57 @@
+/// Experiment: shapes texts with HarfBuzz and gives them to `pkg/text`. `compare.mjs` runs it.
+namespace breact.text_shaping
+
+/// The first line has the paths of the fonts. After it comes `measure`, or lines with the size in 1/1000 px,
+/// 1 or 0 for kerning, the `letter-spacing` in 1/1000 px, and a text. For each, the widths of the text as a whole and as the sum of its words.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, NoFont, breact.text.Refused, std.Overflow } {
+    provide { Harfbuzz } { run()? }
+    0
+}
+
+priv fn run() needs { std.sys.Stdio, Harfbuzz } fails { std.sys.IoError, std.Malformed, NoFont, breact.text.Refused, std.Overflow } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    let lines = input.lines()
+    let paths = lines[0].split("\t")
+    if lines[1] == "measure" {
+        measure(paths)?
+        return
+    }
+    let shaper = open_all(paths, 16_000)?
+    for i in 1..lines.len() {
+        let fields = lines[i].split("\t")
+        shaper.size = std.num.parse_i64(fields[0])?.to_i32()
+        shaper.has_kerning = fields[1] == "1"
+        shaper.letter_spacing = std.num.parse_i64(fields[2])?.to_i32()
+        let words = breact.text.Words.new()
+        let paragraph = paragraph_of(shaper, mut words, fields[3])?
+        let (_, width) = paragraph.widths()
+        std.sys.Stdio.write_out("${shaper.width_of(fields[3])} $width\n")?
+    }
+}
+
+pub fn open_all(paths: Vec<str>, size: i32) -> Shaper needs { Harfbuzz } fails { NoFont } {
+    let shaper = Shaper { size }
+    for path in paths { shaper.add_font(path)? }
+    shaper
+}
+
+pub fn paragraph_of(shaper: Shaper, mut words: breact.text.Words, text: str) -> breact.text.Paragraph needs { Harfbuzz } fails { breact.text.Refused } {
+    paragraph_with(shaper, mut words, [(0, text.clone())])?
+}
+
+/// All steps from the strings of the spans to a paragraph. Only the words that are not kept are shaped. The first
+/// span is the text itself, and all have the same font.
+pub fn paragraph_with(shaper: Shaper, mut words: breact.text.Words, texts: [(u32, str)]) -> breact.text.Paragraph needs { Harfbuzz } fails { breact.text.Refused } {
+    let content = breact.text.Content.new(.Normal, texts)
+    let count = if texts.is_empty() { 1 } else { texts[texts.len() - 1].0.to_u64() + 1 }
+    let spans: Vec<breact.text.Span> = Vec.filled(count, shaper.span())
+    let clusters = try {
+        words.clusters(content, spans)?
+    } catch {
+        breact.text.Missing { words: missing } => {
+            for word in missing { words.add(word.clone(), shaper.shape(word.text, word.is_right_to_left)) }
+            words.clusters(content, spans) ?? []
+        }
+    }
+    breact.text.Paragraph.new(move content, move spans, shaper.metrics(), clusters)?
+}

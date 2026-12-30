@@ -1,0 +1,66 @@
+/// Times what a layout asks of a text, with real shaping.
+namespace breact.text_shaping
+
+@derive(Copy)
+priv enum Step { FromNothing, Kept, OtherWidth, Keystroke }
+
+priv fn name_of(step: Step) -> str {
+    match step {
+        .FromNothing => "from nothing",
+        .Kept => "words kept",
+        .OtherWidth => "other width",
+        .Keystroke => "one keystroke",
+    }
+}
+
+const SAMPLES: u64 = 1_000
+
+/// Prints one line for each text and step, in nanoseconds.
+priv fn measure(paths: Vec<str>) needs { std.sys.Stdio, Harfbuzz } fails { std.sys.IoError, NoFont, breact.text.Refused } {
+    let before = memory()
+    let start = std.perf.now_ns()
+    let shaper = open_all([paths[0].clone()], 16_000)?
+    let _ = shaper.span()
+    std.sys.Stdio.write_out("first font and first word: ${(std.perf.now_ns() - start) / 1_000} us, ${memory() - before} KiB\n")?
+    std.sys.Stdio.write_out("text\tstep\tsamples\tmin\tmedian\tp99\tmax\n")?
+    for (name, text, spans) in breact.text_check.timed_texts() {
+        for step in [Step.FromNothing, .Kept, .OtherWidth, .Keystroke] {
+            let times = sample(shaper, text, spans, step)?
+            times.sort()
+            let last = times.len() - 1
+            std.sys.Stdio.write_out("$name\t${name_of(step)}\t${times.len()}\t${times[0]}\t${times[last / 2]}\t${times[last * 99 / 100]}\t${times[last]}\n")?
+        }
+    }
+    for path in paths[1..paths.len()] {
+        let parts = path.split("/")
+        let name = parts[parts.len() - 1].clone()
+        let before_font = memory()
+        let opened = std.perf.now_ns()
+        shaper.add_font(path)?
+        let _ = shaper.width_of("日本語")
+        std.sys.Stdio.write_out("$name: ${(std.perf.now_ns() - opened) / 1_000} us, ${memory() - before_font} KiB\n")?
+    }
+}
+
+priv fn sample(shaper: Shaper, text: str, spans: u64, step: Step) -> Vec<u64> needs { Harfbuzz } fails { breact.text.Refused } {
+    let times: Vec<u64> = []
+    let words = breact.text.Words.new()
+    let paragraph = paragraph_with(shaper, mut words, breact.text_check.cut(text, spans))?
+    for i in 0..SAMPLES {
+        let width: i64 = if i % 2 == 0 { 300_000 } else { 400_000 }
+        // Each keystroke makes a word that was not there before.
+        let typed = breact.text_check.cut(breact.text_check.with_keystroke(text, i), spans)
+        let same = breact.text_check.cut(text, spans)
+        if step is .FromNothing { words = breact.text.Words.new() }
+        let start = std.perf.now_ns()
+        match step {
+            .OtherWidth => {}
+            .Keystroke => { paragraph = paragraph_with(shaper, mut words, typed)? }
+            _ => { paragraph = paragraph_with(shaper, mut words, same)? }
+        }
+        let height = paragraph.lines(width, .None).height
+        times.push(std.perf.now_ns() - start)
+        assert height > 0
+    }
+    times
+}
