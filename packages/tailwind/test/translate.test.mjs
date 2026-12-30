@@ -334,6 +334,7 @@ test('utilities of the app', async () => {
     @utility strong-grid { display: grid !important; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
     @utility local { --number: 5px; width: var(--number); }
     @utility escaped { --b\\61se: 5px; w\\69 DTH: var(--bas\\65); Height: 1Fr; width x: 6px; }
+    @utility own-style { --tw-border-style: 37px; --tw-mine: solid; border-style: solid; width: 5px; }
     @utility preset { --tw-border-style: initial; display: var(--tw-border-style, grid); }
     @utility escaped-words { --number: \\69nitial; w\\69 dth: var(--number, 7px); display: fl\\65 x; opacity: s\\69n(1); border-style: n\\6fne; border-top-width: 2px; }
     @utility kelvin { bac\u212aground-color: red; display: bloc\u212a; }
@@ -364,11 +365,13 @@ test('utilities of the app', async () => {
   assert.deepEqual(reasons('leading-6!'), Array(2).fill('V1 has no !important'));
   assert.deepEqual([width('aside'), reasons('aside', own)], [[['height', 5000]], ['V1 has no !important']]);
   // Children inherit it, unlike the ones that Tailwind registers.
+  // Children inherit both, as nothing registers them here.
+  assert.deepEqual([width('own-style'), reasons('own-style', own)], [[['width', 5000]], ['V1 has no CSS variables', 'V1 has no CSS variables']]);
   assert.deepEqual([width('beside'), reasons('beside', own)], [[['height', 5000]], ['V1 has no CSS variables']]);
   assert.deepEqual(reasons('leading-6'), []);
   assert.deepEqual(width('local'), [['width', 5000]]);
   // `border` on any element makes `solid` of `initial`.
-  assert.deepEqual(reasons('preset', own), ['V1 has no CSS variables, and other classes of the page can change --tw-border-style']);
+  assert.deepEqual(reasons('preset', own), ['V1 has no CSS variables', 'V1 has no CSS variables, and other classes of the page can change --tw-border-style']);
   assert.deepEqual(width('escaped'), [['width', 5000]]);
   assert.deepEqual(width('escaped-words'), [
     ['width', 7000], ['display', 2], ['border-top-width', 0], ['border-right-width', 0], ['border-bottom-width', 0], ['border-left-width', 0],

@@ -115,8 +115,6 @@ function collectBlocks(nodes: readonly CssNode[], around: Omit<Block, 'declarati
 type UnplacedRule = Omit<StyleRule, 'order'>;
 type Context = Pick<Variables, 'theme' | 'registered'>;
 const NO_IMPORTANT = 'V1 has no !important';
-/** The only variable that Tailwind sets in classes that work, and does not register there: `border-dashed` sets it, and `border` registers it. */
-const BORDER_STYLE = '--tw-border-style';
 
 type Report = (declaration: Declaration, reason: string) => void;
 
@@ -154,7 +152,7 @@ function translateDeclarations(
     if (property.startsWith('--')) {
       if (important) report(declaration, NO_IMPORTANT);
       else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
-      else if (!context.registered.has(property) && property !== BORDER_STYLE) report(declaration, 'V1 has no CSS variables');
+      else if (!context.registered.has(property) && !isBorderStyle(declaration, declarations)) report(declaration, 'V1 has no CSS variables');
       continue;
     }
     if (important) {
@@ -183,6 +181,11 @@ function translateDeclarations(
   // A hidden border has no width, wherever the rule sets one.
   for (const [property, state] of borders) if (state === 'hidden') entries.set(property, { property, kind: 'milli_px', value: 0 });
   return { conditions, entries: [...entries.values()], links: { sets: own.map(({ property }) => property), reads, borders } };
+}
+
+/** Whether this is the variable of a class such as `border-solid`. Children don't inherit it, but the class that says so is `border`. */
+function isBorderStyle({ property, value }: Declaration, own: readonly Declaration[]): boolean {
+  return property === '--tw-border-style' && own.some(other => other.property === 'border-style' && other.value === value);
 }
 
 /** Whether this is a border that is hidden or not solid somewhere in the class, and that `others` set too. */
