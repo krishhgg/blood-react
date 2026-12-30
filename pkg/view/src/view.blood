@@ -17,6 +17,8 @@ pub struct View {
     priv shown_epoch: u64 = 0
     /// The scene is no longer what it should be, although JavaScript changed nothing.
     pub needs_draw: bool = false
+    /// A box was scrolled in the scene that is there, so it can be shown without a new one.
+    pub has_moved: bool = false
     /// One of `breact.style.CURSOR_*`.
     pub cursor: u32 = breact.style.CURSOR_DEFAULT
 }
@@ -107,7 +109,10 @@ pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time
             let item = view.scene.hit(x, y)
             if view.scroll_field(item, (delta_x, delta_y), phase) { return }
             let epoch = view.epoch()
-            if scroll_by(mut view.user, epoch, mut view.maker.scrollers, mut view.scene, item, (delta_x, delta_y), phase, time) { view.needs_draw = true }
+            if scroll_by(mut view.user, epoch, mut view.maker.scrollers, mut view.scene, item, (delta_x, delta_y), phase, time) {
+                view.needs_draw = true
+                view.has_moved = true
+            }
             return
         }
         .WindowFocus(is_gained) => {

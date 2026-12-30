@@ -290,6 +290,18 @@ test "a chunk waits for a slot, and nothing else ends the wait" {
     }
 }
 
+test "a host that rests is told of what is there to step already" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        assert !runtime.rest { mut _lane => false }
+        runtime.call { mut lane => lane.change_font(2_000, 0) }
+        assert runtime.rest { mut _lane => false }
+        assert runtime.step() is .Font(_)
+        assert !runtime.rest { mut _lane => false }
+        runtime.close()
+    }
+}
+
 test "an id that does not fit reaches no other root" {
     provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
         let runtime = start(1)?

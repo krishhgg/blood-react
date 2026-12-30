@@ -279,6 +279,22 @@ test "dragging selects, a double click takes a word, and shift moves the end" {
     }
 }
 
+test "typing with the button down leaves nothing of the old text for the mouse to select" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let button = breact.wire.POINTER_BUTTON_LEFT
+        on.input(.PointerDown { x: 41_000, y: 5_000, button, clicks: 2, mods: breact.wire.MOD_BUTTON_LEFT })
+        assert selected(on) == (4, 7)
+        on.input(.Edit(.SelectAll))
+        on.input(insert("a"))
+        on.draw()
+        let _ = on.read()
+        on.input(.PointerMove { x: 60_000, y: 5_000, mods: breact.wire.MOD_BUTTON_LEFT })
+        let (from, to) = selected(on)
+        assert from <= to && to <= 1 && value_of(on, 1) == "a"
+    }
+}
+
 test "copy, cut, paste and undo" {
     provide { breact.text.Shaper.Fixed } {
         let on = form(64)
