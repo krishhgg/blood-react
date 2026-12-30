@@ -224,6 +224,11 @@ jobs:
           demos/first-app/build.sh
           BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 -k "the first app" pkg/app
 
+      - name: The start command on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        run: node packages/cli/test/start-on-mac.mjs
+
       - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
         uses: actions/upload-artifact@v4

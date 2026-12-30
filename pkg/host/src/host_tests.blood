@@ -116,6 +116,8 @@ test "a key is a key first, and then text or a command if a field has the focus"
         window.drive_key(KEY_DOWN, 14, "e")
         window.drive_key(KEY_DOWN, 51, "\u{7F}", 0, true)
         window.drive_key(KEY_DOWN, 123, "\u{F702}", OPTION | SHIFT)
+        window.drive_key(KEY_DOWN, 126, "\u{F700}", OPTION | SHIFT)
+        window.drive_key(KEY_DOWN, 125, "\u{F701}", OPTION | SHIFT)
         window.drive_key(KEY_DOWN, 36, "\r")
         window.drive_key(KEY_DOWN, 48, "\t")
         expect(window.inputs(), [
@@ -127,6 +129,10 @@ test "a key is a key first, and then text or a command if a field has the focus"
             .Edit(.Delete(.Back)),
             .KeyDown { key: "ArrowLeft", code: "ArrowLeft", mods: 5, is_repeat: false },
             .Edit(.Move { by: .WordLeft, extends: true }),
+            .KeyDown { key: "ArrowUp", code: "ArrowUp", mods: 5, is_repeat: false },
+            .Edit(.Move { by: .ParagraphBack, extends: true }),
+            .KeyDown { key: "ArrowDown", code: "ArrowDown", mods: 5, is_repeat: false },
+            .Edit(.Move { by: .ParagraphForward, extends: true }),
             .KeyDown { key: "Enter", code: "Enter", mods: 0, is_repeat: false },
             .Edit(.NewLine),
             .KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false },
@@ -541,6 +547,13 @@ test "a visible window gets the focus, each input once, and the frames of the di
         let start = std.perf.now_ns()
         while std.perf.now_ns() - start < 500_000_000 { window.wait(100) }
         let without = NativeView.frames(window.view) - before
+        // The first frame waits for the renderer to start, so it says nothing about the pace.
+        let start = std.perf.now_ns()
+        let size = window.size()
+        painter.paint(a_button(), size.scale, size.device_width, size.device_height)
+        let has_first = window.draw(mut painter) is .Ok(.Drawn)
+        let first = (std.perf.now_ns() - start) / 1000
+        window.wait(100)
         let (drawn, longest) = (0u32, 0u64)
         let before = NativeView.frames(window.view)
         let start = std.perf.now_ns()
@@ -569,13 +582,12 @@ test "a visible window gets the focus, each input once, and the frames of the di
         window.type_key(KEY_E)
         let keys = window.real_inputs(11)
 
-        let size = window.size()
         // The virtual display of a CI runner has a rate of its own. Any other one has at least 60 frames a second.
         let least: u32 = if is_virtual { 1 } else { 15 }
         let keeps_up = drawn + 2 >= ticks && drawn >= least && (ticks + 2) * 4 >= without * 3
-        let frames = "display link: $has_link, in 500 ms $without frames without drawing, then $ticks and $drawn drawn, at most ${longest / 1000} us each"
+        let frames = "display link: $has_link, in 500 ms $without frames without drawing, then $first us for the first one, then $ticks and $drawn drawn, at most ${longest / 1000} us each"
         provide { std.sys.Host } { std.sys.Stdio.eprintln(frames) }
-        std.test.assert_msg(focus == [.WindowFocus(true)] && has_link && keeps_up && idle <= 8 && is_saved,
+        std.test.assert_msg(focus == [.WindowFocus(true)] && has_link && has_first && keeps_up && idle <= 8 && is_saved,
             "focus: $focus, $frames, then $idle in 300 ms, picture: $is_saved, $size. Is the screen on and unlocked? Then: $pointer, $keys")
         expect(pointer, [
             .PointerDown { x: 100_000, y: 90_000, button: 1, clicks: 1, mods: 0x10 },

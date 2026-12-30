@@ -26,7 +26,7 @@ enum { PHASE_NONE, PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED, PHASE_MOMENTUM };
 
 // Motions, in the order of `breact.text.Motion`.
 enum { LEFT, RIGHT, BACK, FORWARD, UPWARD, DOWNWARD, WORD_LEFT, WORD_RIGHT, WORD_BACK, WORD_FORWARD, LINE_LEFT, LINE_RIGHT,
-       LINE_START, LINE_END, PARAGRAPH_START, PARAGRAPH_END, TEXT_START, TEXT_END };
+       LINE_START, LINE_END, PARAGRAPH_START, PARAGRAPH_END, TEXT_START, TEXT_END, PARAGRAPH_BACK, PARAGRAPH_FORWARD };
 
 static const struct { const char *selector; int edit, motion; } COMMANDS[] = {
     { "moveLeft:", EDIT_MOVE, LEFT },
@@ -63,8 +63,8 @@ static const struct { const char *selector; int edit, motion; } COMMANDS[] = {
     { "moveToEndOfLineAndModifySelection:", EDIT_EXTEND, LINE_END },
     { "moveToBeginningOfParagraphAndModifySelection:", EDIT_EXTEND, PARAGRAPH_START },
     { "moveToEndOfParagraphAndModifySelection:", EDIT_EXTEND, PARAGRAPH_END },
-    { "moveParagraphBackwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_START },
-    { "moveParagraphForwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_END },
+    { "moveParagraphBackwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_BACK },
+    { "moveParagraphForwardAndModifySelection:", EDIT_EXTEND, PARAGRAPH_FORWARD },
     { "moveToBeginningOfDocumentAndModifySelection:", EDIT_EXTEND, TEXT_START },
     { "moveToEndOfDocumentAndModifySelection:", EDIT_EXTEND, TEXT_END },
     { "deleteBackward:", EDIT_DELETE, BACK },

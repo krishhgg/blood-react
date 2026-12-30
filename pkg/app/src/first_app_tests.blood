@@ -6,7 +6,7 @@ namespace breact.app
 /// Which letter a glyph of a face is.
 priv struct Letters { known: Map<(u32, u32), str> }
 
-priv const LETTERS: str = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 . , ? + − - …"
+priv const LETTERS: str = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 . , ? + − - … に 日 本"
 
 /// Knows all fonts that the app has asked for so far.
 priv fn Letters.new() -> Letters needs { breact.text.Shaper } {
@@ -51,10 +51,13 @@ priv fn App.text_at(app: App, letters: Letters, text: str) -> Seen needs { std.t
     Seen { text: "", x: 0.0, y: 0.0 }
 }
 
-/// The color that the window shows next to a text, as red, green and blue. It is in the button of the text.
-priv fn App.color_beside(app: App, seen: Seen) -> (u8, u8, u8) needs { ui.WindowHost } {
+/// The color that the window shows next to a text. It is in the button of the text.
+priv fn App.color_beside(app: App, seen: Seen) -> (u8, u8, u8) needs { ui.WindowHost } { app.color_at(seen.x - 6.0, seen.y - 4.0) }
+
+/// Red, green and blue.
+priv fn App.color_at(app: App, x: f64, y: f64) -> (u8, u8, u8) needs { ui.WindowHost } {
     let px = app.size.scale.to_f64() / 1000.0
-    let (x, y) = (((seen.x - 6.0) * px).to_u64(), ((seen.y - 4.0) * px).to_u64())
+    let (x, y) = ((x * px).to_u64(), (y * px).to_u64())
     let at = (y * app.size.device_width.to_u64() + x) * 4
     let pixels = app.window.read_pixels()
     (pixels[at + 2], pixels[at + 1], pixels[at])
@@ -68,6 +71,10 @@ priv const SLATE_200: (u8, u8, u8) = (0xE2, 0xE8, 0xF0)
 priv const SLATE_300: (u8, u8, u8) = (0xCA, 0xD5, 0xE2)
 priv const SLATE_400: (u8, u8, u8) = (0x90, 0xA1, 0xB9)
 
+/// The texts of the first app that stay, and those after the counter.
+priv const HEAD: str = "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−"
+priv const FIELD: str = "$HEAD|-2|+"
+
 test "the first app" {
     let (path, pictures, is_hidden) = provide { std.sys.SystemEnv } { (asked("BREACT_FIRST_APP"), asked("BREACT_PICTURES"), asked("BREACT_RUN_VISIBLE_TESTS") != "1") }
     if !is_mac() || path == "" { return }
@@ -78,7 +85,7 @@ test "the first app" {
         app.window.drive_clipboard()
         assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
         let letters = Letters.new()
-        app.expect(letters, "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−|0|+|Add|Nothinghereyet.")
+        app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
         assert pictures == "" || app.window.screenshot("$pictures/1-start.png")
 
         // The counter, with the colors for hover and press.
@@ -92,10 +99,74 @@ test "the first app" {
         assert pictures == "" || app.window.screenshot("$pictures/2-pressed.png")
         app.window.drive_mouse(breact.host.MOUSE_UP, more.x, more.y)
         app.expect_color(more, SLATE_300)
-        app.expect(letters, "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−|1|+|Add|Nothinghereyet.")
+        app.expect(letters, "$HEAD|1|+|Whatisnext?|Add|Nothinghereyet.")
         for _ in 0..3 { app.click(less) }
-        app.expect(letters, "Firstapp|ReactandTailwind,drawnbynativecode.|Counter|−|-2|+|Add|Nothinghereyet.")
+        app.expect(letters, "$HEAD|-2|+|Whatisnext?|Add|Nothinghereyet.")
         app.expect_color(more, SLATE_200)
+
+        // Entries, with the button and with Enter.
+        let field = app.text_at(letters, "Whatisnext?")
+        app.click(field)
+        app.type_text("Milk")
+        app.expect(letters, "$FIELD|Milk|Add|Nothinghereyet.")
+        app.click(app.text_at(letters, "Add"))
+        app.expect(letters, "$FIELD|Whatisnext?|Add|Milk|Remove")
+        app.click(field)
+        app.type_text("Eggz")
+        app.press(51, "\u{7F}")
+        app.type_text("s")
+        app.expect(letters, "$FIELD|Eggs|Add|Milk|Remove")
+        assert pictures == "" || app.window.screenshot("$pictures/3-typed.png")
+        app.press(36, "\r")
+        app.expect(letters, "$FIELD|Whatisnext?|Add|Milk|Remove|Eggs|Remove")
+
+        // An input method.
+        app.window.drive_preedit("に", 1, 1)
+        app.expect(letters, "$FIELD|に|Add|Milk|Remove|Eggs|Remove")
+        app.window.drive_insert("日本")
+        app.expect(letters, "$FIELD|日本|Add|Milk|Remove|Eggs|Remove")
+
+        // The clipboard, which is not the one of the user.
+        app.press(0, "a", breact.host.COMMAND)
+        app.expect_selection(field)
+        app.press(7, "x", breact.host.COMMAND)
+        app.expect(letters, "$FIELD|Whatisnext?|Add|Milk|Remove|Eggs|Remove")
+        app.press(9, "v", breact.host.COMMAND)
+        app.press(9, "v", breact.host.COMMAND)
+        app.press(36, "\r")
+        app.expect(letters, "$FIELD|Whatisnext?|Add|Milk|Remove|Eggs|Remove|日本日本|Remove")
+        assert pictures == "" || app.window.screenshot("$pictures/4-added.png")
+
+        // Most of them are below the edge of the window. The wheel brings the last one up, and a click there meets it.
+        for i in 1..21 {
+            app.type_text("$i")
+            app.press(36, "\r")
+        }
+        // The keys come in their order, so all entries are there then. The scene has only those that can be seen.
+        app.type_text("end")
+        app.expect_last(letters, "10|Remove")
+        assert app.run_until({ app => app.shown(letters).starts_with("$FIELD|end|Add|Milk|Remove") }) is .None
+        let first = app.text_at(letters, "Milk")
+        app.window.drive_wheel(first.x, first.y, 0, -100, 1)
+        app.window.drive_wheel(first.x, first.y, 0, -100, 2)
+        app.window.drive_wheel(first.x, first.y, 0, 0, 4)
+        app.expect_place(letters, Seen { text: "Milk", x: first.x, y: first.y - 200.0 })
+        app.window.drive_wheel(first.x, first.y, 0, -5_000, 1)
+        app.window.drive_wheel(first.x, first.y, 0, 0, 4)
+        app.expect_last(letters, "20|Remove")
+        assert pictures == "" || app.window.screenshot("$pictures/5-scrolled.png")
+        let removes = [seen.clone() for seen in app.texts(letters) if seen.text == "Remove"]
+        app.click(removes[removes.len() - 1])
+        app.expect_last(letters, "19|Remove")
+        app.window.drive_wheel(first.x, first.y, 0, 5_000, 1)
+        app.window.drive_wheel(first.x, first.y, 0, 0, 4)
+        app.expect_place(letters, first)
+
+        // The first one goes, and the next takes its place.
+        app.click(app.text_at(letters, "Remove"))
+        app.expect_place(letters, Seen { text: "Eggs", x: first.x, y: first.y })
+        assert !app.shown(letters).contains("Milk")
+        assert pictures == "" || app.window.screenshot("$pictures/6-removed.png")
         assert app.take_lines() == []
     }
 }
@@ -107,6 +178,26 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
     std.test.assert_msg(end is .None && app.shown(letters) == expected, "$end: ${app.shown(letters)}, but not $expected")
 }
 
+priv fn App.expect_last(mut app: App, letters: Letters, expected: str)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let end = app.run_until({ app => !app.is_due && app.shown(letters).ends_with(expected) })
+    std.test.assert_msg(end is .None && app.shown(letters).ends_with(expected), "$end: ${app.shown(letters)}, but not $expected at the end")
+}
+
+/// Waits until a text is where it should be.
+priv fn App.expect_place(mut app: App, letters: Letters, expected: Seen)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let end = app.run_until({ app => !app.is_due && app.has(letters, expected) })
+    std.test.assert_msg(end is .None && app.has(letters, expected), "$end: ${app.texts(letters)}, but not $expected")
+}
+
+priv fn App.has(app: App, letters: Letters, expected: Seen) -> bool {
+    for seen in app.texts(letters) {
+        if seen.text == expected.text && seen.x == expected.x && seen.y - expected.y < 0.01 && expected.y - seen.y < 0.01 { return true }
+    }
+    false
+}
+
 priv fn App.shown(app: App, letters: Letters) -> str { std.text.join([seen.text.clone() for seen in app.texts(letters)], "|") }
 
 priv fn App.expect_color(mut app: App, beside: Seen, expected: (u8, u8, u8))
@@ -115,6 +206,31 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
     while app.color_beside(beside) != expected && std.perf.now_ns() < end { assert app.turn(1_000) is .None }
     let found = app.color_beside(beside)
     std.test.assert_msg(found == expected, "beside ${beside.text}: $found, but not $expected")
+}
+
+/// Waits until the text that starts where `seen` does is selected, in a color of the system.
+priv fn App.expect_selection(mut app: App, seen: Seen)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let (focused, other) = breact.host.selection_colors()
+    let end = std.perf.now_ns() + 10_000_000_000
+    let found = 0u32
+    while std.perf.now_ns() < end {
+        let (red, green, blue) = app.color_at(seen.x + 2.0, seen.y + 2.5)
+        found = red.to_u32() << 24 | green.to_u32() << 16 | blue.to_u32() << 8 | 0xFF
+        if found == focused || found == other { return }
+        assert app.turn(1_000) is .None
+    }
+    std.test.assert_msg(false, "$found is no color of a selection: $focused, $other")
+}
+
+priv fn App.press(app: App, code: u32, text: str, flags: u64 = 0) needs { breact.host.NativeDriver } {
+    app.window.drive_key(breact.host.KEY_DOWN, code, text, flags)
+    app.window.drive_key(breact.host.KEY_UP, code, text, flags)
+}
+
+/// Only ASCII.
+priv fn App.type_text(app: App, text: str) needs { breact.host.NativeDriver } {
+    for i in 0..text.len() { app.press(0, text[i..i + 1]) }
 }
 
 priv fn App.click(app: App, on: Seen) needs { breact.host.NativeDriver } {
