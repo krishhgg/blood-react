@@ -54,12 +54,13 @@ const listSteps = [
 export const APPS = [
   {
     entry: 'demos/first-app/src/main.tsx', record: 'first-app.json', size: [800, 600], steps,
-    pictures: { 'the app has started': 'started.png', 'scrolled the list': 'scrolled.png', 'a narrow window': 'narrow.png' },
+    pictures: { 'the app has started': 'started.png' },
     not_yet: { step: 'typed a text', why: 'no typing into fields' },
     findings: {},
   },
   {
-    entry: 'demos/first-app/test/full-list.tsx', record: 'full-list.json', size: [800, 600], steps: listSteps, pictures: {},
+    entry: 'demos/first-app/test/full-list.tsx', record: 'full-list.json', size: [800, 600], steps: listSteps,
+    pictures: { 'scrolled the list': 'scrolled.png', 'a narrow window': 'narrow.png' },
     findings: {
       'Tab after the focused button is gone': { what: 'Tab begins at the top of the page, and not where the button was', looks: /\(button\): fill / },
       'Tab to an entry out of sight': { what: 'the list does not scroll to the focus', looks: /: rect / },

@@ -50,6 +50,14 @@ pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { 
     if !session.page.is_open() { session.notes.push("the root is closed") }
 }
 
+/// Waits until nothing changes by itself any more, such as scroll bars that fade.
+pub fn Session.rest(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
+    while session.page.next_turn() is .Some(_) {
+        runtime.wait(10_000_000)
+        if session.page.wants_frames(runtime) { session.page.frame(runtime) } else { session.page.turn(runtime) }
+    }
+}
+
 /// Does what the words of a step say, as a window reports it.
 pub fn Session.act(mut session: Session, runtime: breact.js.Runtime, step: str) needs { std.sys.Clock, breact.text.Shaper } fails { std.Malformed, std.Overflow } {
     let words = step.split(" ")

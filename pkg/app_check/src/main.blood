@@ -38,7 +38,10 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, brea
                 session.notes.clear()
                 std.sys.Stdio.write_out("done\n")?
             }
-            "draw" => std.sys.Stdio.write_out("${picture_of(session.page.scene())}\n")?,
+            "draw" => {
+                session.rest(runtime)
+                std.sys.Stdio.write_out("${picture_of(session.page.scene())}\n")?
+            }
             _ => {
                 session.act(runtime, step)?
                 session.settle(runtime)

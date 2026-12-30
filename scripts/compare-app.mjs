@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readPng, writePng } from '../pkg/app_check/web/png.mjs';
 import { APPS } from '../pkg/app_check/web/steps.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
 
@@ -81,6 +82,29 @@ function compareNodes(lines, nodes) {
   return wrong;
 }
 
+/** Pixels may differ this much in a channel, of 255. */
+const TOLERANCE_OF_PIXELS = 3;
+
+/** The pixels that differ, all in one line. */
+function comparePictures(line, file) {
+  const [, width, height, hex] = line.split(' ');
+  const found = Buffer.from(hex, 'hex');
+  const expected = readPng(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file)));
+  if (process.env.PICTURES) fs.writeFileSync(path.join(process.env.PICTURES, file), writePng({ width: Number(width), height: Number(height), rgb: found }));
+  if (expected.width !== Number(width) || expected.height !== Number(height)) return [`the picture has ${width} x ${height} px, in Chromium ${expected.width} x ${expected.height}`];
+  const wrong = [];
+  let most = 0;
+  for (let i = 0; i < expected.width * expected.height; i++) {
+    const difference = Math.max(...[0, 1, 2].map((channel) => Math.abs(found[i * 3 + channel] - expected.rgb[i * 3 + channel])));
+    most = Math.max(most, difference);
+    if (difference > TOLERANCE_OF_PIXELS) wrong.push(i);
+  }
+  console.log(`${file}: the largest difference of a px is ${most} of 255`);
+  if (wrong.length === 0) return [];
+  const [columns, rows] = [wrong.map((i) => i % expected.width), wrong.map((i) => Math.floor(i / expected.width))];
+  return [`${wrong.length} px differ from ${file}, by ${most} at most, from ${Math.min(...columns)},${Math.min(...rows)} to ${Math.max(...columns)},${Math.max(...rows)}`];
+}
+
 /** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
 function addSurroundings(nodes) {
   let window = null;
@@ -95,21 +119,23 @@ function addSurroundings(nodes) {
 }
 
 /** Whether every step is as in Chromium, but for the known mistakes, which must be there. */
-function compareApp(program, { entry, record: file, not_yet: notYet, findings }, dir) {
+function compareApp(program, { entry, record: file, pictures, not_yet: notYet, findings }, dir) {
   const { browser, size, steps: all } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'pkg/app_check', file), 'utf8'));
   const steps = notYet ? all.slice(0, all.findIndex(({ name }) => name === notYet.step)) : all;
   const app = path.join(dir, `${file}.js`);
   execFileSync(process.execPath, [path.join(REPO_ROOT, 'packages/cli/dist/packages/cli/src/main.js'), 'build', path.join(REPO_ROOT, entry), '--out', app], { stdio: 'inherit' });
-  const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ actions }) => [...actions.map((action) => action.flat().join(' ')), 'look'])].join('\n'));
+  const words = Buffer.from([`size ${size.join(' ')}`, ...steps.flatMap(({ name, actions }) => [...actions.map((action) => action.flat().join(' ')), ...(pictures[name] ? ['draw'] : []), 'look'])].join('\n'));
   const length = Buffer.alloc(4);
   length.writeUInt32LE(words.length);
-  const run = spawnSync(program, { input: Buffer.concat([length, words, fs.readFileSync(app)]), encoding: 'utf8', timeout: 55_000 });
+  const run = spawnSync(program, { input: Buffer.concat([length, words, fs.readFileSync(app)]), encoding: 'utf8', maxBuffer: 2 ** 26, timeout: 55_000 });
   if (run.status !== 0) throw new Error(`the program ended with ${run.signal ?? run.status}\n${run.stderr}`);
   const looks = run.stdout.split('done\n').slice(0, -1).map((text) => text.trimEnd().split('\n'));
   let failed = 0;
   let count = 0;
   steps.forEach(({ name, nodes }, i) => {
+    const picture = pictures[name] && looks[i].shift();
     const differences = compareNodes(looks[i], addSurroundings(nodes));
+    if (picture) differences.push(...comparePictures(picture, pictures[name]));
     const known = findings[name];
     const unknown = known ? differences.filter((each) => !known.looks.test(each)) : differences;
     if (known && differences.length === 0) unknown.push(`as in Chromium now, so this is no finding any more: ${known.what}`);
