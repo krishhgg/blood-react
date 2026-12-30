@@ -3,11 +3,13 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "breact.app_check.main"
-    caps: [.Clock, .Scheduler, .Stdio]
+    caps: [.Clock, .Env, .Scheduler, .Stdio]
     deps: [
         Dep { name: "breact.core" }
         Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
         Dep { name: "breact.layout" }
+        Dep { name: "breact.paint" }
+        Dep { name: "breact.paint_check", allow_ffi: true, caps: [.Env, .Scheduler, .Stdio] }
         Dep { name: "breact.scene" }
         Dep { name: "breact.text" }
         Dep { name: "breact.view" }

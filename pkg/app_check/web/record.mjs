@@ -14,7 +14,8 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { openPage } from '../../../packages/tailwind/test/browser.mjs';
 import { testFont } from './font.mjs';
-import { SIZE, steps } from './steps.mjs';
+import { readPng, writePng } from './png.mjs';
+import { PICTURES, SIZE, steps } from './steps.mjs';
 
 const REPO = join(import.meta.dirname, '../../..');
 const RECORD = join(import.meta.dirname, '../first-app.json');
@@ -87,7 +88,7 @@ function placeOf(name) {
 const executable = process.argv[2];
 if (!executable) throw new Error('usage: node pkg/app_check/web/record.mjs CHROMIUM');
 const profile = fs.mkdtempSync(join(os.tmpdir(), 'app-chromium-'));
-const page = await openPage(executable, profile);
+const page = await openPage(executable, profile, ['--disable-lcd-text']);
 try {
   const { send, evaluate } = page;
   let [width, height] = SIZE;
@@ -130,12 +131,13 @@ try {
     }
     const title = await evaluate('document.title');
     if (title) throw new Error(title);
+    const picture = PICTURES[name];
+    if (picture) fs.writeFileSync(join(import.meta.dirname, '..', picture), writePng(readPng(Buffer.from((await send('Page.captureScreenshot')).data, 'base64'))));
     record.push({ name, actions: done, nodes: await evaluate(`(${look})()`) });
   }
   const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
   const lines = record.map(({ name, actions, nodes }) => `    {"name": ${JSON.stringify(name)}, "actions": ${JSON.stringify(actions)}, "nodes": [\n${nodes.map(node => `      ${JSON.stringify(node)}`).join(',\n')}\n    ]}`);
   fs.writeFileSync(RECORD, `{\n  "browser": ${JSON.stringify(browser)},\n  "size": ${JSON.stringify(SIZE)},\n  "steps": [\n${lines.join(',\n')}\n  ]\n}\n`);
-  if (process.argv[3]) fs.writeFileSync(process.argv[3], Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
   console.log(`ok: recorded ${record.length} steps from ${browser}`);
 } finally {
   await page.close();

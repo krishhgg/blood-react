@@ -3,6 +3,13 @@
 /** Of the window, in px. */
 export const SIZE = [800, 600];
 
+/** The steps after which the pixels are compared too, with the files for them. */
+export const PICTURES = {
+  'the app has started': 'started.png',
+  'scrolled the list': 'scrolled.png',
+  'a narrow window': 'narrow.png',
+};
+
 const click = name => [['point', name], ['press'], ['release']];
 const add = text => [['type', text], ['enter']];
 

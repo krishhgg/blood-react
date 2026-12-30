@@ -43,3 +43,29 @@ pub layer TestFont: breact.text.Shaper {
 priv fn parts_of(font: u32) -> (i32, i32) { ((font >> 20).to_i32() * 1_000, (font & 65_535).to_i32() - SPACING_ZERO) }
 
 priv fn whole_px(length: i32) -> i32 { (length + 500) / 1_000 * 1_000 }
+
+/// The block that every letter is, as in web/font.mjs. All in thousandths of the size, `BLOCK_TOP` above the baseline.
+const BLOCK_LEFT: f64 = 50.0
+const BLOCK_RIGHT: f64 = 450.0
+const BLOCK_TOP: f64 = 700.0
+
+pub layer TestGlyphs: breact.paint.GlyphSource {
+    fn shade(red: u8, green: u8, blue: u8) -> u32 { 0 }
+
+    fn mask(face: u32, id: u32, scale: u32, place: u32, shade: u32, mut pixels: Vec<u8>) -> breact.paint.Mask {
+        let em = parts_of(face).0.to_f64() * scale.to_f64() / 1_000_000.0
+        let from = place.to_f64() / 4.0
+        let (left, right) = (from + em * BLOCK_LEFT / 1_000.0, from + em * BLOCK_RIGHT / 1_000.0)
+        let height = em * BLOCK_TOP / 1_000.0
+        let (first, last, rows) = (left.floor(), right.ceil(), height.ceil())
+        for row in 0..rows.to_u32() {
+            let down = std.num.min(height - (rows - 1.0 - row.to_f64()), 1.0)
+            for column in 0..(last - first).to_u32() {
+                let x = first + column.to_f64()
+                let across = std.num.min(right, x + 1.0) - std.num.max(left, x)
+                pixels.push((down * across * 255.0 + 0.5).to_u8())
+            }
+        }
+        breact.paint.Mask { left: first.to_i32(), top: 0 - rows.to_i32(), width: (last - first).to_u32(), height: rows.to_u32() }
+    }
+}
