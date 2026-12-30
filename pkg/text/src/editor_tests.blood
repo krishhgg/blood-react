@@ -1,0 +1,551 @@
+/// Letters are 8 px wide and lines 20 px high.
+namespace breact.text
+
+const WIDE: i64 = 1_000_000
+
+/// An editor with its lines, which are made anew after each step.
+priv struct Desk {
+    editor: Editor
+    words: Words
+    width: i64 = 1_000_000
+}
+
+priv fn Desk.layout(mut desk: Desk) -> FieldLayout needs { Shaper } {
+    let span = Shaper.span(Shaper.font(FontRequest { families: "", size: 16_000 }))
+    FieldLayout.new(mut desk.words, desk.editor.text, span, .Left, desk.editor.is_multiline, desk.width)
+}
+
+priv fn Desk.go(mut desk: Desk, motion: Motion, extends: bool) needs { Shaper } {
+    let layout = desk.layout()
+    desk.editor.move_by(layout, motion, extends)
+}
+
+priv fn Desk.delete(mut desk: Desk, motion: Motion) needs { Shaper } {
+    let layout = desk.layout()
+    desk.editor.delete(layout, motion)
+}
+
+/// In px.
+priv fn Desk.press(mut desk: Desk, x: i64, y: i64, clicks: u32, extends: bool) needs { Shaper } {
+    let layout = desk.layout()
+    desk.editor.press(layout, x * 1_000, y * 1_000, clicks, extends)
+}
+
+priv fn Desk.drag(mut desk: Desk, x: i64, y: i64) needs { Shaper } {
+    let layout = desk.layout()
+    desk.editor.drag(layout, x * 1_000, y * 1_000)
+}
+
+/// The text with `[` at the anchor and `|` at the caret, or only the caret.
+priv fn Desk.shown(desk: Desk) -> str {
+    let Editor { text, anchor, caret, .. } = desk.editor
+    let (from, to) = desk.editor.selection()
+    if from == to { return "${text[0..from]}|${text[from..text.len()]}" }
+    let (first, last) = if anchor < caret.at { ("[", "|") } else { ("|", "[") }
+    "${text[0..from]}$first${text[from..to]}$last${text[to..text.len()]}"
+}
+
+/// A desk from what `shown` gives.
+priv fn desk_of(shown: str, is_multiline: bool) -> Desk {
+    let caret = shown.find("|") ?? { 0 }
+    let anchor = shown.find("[") ?? { caret }
+    let desk = Desk { editor: Editor.new(shown.replace("|", "").replace("[", ""), is_multiline), words: Words.new() }
+    desk.editor.select(if anchor > caret { anchor - 1 } else { anchor }, if caret > anchor { caret - 1 } else { caret })
+    desk
+}
+
+priv fn moved(shown: str, motion: Motion, extends: bool) -> str needs { Shaper } {
+    let desk = desk_of(shown, true)
+    desk.go(motion, extends)
+    desk.shown()
+}
+
+priv fn deleted(shown: str, motion: Motion) -> str needs { Shaper } {
+    let desk = desk_of(shown, true)
+    desk.delete(motion)
+    desk.shown()
+}
+
+test "a caret moves by character, word, line, paragraph and text" {
+    provide { Shaper.Fixed } {
+        assert moved("ab|c", .Left, false) == "a|bc" && moved("ab|c", .Right, false) == "abc|"
+        assert moved("|abc", .Left, false) == "|abc" && moved("abc|", .Right, false) == "abc|"
+        // A character with its marks is one.
+        assert moved("ae\u{301}|", .Back, false) == "a|e\u{301}" && moved("|\u{1F44B}\u{1F3FD}x", .Forward, false) == "\u{1F44B}\u{1F3FD}|x"
+        assert moved("ab, cd|", .WordLeft, false) == "ab, |cd" && moved("ab, |cd", .WordLeft, false) == "|ab, cd"
+        assert moved("|ab, cd", .WordRight, false) == "ab|, cd" && moved("ab|, cd", .WordRight, false) == "ab, cd|"
+        assert moved("ab\ncd e|f\ngh", .LineLeft, false) == "ab\n|cd ef\ngh" && moved("ab\nc|d ef\ngh", .LineRight, false) == "ab\ncd ef|\ngh"
+        assert moved("ab\nc|d\ngh", .ParagraphStart, false) == "ab\n|cd\ngh" && moved("ab\nc|d\ngh", .ParagraphEnd, false) == "ab\ncd|\ngh"
+        assert moved("ab\nc|d", .TextStart, false) == "|ab\ncd" && moved("a|b\ncd", .TextEnd, false) == "ab\ncd|"
+    }
+}
+
+test "without shift, a selection gives way to a caret at its edge" {
+    provide { Shaper.Fixed } {
+        for shown in ["a[bc|d", "a|bc[d"] {
+            assert moved(shown, .Left, false) == "a|bcd" && moved(shown, .Right, false) == "abc|d"
+            assert moved(shown, .Back, false) == "a|bcd" && moved(shown, .Forward, false) == "abc|d"
+        }
+        // Of letters from the right, the last one is at the left.
+        let first = "\u{5D0}[\u{5D1}\u{5D2}|\u{5D3}"
+        assert moved(first, .Left, false) == "\u{5D0}\u{5D1}\u{5D2}|\u{5D3}" && moved(first, .Right, false) == "\u{5D0}|\u{5D1}\u{5D2}\u{5D3}"
+        assert moved("ab c[d ef| gh", .WordLeft, false) == "ab |cd ef gh" && moved("ab c|d ef[ gh", .WordRight, false) == "ab cd ef gh|"
+    }
+}
+
+test "with shift, the end of the selection moves, and one to an edge only grows" {
+    provide { Shaper.Fixed } {
+        assert moved("ab|c", .Left, true) == "a|b[c" && moved("a|b[c", .Right, true) == "ab|c"
+        assert moved("ab[c|d", .Left, true) == "ab|cd" && moved("ab|cd", .WordRight, true) == "ab[cd|"
+        assert moved("ab [cd| ef", .LineLeft, true) == "|ab cd[ ef" && moved("ab |cd[ ef", .LineRight, true) == "ab [cd ef|"
+        assert moved("ab |cd[ ef", .TextStart, true) == "|ab cd[ ef"
+        assert moved("a[b\ncd|", .Up, true) == "a[b|\ncd" && moved("a|b\ncd[", .Down, true) == "ab\nc|d["
+    }
+}
+
+test "up and down keep their column over short lines" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("abcd|\ne\nfghij", true)
+        desk.go(.Down, false)
+        assert desk.shown() == "abcd\ne|\nfghij"
+        desk.go(.Down, false)
+        assert desk.shown() == "abcd\ne\nfghi|j"
+        desk.go(.Down, false)
+        assert desk.shown() == "abcd\ne\nfghij|"
+        desk.go(.Up, false)
+        desk.go(.Up, false)
+        assert desk.shown() == "abcd|\ne\nfghij"
+        desk.go(.Up, false)
+        assert desk.shown() == "|abcd\ne\nfghij"
+        // After another motion the column is a new one.
+        desk.go(.Right, false)
+        desk.go(.Down, false)
+        assert desk.shown() == "abcd\ne|\nfghij"
+        desk.go(.Down, false)
+        assert desk.shown() == "abcd\ne\nf|ghij"
+    }
+}
+
+test "a caret between two wrapped lines is on the one that it came from" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("|ab cd", true)
+        desk.width = 30_000
+        desk.go(.LineRight, false)
+        assert desk.shown() == "ab |cd" && desk.layout().caret_box(desk.editor.caret) == CaretBox { x: 24_000, y: 0, height: 20_000 }
+        desk.go(.LineRight, false)
+        assert desk.shown() == "ab |cd"
+        desk.go(.Right, false)
+        desk.go(.LineLeft, false)
+        assert desk.shown() == "ab |cd" && desk.layout().caret_box(desk.editor.caret) == CaretBox { x: 0, y: 20_000, height: 20_000 }
+    }
+}
+
+test "a text area cuts words that are too long for a line, where Chromium 159 does" {
+    provide { Shaper.Fixed } {
+        let wrong = ""
+        for expected in [
+            "abc|def|gh", "ab |cde|fgh|ij |kl", "ab  |cde|fg", "abc|-|def|gh", "ab\u{AD}|cde|fg", "abc|def\n|gh", "a\t|bcd|efg|h", "(ab|cde|f)",
+            "\u{5D0}\u{5D1}\u{5D2}|\u{5D3}\u{5D4}", "ab |\u{5D0}\u{5D1}\u{5D2}|\u{5D3}\u{5D4} |cd", "a\u{A0}b|cde|f", "abc |def|g", "\t|abc|def", "ab    |cd", "a b   |c", "abc|d    |e",
+            // Twice as wide letters. The first one had room after the soft hyphen.
+            "a\u{AD}|\u{FB4A}|\u{FB4A}",
+        ] {
+            let desk = desk_of(expected.replace("|", ""), true)
+            desk.width = 28_000
+            let found = lines_of(desk.layout(), desk.editor.text)
+            if found != expected { wrong.push("expected $expected, found $found\n") }
+        }
+        assert wrong == ""
+        // A line has at least one letter, and an `Input` has one line.
+        let narrow = desk_of("ab", true)
+        narrow.width = 4_000
+        assert lines_of(narrow.layout(), "ab") == "a|b"
+        let input = desk_of("abcdefgh", false)
+        input.width = 28_000
+        assert lines_of(input.layout(), "abcdefgh") == "abcdefgh"
+    }
+}
+
+/// The text with a `|` where a line ends.
+priv fn lines_of(layout: FieldLayout, text: str) -> str {
+    let shown: Vec<str> = []
+    for line in layout.lines.lines {
+        let (from, to) = layout.paragraph.line_range(line)
+        shown.push(text[from..std.num.min(to, text.len())].clone())
+    }
+    std.text.join(shown, "|")
+}
+
+test "the caret of a text area stays inside of its lines" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("abc     |d", true)
+        desk.width = 24_000
+        desk.editor.caret = Caret { at: 8, side: .Before }
+        let layout = desk.layout()
+        assert layout.caret_box(desk.editor.caret) == CaretBox { x: 23_000, y: 0, height: 20_000 }
+        assert layout.scrolled(desk.editor.caret, 0, 0, 24_000, 20_000) == (0, 0)
+    }
+}
+
+test "in an empty text and after the last line end there is a line" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("|", true)
+        assert desk.layout().caret_box(desk.editor.caret) == CaretBox { x: 0, y: 0, height: 20_000 }
+        let _ = desk.editor.new_line()
+        assert desk.shown() == "\n|" && desk.layout().caret_box(desk.editor.caret) == CaretBox { x: 0, y: 20_000, height: 20_000 }
+        desk.go(.Right, false)
+        desk.go(.LineRight, false)
+        assert desk.shown() == "\n|"
+        desk.go(.Up, false)
+        assert desk.shown() == "|\n"
+        desk.press(50, 30, 1, false)
+        assert desk.shown() == "\n|"
+        assert desk.layout().lines.height == 40_000
+    }
+}
+
+test "left and right follow the screen in text of both directions" {
+    provide { Shaper.Fixed } {
+        for text in ["ab \u{5D0}\u{5D1}\u{5D2} cd", "\u{5D0}\u{5D1} 12 \u{5D2}", "ab\n\u{5D0}\u{5D1}\ncd"] {
+            let desk = desk_of("|$text", true)
+            let places: Vec<(i64, i64)> = []
+            loop {
+                let place = desk.layout().caret_box(desk.editor.caret)
+                if places.len() > 0 && places[places.len() - 1] == (place.y, place.x) { break }
+                places.push((place.y, place.x))
+                desk.go(.Right, false)
+            }
+            // One more than there are letters, because each step passes one.
+            let letters: u64 = 0
+            for _ in text.chars() { letters += 1 }
+            assert places.len() == letters + 1
+            for i in 1..places.len() { assert places[i].0 > places[i - 1].0 || places[i].1 == places[i - 1].1 + 8_000 }
+            for i in 0..places.len() {
+                let place = desk.layout().caret_box(desk.editor.caret)
+                assert places[places.len() - 1 - i] == (place.y, place.x)
+                desk.go(.Left, false)
+            }
+        }
+    }
+}
+
+test "in text from the right, words and characters are where the screen shows them" {
+    provide { Shaper.Fixed } {
+        let text = "\u{5D0}\u{5D1} \u{5D2}\u{5D3}"
+        assert moved("|$text", .WordLeft, false) == "\u{5D0}\u{5D1}| \u{5D2}\u{5D3}"
+        assert moved("$text|", .WordRight, false) == "\u{5D0}\u{5D1} |\u{5D2}\u{5D3}"
+        // On the space, at its left and its right half.
+        for x in [17i64, 23] {
+            let desk = desk_of("|$text", true)
+            desk.press(x, 5, 2, false)
+            assert desk.shown() == "\u{5D0}\u{5D1}[ |\u{5D2}\u{5D3}"
+        }
+        // The second letter is twice as wide.
+        let desk = desk_of("|\u{5D0}\u{FB4A}", true)
+        for x in [0i64, 16_000, 24_000] {
+            assert desk.layout().caret_box(desk.editor.caret).x == x
+            desk.go(.Right, false)
+        }
+    }
+}
+
+test "deleting goes as far as the motion, and to an edge at least one character" {
+    provide { Shaper.Fixed } {
+        assert deleted("ab|c", .Back) == "a|c" && deleted("ab|c", .Forward) == "ab|" && deleted("|a", .Back) == "|a"
+        assert deleted("a[b|c", .Back) == "a|c" && deleted("a[b|c", .WordForward) == "a|c"
+        assert deleted("ab cd|", .WordBack) == "ab |" && deleted("|ab cd", .WordForward) == "| cd"
+        assert deleted("ab\ncd|e", .LineStart) == "ab\n|e" && deleted("ab\n|cde", .LineStart) == "ab|cde"
+        assert deleted("a|b\ncd", .ParagraphEnd) == "a|\ncd" && deleted("a|\ncd", .ParagraphEnd) == "a|cd"
+        assert deleted("a\u{1F1E9}\u{1F1EA}|", .Back) == "a|"
+    }
+}
+
+test "clicks select a character, a word or a paragraph, and dragging goes on by the same" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("|ab cde fg\nhi", true)
+        desk.press(19, 5, 1, false)
+        assert desk.shown() == "ab| cde fg\nhi"
+        desk.press(21, 5, 1, false)
+        assert desk.shown() == "ab |cde fg\nhi"
+        desk.drag(41, 5)
+        assert desk.shown() == "ab [cd|e fg\nhi"
+        // The right half of the last letter belongs to the word.
+        desk.press(47, 5, 2, false)
+        assert desk.shown() == "ab [cde| fg\nhi"
+        desk.drag(60, 5)
+        assert desk.shown() == "ab [cde fg|\nhi"
+        desk.drag(3, 5)
+        assert desk.shown() == "|ab cde[ fg\nhi"
+        desk.drag(30, 5)
+        assert desk.shown() == "ab [cde| fg\nhi"
+        desk.press(30, 5, 3, false)
+        assert desk.shown() == "[ab cde fg\n|hi"
+        desk.drag(1, 30)
+        assert desk.shown() == "[ab cde fg\nhi|"
+        desk.press(500, 500, 2, false)
+        assert desk.shown() == "ab cde fg\n[hi|"
+        // An empty last line is a paragraph without letters.
+        let ends = desk_of("|ab\n", true)
+        ends.press(5, 30, 3, false)
+        assert ends.shown() == "ab\n|"
+    }
+}
+
+test "only the last 1,000 steps can be undone" {
+    let desk = desk_of("|", true)
+    for _ in 0..1_100 { desk.editor.insert("\n", .None) }
+    let count: u64 = 0
+    while desk.editor.undo() { count += 1 }
+    assert count == 1_000 && desk.editor.text.len() == 100 && desk.editor.size == 0
+}
+
+test "steps are forgotten when they hold too much text" {
+    // As if the first one had all but 4 bytes of what there is room for.
+    let full = desk_of("|", true)
+    full.editor.insert("ab", .None)
+    full.editor.size = MOST_CHANGED_BYTES - 4
+    full.editor.insert("cd\nef", .None)
+    assert full.editor.done.len() == 1 && full.editor.size == MOST_CHANGED_BYTES - 1 && full.shown() == "abcd\nef|"
+}
+
+/// What the steps to undo hold. `size` has to be the same.
+priv fn size_of_steps(editor: Editor) -> u64 {
+    let size: u64 = 0
+    for i in 0..editor.done.len() { size += editor.done[i].removed.len() + editor.done[i].inserted.len() }
+    size
+}
+
+test "a click with shift moves the nearer end of the selection" {
+    provide { Shaper.Fixed } {
+        for (x, expected) in [(0i64, "|abcde[f"), (16, "ab|cde[f"), (32, "a[bcd|ef"), (48, "a[bcdef|")] {
+            let desk = desk_of("a[bcde|f", false)
+            desk.press(x, 5, 1, true)
+            assert desk.shown() == expected
+        }
+    }
+}
+
+test "copy, cut and paste" {
+    let desk = desk_of("a[bc|d", false)
+    assert desk.editor.selected_text() == "bc" && desk.editor.cut() == "bc" && desk.shown() == "a|d"
+    assert desk.editor.cut() == "" && desk.shown() == "a|d"
+    // An `Input` has no line ends.
+    desk.editor.insert("x\r\ny\n\n", .None)
+    assert desk.shown() == "ax y|d" && !desk.editor.new_line() && desk.editor.text == "ax yd"
+    let area = desk_of("|", true)
+    area.editor.insert("x\r\ny\rz\n", .None)
+    assert area.shown() == "x\ny\nz\n|"
+    area.editor.select_all()
+    assert area.shown() == "[x\ny\nz\n|"
+    area.editor.insert("q", .Some((2, 4)))
+    assert area.shown() == "x\nq|z\n"
+}
+
+test "typing is undone as a whole, up to where something else happened" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("|", true)
+        for letter in ["a", "b", "c"] { desk.editor.insert(letter, .None) }
+        desk.go(.Left, false)
+        desk.editor.insert("x", .None)
+        desk.delete(.Back)
+        desk.delete(.Back)
+        desk.editor.select_all()
+        desk.editor.insert("y", .None)
+        assert desk.shown() == "y|"
+        desk.editor.insert("w", .None)
+        // Letters that took the place of a selection are one step too.
+        assert desk.shown() == "yw|"
+        let steps = ["[ac|", "abx|c", "ab|c", "|"]
+        for step in steps { assert desk.editor.undo() && desk.shown() == step }
+        assert !desk.editor.undo()
+        for step in ["abc|", "abx|c", "a|c", "yw|"] { assert desk.editor.redo() && desk.shown() == step }
+        assert !desk.editor.redo()
+        assert desk.editor.undo()
+        desk.editor.insert("z", .None)
+        assert !desk.editor.redo() && desk.shown() == "z|"
+        // Words that are deleted are a step each, and so is a letter that the system puts elsewhere.
+        let words = desk_of("ab cd ef|", true)
+        words.delete(.WordBack)
+        words.delete(.WordBack)
+        assert words.shown() == "ab |"
+        assert words.editor.undo() && words.shown() == "ab cd |"
+        let elsewhere = desk_of("|", true)
+        elsewhere.editor.insert("a", .None)
+        elsewhere.editor.insert("b", .None)
+        elsewhere.editor.insert("c", .Some((0, 0)))
+        assert elsewhere.editor.undo() && elsewhere.shown() == "ab|"
+    }
+}
+
+test "what is composed takes the place of the selection and is one step to undo" {
+    let desk = desk_of("a[bc|d", false)
+    desk.editor.compose("n", 1, 1, .None)
+    assert desk.shown() == "an|d" && desk.editor.marked == .Some((1, 2))
+    desk.editor.compose("に", 0, 3, .None)
+    assert desk.shown() == "a[に|d" && desk.editor.marked == .Some((1, 4)) && desk.editor.size == size_of_steps(desk.editor)
+    desk.editor.insert("日", .None)
+    assert desk.shown() == "a日|d" && desk.editor.marked is .None
+    desk.editor.insert("x", .None)
+    assert desk.editor.undo() && desk.shown() == "a日|d"
+    assert desk.editor.undo() && desk.shown() == "a[bc|d"
+    assert desk.editor.redo() && desk.shown() == "a日|d"
+    // One that ends with nothing is a step of its own if there was a selection.
+    let other = desk_of("a[bc|d", false)
+    other.editor.compose("n", 1, 1, .None)
+    other.editor.insert("", .None)
+    other.editor.compose("k", 1, 1, .None)
+    other.editor.insert("k", .None)
+    assert other.shown() == "ak|d"
+    assert other.editor.undo() && other.shown() == "a|d" && other.editor.undo() && other.shown() == "a[bc|d"
+}
+
+test "a composition that is given up leaves nothing, and one that ends stays" {
+    let desk = desk_of("ab|", false)
+    desk.editor.compose("k", 1, 1, .None)
+    desk.editor.compose("", 0, 0, .None)
+    assert desk.shown() == "ab|" && desk.editor.marked is .None && !desk.editor.undo()
+    // Also when the input method ends it with an empty text, or when there is nothing to end.
+    desk.editor.compose("k", 1, 1, .None)
+    desk.editor.insert("", .None)
+    assert desk.shown() == "ab|" && !desk.editor.undo()
+    desk.editor.compose("k", 1, 1, .None)
+    desk.editor.compose("", 0, 0, .Some((1, 1)))
+    assert desk.editor.marked is .None && desk.editor.undo() && desk.shown() == "ab|"
+    // An accent over the letter before, as when a key is held down.
+    desk.editor.compose("´", 2, 2, .Some((0, 1)))
+    assert desk.shown() == "´|b"
+    desk.editor.stop_composing()
+    assert desk.shown() == "´|b" && desk.editor.marked is .None
+    assert desk.editor.undo() && desk.shown() == "ab|"
+}
+
+test "a text from React wins, and only another one moves the caret" {
+    let desk = desk_of("a|b", false)
+    desk.editor.insert("x", .None)
+    assert !desk.editor.set_text("axb") && desk.shown() == "ax|b"
+    assert desk.editor.set_text("AXB") && desk.shown() == "AXB|" && !desk.editor.undo()
+    // A browser takes line ends out of the value of an `Input`.
+    assert desk.editor.set_text("a\r\nb") && desk.editor.text == "ab"
+    desk.editor.select(9, 1)
+    assert desk.shown() == "a|b["
+    // Never inside of a letter.
+    let marked = desk_of("|\u{E9}b", false)
+    marked.editor.select(1, 3)
+    assert marked.shown() == "[\u{E9}b|"
+}
+
+test "a field scrolls only as far as the caret needs" {
+    provide { Shaper.Fixed } {
+        let desk = desk_of("0123456789|", false)
+        let layout = desk.layout()
+        assert layout.scrolled(caret_after(10), 0, 0, 40_000, 20_000) == (41_000, 0)
+        assert layout.scrolled(caret_after(7), 41_000, 0, 40_000, 20_000) == (41_000, 0)
+        assert layout.scrolled(caret_after(2), 41_000, 0, 40_000, 20_000) == (16_000, 0)
+        assert layout.scrolled(caret_after(0), 16_000, 0, 90_000, 20_000) == (0, 0)
+        // Nothing is left of a scroll when the text has room again.
+        assert layout.scrolled(caret_after(10), 41_000, 0, 90_000, 20_000) == (0, 0)
+        let area = desk_of("a\nb\nc|", true)
+        assert area.layout().scrolled(caret_after(5), 0, 0, 90_000, 30_000) == (0, 30_000)
+    }
+}
+
+/// The same edits on a list of letters. All of them are ASCII, and no line wraps.
+priv struct Plain {
+    text: Vec<u8> = []
+    anchor: u64 = 0
+    caret: u64 = 0
+}
+
+priv fn Plain.replace(mut plain: Plain, from: u64, to: u64, new: str) {
+    let text: Vec<u8> = []
+    for i in 0..from { text.push(plain.text[i]) }
+    text.push_str(new)
+    for i in to..plain.text.len() { text.push(plain.text[i]) }
+    plain.text = text
+    plain.anchor = from + new.len()
+    plain.caret = plain.anchor
+}
+
+// In parts, because the VM gives each test only so much memory.
+test "random edits are the same as on a list of letters, and all are undone and done again" { check_random_edits(11) }
+test "random edits, part 2" { check_random_edits(5_077) }
+test "random edits, part 3" { check_random_edits(900_001) }
+test "random edits, part 4" { check_random_edits(77_003) }
+test "random edits, part 5" { check_random_edits(31_337) }
+test "random edits, part 6" { check_random_edits(1_234_567) }
+
+priv fn check_random_edits(seed: u64) {
+    provide { Shaper.Fixed } {
+        let random = seed
+        let edits: u64 = 0
+        for _ in 0..10 {
+            let desk = desk_of("|", true)
+            let plain = Plain {}
+            for _ in 0..60 {
+                random = random * 48_271 % 2_147_483_647
+                let (from, to) = (std.num.min(plain.anchor, plain.caret), std.num.max(plain.anchor, plain.caret))
+                let extends = random / 100 % 2 == 0
+                let moves_to: Option<u64> = .None
+                match random % 9 {
+                    0 | 1 | 2 => {
+                        let new = ["a", "b c", "\n", "d"][random / 200 % 4]
+                        desk.editor.insert(new, .None)
+                        plain.replace(from, to, new)
+                    }
+                    3 => {
+                        desk.delete(.Back)
+                        if from != to { plain.replace(from, to, "") } else if from > 0 { plain.replace(from - 1, from, "") }
+                    }
+                    4 => {
+                        desk.delete(.Forward)
+                        if from != to { plain.replace(from, to, "") } else if from < plain.text.len() { plain.replace(from, from + 1, "") }
+                    }
+                    5 => {
+                        desk.go(.Left, extends)
+                        moves_to = .Some(if !extends && from != to { from } else { std.num.max(plain.caret, 1) - 1 })
+                    }
+                    6 => {
+                        desk.go(.Right, extends)
+                        moves_to = .Some(if !extends && from != to { to } else { std.num.min(plain.caret + 1, plain.text.len()) })
+                    }
+                    7 => {
+                        let end = if extends || from == to { plain.caret } else { from }
+                        while end > 0 && plain.text[end - 1] != 10 { end -= 1 }
+                        desk.go(.LineStart, extends)
+                        if extends && end < from { plain.anchor = to }
+                        moves_to = .Some(end)
+                    }
+                    _ => {
+                        desk.press((random / 300 % 12).to_i64() * 8, (random / 5_000 % 4).to_i64() * 20, 1, false)
+                        let (line, at) = (random / 5_000 % 4, 0u64)
+                        for i in 0..plain.text.len() { if line > 0 && plain.text[i] == 10 {
+                            line -= 1
+                            at = i + 1
+                        } }
+                        // Below the text, the last line counts.
+                        let column = random / 300 % 12
+                        while column > 0 && at < plain.text.len() && plain.text[at] != 10 {
+                            at += 1
+                            column -= 1
+                        }
+                        extends = false
+                        moves_to = .Some(at)
+                    }
+                }
+                if moves_to is .Some(at) {
+                    plain.caret = at
+                    if !extends { plain.anchor = at }
+                }
+                assert desk.editor.text == (std.text.from_utf8(plain.text) ?? "")
+                assert (desk.editor.anchor, desk.editor.caret.at) == (plain.anchor, plain.caret)
+                assert desk.editor.size == size_of_steps(desk.editor)
+                edits += 1
+            }
+            let last = desk.editor.text.clone()
+            while desk.editor.undo() {}
+            assert desk.editor.text == ""
+            while desk.editor.redo() {}
+            assert desk.editor.text == last
+        }
+        assert edits == 600
+    }
+}

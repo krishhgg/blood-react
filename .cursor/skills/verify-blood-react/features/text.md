@@ -9,6 +9,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-live` compares more random texts with a live Chromium.
 - `text-refused` expects the comparison to leave out Thai, Lao, Khmer and Burmese by name, because their lines need a dictionary. An app would show them, but with fewer places to break.
 - `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, words, kept words and the places of glyphs on native and VM targets.
+- `text-editing` drives the state of a text field without a window: motions, long words that are cut, selections, clicks, deleting, clipboard, undo, input methods and scrolling, and compares 3,600 random edits with a list of letters.
 
 ## How to get to it (user POV)
 

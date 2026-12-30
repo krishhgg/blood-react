@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. Only tests call it, and no system implements its `Shaper` yet. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. It also has the state of a text field. Only tests call it, and no system implements its `Shaper` yet. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
@@ -48,7 +48,7 @@ Other choices:
 - **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space. A tab at the end of a line hangs. At the end of a text that is centered or at the right, Chromium 159 leaves the white space out of the width of the line if the tab starts outside of the box, and counts it otherwise. We always count it, so such a line can start further left than in Chromium.
 - **The ideographic space** hangs at the end of a line, as in the draft and Firefox. In Chromium it takes room. It is never dropped, and it counts for the smallest and the largest width, as in both browsers.
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
-- **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
+- **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for. A `TextArea` [cuts them](#text-fields).
 
 **Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads three arrays.
 
@@ -130,7 +130,28 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 **Selection:** `selection(from, to)` gives one rectangle for each fragment that has a part of it, as high as the line. A selection across a change of direction has a gap, as in browsers.
 
-What builds on these, and is not there yet: up and down, words, the state of an `Input` and a `TextArea`, and what an input method composes.
+## Text fields
+
+[`Editor`](../../pkg/text/src/editor.blood) is the state of an `Input` or a `TextArea`: the text, the selection, what an input method composes, and what can be undone. [`FieldLayout`](../../pkg/text/src/field.blood) is its text on the screen. Neither knows a window or a clipboard. An `Input` is a text with `pre`, and a `TextArea` one with `pre-wrap`. An empty text and one that ends with a line end get a zero width space, so that the caret has a line to stand on.
+
+**Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
+
+The rules are meant to be those of the Mac. They were not compared with a real Mac field yet:
+
+- **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. A click with shift moves the nearer end.
+- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction.
+- **Deleting** to the edge of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines.
+- **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
+- **Undo:** Letters that are typed one after the other are one step, and so are single characters that are deleted. A composition is one step with all that it showed. There are at most 1,000 steps and 16 MB of text.
+
+**React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
+
+Not there yet:
+
+- Ctrl+Y, which puts back what Ctrl+K deleted, and Ctrl+T.
+- A selection that shows line ends.
 
 ## Numbers
 
@@ -249,7 +270,7 @@ Steps 1 to 7 are what this page describes, and they exist.
 | 9. The Linux shaper: Fontconfig, fallback, `letter-spacing`, glyphs for the painter | widths against Chromium, memory and start time |
 | 10. CoreText, then DirectWrite | the same widths with the same font files |
 | 11. The browser as shaper | the oracle's texts, in the page |
-| 12. `overflow-wrap`, Input, TextArea and IME | with the slice for editing |
+| 12. `overflow-wrap` as a style, and the fields in a window | with the slice for editing |
 
 **Open questions:**
 

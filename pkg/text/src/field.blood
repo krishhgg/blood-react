@@ -1,0 +1,210 @@
+/// The text of a field on the screen: where its lines are, and where a caret goes from there.
+///
+/// A field keeps all white space, so an offset in its text is the same one in its paragraph.
+namespace breact.text
+
+/// `Left` and `Right` are as on the screen, and `Back` and `Forward` as in the text. They differ only in
+/// text that runs from the right.
+@derive(Copy, Eq, Show)
+pub enum Motion {
+    Left
+    Right
+    Back
+    Forward
+    Up
+    Down
+    WordLeft
+    WordRight
+    WordBack
+    WordForward
+    /// Of the line on the screen.
+    LineLeft
+    LineRight
+    LineStart
+    LineEnd
+    ParagraphStart
+    ParagraphEnd
+    TextStart
+    TextEnd
+}
+
+/// The lines of a field at one width. Positions are from the left and the top of its text.
+pub struct FieldLayout {
+    pub paragraph: Paragraph
+    pub lines: Lines
+    pub align: Align
+    /// Of the text itself.
+    length: u64
+    is_multiline: bool
+}
+
+/// The line of a caret, from its top to its bottom.
+@derive(Copy, Eq, Show)
+pub struct CaretBox {
+    pub x: i64
+    pub y: i64
+    pub height: i64
+}
+
+/// The width of a caret, which has to be visible too.
+pub const CARET_WIDTH: i64 = 1_000
+
+/// Lays out the text of an `Editor` in one font. An `Input` has one line, however long it is. In a `TextArea` a word
+/// that is too long for a line is cut, as in browsers.
+pub fn FieldLayout.new(mut words: Words, text: str, span: Span, align: Align, is_multiline: bool, width: i64) -> FieldLayout needs { Shaper } {
+    // A caret can stand in an empty text and after a last line end, where a paragraph has no line.
+    let shown = if text.is_empty() || text.ends_with("\n") { "$text\u{200B}" } else { text.clone() }
+    let content = Content.new(if is_multiline { .PreWrap } else { .Pre }, [(0u32, shown)])
+    let paragraph = Paragraph.shape(mut words, move content, [span])
+    if is_multiline { cut_long_words(mut paragraph, width) }
+    let lines = paragraph.lines(width, .None)
+    FieldLayout { paragraph, lines, align, length: text.len(), is_multiline }
+}
+
+/// What to draw.
+pub fn FieldLayout.glyphs(layout: FieldLayout) -> Vec<DrawnGlyph> {
+    layout.paragraph.glyphs(layout.lines, layout.align, .Clip)
+}
+
+/// The parts of the lines from one offset to another, for a selection or what an input method composes.
+pub fn FieldLayout.parts(layout: FieldLayout, from: u64, to: u64) -> Vec<Selected> {
+    layout.paragraph.selection(layout.lines, layout.align, from, to)
+}
+
+/// White space sticks out of a line of a `TextArea`, but the caret after it stays inside, as in browsers.
+pub fn FieldLayout.caret_box(layout: FieldLayout, caret: Caret) -> CaretBox {
+    let place = place_of(layout, caret)
+    if layout.lines.lines.is_empty() { return CaretBox { x: 0, y: 0, height: 0 } }
+    let line = layout.lines.lines[place.line]
+    let x = if layout.is_multiline { std.num.max(std.num.min(place.x, layout.lines.width - CARET_WIDTH), 0) } else { place.x }
+    CaretBox { x, y: line.top, height: line.height }
+}
+
+priv fn place_of(layout: FieldLayout, caret: Caret) -> Place { layout.paragraph.place(layout.lines, layout.align, caret) }
+
+/// The caret that is nearest to a point.
+pub fn FieldLayout.caret_at(layout: FieldLayout, x: i64, y: i64) -> Caret { layout.in_text(layout.paragraph.caret_at(layout.lines, layout.align, x, y)) }
+
+/// A caret after a line end is on the next line.
+priv fn FieldLayout.in_text(layout: FieldLayout, caret: Caret) -> Caret {
+    let at = std.num.min(caret.at, layout.length)
+    let is_after_line = at > 0 && layout.paragraph.content.text.byte(at - 1) == 10
+    Caret { at, side: if is_after_line { .After } else { caret.side } }
+}
+
+/// The offset of the character under a point, or of the nearest one.
+pub fn FieldLayout.char_at(layout: FieldLayout, x: i64, y: i64) -> u64 {
+    let caret = layout.caret_at(x, y)
+    // An empty last line has no character.
+    if caret.at == layout.length && layout.paragraph.content.text.ends_with("\n\u{200B}") { return caret.at }
+    let place = place_of(layout, caret)
+    let is_left = place.x > x
+    let stop = stop_at(layout.paragraph, caret.at)
+    let is_before = if is_from_right(layout.paragraph, stop) { !is_left } else { is_left }
+    if stop > 0 && (is_before || caret.at >= layout.length) { offset_of(layout.paragraph, stop - 1) } else { caret.at }
+}
+
+/// Whether the characters on both sides of a stop run from the right.
+priv fn is_from_right(paragraph: Paragraph, stop: u64) -> bool {
+    let count = paragraph.stops.len()
+    if count == 0 { return false }
+    let (before, after) = (if stop > 0 { stop - 1 } else { stop }, std.num.min(stop, count - 1))
+    is_odd(paragraph.stops[before].level) && is_odd(paragraph.stops[after].level)
+}
+
+/// Where a motion leads. `goal` is the x that `Up` and `Down` aim at.
+priv fn target_of(layout: FieldLayout, text: str, caret: Caret, motion: Motion, goal: i64) -> Caret {
+    let place = place_of(layout, caret)
+    match motion {
+        .Left => layout.beside(caret, place, true),
+        .Right => layout.beside(caret, place, false),
+        .Back => caret_after(neighbor_of(layout, caret.at, true)),
+        .Forward => caret_after(neighbor_of(layout, caret.at, false)),
+        .WordLeft | .WordRight => {
+            let goes_back = (motion == .WordLeft) != is_from_right(layout.paragraph, stop_at(layout.paragraph, caret.at))
+            caret_after(if goes_back { previous_word_start(text, caret.at) } else { next_word_end(text, caret.at) })
+        }
+        .WordBack => caret_after(previous_word_start(text, caret.at)),
+        .WordForward => caret_after(next_word_end(text, caret.at)),
+        .Up => if place.line == 0 { caret_after(0) } else { layout.on_line(place.line - 1, goal) },
+        .Down => if place.line + 1 >= layout.lines.lines.len() { caret_after(text.len()) } else { layout.on_line(place.line + 1, goal) },
+        .LineLeft | .LineStart => caret_after(layout.line_ends(place.line).0),
+        .LineRight | .LineEnd => Caret { at: layout.line_ends(place.line).1, side: .Before },
+        .ParagraphStart => caret_after(paragraph_around(text, caret.at).0),
+        .ParagraphEnd => caret_after(paragraph_around(text, caret.at).1),
+        .TextStart => caret_after(0),
+        .TextEnd => caret_after(text.len()),
+    }
+}
+
+priv fn caret_after(at: u64) -> Caret { Caret { at, side: .After } }
+
+/// The start of the character before `at`, or the end of the one after it.
+priv fn neighbor_of(layout: FieldLayout, at: u64, goes_back: bool) -> u64 {
+    let stop = stop_at(layout.paragraph, at)
+    if goes_back { return if stop == 0 { 0 } else { offset_of(layout.paragraph, stop - 1) } }
+    std.num.min(offset_of(layout.paragraph, std.num.min(stop + 1, layout.paragraph.stops.len())), layout.length)
+}
+
+priv fn FieldLayout.on_line(layout: FieldLayout, line: u64, x: i64) -> Caret {
+    let found = layout.lines.lines[line]
+    layout.caret_at(x, found.top + found.height / 2)
+}
+
+/// Where a line starts and ends, without the line end in the text.
+priv fn FieldLayout.line_ends(layout: FieldLayout, line: u64) -> (u64, u64) {
+    if layout.lines.lines.is_empty() { return (0, 0) }
+    let (from, to) = layout.paragraph.line_range(layout.lines.lines[line])
+    let end = std.num.min(to, layout.length)
+    (from, if end > from && layout.paragraph.content.text.byte(end - 1) == 10 { end - 1 } else { end })
+}
+
+/// The next place to the left or the right on the screen. Only a line with parts in both directions needs a look at
+/// where its letters are.
+priv fn FieldLayout.beside(layout: FieldLayout, caret: Caret, place: Place, goes_left: bool) -> Caret {
+    let logical = Caret { at: neighbor_of(layout, caret.at, goes_left), side: .After }
+    if layout.lines.lines.is_empty() { return logical }
+    let line = layout.lines.lines[place.line]
+    let pieces = pieces_of(layout.paragraph, layout.lines, line, layout.align)
+    let has_right_to_left = pieces.any { piece => is_odd(piece.level) }
+    if !has_right_to_left { return logical }
+    for piece in pieces {
+        let passed: i64 = 0
+        for stop in piece.from..piece.to {
+            let advance = advance_at(layout.paragraph, stop, piece.start + passed)
+            let left = if is_odd(piece.level) { piece.x + piece.hyphen + piece.width - passed - advance } else { piece.x + passed }
+            passed += advance
+            if advance == 0 { continue }
+            if goes_left && left < place.x && place.x <= left + advance { return layout.caret_at(left, line.top) }
+            if !goes_left && left <= place.x && place.x < left + advance { return layout.caret_at(left + advance, line.top) }
+        }
+    }
+    // At the edge, on to the line before or after.
+    if goes_left {
+        return if place.line == 0 { caret } else { Caret { at: layout.line_ends(place.line - 1).1, side: .Before } }
+    }
+    if place.line + 1 == layout.lines.lines.len() { caret } else { Caret { at: layout.line_ends(place.line + 1).0, side: .After } }
+}
+
+/// The part between two line ends in the text.
+priv fn paragraph_around(text: str, at: u64) -> (u64, u64) {
+    let (from, to) = (at, at)
+    while from > 0 && text.byte(from - 1) != 10 { from -= 1 }
+    while to < text.len() && text.byte(to) != 10 { to += 1 }
+    (from, to)
+}
+
+/// How far a field has to be scrolled so that a caret is visible. `x` and `y` are what it was, `width` and `height`
+/// the size of what is visible.
+pub fn FieldLayout.scrolled(layout: FieldLayout, caret: Caret, x: i64, y: i64, width: i64, height: i64) -> (i64, i64) {
+    let place = layout.caret_box(caret)
+    let widest: i64 = 0
+    for line in layout.lines.lines { widest = std.num.max(widest, line.width) }
+    (revealed(x, place.x, place.x + CARET_WIDTH, width, widest + CARET_WIDTH - width), revealed(y, place.y, place.y + place.height, height, layout.lines.height - height))
+}
+
+/// The start of what is visible moves only as far as it has to, and not past the content.
+priv fn revealed(start: i64, from: i64, to: i64, size: i64, most: i64) -> i64 {
+    let moved = if from < start { from } else if to > start + size { std.num.min(to - size, from) } else { start }
+    std.num.max(std.num.min(moved, most), 0)
+}
