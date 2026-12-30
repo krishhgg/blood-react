@@ -3,7 +3,6 @@ namespace breact.paint_check
 /// A window that is only a picture, with what draws into it.
 pub struct Stage {
     pub window: breact.host.Window
-    pub renderer: breact.host.Renderer
     pub painter: breact.paint.Painter
     pub scale: u32
     /// In device px.
@@ -11,33 +10,22 @@ pub struct Stage {
     pub pixels: Vec<u8>
 }
 
-pub fn Stage.open(scale: ui.BackingScale) -> Result<Stage, breact.host.RenderError> needs { ui.WindowHost, breact.host.NativeRenderer } {
-    Stage.on(breact.host.Window.open_headless(96.0, 96.0, "paint", ui.tokens.Theme.Light, scale))
+pub fn Stage.open(scale: ui.BackingScale) -> Stage needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } {
+    Stage.on(breact.host.Window.open_picture(96.0, 96.0, scale))
 }
 
 /// Draws into a window of 96 by 96 px.
-pub fn Stage.on(move window: breact.host.Window) -> Result<Stage, breact.host.RenderError> needs { ui.WindowHost, breact.host.NativeRenderer } {
-    let renderer = breact.host.Renderer.open(window)?
-    let side = window.pixel_size().w
-    .Ok(Stage { window: move window, renderer, painter: breact.paint.Painter.new(), scale: side * 1000 / 96, side, pixels: Vec.filled(side.to_u64() * side.to_u64() * 4, 0u8) })
-}
-
-pub fn Stage.close(mut stage: Stage) needs { ui.WindowHost, breact.host.NativeRenderer } {
-    stage.renderer.close()
-    stage.window.close()
+pub fn Stage.on(move window: breact.host.Window) -> Stage needs { ui.WindowHost, breact.host.NativeView } {
+    let size = window.size()
+    Stage { window: move window, painter: breact.paint.Painter.new(), scale: size.scale, side: size.device_width, pixels: Vec.new() }
 }
 
 /// Draws a scene, and reads the px back.
 pub fn Stage.show(mut stage: Stage, scene: breact.scene.Scene) -> Result<breact.host.Shown, breact.host.RenderError> needs { ui.WindowHost, breact.host.NativeRenderer, breact.paint.GlyphSource } {
     stage.painter.paint(scene, stage.scale, stage.side, stage.side)
-    let shown = stage.renderer.show(mut stage.window, mut stage.painter, breact.host.PresentOptions { offscreen: true })?
-    stage.read()
+    let shown = stage.window.draw(mut stage.painter, breact.host.PresentOptions { offscreen: true })?
+    stage.pixels = stage.window.read_pixels()
     .Ok(shown)
-}
-
-pub fn Stage.read(mut stage: Stage) needs { ui.WindowHost } {
-    let count = stage.pixels.len()
-    let _ = stage.window.read_pixels(mut stage.pixels.items.slice_mut(0, count))
 }
 
 /// The largest difference of a channel, from 0 to 255: where shapes cover whole px, and at their round corners.

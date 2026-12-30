@@ -1,405 +1,154 @@
-/// Minimal `breact.host.Window` adapter over Blood `0.0.23`'s `ui.Window` and `ui.WindowHost`.
-///
-/// Wraps `ui.Window` lifecycle and helper methods while submitting custom frames and accessibility
-/// updates directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`. Never
-/// uses `ui.Scene`, `ui.View`, `ui.Window.flush`, `ui.Window.core.fb`, or `ui.Window.a11y_*`.
+/// A window of the system, or a picture that acts like one. Blood opens it and presents its frames. What it
+/// shows comes from `breact.paint`, and its input goes to `breact.view`.
 namespace breact.host
 
-/// Per-present flags forwarded directly to `ui.WindowHost.present_frame`.
+pub struct Window {
+    inner: ui.Window
+    /// The view that takes the input, or 0 if the window is only a picture.
+    view: u64
+    /// The Metal renderer, or 0 if this system has none.
+    renderer: u64
+    /// The version of each atlas that the renderer has, or 0.
+    atlas_versions: [u32; 2] = [0, 0]
+    /// Of a picture, in thousandths.
+    priv scale: u32
+    cursor: u32 = 0
+    priv is_shown: bool
+    priv has_frames: bool = false
+    /// Whether the display wakes us at each frame. If not, `wait` counts the time.
+    priv has_link: bool = false
+    /// The user wants to close the window or end the app.
+    pub is_closing: bool = false
+}
+
+/// The content of a window, without its title bar.
+@derive(Copy, Eq, Show)
+pub struct Size {
+    /// In thousandths of a CSS px.
+    pub width: u32
+    pub height: u32
+    /// Px of the device for a CSS px, in thousandths.
+    pub scale: u32
+    /// In px of the device.
+    pub device_width: u32
+    pub device_height: u32
+}
+
+/// How a frame is presented.
 @derive(Copy, Eq, Show)
 pub struct PresentOptions {
-    /// Keep the native display link armed for active animations (`bit 0`).
-    pub active: bool = false
-    /// Render into the offscreen target without acquiring a swapchain drawable (`PRESENT_OFFSCREEN`).
+    /// Draw into a picture that `read_pixels` can read, not to the screen.
     pub offscreen: bool = false
-    /// Commit inside a synchronous `CATransaction` on macOS (`PRESENT_SYNC_TX`).
-    pub sync_tx: bool = false
-    /// Optional sidebar width in logical points (`sidebar_w_milli = sidebar_w_pt * 256`).
-    pub sidebar_w_pt: f32 = 0.0
 }
 
-@budget(max_heap_allocs: 0)
-priv fn encode_present_flags(options: PresentOptions) -> (u64, u64) {
-    // Bit 1 (`2u64`) marks a paint present (`FrameKind.Paint`), matching `ShellCore.present_args`.
-    let flags: u64 = 2u64
-        | (if options.active { 1u64 } else { 0u64 })
-        | (if options.offscreen { ui.PRESENT_OFFSCREEN } else { 0u64 })
-        | (if options.sync_tx { ui.PRESENT_SYNC_TX } else { 0u64 })
-    let sw = ui.nonneg_f32(options.sidebar_w_pt)
-    let sidebar_w_milli: u64 = if sw >= 1048576.0 { 268435456u64 } else { (sw * 256.0).to_u64() }
-    (flags, sidebar_w_milli)
+/// Opens a window with a content of this size in CSS px. Nobody sees it before `show`, so it can draw first.
+pub fn Window.open(width: f32, height: f32, title: str) -> Window needs { ui.WindowHost, NativeView, NativeRenderer } {
+    Window.from(ui.Window.open(width, height, title, ui.tokens.Theme.Light, ui.SurfaceMode.Standard { start_hidden: true }), 1000)
 }
 
-/// Thin Blood React host window wrapping `ui.Window` with direct `WindowHost` frame/a11y submits
-/// and explicit fence-guarded GPU resource retirement.
+/// Opens a window that is only a picture. It gets no input.
+pub fn Window.open_picture(width: f32, height: f32, scale: ui.BackingScale) -> Window needs { ui.WindowHost, NativeView, NativeRenderer } {
+    let thousandths: u32 = match scale {
+        .Scale1x => 1000
+        .Retina2x => 2000
+    }
+    Window.from(ui.Window.open(width, height, "", ui.tokens.Theme.Light, ui.SurfaceMode.Headless { scale }), thousandths)
+}
+
+priv fn Window.from(move inner: ui.Window, scale: u32) -> Window needs { NativeView, NativeRenderer } {
+    let host = inner.host_handle()
+    Window {
+        inner: move inner
+        view: if host == 0 { 0 } else { NativeView.open(host) }
+        renderer: if host == 0 { 0 } else { NativeRenderer.open(host) }
+        scale
+        is_shown: false
+    }
+}
+
+pub fn Window.is_open(window: Window) -> bool { window.inner.is_open() }
+
+/// Can be called twice. Only the thread that opened the window can close it.
+pub fn Window.close(mut window: Window) needs { ui.WindowHost, NativeView, NativeRenderer } {
+    if window.view != 0 { NativeView.close(window.view) }
+    window.view = 0
+    if window.renderer != 0 { NativeRenderer.close(window.renderer, window.inner.host_handle()) }
+    window.renderer = 0
+    window.inner.close()
+}
+
+/// Shows the window in front, with the focus.
+pub fn Window.show(mut window: Window) needs { ui.WindowHost, NativeView } {
+    window.is_shown = true
+    window.inner.set_visible(true)
+    if window.view != 0 { NativeView.focus(window.view) }
+}
+
+pub fn Window.set_title(window: Window, title: str) -> bool needs { ui.WindowHost } { window.inner.set_title(title) }
+
+/// In CSS px.
+pub fn Window.set_size(mut window: Window, width: u32, height: u32) needs { ui.WindowHost } {
+    window.inner.set_logical_size(width, height)
+}
+
+/// It can change at each `wait`: the user drags an edge, or moves the window to another display.
+pub fn Window.size(window: Window) -> Size needs { ui.WindowHost, NativeView } {
+    let scale = if window.view == 0 { window.scale } else { NativeView.scale(window.view) }
+    let px = window.inner.pixel_size()
+    Size {
+        width: (px.w.to_u64() * 1_000_000 / scale.to_u64()).to_u32()
+        height: (px.h.to_u64() * 1_000_000 / scale.to_u64()).to_u32()
+        scale
+        device_width: px.w
+        device_height: px.h
+    }
+}
+
+/// Waits until something happens, but not longer than `wait_ms`. It uses no CPU while it waits. Then `next` gives
+/// the input, and `size` and `is_closing` may have changed.
 ///
-/// `EventWake` exposes `blood_ui_post_event` as a `shareable extern service` so Blood worker
-/// tasks (`fork {}`) can wake `Window.poll` without marking all 59 UI-thread `ui.WindowHost`
-/// operations shareable.
+/// While the user drags an edge, the system doesn't return from here. It calls `on_live` with `context` for each
+/// new size, and that has to draw before it returns, or the old picture stays.
+pub fn Window.wait(mut window: Window, wait_ms: u64, on_live: std.ffi.CFn<ui.LiveEventCAbi> = std.ffi.CFn.null<ui.LiveEventCAbi>(), context: u64 = 0) needs { ui.WindowHost } {
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    let longest = if window.has_frames && !window.has_link { std.num.min(wait_ms, FRAME_MS) } else { wait_ms }
+    let count = window.inner.poll_live(longest, mut events, on_live, context)
+    for event in events[0..count] { if event.kind == ui.engine.EV_QUIT { window.is_closing = true } }
+}
+
+priv const FRAME_MS: u64 = 16
+
+/// Lets `wait` return at each frame of the display, for animations, and after `Shown.Skipped`.
+pub fn Window.set_frames(mut window: Window, is_on: bool) needs { NativeView } {
+    if window.has_frames == is_on { return }
+    window.has_frames = is_on
+    // A display doesn't count frames for a window that it doesn't show.
+    window.has_link = window.view != 0 && NativeView.set_frames(window.view, if is_on && window.is_shown { 1 } else { 0 }) == 1 && window.is_shown
+}
+
+/// Lets `wait` return, from any thread.
+@derive(Copy)
+pub struct Waker { priv host: u64 }
+
 pub shareable extern service EventWake {
     fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 }
 
-/// Posts a thread-safe `HostEvent` to `host_handle` from any Blood worker task.
-@budget(max_heap_allocs: 0)
-pub fn post_wake_event(host_handle: u64, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { EventWake } {
-    host_handle != 0u64 && EventWake.post_event(host_handle, kind.to_u64(), mods.to_u64(), a.to_i64(), b.to_i64()) == 1u64
+/// Works until the window closes, and does nothing after that.
+pub fn Window.waker(window: Window) -> Waker { Waker { host: window.inner.host_handle() } }
+
+pub fn Waker.wake(waker: Waker) needs { EventWake } {
+    // Blood numbers its own kinds from 1 and leaves those from 100 to us.
+    if waker.host != 0 { let _ = EventWake.post_event(waker.host, 100, 0, 0, 0) }
 }
 
-pub struct Window {
-    priv inner: ui.Window
-    priv retirer: ResourceRetirer
-    priv present_count: u64
-    priv a11y_count: u64
-}
+/// Writes a PNG with what the window shows.
+pub fn Window.screenshot(window: Window, path: str) -> bool needs { ui.WindowHost } { window.inner.screenshot(path) }
 
-priv fn from_inner(move inner: ui.Window) -> Window {
-    let handle = inner.host_handle()
-    let caps = inner.caps
-    let probe = detect_fence_support(handle, caps, std.os.target_os())
-    Window {
-        inner: move inner
-        retirer: ResourceRetirer.new(probe)
-        present_count: 0u64
-        a11y_count: 0u64
-    }
-}
-
-/// Opens a native or GPU-backed offscreen window with explicit `ui.SurfaceMode`.
-pub fn Window.open(
-    w: f32,
-    h: f32,
-    title: str,
-    theme: ui.tokens.Theme,
-    mode: ui.SurfaceMode,
-) -> Window needs { ui.WindowHost } {
-    from_inner(ui.Window.open(w, h, title, theme, mode))
-}
-
-/// Convenience constructor for a GPU-backed offscreen surface (`ui.SurfaceMode.Headless`).
-pub fn Window.open_headless(
-    w: f32,
-    h: f32,
-    title: str,
-    theme: ui.tokens.Theme = ui.tokens.Theme.Dark,
-    scale: ui.BackingScale = ui.BackingScale.Scale1x,
-) -> Window needs { ui.WindowHost } {
-    Window.open(w, h, title, theme, ui.SurfaceMode.Headless { scale })
-}
-
-/// Constructs a hostless `Window` (`host_handle() == 0`) for unit tests without a GPU backend.
-pub fn Window.headless(theme: ui.tokens.Theme = ui.tokens.Theme.Dark) -> Window {
-    from_inner(ui.Window.headless(theme))
-}
-
-priv fn Window.complete_close(mut w: Window, native_closed: bool) -> bool {
-    w.retirer.finish_close(native_closed)
-}
-
-/// Attempts to close the underlying native `ui.Window`.
-///
-/// Closes the native surface before finalizing `ResourceRetirer` ownership so a rejected close
-/// (for example `ui.engine.CLOSE_WRONG_THREAD` on macOS or Windows) leaves `is_open() == true`
-/// and keeps all active and pending GPU texture ownership intact for retry on the owning thread.
-/// When native close succeeds, the platform backend (`ui_metal_destroy` / `ui_gpu_destroy`)
-/// drains in-flight GPU work and releases every uploaded texture slot before returning.
-pub fn Window.try_close(mut w: Window) -> bool needs { ui.WindowHost } {
-    w.inner.close()
-    w.complete_close(!w.inner.is_open())
-}
-
-/// Closes the underlying `ui.Window`, preserving tracked GPU resources if native close fails.
-pub fn Window.close(mut w: Window) needs { ui.WindowHost } {
-    let _ = w.try_close()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.is_open(w: Window) -> bool {
-    w.inner.is_open()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.host_handle(w: Window) -> u64 {
-    w.inner.host_handle()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.capabilities(w: Window) -> ui.Capabilities {
-    w.inner.caps
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.has_cap(w: Window, bit: u64) -> bool {
-    w.inner.caps.has(bit)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.fence_probe(w: Window) -> FenceProbe {
-    w.retirer.probe()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.retire_stats(w: Window) -> RetireStats {
-    w.retirer.stats()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.present_count(w: Window) -> u64 {
-    w.present_count
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.a11y_count(w: Window) -> u64 {
-    w.a11y_count
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.now_ns(_w: Window) -> u64 needs { ui.WindowHost } {
-    ui.WindowHost.now_ns()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.gpu_fence(w: Window, token: u64 = 0u64) -> u64 needs { ui.WindowHost } {
-    let handle = w.inner.host_handle()
-    if handle == 0u64 { 0u64 } else { ui.WindowHost.gpu_fence(handle, token) }
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.set_visible(mut w: Window, visible: bool) needs { ui.WindowHost } {
-    w.inner.set_visible(visible)
-}
-
-pub fn Window.set_title(w: Window, title: str) -> bool needs { ui.WindowHost } {
-    w.inner.set_title(title)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.set_logical_size(mut w: Window, w_pt: u32, h_pt: u32) needs { ui.WindowHost } {
-    w.inner.set_logical_size(w_pt, h_pt)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.post_event(w: Window, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { ui.WindowHost } {
-    w.inner.post_event(kind, mods, a, b)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.poll(w: Window, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
-    w.inner.poll(wait_ms, mut ev)
-}
-
-pub fn Window.poll_live(
-    w: Window,
-    wait_ms: u64,
-    mut ev: [ui.engine.HostEvent],
-    on_live: std.ffi.CFn<ui.LiveEventCAbi>,
-    ctx: u64,
-) -> u64 needs { ui.WindowHost } {
-    w.inner.poll_live(wait_ms, mut ev, on_live, ctx)
-}
-
-pub fn Window.font(mut w: Window, face: u8, spec: str, weight: u8 = 0u8) -> bool needs { ui.WindowHost } {
-    w.inner.font(face, spec, weight)
-}
-
-pub fn Window.measure_text(w: Window, text: str, size_pt: f32, weight: u8 = 0u8, family: str = "") -> f32 needs { ui.WindowHost } {
-    w.inner.measure_text(text, size_pt, weight, family)
-}
-
-pub fn Window.upload_image(mut w: Window, rgba: [u8], width: u64, height: u64) -> ui.ImageId needs { ui.WindowHost } {
-    let id = w.inner.upload_image(rgba, width, height)
-    if !id.is_none() {
-        let _ = w.retirer.track_image(id)
-    }
-    id
-}
-
-/// Replaces an active uploaded image in place, or allocates one when `id.is_none()`.
-/// Rejects handles currently pending retirement (`ui.ImageId.none()`) so a live replacement
-/// can never collide with a scheduled GPU release or duplicate IDs during teardown.
-pub fn Window.replace_image(mut w: Window, id: ui.ImageId, rgba: [u8], width: u64, height: u64) -> ui.ImageId needs { ui.WindowHost } {
-    if !id.is_none() && w.retirer.is_pending(id) {
-        return ui.ImageId.none()
-    }
-    let next = w.inner.replace_image(id, rgba, width, height)
-    if !next.is_none() {
-        let _ = w.retirer.track_image(next)
-    }
-    next
-}
-
-/// Schedules `id` for fence-guarded GPU retirement instead of immediately dropping the host slot.
-pub fn Window.release_image(mut w: Window, id: ui.ImageId) -> bool {
-    w.retirer.schedule_release(id)
-}
-
-/// Polls `WindowHost.gpu_fence` (or the conservative frame-ring window on unsupported hosts)
-/// and releases every retired image handle whose GPU work has safely completed.
-pub fn Window.reclaim_resources(mut w: Window) -> u64 needs { ui.WindowHost } {
-    let handle = w.inner.host_handle()
-    let ready = w.retirer.take_ready { token =>
-        if handle == 0u64 { 0u64 } else { ui.WindowHost.gpu_fence(handle, token) }
-    }
-    let released = ready.len()
-    if handle != 0u64 {
-        for id in ready {
-            w.inner.release_image(id)
-        }
-    }
-    released
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.set_ime_cursor(mut w: Window, cursor: ui.ImeCursor) -> bool needs { ui.WindowHost } {
-    w.inner.set_ime_cursor(cursor)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.ime_preedit(w: Window, mut out: [u8]) -> u64 needs { ui.WindowHost } {
-    w.inner.ime_preedit(mut out)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.ime_commit(w: Window, mut out: [u8]) -> u64 needs { ui.WindowHost } {
-    w.inner.ime_commit(mut out)
-}
-
-pub fn Window.screenshot(w: Window, path: str) -> bool needs { ui.WindowHost } {
-    w.inner.screenshot(path)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.pixel_size(w: Window) -> ui.PixelSize needs { ui.WindowHost } {
-    w.inner.pixel_size()
-}
-
-@budget(max_heap_allocs: 0)
-pub fn Window.read_pixels(w: Window, mut dst: [u8]) -> u64 needs { ui.WindowHost } {
-    w.inner.read_pixels(mut dst)
-}
-
-/// Submits `frame` directly through `ui.WindowHost.present_frame` without `ui.Scene`, `ui.View`,
-/// `ui.Window.flush`, or `ui.Window.core.fb`. Returns host GPU encode/submit microseconds.
-pub fn Window.present(mut w: Window, frame: Frame, options: PresentOptions = PresentOptions {}) -> u64 needs { ui.WindowHost } {
-    let handle = w.inner.host_handle()
-    if handle == 0u64 { return 0u64 }
-    let _ = w.reclaim_resources()
-    let prev_token = ui.WindowHost.gpu_fence(handle, 0u64)
-    let (flags, sidebar_w_milli) = encode_present_flags(options)
-    let us = ui.WindowHost.present_frame(
-        handle,
-        frame.quads.view_of(),
-        frame.tris.view_of(),
-        frame.icons.view_of(),
-        frame.runs.view_of(),
-        frame.text.view_of(),
-        frame.strokes.view_of(),
-        frame.images.view_of(),
-        frame.clips.view_of(),
-        flags,
-        sidebar_w_milli,
-    )
-    let post_token = ui.WindowHost.gpu_fence(handle, 0u64)
-    w.retirer.note_present(prev_token, post_token)
-    w.present_count = w.present_count + 1u64
-    let _ = w.reclaim_resources()
-    us
-}
-
-/// Submits an accessibility tree update directly through `ui.WindowHost.a11y_update`
-/// without mutating `ui.Window.a11y_*`.
-pub fn Window.submit_a11y(mut w: Window, batch: A11yBatch) -> bool needs { ui.WindowHost } {
-    let handle = w.inner.host_handle()
-    if handle == 0u64 || !w.has_cap(ui.CAP_A11Y) { return false }
-    let focus_flag: u64 = if batch.focus_changed { 1u64 } else { 0u64 }
-    let ok = ui.WindowHost.a11y_update(
-        handle,
-        batch.nodes.view_of(),
-        batch.removed.view_of(),
-        batch.text.view_of(),
-        batch.focus_id,
-        focus_flag,
-    ) == 1u64
-    if ok { w.a11y_count = w.a11y_count + 1u64 }
-    ok
-}
-
-test "Window.complete_close preserves live texture ownership when native close is rejected" {
-    provide { ui.WindowHost } {
-        let win = Window.open_headless(64.0, 64.0, "breact-rejected-close", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
-        if !win.is_open() {
-            assert std.os.target_os() == 0u8 && ui.host_capabilities().is_empty()
-            return
-        }
-        let px = Vec.filled<u8>(16u64 * 16u64 * 4u64, 220u8)
-        let img_a = win.upload_image(px.view_of(), 16u64, 16u64)
-        let img_b = win.upload_image(px.view_of(), 16u64, 16u64)
-        assert !img_a.is_none() && !img_b.is_none()
-        assert win.release_image(img_b)
-
-        // Rejected native close must leave window open and keep both active and pending tracking.
-        assert !win.complete_close(false)
-        assert win.is_open()
-        assert win.retire_stats().active_count == 1u64
-        assert win.retire_stats().pending_count == 1u64
-
-        // Confirmed close clears remaining tracking cleanly.
-        assert win.try_close()
-        assert !win.is_open()
-        assert win.retire_stats().active_count == 0u64
-        assert win.retire_stats().pending_count == 0u64
-    }
-}
-
-priv fn toggle_cap(caps: ui.Capabilities, cap: ui.HostCap) -> ui.Capabilities {
-    if caps.has_cap(cap) { caps.without_cap(cap) } else { caps.with_cap(cap) }
-}
-
-test "Window capability snapshot stays consistent when per-window caps diverge from global host_capabilities" {
-    provide { ui.WindowHost } {
-        let global_caps = ui.host_capabilities()
-
-        // 1. Simulate Linux CAP_PANEL_ORIGIN divergence between global WindowHost.capabilities()
-        //    and the per-window ui.Window capability snapshot.
-        let panel_diverged = toggle_cap(global_caps, ui.HostCap.PanelOrigin)
-        let panel_win = from_inner(
-            ui.Window.headless_with(ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, panel_diverged)
-        )
-        assert panel_win.capabilities() == panel_diverged
-        assert panel_win.capabilities() != global_caps
-        assert panel_win.has_cap(ui.CAP_PANEL_ORIGIN) == panel_diverged.has(ui.CAP_PANEL_ORIGIN)
-        assert panel_win.has_cap(ui.CAP_PANEL_ORIGIN) != global_caps.has(ui.CAP_PANEL_ORIGIN)
-        for cap in ui.ALL_HOST_CAPS {
-            assert panel_win.has_cap(cap.mask()) == panel_win.capabilities().has(cap.mask())
-            assert panel_win.has_cap(cap.mask()) == panel_diverged.has(cap.mask())
-        }
-        assert panel_win.fence_probe().has_external_tex_cap == panel_win.capabilities().has(ui.CAP_EXTERNAL_TEX)
-
-        // 2. Simulate CAP_EXTERNAL_TEX and CAP_A11Y divergence to verify detect_fence_support
-        //    and has_cap derive from the same per-window snapshot rather than global_caps.
-        let fence_diverged = toggle_cap(toggle_cap(global_caps, ui.HostCap.ExternalTex), ui.HostCap.A11y)
-        let fence_win = from_inner(
-            ui.Window.headless_with(ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, fence_diverged)
-        )
-        assert fence_win.capabilities() == fence_diverged
-        assert fence_win.has_cap(ui.CAP_EXTERNAL_TEX) == fence_diverged.has(ui.CAP_EXTERNAL_TEX)
-        assert fence_win.has_cap(ui.CAP_EXTERNAL_TEX) != global_caps.has(ui.CAP_EXTERNAL_TEX)
-        assert fence_win.has_cap(ui.CAP_A11Y) == fence_diverged.has(ui.CAP_A11Y)
-        assert fence_win.fence_probe().has_external_tex_cap == fence_win.has_cap(ui.CAP_EXTERNAL_TEX)
-        let simulated_live = detect_fence_support(1u64, fence_win.capabilities(), 1u8)
-        let expected_support = if fence_diverged.has(ui.CAP_EXTERNAL_TEX) {
-            FenceSupport.Supported
-        } else {
-            FenceSupport.UnsupportedConservative
-        }
-        assert simulated_live.support == expected_support
-
-        // 3. Verify live opened headless window also keeps capabilities(), has_cap(), and fence_probe() aligned.
-        let live_win = Window.open_headless(64.0, 64.0, "breact-cap-sync", ui.tokens.Theme.Dark, ui.BackingScale.Scale1x)
-        defer live_win.close()
-        for cap in ui.ALL_HOST_CAPS {
-            assert live_win.has_cap(cap.mask()) == live_win.capabilities().has(cap.mask())
-        }
-        assert live_win.fence_probe().has_external_tex_cap == live_win.has_cap(ui.CAP_EXTERNAL_TEX)
-    }
+/// Gives the px of the last frame, as blue, green, red and alpha.
+pub fn Window.read_pixels(window: Window) -> Vec<u8> needs { ui.WindowHost } {
+    let length = window.inner.pixel_size().byte_len()
+    let pixels = Vec.filled(length, 0u8)
+    let _ = window.inner.read_pixels(mut pixels.items.slice_mut(0, length))
+    pixels
 }
