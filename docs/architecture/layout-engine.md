@@ -81,7 +81,7 @@ Four containers ask a child twice. A row that aligns baselines needs them before
 - If the height of the child does not depend on its container, one more answer is all. 60 rows with baselines inside each other stay linear.
 - If each one hands its height on, for example with `height: 100%`, the work can double with each such container inside another. A review measured this on the version with one kept answer: 14 wrapping columns and 14 rows with baselines, inside each other, took 26,100 places for 30 nodes and 9 ms.
 
-Browsers have the same growth there. In the same review, Chromium 159 took 45 ms for those 30 nodes. `check_counts` in [`pkg/layout_check`](../../pkg/layout_check/src/main.blood) computes the limit for each test page with these rules, so one needless pass in an ordinary page fails a test.
+Browsers have the same growth there. In the same review, Chromium 159 took 45 ms for those 30 nodes. `check_counts` in [`pkg/layout_check`](../../pkg/layout_check/src/main.blood) computes the limit for each test page with these rules. A test shows that it notices one needless pass in a small page. Where nodes are hidden, or an answer was given up, the limit is looser.
 
 One loop is not covered: finding flexible lengths (Flexbox 9.7) takes one round for each group of items that hits a limit. That can be as many rounds as a line has items, as in browsers. The same holds for rows of a grid that grow to their limits.
 
@@ -278,7 +278,7 @@ And for how far one can scroll:
   - `absolute` or `fixed` with a `safe` alignment, unless all four insets are set.
   - An `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set.
   - A `sticky` box in a `sticky` box that is in another one.
-- For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change must not climb.
+- For each page the program also lays out the page with delayed text. Then it changes the page 24 times, with one to four edits at a time: texts, styles, moves to other parents, new nodes in old positions, hidden parts and the window. Some edits arrive while text is pending. After each finished run the boxes must be the ones of a layout from nothing, no hidden text may have been measured, and marking a node that did not change may cost at most four answers, or none if it is not displayed.
 - To see what these random edits are worth, we broke the rules for relayout, for asking and for naming doubtful grids in 43 ways, one at a time, such as leaving out one comparison or not telling the parent of a new node. The tests notice each of them. Some need rare edits, so the tests also change four pages made for this: one whose containers are laid out in two ways, one with rows of inline boxes, one with images and one with grids. Of 1,200 seeds for each, the tests keep the ones that notice the rarest mistakes.
 - For boxes outside of the flow we broke 42 more rules, such as the order of the lists or one side of an alignment. The tests or the recorded pages notice each of them.
 - For what overflows we broke 83 more rules, with the same result.
