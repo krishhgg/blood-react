@@ -745,12 +745,12 @@ void breact_host_drive_clipboard(uint64_t handle) {
     viewOf(handle)->pasteboard = NSPasteboard.pasteboardWithUniqueName;
 }
 
-// `type` is an NSEventType.
-void breact_host_drive_mouse(uint64_t handle, uint32_t type, int32_t x, int32_t y, uint32_t clicks, uint64_t flags) {
+// `type` is an NSEventType. The event is `age` ms old.
+void breact_host_drive_mouse(uint64_t handle, uint32_t type, int32_t x, int32_t y, uint32_t clicks, uint64_t flags, uint32_t age) {
     @autoreleasepool {
         BreactView *view = viewOf(handle);
         NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
-        drive([NSEvent mouseEventWithType:type location:at modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
+        drive([NSEvent mouseEventWithType:type location:at modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime - age / 1000.0
                                    windowNumber:view.window.windowNumber context:nil eventNumber:0 clickCount:clicks pressure:1]);
     }
 }
