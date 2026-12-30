@@ -1,5 +1,5 @@
-#ifndef BREACT_CORETEXT_IME_CHECK_KEYS_H
-#define BREACT_CORETEXT_IME_CHECK_KEYS_H
+#ifndef BREACT_HOST_IME_CHECK_KEYS_H
+#define BREACT_HOST_IME_CHECK_KEYS_H
 
 #include <stddef.h>
 #include <stdint.h>
