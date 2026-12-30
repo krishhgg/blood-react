@@ -50,7 +50,7 @@ Other choices:
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
 
-**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
+**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads three arrays.
 
 **Checked against data:** `LineBreakTest.txt` has 19,338 strings. 3,173 of them have a control character (general category Cc), which CSS treats in its own way. Of the others, 504 have a letter of a script that needs a dictionary (class SA without marks). The 15,661 that are left were broken with `pre-wrap` in a box without width, and 15,524 break as in Chromium 159, if a cluster is never cut. In 122 of the 137 others there is an ideographic space after a space or a mark, where Chromium does not end a line. The rest have a mark after a zero width space or an ideographic space, or `£(`.
 
