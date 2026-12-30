@@ -103,8 +103,7 @@ priv fn Boxes.find_other(boxes: Boxes, fresh: Boxes) -> str {
         let (old_area, new_area) = (boxes.layout.scroll_area(nodes, at), fresh.layout.scroll_area(nodes, at))
         if old_area != new_area { return "the box $name scrolls over $old_area, and in a new layout over $new_area, in ${around(nodes, at)}" }
         let (old_reach, new_reach) = (boxes.layout.reach(nodes, at), fresh.layout.reach(nodes, at))
-        // `.None` means that nobody knows, and layout may say so for longer than it must.
-        if old_reach is .Some(_) && old_reach != new_reach { return "the box $name reaches $old_reach, and in a new layout $new_reach, in ${around(nodes, at)}" }
+        if old_reach != new_reach { return "the box $name reaches $old_reach, and in a new layout $new_reach, in ${around(nodes, at)}" }
         if boxes.layout.sticky(nodes, at) != fresh.layout.sticky(nodes, at) { return "the box $name sticks elsewhere in a new layout, in ${around(nodes, at)}" }
     }
     ""
