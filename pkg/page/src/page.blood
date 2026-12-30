@@ -79,7 +79,12 @@ pub fn Page.input(mut page: Page, runtime: breact.js.Runtime, move input: breact
 pub fn Page.resize(mut page: Page, runtime: breact.js.Runtime, size: breact.wire.Size) needs { breact.text.Shaper, std.sys.Clock } {
     let time = now()
     let mount = page.mount
-    let is_resized = runtime.call { mut lane => lane.resize(mount, size, time) is .Resized(_) }
+    // With `.Replaced` the root has the new size too, and JavaScript will hear of that one only. With `.Held` it has the
+    // old one, until JavaScript is done with that.
+    let is_resized = runtime.call { mut lane =>
+        let result = lane.resize(mount, size, time)
+        result is .Resized(_) || result is .Replaced
+    }
     if is_resized { page.view.needs_draw = true }
     show(mut page, runtime, is_resized)
     finish(mut page, runtime)
@@ -201,7 +206,8 @@ priv fn show(mut page: Page, runtime: breact.js.Runtime, is_resize: bool) needs 
     page.waits_for_tick = when == .NextTick
     if when == .NextTick || when == .Later { return }
     if when == .Draw {
-        let size = if page.held is .Some(held) { held.size } else { state.size }
+        // JavaScript has measured for the size that its frame names. Without that, the window may have a newer one by now.
+        let size = if page.held is .Some(held) && !can_redraw(state) { held.size } else { state.size }
         draw(mut page, runtime, size)
     }
     page.held = .None
