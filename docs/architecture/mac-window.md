@@ -14,6 +14,8 @@
 - A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
 - If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
 
+**A click on a window in the background** only gives it the focus, as in other Mac apps, and the app doesn't hear of it. On a virtual Mac, 3 of 3 clicks without the focus were lost like this, and 3 of 3 with it arrived.
+
 What the input lacks:
 
 - The system can't read the text around the caret, which some input methods use for better choices.
@@ -36,7 +38,7 @@ read() -> pixels
 
 [`pkg/paint`](../../pkg/paint/src/frame.blood) turns a scene into a `frame`: tables of quads, sprites and clips, the pixels of the glyphs, and steps that say what to draw in paint order. A renderer knows no node, style or tree. It copies what it gets, so the caller keeps nothing. If no image is free, it answers `skipped`, and the caller tries again at the next tick. Each edge goes to the nearest device pixel, a border is whole pixels wide but at least one, and a glyph starts at a quarter of a pixel.
 
-**The first frame** compiles the shaders. On an M-series MacBook it took 4.4 to 5.1 ms and once 39.5 ms (5 fresh processes), and 112 to 151 ms (5 more) with shaders that macOS had not seen before, as at the first start of all. Each later frame of the same scene, one button, took 0.3 to 0.4 ms.
+**The first frame** compiles the shaders. On an M-series MacBook it took 4.4 to 5.1 ms and once 39.5 ms (5 fresh processes), and 112 to 151 ms (5 more) with shaders that macOS had not seen before, as at the first start of all. Each later frame of the same scene, one button, took 0.3 to 0.4 ms. All windows share the shaders, and they stay until the program ends.
 
 **On the Mac we draw ourselves,** in [`renderer.m`](../../pkg/host/c/renderer.m). Blood 0.0.23 still opens the window and presents its frames. Its own shapes and text cannot show a scene:
 

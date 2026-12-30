@@ -84,7 +84,7 @@ test "frames that the GPU has not finished keep their glyphs" {
 }
 
 test "a second window gets the glyphs that the painter already has" {
-    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Scale1x)
         if !has_renderer(mut stage) { return }
         defer stage.window.close()
@@ -96,6 +96,8 @@ test "a second window gets the glyphs that the painter already has" {
         stage.window = breact.host.Window.open_picture(96.0, 96.0, ui.BackingScale.Scale1x)
         assert stage.show(scene) is .Ok(.Drawn)
         assert stage.compare(scene).flat < FLAT_LIMIT
+        // The shaders are those of the first.
+        assert breact.host.NativeDriver.shader_sets() == 1
     }
 }
 
