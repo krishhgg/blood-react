@@ -6,7 +6,7 @@ import type { RootBridge } from '../../reconciler/src/root-bridge.js';
 import type { HostNode } from '../../reconciler/src/tree-record.js';
 import type { ElementEvent, Handlers } from './elements.js';
 import { report } from './errors.js';
-import type { HostElement } from './host-element.js';
+import { isField, type HostElement } from './host-element.js';
 
 type HandlerName = keyof Handlers | 'onChange';
 type Of<Kind extends TreeEvent['kind']> = Extract<TreeEvent, { kind: Kind }>;
@@ -121,7 +121,7 @@ export class EventTarget {
     if (event.focus_kind === wire.FOCUS_GAINED) {
       target.setState('focus', true);
       // The host sends the press first, so the focus comes from a press exactly while one lasts.
-      target.setState('focus-visible', target.type === 'input' || this.pressed.length === 0);
+      target.setState('focus-visible', isField(target.type) || this.pressed.length === 0);
       dispatch('onFocus', path, event);
     } else if (event.focus_kind === wire.FOCUS_LOST) {
       this.releaseKey();

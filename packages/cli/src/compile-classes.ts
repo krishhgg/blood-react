@@ -12,6 +12,7 @@ const elements: Readonly<Record<keyof ClassTable['elements'], string>> = {
   // The content of a button is in the middle of its height, unless the button is a container of its own.
   buttonContent: 'inline-flex flex-col justify-center',
   input: 'inline-block cursor-text text-start',
+  area: 'inline-block cursor-text text-start',
   scroll: 'overflow-y-auto',
 };
 

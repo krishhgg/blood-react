@@ -238,7 +238,7 @@ export class TestWindow {
     await this.settle();
   }
 
-  /** Types into the focused input, one character after another. */
+  /** Types into the focused field, one character after another. */
   async type(text) {
     for (const char of text) {
       if (!await this.keyDown(char)) this.edit(input => typeOver(input, char));
@@ -246,10 +246,10 @@ export class TestWindow {
     }
   }
 
-  /** Changes the text of the focused input, as `edited` says. */
+  /** Changes the text of the focused field, as `edited` says. */
   edit(edited) {
     const input = this.focused;
-    assert.ok(input?.kind === C.NODE_KIND_INPUT, 'no input has the focus');
+    assert.ok(input?.kind === C.NODE_KIND_INPUT || input?.kind === C.NODE_KIND_TEXT_AREA, 'no field has the focus');
     const edit = edited(input);
     this.#send({ event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC, target_node: input.id, ...edit });
     assert.equal(this.lane.host.recordLocalEdit(this.lane.key, input.id, edit).status, 'recorded');
