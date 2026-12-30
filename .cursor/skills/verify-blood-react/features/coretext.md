@@ -21,12 +21,14 @@ Run the checks from the checkout root on a Mac. [Text on the Mac](../../../../do
 Preconditions: Use macOS, Node 22 and Blood 0.0.23. A GPU is needed for `coretext-window` and `coretext-fields`. No window is shown.
 
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext/ pkg/coretext_check/`. Expect all tests to pass, with zero skips and refusals.
-- **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 10 seconds. It lists each text and each word that differs and exits with 1 if there are any. Compare the counts and the kinds of texts with the known differences.
-- **Text fields:** Run `node scripts/compare-fields.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`, and `blood test pkg/view` for the rules. The script lists each field that differs and exits with 1 if there are any. Compare the counts with the table of the known differences. With a directory as the second argument it writes each pair that differs as a picture, ours above.
-- **The first app:** Run `demos/first-app/build.sh`, and then `node scripts/compare-app-text.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 25 seconds and ends with 1, because some texts differ. Expect the counts of the table in `docs/architecture/coretext.md` for the 12 steps at 1x and at 2x. With a directory as the second argument it writes our picture, the one of Chrome and the differing px.
+- **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 10 seconds. Expect 0 as the exit code and `0 new or changed`.
+- **Text fields:** Run `node scripts/compare-fields.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`, and `blood test pkg/view` for the rules. Expect 0 as the exit code and `0 new or changed`. With a directory as the second argument it writes each pair that differs as a picture, ours above.
+- **The first app:** Run `demos/first-app/build.sh`, and then `node scripts/compare-app-text.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 25 seconds. Expect 0 as the exit code and `0 new or changed`. With a directory as the second argument it writes our picture, the one of Chrome and the differing px.
 
 ## Gotchas
 
-- The answers depend on the version of macOS and on the installed fonts, so nothing is recorded.
+- `scripts/known-differences/` has a list for each script of what differs from Chrome. A difference that is not there, or is there in another way, is printed as `NEW` and makes the exit code 1.
+- The lists depend on the versions of macOS and Chrome and on the installed fonts. With other versions the script says so, and then `NEW` can be the fault of the version. Compare with the commit before on the same Mac.
+- Run a script with `--record` only when each new difference has been looked at and is explained in `docs/architecture/coretext.md`.
 - For 2x, start Chrome with `--force-device-scale-factor=2`. The emulated scale of the debugging protocol rounds heights in another way.
 - On Linux only the test of the font lists runs.

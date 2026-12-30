@@ -3,9 +3,11 @@
  * Compares `pkg/coretext` with Chrome on this Mac: how wide and how high texts are with its installed fonts, and the
  * pixels of single words.
  *
- *   node scripts/compare-coretext.mjs CHROME
+ *   node scripts/compare-coretext.mjs CHROME [--record]
  *
  * It needs `blood` on PATH. Chrome runs without a window and with a profile of its own.
+ * It ends with 1 if something differs that is not in `scripts/known-differences/coretext.json`, or differs in another way. With
+ * --record, what differs now becomes that list.
  */
 
 import fs from 'node:fs';
@@ -13,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { judge, readArguments } from './known-differences.mjs';
 import { readPng } from './png.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
 
@@ -93,8 +96,8 @@ function drawings() {
   return found;
 }
 
-/** Counts the px that are more than 2 of 255 away from Chrome in any channel. */
-function comparePixels(chrome, program, dir, scale) {
+/** Finds the words with px that are more than 2 of 255 away from Chrome in any channel. */
+function comparePixels(chrome, program, dir, scale, differences) {
   const asked = drawings();
   const css = (color) => `#${color.toString(16).padStart(6, '0')}`;
   const boxes = asked.map((each, i) => `<div style='left:${(i % 5) * WIDTH}px;top:${Math.floor(i / 5) * HEIGHT}px;font:${each.weight} ${each.size}px ${each.families};color:${css(each.color)};background:${css(each.ground)};${each.isPlain ? '-webkit-font-smoothing:antialiased' : ''}'>${each.text}</div>`);
@@ -128,9 +131,7 @@ function comparePixels(chrome, program, dir, scale) {
     }
     return { count, most, ink, shift };
   };
-  let wrong = 0;
   for (const way of new Set(asked.map((each) => each.way))) {
-    const different = [];
     const found = [];
     for (const [i, each] of asked.entries()) {
       if (each.way !== way) continue;
@@ -142,22 +143,15 @@ function comparePixels(chrome, program, dir, scale) {
         if (other.count < best.count) best = other;
       }
       found.push(best);
-      if (best.count > 0) different.push(`  ${JSON.stringify(each.text)} ${each.weight} ${each.size}px ${css(each.color)} on ${css(each.ground)} ${each.families}: ${best.count} px, at most ${best.most}, moved by ${best.shift}`);
+      if (best.count > 0) differences.set(`${way} at ${scale}x: ${JSON.stringify(each.text)} ${each.weight} ${each.size}px ${css(each.color)} on ${css(each.ground)} ${each.families}`, `${best.count} px, at most ${best.most}, moved by ${best.shift}`);
     }
     const sum = (pick) => found.reduce((total, each) => total + pick(each), 0);
-    console.log(`${way} at ${scale}x: ${found.length - different.length} of ${found.length} words have the pixels of Chrome, ${sum((each) => each.shift !== 0)} of all after moving them up or down; ${sum((each) => each.count)} of ${sum((each) => each.ink)} px differ, by at most ${Math.max(...found.map((each) => each.most))} of 255`);
-    for (const line of different) console.log(line);
-    wrong += different.length;
+    console.log(`${way} at ${scale}x: ${found.filter((each) => each.count === 0).length} of ${found.length} words have the pixels of Chrome, ${sum((each) => each.shift !== 0)} of all after moving them up or down; ${sum((each) => each.count)} of ${sum((each) => each.ink)} px differ, by at most ${Math.max(...found.map((each) => each.most))} of 255`);
   }
-  return wrong;
 }
 
 function main() {
-  const [chrome, ...rest] = process.argv.slice(2);
-  if (chrome === undefined || rest.length > 0) {
-    console.error('Usage: node scripts/compare-coretext.mjs CHROME');
-    process.exit(2);
-  }
+  const { chrome, isRecording } = readArguments('compare-coretext', false);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coretext-'));
   try {
     const program = path.join(dir, 'coretext-check');
@@ -167,24 +161,22 @@ function main() {
     const input = asked.map((each) => [each.families, Math.round(each.size * 1000), Math.round(each.spacing * 1000), each.weight, each.text].join('\t'));
     const found = execFileSync(program, { input: input.join('\n'), encoding: 'utf8', maxBuffer: 1 << 26 }).trim().split('\n');
     if (found.length !== asked.length) throw new Error(`${found.length} answers for ${asked.length} texts`);
-    let wrong = 0;
+    const differences = new Map();
     for (const way of new Set(asked.map((each) => each.way))) {
-      const [all, bad] = [[], []];
+      let [all, same] = [0, 0];
       for (const [i, each] of asked.entries()) {
         if (each.way !== way) continue;
         const [width, height] = found[i].split(' ').map((number) => Number(number) / 1000);
-        all.push(each);
+        all++;
         const [is_width, is_height] = [Math.abs(width - answers[i][0]) <= TOLERANCE * each.text.split(/( )/).length, height === answers[i][1]];
-        if (!is_width || !is_height) bad.push({ ...each, width, height, expected: answers[i] });
+        if (is_width && is_height) { same++; continue; }
+        const { families, size, weight, spacing, text } = each;
+        differences.set(`${way}: ${JSON.stringify(text)} ${weight} ${size}px ${spacing}px ${families}`, `${width} x ${height}, Chrome ${answers[i][0].toFixed(3)} x ${answers[i][1]}`);
       }
-      console.log(`${way}: ${all.length - bad.length} of ${all.length} texts have the width and height of Chrome`);
-      for (const { families, size, weight, spacing, text, width, height, expected } of bad) {
-        console.log(`  ${JSON.stringify(text)} ${weight} ${size}px ${spacing}px ${families}: ${width} x ${height}, Chrome ${expected[0].toFixed(3)} x ${expected[1]}`);
-      }
-      wrong += bad.length;
+      console.log(`${way}: ${same} of ${all} texts have the width and height of Chrome`);
     }
-    for (const scale of [1, 2]) wrong += comparePixels(chrome, program, dir, scale);
-    process.exitCode = wrong === 0 ? 0 : 1;
+    for (const scale of [1, 2]) comparePixels(chrome, program, dir, scale, differences);
+    process.exitCode = judge('coretext', chrome, differences, isRecording);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }

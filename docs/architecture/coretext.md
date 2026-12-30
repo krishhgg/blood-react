@@ -42,6 +42,8 @@ No channel of any px was off by more than 2.0 of 255, or by more than 2.4 where 
 
 ## Compared with Chrome
 
+Three scripts compare us with the Chrome of the same Mac. What differs is recorded in `scripts/known-differences/`, with the versions of macOS and Chrome. They end with 1 if something else differs, or if something known differs in another way.
+
 `scripts/compare-coretext.mjs`, macOS 26.2 and Chrome 159. A text counts only if its height is the same and its width is within 0.02 px for each word.
 
 | Texts | The same |
@@ -129,7 +131,7 @@ A text counts only if not one px is off by more than 2 of 255. The text field is
 
 What differs at 2x: the ends of the line below the composition (2 px, by at most 23 of 255), the Japanese font in the field and in the list, the letters of a scrolled text a quarter of a px further left or right, and one letter of the long entry in the same way. At 1x, one letter of `Nothing here yet.` is a quarter of a px away in each step, one px of the Arabic text is off by 3 of 255, and the caret after the composition is 1 px further left.
 
-Beside the texts, only px at round corners differ. At 2x these are 224 to 399 px, by at most 8 of 255, or 38 at the blue border of the focused field. At 1x they are 361 to 390 px, by at most 20 or 96. That is the painter's.
+Beside the texts, only px at round corners differ. At 2x these are 224 to 397 px, by at most 8 of 255, or 38 at the blue border of the focused field. At 1x they are 361 to 390 px, by at most 20 or 96. That is the painter's.
 
 The debugging protocol of Chrome puts yellow behind a composition, which no input method does. The script compares only red in that step, since that yellow has as much of it as white.
 
