@@ -10,7 +10,7 @@ priv fn differences(part: u64) -> str fails { Refused } {
         let page = read_page(text)?
         let layout = breact.layout.Layout.new()
         let _ = lay_out(mut page, mut layout)
-        let found = boxes_of(page, layout)
+        let found = "${boxes_of(page, layout)}${shifts_of(page, layout)}"
         if found != boxes { wrong.push("$name: expected $boxes, found $found\n") }
         at += PARTS
     }
@@ -28,7 +28,7 @@ test "recorded pages, part 6" { assert differences(5)? == "" }
 
 test "what layout cannot do yet is refused" {
     for css in [
-        "grid-template-columns:1fr 2fr", "grid-column:2", "position:sticky", "top:1em", "order:a", "flex-wrap:nowrap wrap",
+        "grid-template-columns:1fr 2fr", "grid-column:2", "position:running", "top:1em", "order:a", "flex-wrap:nowrap wrap",
         "justify-content:left", "width:10em", "aspect-ratio:1", "border-top-width:10%",
         "display:flex;flex-direction:column;flex-wrap:wrap;height:10px",
         "display:flex;flex-direction:column;flex-wrap:wrap;width:10px;height:10px;max-height:5px",

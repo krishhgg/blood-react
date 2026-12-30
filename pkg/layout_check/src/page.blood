@@ -17,6 +17,8 @@ priv struct Page {
     run: u32 = 0
     /// How many 1/64 px longer than usual a line can be.
     more_room: i64 = 0
+    /// The scroll offsets at which `shifts_of` asks where `sticky` boxes are.
+    scrolled: Vec<str> = []
     /// Whether layout asked for text that is not displayed.
     asked_hidden: bool = false
 }
@@ -154,6 +156,40 @@ priv fn boxes_of(page: Page, layout: breact.layout.Layout) -> str {
             if area.x != 0 || area.y != 0 || right != 0 || bottom != 0 { out.push(",${-area.x},${-area.y},$right,$bottom") }
         }
         at = node_after(page, at, !is_hidden)
+    }
+    out
+}
+
+/// How far each `sticky` box is from its place in the flow, for each step in `scrolled`. A step has the offsets of some
+/// nodes in px, each as `node,x,y`. A box that the window scrolls is a dash, because the pages stand in a larger one.
+priv fn shifts_of(page: Page, layout: breact.layout.Layout) -> str {
+    let out = ""
+    for step in page.scrolled {
+        let offsets: Vec<(i64, i64)> = []
+        for _ in page.nodes { offsets.push((0i64, 0i64)) }
+        for entry in step.split(" ") {
+            if entry.is_empty() { continue }
+            let numbers: Vec<i64> = []
+            for number in entry.split(",") { numbers.push(std.num.parse_i64(number) ?? 0) }
+            offsets[numbers[0].to_u64()] = (numbers[1] * 1_000, numbers[2] * 1_000)
+        }
+        out.push(" |")
+        // Of each sticky box, with the ones around it.
+        let moved: Vec<(i64, i64)> = []
+        for _ in page.nodes { moved.push((0i64, 0i64)) }
+        let at = node_after(page, 0, true)
+        while at != breact.layout.NONE {
+            if !is_displayed(page, at) {
+                if page.nodes[at.to_u64()].style.position is .Sticky { out.push(" -") }
+            } else if layout.sticky(page, at) is .Some(sticky) {
+                let (around_x, around_y) = if sticky.above == breact.layout.NONE { (0i64, 0i64) } else { moved[sticky.above.to_u64()] }
+                let (x, y) = offsets[sticky.scroller.to_u64()]
+                let shift = (sticky.x.shift(x - around_x), sticky.y.shift(y - around_y))
+                moved[at.to_u64()] = (around_x + shift.0, around_y + shift.1)
+                out.push(if sticky.scroller == breact.layout.ROOT { " -" } else { " ${shift.0},${shift.1}" })
+            }
+            at = node_after(page, at, true)
+        }
     }
     out
 }

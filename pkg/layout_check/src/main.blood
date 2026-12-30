@@ -23,6 +23,7 @@ priv fn check_page(text: str) -> str fails { Refused } {
     let layout = breact.layout.Layout.new()
     let _ = lay_out(mut page, mut layout)
     let boxes = boxes_of(page, layout)
+    let shifts = shifts_of(page, layout)
     refuse_gaps(page, layout)?
     let too_much = check_counts(page, layout)
     if !too_much.is_empty() { return "too much work: $too_much" }
@@ -39,7 +40,7 @@ priv fn check_page(text: str) -> str fails { Refused } {
     if !wrong.is_empty() { return "wrong $wrong" }
     let slow_wrong = check_edits(mut slow, mut slow_layout, true, slow.nodes.len(), KINDS)
     if !slow_wrong.is_empty() { return "wrong with delays $slow_wrong" }
-    boxes
+    "$boxes$shifts"
 }
 
 /// What was done too often, or nothing. A node finds its widths and its height once and places its

@@ -5,7 +5,7 @@ namespace breact.layout_check
 const STEPS: u32 = 24
 
 /// How many kinds of edits there are. New ones come last, so that a seed keeps its edits with a smaller number.
-const KINDS: u64 = 28
+const KINDS: u64 = 29
 
 @derive(Copy)
 priv struct Random {
@@ -63,6 +63,8 @@ priv fn compare_reach(page: Page, layout: breact.layout.Layout, fresh: breact.la
         let (found, expected) = (layout.reach(page, at), fresh.reach(page, at))
         if expected is .None && found is .Some(_) { return "$at has a box in a containing block above" }
         if found is .Some(_) && found != expected { return "the reach of $at is $found, expected $expected" }
+        let (stuck, expected_stuck) = (layout.sticky(page, at), fresh.sticky(page, at))
+        if stuck != expected_stuck { return "$at sticks at $stuck, expected $expected_stuck" }
     }
     ""
 }
@@ -142,6 +144,7 @@ priv fn change_style(mut style: breact.layout.Style, kind: u64, mut random: Rand
             style.clips_x = !style.scrolls_x && random.below(2) == 0
             style.clips_y = !style.scrolls_x && random.below(2) == 0
         }
+        28 => { style.position = if style.position is .Sticky { .Static } else { .Sticky } }
         19 => { style.align_content = [breact.layout.Distribute.Stretch, .Center, .End][random.below(3)] }
         _ => { style.display = [breact.layout.Display.None, .Flex, .Block, .InlineBlock, .InlineFlex][random.below(5)] }
     }

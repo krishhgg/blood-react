@@ -8,7 +8,7 @@ priv struct Refused {
 }
 
 /// Each line is the depth of a node, a space and its declarations. Then follow a tab and the text, or two tabs
-/// and the width and height of an image.
+/// and the width and height of an image. A line that starts with `@` has scroll offsets, see `shifts_of`.
 priv fn read_page(text: str) -> Page fails { Refused } {
     let lines = text.lines()
     let page = new_page(400_000, 300_000)
@@ -19,6 +19,10 @@ priv fn read_page(text: str) -> Page fails { Refused } {
         let depth = std.num.parse_u64(line[0..space]) ?? 0
         if line.starts_with("0 ") {
             page.more_room = std.num.parse_i64(line[2..line.len()]) ?? 0
+            continue
+        }
+        if line.starts_with("@") {
+            page.scrolled.push(line[1..line.len()].clone())
             continue
         }
         if depth == 0 || depth > open.len() { fail Refused { what: "the line '$line'" } }
@@ -123,7 +127,7 @@ priv fn set(mut style: breact.layout.Style, name: str, value: str) fails { Refus
     if name == "display" {
         style.display = if value == "none" { .None } else if value == "block" { .Block } else if value == "flex" { .Flex } else if value == "grid" { .Grid } else if value == "inline-grid" { .InlineGrid } else if value == "inline-block" { .InlineBlock } else if value == "inline-flex" { .InlineFlex } else { fail refused(name, value) }
     } else if name == "position" {
-        style.position = if value == "static" { .Static } else if value == "relative" { .Relative } else if value == "absolute" { .Absolute } else if value == "fixed" { .Fixed } else { fail refused(name, value) }
+        style.position = if value == "static" { .Static } else if value == "relative" { .Relative } else if value == "absolute" { .Absolute } else if value == "fixed" { .Fixed } else if value == "sticky" { .Sticky } else { fail refused(name, value) }
     } else if name == "top" || name == "right" || name == "bottom" || name == "left" {
         style.inset[side(name, name)?] = size(name, value)?
     } else if name == "translate" {

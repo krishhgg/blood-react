@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPO_ROOT } from './style-contract.mjs';
-import { VIEWPORT, htmlOf, loadCases, randomPage } from './layout-pages.mjs';
+import { STEPS, VIEWPORT, htmlOf, loadCases, randomPage } from './layout-pages.mjs';
 import { testFont } from './test-font.mjs';
 
 const RECORD_PATH = 'layout/v1/chromium.json';
@@ -37,8 +37,11 @@ export function loadRecord() {
 /**
  * Runs in the page. A box is relative to its parent, and one outside of the flow to its containing block. One that is not
  * displayed is null. If one can scroll in a box, four numbers more say how far.
+ *
+ * A `sticky` box is where the flow puts it. `shifts` says how far it moves from there after each of `steps`, in which every
+ * box is scrolled by this part of the way. It has null for a box that the window scrolls, because that is larger here.
  */
-function ask(pages) {
+function ask(pages, steps) {
   const host = document.getElementById('host');
   const holds = (style, fixed) => style.translate !== 'none' || (!fixed && style.position !== 'static');
   const holderOf = (element) => {
@@ -57,18 +60,44 @@ function ask(pages) {
     element.scrollTo(0, 0);
     return [isBack ? across : 0, isUp ? down : 0, isBack ? 0 : across, isUp ? 0 : down];
   };
+  const isScroller = (element) => /auto|scroll|hidden/.test(getComputedStyle(element).overflow);
+  const scrollerOf = (element) => {
+    let above = holderOf(element);
+    while (above !== host && !isScroller(above)) above = holderOf(above);
+    return above;
+  };
+  // From the parent, without what that is scrolled by.
+  const placeOf = (element) => {
+    const { parentElement } = element;
+    const [box, parent] = [element, parentElement].map((each) => each.getBoundingClientRect());
+    return [box.x - parent.x + parentElement.scrollLeft, box.y - parent.y + parentElement.scrollTop];
+  };
   return pages.map((html) => {
     host.innerHTML = html;
     const elements = [...host.querySelectorAll('div, canvas')];
-    return elements.map((element) => {
+    const sticky = elements.filter((element) => getComputedStyle(element).position === 'sticky');
+    for (const element of sticky) element.classList.add('in-place');
+    const boxes = elements.map((element) => {
       if (element.getClientRects().length === 0) return null;
       const [box, holder] = [element, holderOf(element)].map((each) => each.getBoundingClientRect());
       return [box.x - holder.x, box.y - holder.y, box.width, box.height];
     }).map((box, i) => (box === null || elements[i].tagName === 'CANVAS' ? box : [...box, ...scrollOf(elements[i])]));
+    if (sticky.length === 0) return { boxes };
+    const places = sticky.map(placeOf);
+    for (const element of sticky) element.classList.remove('in-place');
+    const shifts = steps.map((part) => {
+      for (const [i, box] of boxes.entries()) {
+        const [left, up, right, down] = (box?.slice(4) ?? []).map((most) => Math.trunc(Math.max(most - 1, 0) * part));
+        if (down !== undefined) elements[i].scrollTo(right - left, down - up);
+      }
+      return sticky.map((element, i) => (element.getClientRects().length === 0 || scrollerOf(element) === host
+        ? null : placeOf(element).map((value, axis) => value - places[i][axis])));
+    });
+    return { boxes, shifts };
   });
 }
 
-/** The boxes of each page, in px. */
+/** The boxes of each page in px, and the shifts of its `sticky` boxes if there are any. */
 export function askChromium(executable, pages) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-chromium-'));
   try {
@@ -80,10 +109,11 @@ body { margin: 0 }
 #host { width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px }
 #host { display: flow-root; font-size: 0; line-height: 0; translate: 0px }
 #host div, #host canvas { font: 20px/20px Test; display: flow-root; box-sizing: border-box; border: 0 solid; scrollbar-width: none }
+#host .in-place { position: relative !important; inset: auto !important }
 </style><body><div id="host"></div><script>
 ${ask}
 const answer = (value) => { document.body.textContent = 'answers:' + encodeURIComponent(JSON.stringify(value)) + ':end'; };
-document.fonts.load('20px Test').then(([font]) => answer(font ? ask(${JSON.stringify(pages.map((page) => htmlOf(page)))}) : 'no font'))
+document.fonts.load('20px Test').then(([font]) => answer(font ? ask(${JSON.stringify(pages.map((page) => htmlOf(page)))}, ${JSON.stringify(STEPS)}) : 'no font'))
   .catch((error) => answer(String(error)));
 </script>`);
     const html = execFileSync(executable, [
@@ -118,7 +148,7 @@ function main() {
   const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
   const pages = recordedPages();
   const answers = askChromium(executable, pages.map(({ page }) => page));
-  const record = { browser, pages: pages.map(({ name, page }, i) => ({ name, page, boxes: answers[i] })) };
+  const record = { browser, pages: pages.map(({ name, page }, i) => ({ name, page, ...answers[i] })) };
   if (!rest.includes('--check')) {
     fs.writeFileSync(path.join(REPO_ROOT, RECORD_PATH), format(record));
     console.log(`ok: recorded ${pages.length} pages from ${browser}`);

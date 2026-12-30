@@ -50,10 +50,23 @@ export function hasLostMargins(box) {
   return hasBoxes(box) && !isScroller && isFlex(box) && box.slice(1).some(([style]) => /(^|;)margin/.test(style));
 }
 
-/** A page as pkg/layout_check reads it. */
-export function encodePage(page) {
+/** At which parts of the way `sticky` boxes are compared. */
+export const STEPS = [0, 0.35, 0.7, 1];
+
+/**
+ * The offsets of all boxes at one step, as `scrollTo` gets them in Chromium. It says in whole px how far one can scroll, and
+ * then sometimes stops earlier. So the last step is 1 px before the end.
+ */
+const encodeStep = (boxes, part) => `@${boxes.map((box, i) => {
+  const [left, up, right, down] = (box?.slice(4) ?? []).map((most) => Math.trunc(Math.max(most - 1, 0) * part));
+  return down === undefined ? '' : `${i + 1},${right - left},${down - up}`;
+}).filter(Boolean).join(' ')}\n`;
+
+/** A page as pkg/layout_check reads it. If it has `shifts`, the offsets follow at which they are asked for. */
+export function encodePage({ page, boxes, shifts }) {
+  const steps = shifts === undefined ? '' : STEPS.map((part) => encodeStep(boxes, part)).join('');
   return `${boxesOf(page).map(({ box, depth }) =>
-    `${depth} ${longhands(box[0])}${isText(box) ? `\t${box[1]}` : imageOf(box) ? `\t\t${imageOf(box).join(' ')}` : ''}\n`).join('')}\n`;
+    `${depth} ${longhands(box[0])}${isText(box) ? `\t${box[1]}` : imageOf(box) ? `\t\t${imageOf(box).join(' ')}` : ''}\n`).join('')}${steps}\n`;
 }
 
 /**
@@ -144,19 +157,21 @@ export const LEFT_OUT = {
   'an `align-self` on an `absolute` or `fixed` box in a block, unless `top` and `bottom` are set': (declaration, box, parent) =>
     /^align-self/.test(declaration) && has(box, /^position:(absolute|fixed)/) && !has(parent, /^display:(inline-)?(flex|grid)/)
       && !(has(box, /^top:/) && has(box, /^bottom:/)),
+  'a `sticky` box in a `sticky` box that is in another one': (declaration, box) => declaration === 'position:sticky' && box.stickyAround > 1,
 };
 
 const tracks = (count) => `repeat(${count},minmax(0,1fr))`;
 
 /**
- * A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. Only odd seeds have a `position`, and
- * every fourth one has all values of `overflow`.
+ * A page made from a seed. It has nothing of `LEFT_OUT` and no column that wraps. Only odd seeds have a `position`. Half of
+ * these have all values of `overflow`, and the others `sticky` boxes in things that scroll.
  */
 export function randomPage(seed) {
   const random = randomFrom(seed);
   // Separate, so that the rest of a page does not depend on it.
   const placing = randomFrom(seed + 1_000_000_007);
   const clipping = randomFrom(seed + 2_000_000_011);
+  const sticking = randomFrom(seed + 3_000_000_019);
   const px = () => `${random.pick(PX)}px`;
   const percent = () => `${random.pick([10, 25, 30, 50, 75, 100, 120])}%`;
   let left = 4 + random.below(22);
@@ -194,16 +209,26 @@ export function randomPage(seed) {
     if (placing.chance(0.2)) add(`margin-${placing.pick(SIDES)}:auto`);
   }
 
+  function stick(add) {
+    if (sticking.chance(0.15)) add(sticking.pick(['overflow:auto', 'overflow:hidden']));
+    if (!sticking.chance(0.3)) return;
+    add('position:sticky');
+    for (const side of SIDES) {
+      if (sticking.chance(0.5)) add(`${side}:${sticking.chance(0.7) ? `${sticking.pick([0, 0, 5, 10, 20, -10])}px` : `${sticking.pick([0, 10, 30, -10])}%`}`);
+    }
+  }
+
   function box(depth, parent) {
     left--;
     const declarations = [];
     const isInScroller = parent.isInScroller || has(parent, /^overflow/);
+    const stickyAround = parent.stickyAround + (has(parent, /^position:sticky/) ? 1 : 0);
     const style = (isImage = false) => {
       const reasons = Object.values(LEFT_OUT);
       let kept = declarations;
       // Without one declaration, another one can become one to leave out.
       for (let count = -1; count !== kept.length;) {
-        const own = { style: kept, isImage, isInGrid: parent.isInGrid, isInScroller };
+        const own = { style: kept, isImage, isInGrid: parent.isInGrid, isInScroller, stickyAround };
         count = kept.length;
         kept = kept.filter((declaration) => !reasons.some((isLeftOut) => isLeftOut(declaration, own, parent)));
       }
@@ -225,6 +250,7 @@ export function randomPage(seed) {
     }
     if (isInline && !isFlex && !isGrid) add('display:inline-block');
     if (seed % 2 === 1) position(add);
+    if (seed % 4 === 1 && !has({ style: declarations }, /^position/)) stick(add);
     if (seed % 4 === 3 && clipping.chance(0.3) && !has({ style: declarations }, /^overflow/)) add(clipping.pick(OVERFLOW));
     if (isInline && random.chance(0.15) && !has({ style: declarations }, /^overflow-|:clip/)) add('overflow:hidden');
     if (depth > 1 && !isGrid && (left <= 0 || random.chance(0.3))) {
@@ -235,7 +261,7 @@ export function randomPage(seed) {
     if (depth > 1 && !isFlex && !isGrid && random.chance(0.15)) {
       return [style(true), { image: random.pick(IMAGES) }];
     }
-    const own = { style: declarations, isInGrid: isGrid || parent.isInGrid, isInScroller, hasItems: isGrid, hasRows: !isGrid && random.chance(0.4) };
+    const own = { style: declarations, isInGrid: isGrid || parent.isInGrid, isInScroller, stickyAround, hasItems: isGrid, hasRows: !isGrid && random.chance(0.4) };
     if (random.chance(0.1)) add(`text-align:${random.pick(['left', 'center', 'right'])}`);
     if (random.chance(0.05)) add(`white-space:${random.pick(['nowrap', 'pre-wrap', 'normal'])}`);
     if (isFlex) {
@@ -265,6 +291,6 @@ export function randomPage(seed) {
     return [style(), ...children];
   }
 
-  const page = { style: [] };
+  const page = { style: [], stickyAround: 0 };
   return [box(1, page), box(1, page)];
 }
