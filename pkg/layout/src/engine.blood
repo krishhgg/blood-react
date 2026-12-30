@@ -31,6 +31,8 @@ pub struct Layout {
     /// The boxes to place, by how many others they stand in.
     priv due: Vec<Vec<u32>> = []
     priv all_are_due: bool = false
+    /// Whether nodes can be marked as between a box and its containing block although that box is gone.
+    priv has_old_marks: bool = false
     /// The level that is being placed, or 0 in the flow.
     priv level: u64 = 0
     priv sweep: u32 = 0
@@ -103,6 +105,7 @@ pub fn Layout.run<S: Source>(mut layout: Layout, mut source: S, width: i32, heig
     // In a box outside of the flow, text can still be pending after the climb.
     if !place_due(mut layout, mut source) || !layout.dirty.is_empty() { return .Pending }
     measure_overflow(mut layout, source)
+    renew_marks(mut layout, source)
     .Done
 }
 
