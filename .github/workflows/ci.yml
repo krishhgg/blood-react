@@ -66,8 +66,10 @@ jobs:
           node-version: '22'
       - name: Install Tailwind, the CSS parser and the compiler from the lockfile
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check the translation
+      - name: Check the translation and the recorded answers of Chromium
         run: corepack pnpm test
+      - name: Check that broken code is noticed
+        run: corepack pnpm test:breaks
 
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
