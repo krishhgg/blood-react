@@ -200,6 +200,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     NSRange selected, marked;
     // Nobody can see the window: it is minimized or under others, or the screen is locked.
     bool isCovered;
+    NSTimeInterval pressedAt;
     // The frames of the display that the link gave.
     uint32_t ticks;
     NSRect caret;
@@ -269,6 +270,7 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     if (button <= BUTTON_MIDDLE) buttons |= MOD_BUTTON_LEFT << (button - 1);
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     isInside = true;
+    pressedAt = event.timestamp;
     PUSH(DOWN, thousandths(at.x), thousandths(at.y), button, (int32_t)MAX(event.clickCount, 1), [self mods:event.modifierFlags]);
 }
 
@@ -282,6 +284,8 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    // From before the press, but handed on after it.
+    if (buttons && event.timestamp <= pressedAt) return;
     // No button is down, so the system kept a release for itself.
     if (buttons) {
         buttons = 0;
