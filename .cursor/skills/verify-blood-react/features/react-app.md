@@ -1,0 +1,29 @@
+# React app with Tailwind
+
+App developers write React 19 components with Tailwind classes and build them into one file for the QuickJS runtime. The build names every class that it cannot translate, and elements change their look with the pointer, the focus and the width of the window.
+
+## Sub-features
+
+- `app-classes` finds every class list in the source and stops with file, line and column where it cannot.
+- `app-gaps` warns about each class that the host cannot show, with the reason.
+- `app-states` changes the style for `hover:`, `active:`, `focus:`, `focus-visible:`, `disabled:`, `sm:` to `2xl:` and `dark:` without rendering a component.
+- `app-events` runs `onClick`, `onKeyDown`, `onFocus`, `onBlur` and `onChange`, for controlled and uncontrolled inputs.
+- `app-errors` gives an error in the host's log its file, line and column in the source.
+
+## How to get to it (user POV)
+
+Run `blood-react build APP.tsx --out FILE.js`, as the [package README](../../../../packages/cli/README.md) shows.
+
+## Driving it with Node
+
+Preconditions: Use Node 22.18 or newer with Corepack. Install and build `packages/tailwind`, `packages/reconciler`, `packages/core` and `packages/cli` with the commands under "Checks" in the package README. Set `EVIDENCE_DIR` as described in the verification map.
+
+- **Tests:** Run `corepack pnpm test` in `packages/cli`. Expect no failures and no skips, in a few seconds.
+- **The same in QuickJS and Blood:** Install `packages/reconciler/adapters/react19`, put `blood` on `PATH`, and run `corepack pnpm test:native` in `packages/cli`. Expect one line, `ok: N tests make the same steps in Node, in QuickJS and in Blood`, in under two minutes.
+- **A mistake in an app:** Build a file with `<View className={'p-' + Math.random()} />`. Expect exit code 1, no output file, and one line `FILE:LINE:COLUMN: error: the build cannot know the classes of ...`.
+- **A class that the host cannot show:** Build one with `className="shadow-md"`. Expect exit code 0 and the warning ``FILE:LINE:COLUMN: warning: `shadow-md` does not all work: V1 has no box-shadow``.
+
+## Gotchas
+
+- The tests run the built file on the reference model of the host. The model has no layout: only the outermost element can be measured, and it is as wide as the window.
+- `packages/core/test/window.mjs` stands in for the pointer, the focus and the keys of the native host. It follows the same rules, but it is not the same code.

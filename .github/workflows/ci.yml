@@ -71,6 +71,24 @@ jobs:
       - name: Check that broken code is noticed
         run: corepack pnpm test:breaks
 
+  react-app:
+    name: React apps with Tailwind classes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install from the lockfiles
+        run: for each in tailwind reconciler core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+      - name: Build what the apps are built with
+        run: for each in tailwind reconciler core; do (cd "packages/$each" && corepack pnpm build); done
+      - name: Build apps and run them on the reference model of the host
+        run: cd packages/cli && corepack pnpm test
+
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
     runs-on: ubuntu-latest
@@ -265,6 +283,15 @@ jobs:
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
+
+      - name: React apps with Tailwind classes in QuickJS on the native lane
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+          (cd packages/tailwind && corepack pnpm build)
+          (cd packages/cli && corepack pnpm test:native)
 
       - name: No-webview audit self-test
         shell: bash
