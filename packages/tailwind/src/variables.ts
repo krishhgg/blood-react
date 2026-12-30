@@ -2,8 +2,8 @@
 
 import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
 import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
-import { TAILWINDS_VARIABLES } from './tailwind.js';
-import { Unsupported, isSpace, isWideKeyword, parseList } from './values.js';
+import { EMPTY_VARIABLES, OTHER_VARIABLES } from './tailwind.js';
+import { Unsupported, identOf, isSpace, isWideKeyword, parseList } from './values.js';
 
 export interface Variables {
   /** The value of a theme variable, by its name in the CSS. */
@@ -33,9 +33,6 @@ interface Scope {
 
 const NONE: ReadonlyMap<string, string> = new Map();
 
-/** The only variable that Tailwind sets in classes that work, and does not register there. */
-export const BORDER_STYLE = '--tw-border-style';
-
 export function resolveVariables(text: string, variables: Variables): Resolved {
   const reads: string[] = [];
 
@@ -59,23 +56,22 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     const { name, fallback } = readVar(argument);
     if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
     if (own !== NONE && variables.elsewhere.has(name)) throw new Unsupported(`another rule of the class sets ${name}`);
-    const inside = { own, open: [...open, name] };
-    if (TAILWINDS_VARIABLES.has(name)) {
+    if (EMPTY_VARIABLES.has(name) || OTHER_VARIABLES.has(name)) {
       const isKept = own.has(name) || (own !== NONE && variables.registered.has(name));
-      // `border-dashed` sets it without registering it, as only `border` does.
-      if (!isKept && (own === NONE || name === BORDER_STYLE || variables.theme(name) !== undefined)) {
-        throw new Unsupported(`V1 has no CSS variables, and another element can set ${name}`);
-      }
+      // A theme can have these names too, as with the prefix `tw` all of its names start with --tw-.
+      const isEmpty = own !== NONE && EMPTY_VARIABLES.has(name) && variables.theme(name) === undefined;
+      if (!isKept && !isEmpty) throw new Unsupported(`V1 has no CSS variables, and other classes of the page can change ${name}`);
       reads.push(name);
     } else if (!own.has(name)) {
       const value = variables.theme(name);
       if (value === undefined) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
       // Tailwind only writes the variables of the theme that it finds in the CSS.
       if (!scope.found.has(name)) throw new Unsupported(`Tailwind does not see that the class uses ${name}`);
-      return resolveText(value, { ...inside, own: NONE });
+      // On the root element a variable is another one, even if the name is the same.
+      return resolveText(value, { own: NONE, open: own === NONE ? [...open, name] : [name] });
     }
     const value = ownValue(name, own.get(name)?.trim());
-    if (value !== undefined) return resolveText(value, inside);
+    if (value !== undefined) return resolveText(value, { own, open: [...open, name] });
     if (fallback === undefined) throw new Unsupported(`${name} has no value`);
     return resolveNodes(fallback, scope);
   }
@@ -127,12 +123,6 @@ function findVariables(value: string): Set<string> {
     word = '';
   }
   return found;
-}
-
-/** The name without escapes: --spacing-1.5 and not --spacing-1\\.5. */
-function identOf(css: string): string {
-  const [token] = tokenize({ css });
-  return token && isTokenIdent(token) && token[1] === css ? token[4].value : '';
 }
 
 /** A mistake in a fallback makes the whole value wrong, also when the fallback is not used. */

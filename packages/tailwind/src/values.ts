@@ -65,6 +65,12 @@ export function parseList(text: string): ComponentValue[] {
   return parseListOfComponentValues(tokenize({ css: text }, { onParseError }), { onParseError });
 }
 
+/** The name without escapes: spacing-1.5 and not spacing-1\.5. */
+export function identOf(css: string): string {
+  const [token] = tokenize({ css });
+  return token && isTokenIdent(token) && token[1] === css ? token[4].value : '';
+}
+
 export const isSpace = (node: ComponentValue) => isWhitespaceNode(node) || isCommentNode(node);
 
 /** Splits `1px calc(1px + 2px)` at the spaces outside of functions. */
@@ -231,13 +237,17 @@ const unitOf = (token: CSSToken): string | undefined => isTokenDimension(token) 
 const isNumericToken = (token: CSSToken) => isTokenNumber(token) || isTokenPercentage(token) || isTokenDimension(token);
 const isNumeric = (node: ComponentValue): boolean => isTokenNode(node) && isNumericToken(node.value);
 
-/** `rem` in px, and a number too large for a double as the largest one: in CSS `1e999px * 0` is 0 and not NaN. */
+/**
+ * Gives every length in px, so that round(1cm, 1px) rounds px and not cm.
+ * A number too large for a double becomes the largest one: in CSS 1e999px * 0 is 0 and not NaN.
+ */
 const forCalc = (text: string): string => tokenize({ css: text }).map(token => {
   if (!isNumericToken(token)) return token[1];
   const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit;
+  const isLength = Object.hasOwn(PX, unit.toLowerCase());
+  const [px, parts] = isLength ? PX[unit.toLowerCase()]!.map(Number) as [number, number] : [1, 1];
   // The comment keeps the number apart from one before it: in -1+1rem the sign belongs to the second.
-  if (unit.toLowerCase() === 'rem') return `/**/${intoFinite(token[4].value * ROOT_FONT_SIZE_PX)}px`;
-  return Number.isFinite(token[4].value) ? token[1] : `/**/${intoFinite(token[4].value)}${unit}`;
+  return `/**/${intoFinite(token[4].value * px / parts)}${isLength ? 'px' : unit}`;
 }).join('');
 
 /** Reads `4px`, or `calc(infinity * 1px)`, which has no shorter form. */

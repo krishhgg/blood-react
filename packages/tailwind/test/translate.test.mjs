@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { accepts, loadContract } from '../../../scripts/style-contract.mjs';
 import { conditionText, loadTranslator } from '../dist/packages/tailwind/src/index.js';
-import { TAILWINDS_VARIABLES, loadDesign } from '../dist/packages/tailwind/src/tailwind.js';
+import { EMPTY_VARIABLES, OTHER_VARIABLES, loadDesign } from '../dist/packages/tailwind/src/tailwind.js';
 
 const contract = loadContract();
 const plain = await loadTranslator();
@@ -156,8 +156,10 @@ test('what V1 cannot carry is reported', () => {
 test('every class that Tailwind lists gives accepted values or a reason', async () => {
   const names = (await loadDesign()).getClassList().map(([name]) => name);
   assert.equal(names.length, 23286);
-  const css = JSON.stringify((await loadDesign()).candidatesToAst(names));
-  assert.deepEqual(new Set(css.match(/--tw-[\w-]*\w/g)), TAILWINDS_VARIABLES);
+  const nodes = (await loadDesign()).candidatesToAst(names).flat();
+  assert.deepEqual(new Set(JSON.stringify(nodes).match(/--tw-[\w-]*\w/g)), new Set([...EMPTY_VARIABLES, ...OTHER_VARIABLES]));
+  const isEmpty = node => node.name === '@property' && !node.nodes.some(({ property }) => property === 'initial-value');
+  assert.deepEqual(new Set(nodes.filter(isEmpty).map(({ params }) => params)), EMPTY_VARIABLES);
   const silent = [];
   let inFull = 0;
   for (const { name, isKnown, rules, gaps } of plain.translate(names).values()) {
@@ -184,7 +186,11 @@ test('themes', async () => {
       --breakpoint-wide: 80rem;
       --font-body: var(--font-from-page);
     }
-    @custom-variant dark (&:where(.dark, .dark *));`);
+    @custom-variant dark (&:where(.dark, .dark *));
+    @custom-variant other (:is(:where(.group\ffffff):focus &));
+    @custom-variant zero (:is(:where(.group\/a\0):focus &));`);
+  assert.deepEqual(reasons('other:flex', themed).length, 1);
+  assert.deepEqual(translate('zero:flex', themed).rules[0].conditions, [{ name: 'group-focus', group: 'a\ufffd' }]);
   assert.deepEqual(values('bg-accent/50', themed), { 'background-color': ['color_rgba8', [251, 44, 54, 128]] });
   assert.deepEqual(values('w-2', themed), { width: ['milli_px', 10000] });
   assert.deepEqual(values('w-1.5', themed), { width: ['milli_px', 7000] });
@@ -243,9 +249,12 @@ test('variables that another element or stylesheet sets', async () => {
     assert.deepEqual(values(`${start}[width:var(${name.replace('far', 'near')},3px)]`, own), { width: ['milli_px', 1000] });
   }
   // `border-none` on a parent sets it, and only `border` keeps it from the children.
-  const others = name => [`V1 has no CSS variables, and another element can set ${name}`];
+  const others = name => [`V1 has no CSS variables, and other classes of the page can change ${name}`];
   assert.deepEqual(reasons('[display:var(--tw-border-style,flex)]'), others('--tw-border-style'));
   assert.deepEqual(reasons('border'), []);
+  // `translate-x-1` on any element gives it an initial value on all of them.
+  assert.deepEqual(reasons('[width:var(--tw-translate-x,5px)]'), others('--tw-translate-x'));
+  assert.deepEqual(values('[width:var(--tw-leading,5px)]'), { width: ['milli_px', 5000] });
   // The theme sets it on the root element, and `leading-6` keeps that from every element.
   for (const [theme, start] of [['@theme { --tw-border-style: flex; --tw-leading: 3px; }', ''], ['@theme prefix(tw) { --border-style: flex; --leading: 3px; }', 'tw:']]) {
     const own = await loadTranslator(theme);
@@ -282,6 +291,7 @@ test('utilities of the app', async () => {
     @utility strong-grid { display: grid !important; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
     @utility local { --number: 5px; width: var(--number); }
     @utility root { --base: 5px; width: var(--same); }
+    @utility root-too { --base: var(--same); width: var(--base); }
     @utility spaced { z-index: var( --number ); }
     @utility hidden-first { border-style: none; border-width: 2px; border-top-style: solid; }
     @utility strong { --number: 6px !important; --number: 7px; width: var(--number); }
@@ -311,8 +321,9 @@ test('utilities of the app', async () => {
   assert.deepEqual(width('local'), [['width', 5000]]);
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);
+  assert.deepEqual(width('root-too'), [['width', 3000]]);
   // A class of that element can set the other one.
-  assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and another element can set --tw-leading']);
+  assert.deepEqual(reasons('w-(--from-page)', own), ['V1 has no CSS variables, and other classes of the page can change --tw-leading']);
   assert.deepEqual(width('strong'), [['width', 6000]]);
   assert.deepEqual(width('unset'), [['width', 8000]]);
   assert.deepEqual(width('nested'), [['width', 9000]]);

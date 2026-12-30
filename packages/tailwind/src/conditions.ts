@@ -1,6 +1,7 @@
 /** Reads the selectors and media queries that Tailwind writes as conditions of the style contract. */
 
 import { STYLE_CONDITIONS } from '../../../style/v1/constants.js';
+import { identOf } from './values.js';
 
 export type ConditionName = (typeof STYLE_CONDITIONS)[number]['name'];
 
@@ -32,8 +33,7 @@ const GROUP = new RegExp(String.raw`^:where\((${CLASS})\)`);
 const STATE = /^:(hover|focus-visible|focus|active|disabled|checked)(?![\w(-])/;
 const ATTRIBUTE = /^\[(data|aria)-([a-z0-9_-]+)(?:="([^"\\]*)")?\]/;
 
-const className = (selector: string) => selector.slice(1)
-  .replace(/\\(?:([0-9a-fA-F]{1,6})\s?|(.))/g, (_, hex, char) => hex ? String.fromCodePoint(parseInt(hex, 16)) : char);
+const className = (selector: string) => identOf(selector.slice(1));
 
 /** The conditions of a rule for the class `name`, or undefined when the contract has no name for one. */
 export function readConditions(selector: string, media: readonly string[], name: string): StyleCondition[] | undefined {
