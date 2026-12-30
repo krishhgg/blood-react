@@ -1,0 +1,114 @@
+/// Does to our own window what a user would do, for tests. No other window sees anything of it.
+namespace breact.host
+
+pub extern service NativeDriver {
+    fn scale(view: u64, scale: u32) = "breact_host_drive_scale"
+    fn memory(is_gpu: u32) -> u64 = "breact_host_drive_memory"
+    fn clipboard(view: u64) = "breact_host_drive_clipboard"
+    fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
+    fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"
+    fn key(view: u64, kind: u32, code: u32, flags: u64, text: [u8], is_repeat: u32) = "breact_host_drive_key"
+    fn preedit(view: u64, text: [u8], from: u32, to: u32) = "breact_host_drive_preedit"
+    fn unmark(view: u64) = "breact_host_drive_unmark"
+    fn press(view: u64, kind: u32, code: u32, flags: u64, is_repeat: u32) -> u32 = "breact_host_drive_press"
+    fn is_us(view: u64) -> u32 = "breact_host_drive_is_us"
+    fn insert(view: u64, text: [u8], from: i32, to: i32) = "breact_host_drive_insert"
+    fn insert_later(view: u64, text: [u8], milliseconds: u32) = "breact_host_drive_insert_later"
+    fn text_state(view: u64, mut out: [i32]) = "breact_host_drive_text_state"
+    fn cover(view: u64, is_covered: u32) = "breact_host_drive_cover"
+    fn close(view: u64) = "breact_host_drive_close"
+    fn resize(view: u64, width: u32, height: u32, width2: u32, height2: u32) = "breact_host_drive_resize"
+}
+
+/// Types of `NSEvent`.
+pub const MOUSE_DOWN: u32 = 1
+pub const MOUSE_UP: u32 = 2
+pub const MOUSE_MOVED: u32 = 5
+pub const MOUSE_DRAGGED: u32 = 6
+pub const KEY_DOWN: u32 = 10
+pub const KEY_UP: u32 = 11
+pub const FLAGS_CHANGED: u32 = 12
+
+/// Modifiers of `NSEvent`, with the bit for the left key.
+pub const SHIFT: u64 = 0x20002
+pub const OPTION: u64 = 0x80020
+pub const COMMAND: u64 = 0x100008
+
+/// Copies and pastes with a clipboard of its own from now on, not with that of the user.
+pub fn Window.drive_clipboard(window: Window) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.clipboard(window.view) }
+}
+
+/// Positions are in CSS px.
+pub fn Window.drive_mouse(window: Window, kind: u32, x: f64, y: f64, clicks: u32 = 1, flags: u64 = 0) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.mouse(window.view, kind, (x * 1000.0).to_i32(), (y * 1000.0).to_i32(), clicks, flags) }
+}
+
+/// The deltas are as `NSEvent` has them: above 0 for what is further up. `phase` 1, 2 and 4 are the start, the
+/// middle and the end of a gesture, and `momentum` 1, 2 and 3 those of the movement after it.
+pub fn Window.drive_wheel(window: Window, x: f64, y: f64, delta_x: i32, delta_y: i32, phase: u32 = 0, momentum: u32 = 0) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.wheel(window.view, (x * 1000.0).to_i32(), (y * 1000.0).to_i32(), delta_x, delta_y, phase, momentum) }
+}
+
+/// `code` is the key code of the Mac, and `text` what the key gives with its modifiers.
+pub fn Window.drive_key(window: Window, kind: u32, code: u32, text: str, flags: u64 = 0, is_repeat: bool = false) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.key(window.view, kind, code, flags, std.bytes.of_str(text).view_of(), if is_repeat { 1 } else { 0 }) }
+}
+
+/// Presses a key through the queue of the app, also in a hidden window. The layout of the user's keyboard says what
+/// it means, with its dead keys. `false` if that is not possible.
+pub fn Window.drive_press(window: Window, kind: u32, code: u32, flags: u64 = 0, is_repeat: bool = false) -> bool needs { NativeDriver } {
+    window.view != 0 && NativeDriver.press(window.view, kind, code, flags, if is_repeat { 1 } else { 0 }) == 1
+}
+
+/// Whether the user has the U.S. layout.
+pub fn Window.drive_is_us(window: Window) -> bool needs { NativeDriver } { window.view != 0 && NativeDriver.is_us(window.view) == 1 }
+
+/// Ends a composition and keeps its text, as an input method does.
+pub fn Window.drive_unmark(window: Window) needs { NativeDriver } { if window.view != 0 { NativeDriver.unmark(window.view) } }
+
+/// Shows a text of an input method that is not final, with a selection in it.
+pub fn Window.drive_preedit(window: Window, text: str, from: u32, to: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.preedit(window.view, std.bytes.of_str(text).view_of(), from, to) }
+}
+
+/// Whether the system still composes a text.
+pub fn Window.drive_is_composing(window: Window) -> bool needs { NativeDriver } {
+    let state: [i32; 6] = [-1; 6]
+    if window.view != 0 { NativeDriver.text_state(window.view, mut state) }
+    state[0] != -1
+}
+
+/// Gives the final text of an input method, in place of a part of the field if there is one.
+pub fn Window.drive_insert(window: Window, text: str, replaces: Option<breact.view.Range16> = .None) needs { NativeDriver } {
+    if window.view == 0 { return }
+    let bytes = std.bytes.of_str(text)
+    match replaces {
+        .Some(part) => NativeDriver.insert(window.view, bytes.view_of(), part.from.to_i32(), part.to.to_i32())
+        .None => NativeDriver.insert(window.view, bytes.view_of(), -1, -1)
+    }
+}
+
+/// The same after some time, while the window waits, and without an event of the window.
+pub fn Window.drive_insert_later(window: Window, text: str, milliseconds: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.insert_later(window.view, std.bytes.of_str(text).view_of(), milliseconds) }
+}
+
+/// Other windows cover this one, or no longer do, as far as the window can tell.
+pub fn Window.drive_cover(window: Window, is_covered: bool) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.cover(window.view, if is_covered { 1 } else { 0 }) }
+}
+
+/// Moves the window to a display with this scale, in thousandths, as far as the window and Blood can tell. `size`
+/// has it after the next `wait`.
+pub fn Window.drive_scale(window: Window, scale: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.scale(window.view, scale) }
+}
+
+/// Clicks the red button of the title bar.
+pub fn Window.drive_close(window: Window) needs { NativeDriver } { if window.view != 0 { NativeDriver.close(window.view) } }
+
+/// Drags an edge during the next `wait`, first to `width` by `height` CSS px and then to the second size.
+pub fn Window.drive_resize(window: Window, width: u32, height: u32, width2: u32, height2: u32) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.resize(window.view, width, height, width2, height2) }
+}

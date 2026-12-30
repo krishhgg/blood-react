@@ -1,0 +1,37 @@
+/// Draws random scenes with the GPU and slowly on the CPU, and prints how far they are apart.
+/// The first and the last seed come from the input: `echo 1 1000 | render_check`.
+namespace breact.render_check
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    let words = input.trim().split(" ")
+    let (first, last) = (std.num.parse_u64(words[0])?, std.num.parse_u64(words[1])?)
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        for scale in [ui.BackingScale.Scale1x, ui.BackingScale.Retina2x] {
+            let stage = Stage.open(scale)
+            defer stage.window.close()
+            // How many scenes are how far off, in whole steps of a channel.
+            let flat = Vec.filled(256, 0u32)
+            let curved = Vec.filled(256, 0u32)
+            let worst = Difference {}
+            let worst_seed = 0u64
+            for seed in first..last + 1 {
+                let scene = breact.paint_check.random_scene(seed)
+                if stage.show(scene) is .Err(error) {
+                    std.sys.Stdio.write_out("seed $seed: $error\n")?
+                    return 1
+                }
+                let off = stage.compare(scene)
+                flat[off.flat.to_u64()] += 1
+                curved[off.curved.to_u64()] += 1
+                if off.flat > FLAT_LIMIT || off.curved > std.num.max(worst.curved, worst.flat) {
+                    worst = off
+                    worst_seed = seed
+                }
+            }
+            std.sys.Stdio.write_out("scale ${stage.scale}: worst is seed $worst_seed with $worst\n")?
+            for i in 0u64..256 { if flat[i] + curved[i] > 0 { std.sys.Stdio.write_out("  off by $i: ${flat[i]} flat, ${curved[i]} curved\n")? } }
+        }
+    }
+    0
+}
