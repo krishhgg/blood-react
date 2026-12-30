@@ -1,7 +1,7 @@
 /** Makes one file for QuickJS from an app in TSX. */
 
-import { readFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { build, type Plugin } from 'esbuild';
 import { compileClasses } from './compile-classes.js';
 import { findClassLists, type Problem } from './find-classes.js';
@@ -29,7 +29,7 @@ const themeOf = (files: readonly string[]): string =>
   files.map(file => readFileSync(file, 'utf8').replace(/^\s*@import\s+(['"])tailwindcss\1\s*;/gm, '')).join('\n');
 
 export async function bundle(entry: string, { mode = 'production', minify = false }: BundleOptions = {}): Promise<Bundle> {
-  const app = resolve(entry);
+  const app = realpathSync(entry); // esbuild follows links too, and the places in errors are relative to this folder.
   const { lists, problems: unknown, styles } = findClassLists(app);
   const { table, problems, gaps } = await compileClasses(lists, themeOf(styles));
   const all = [...unknown, ...problems];
