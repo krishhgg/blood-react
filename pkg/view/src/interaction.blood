@@ -396,9 +396,8 @@ priv fn next_focus(tree: breact.core.Tree, from: breact.wire.NodeId, is_back: bo
     let last = breact.wire.NULL_NODE_ID
     let after = breact.wire.NULL_NODE_ID
     let is_past = false
-    // Keys can come before the first commit.
-    if tree.position_count() == 0 { return first }
-    let at = tree.first_child_at(breact.core.ROOT)
+    // Before the first commit there is not even a root.
+    let at = if tree.position_count() == 0 { breact.core.NONE } else { tree.first_child_at(breact.core.ROOT) }
     while at != breact.core.NONE {
         let shows = is_shown(at)
         if shows && tree.is_focusable_at(at) {

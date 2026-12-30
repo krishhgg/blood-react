@@ -9,6 +9,7 @@ import { NativeThread } from '../../dist/packages/reconciler/src/native-transpor
 import { RootBridge } from '../../dist/packages/reconciler/src/root-bridge.js';
 import { openRecordRenderer } from '../record-renderer.mjs';
 import { sameTree } from './canonical.mjs';
+import { decodeUtf8 } from './shims.mjs';
 import { sameFrame } from './frame.mjs';
 import { must, seeded, unreliable } from './race-tools.mjs';
 
@@ -53,10 +54,14 @@ function openRoot(root_id, root_incarnation) {
   app.change({});
 }
 
+/** What the real view sends. The stand-ins only send keys. */
+const userEvents = wire.EVENT_MASK_POINTER_DOWN | wire.EVENT_MASK_POINTER_UP | wire.EVENT_MASK_POINTER_MOVE |
+  wire.EVENT_MASK_POINTER_ENTER_LEAVE | wire.EVENT_MASK_FOCUS | wire.EVENT_MASK_BLUR;
+
 function App({ app, items, value, width }) {
   return [
     h('input', {
-      key: 'input', value, width, events: { prevent_default_mask: wire.EVENT_MASK_KEY_DOWN },
+      key: 'input', value, width, focusable: true, events: { bubble_mask: userEvents, prevent_default_mask: wire.EVENT_MASK_KEY_DOWN },
       onChange: text => { if (!oneIn(4)) app.change({ value: oneIn(3) ? text.toUpperCase() : text }); },
     }),
     h('view', { key: 'width' }, `width ${width}`),
@@ -95,6 +100,7 @@ function onEvent(app, event) {
     app.bridge.handleEdit(node, event, () => change(node, event.text));
     return;
   }
+  if (event.kind === 'pointer' || event.kind === 'focus') return;
   must(event.kind === 'key', `the host sent ${event.kind}`);
   const { structural_epoch, target_node: node_id, event_seq } = event;
   unanswered++;
@@ -166,6 +172,28 @@ function checkFrame(root_id, width, height, frame) {
   must(!difference, `root ${root_id} shows something else: ${difference}`);
 }
 
+/** The same for the real view, which has the letters of each text in the order of the tree, without spaces. */
+function checkLetters(root_id, drawn) {
+  const { record } = roots.get(root_id).bridge;
+  const expected = [];
+  const visit = node => {
+    if (node.hidden) return;
+    const text = (node.input?.text ?? node.fields.text ?? '').replaceAll(' ', '');
+    const { index, gen } = record.nodeId(node);
+    if (text) expected.push([`${index}:${gen}`, text]);
+    for (let child = node.first; child; child = child.next) visit(child);
+  };
+  for (let child = record.root.first; child; child = child.next) visit(child);
+  const found = drawn.map(([id, hex]) => [id, decodeUtf8(Uint8Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(2 * i, 2 * i + 2), 16)))]);
+  // Each text has a line of 20 px or more, and the window is 600 px high. Only the last text may be cut off.
+  must(found.length === expected.length || found.length >= 30 || found.at(-1)[1].length > 1000, `root ${root_id} shows ${found.length} texts of ${expected.length}`);
+  found.forEach(([id, text], i) => {
+    const [expectedId, all] = expected[i] ?? [];
+    const isSame = i === found.length - 1 ? all?.startsWith(text) : all === text;
+    must(id === expectedId && isSame, `root ${root_id} shows ${id} ${text.slice(0, 80)} and React rendered ${expectedId} ${all?.slice(0, 80)}`);
+  });
+}
+
 function finish() {
   // React also takes the errors of effects.
   if (errors.length > 0) throw errors[0].error;
@@ -173,4 +201,4 @@ function finish() {
   console.log('done');
 }
 
-Object.assign(globalThis, { openRoot, run, rest, check, checkFrame, finish });
+Object.assign(globalThis, { openRoot, run, rest, check, checkFrame, checkLetters, finish });

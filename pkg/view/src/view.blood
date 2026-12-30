@@ -27,12 +27,21 @@ pub fn View.new(mount: breact.wire.Mount) -> View {
     View { mount, boxes: Boxes.new(), maker: Maker.new(), user: Interaction.new(mount), shown: Contents.new(), scene: breact.scene.Scene.new(0, 0) }
 }
 
+/// Another view with what the user did to this one and nothing else. With the same tree it has to make the same
+/// scene, so a check can find what a view kept for too long. The history of a field is not in it.
+pub fn View.anew(view: View) -> View {
+    let other = View.new(view.mount)
+    other.user = view.user.clone()
+    other.shown.fields.is_window_focused = view.shown.fields.is_window_focused
+    other
+}
+
 /// Makes the scene of the tree. Afterwards other things can be under the pointer, so call `go_on` too.
 pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time: u64) needs { breact.text.Shaper } {
     view.keep(tree, frame.structural_epoch)
     fade_bars(mut view.user, time)
     view.boxes.swap_tree(mut tree)
-    view.shown.fields.note(view.boxes.nodes.tree)
+    view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
     view.shown.fields.update(mut view.boxes, view.user.focus, time)
     view.shown.time = time
@@ -53,7 +62,7 @@ pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, no
     let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
     view.keep(tree, frame.structural_epoch)
     view.boxes.swap_tree(mut tree)
-    view.shown.fields.note(view.boxes.nodes.tree)
+    view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
     // The next frame has other boxes than the last scene, even if the tree is the same then.
     view.needs_draw = true
