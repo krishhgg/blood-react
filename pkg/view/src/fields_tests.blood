@@ -513,3 +513,95 @@ test "a commit can move the caret and leave the text" {
         assert value_of(on, 1) == "o!nes two"
     }
 }
+
+test "a key asks for a new frame, and so does a text of React, which ends no composition that is not there" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(25, 5))
+        on.draw()
+        assert !on.view.needs_draw
+        on.input(insert("s"))
+        assert on.view.needs_draw
+        let ops = Ops {}
+        op_value(mut ops, 3, 0, "new", 0)
+        on.commit(ops)
+        on.draw()
+        assert shown_letters(on) == "onestwo new"
+        assert !on.view.take_end_preedit()
+    }
+}
+
+test "a click finds the letter in a field of a page that is scrolled to the side" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 4, 10, false)
+        op_style(mut ops, 4, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(400_000)))
+        on.commit(ops)
+        on.time = 1_000_000
+        on.draw()
+        on.input(wheel_across(85, 40))
+        on.draw()
+        // 45 px from the left of the field.
+        on.input(press(5, 5))
+        assert on.read() == "text:one two(6-6)@1"
+        // The caret blinks before the scroll bars fade.
+        on.draw()
+        let .Some(next) = on.view.next_change() else { assert false; return }
+        assert next > 1_400_000 && next <= 1_510_000
+    }
+}
+
+test "a field knows its padding without the border" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let ops = Ops {}
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_BORDER_LEFT_WIDTH, .Some(.MilliPx(2_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_BORDER_RIGHT_WIDTH, .Some(.MilliPx(3_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_PADDING_LEFT, .Some(.MilliPx(5_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_PADDING_RIGHT, .Some(.MilliPx(7_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_PADDING_TOP, .Some(.MilliPx(1_000)))
+        on.commit(ops)
+        on.draw()
+        assert on.view.shown.fields.all[0].look.padding == [1_000, 7_000, 0, 5_000]
+    }
+}
+
+test "only the last drag waits while JavaScript has not read the one before" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(1, 5))
+        let _ = on.read()
+        for x in [17i32, 25, 33, 41] { on.input(.PointerMove { x: x * 1_000, y: 5_000, mods: PRESSED }) }
+        assert on.read() == "text:one two(0-2)@1"
+        on.go_on()
+        assert on.read() == "text:one two(0-5)@1" && !on.view.is_waiting()
+    }
+}
+
+test "a key of the input method holds nothing back" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        on.input(preedit("´"))
+        let _ = on.read()
+        on.time += 1
+        for input in [key("e"), Input.KeyUp { key: "e", code: "e", mods: 0 }] { on.view.take(on.lane, input.clone(), on.time) }
+        on.view.go_on(mut on.lane)
+        assert on.read() == "key:e(composing)@1 key-up:e(composing)@1"
+    }
+}
+
+test "a key right after a text from React sees the lines of that text" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(75, 5))
+        let _ = on.read()
+        let ops = Ops {}
+        op_value(mut ops, 1, 1, "ab", 0)
+        on.commit(ops)
+        // No frame was drawn since.
+        on.input(.Edit(.Move { by: .LineEnd, extends: false }))
+        assert on.read() == "text:ab(2-2)@1"
+    }
+}
