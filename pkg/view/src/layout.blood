@@ -1,0 +1,214 @@
+/// Where the nodes of a lent tree are. This joins the resolved styles, the texts and `breact.layout`.
+/// docs/architecture/view.md explains it.
+namespace breact.view
+
+/// The tree as layout and drawing see it.
+pub struct Nodes {
+    /// Only there during a loan.
+    pub tree: breact.core.Tree
+    pub styles: Styles
+    pub texts: Texts
+    /// The style of a text for layout. Its first node can have a style that is not the one of the whole text.
+    priv plain: breact.layout.Style = breact.layout.Style {}
+}
+
+impl breact.layout.Source for Nodes {
+    fn count(source: Nodes) -> u64 { source.tree.position_count() }
+    fn parent(source: Nodes, at: u32) -> u32 { source.tree.parent_at(at) }
+
+    fn first_child(source: Nodes, at: u32) -> u32 { first_box(source, source.tree.first_child_at(at)) }
+    fn next(source: Nodes, at: u32) -> u32 { first_box(source, source.tree.next_at(at)) }
+
+    fn style(source: Nodes, at: u32) -> view breact.layout.Style {
+        if is_run(source, at) { source.plain } else { source.styles.layout(at) }
+    }
+
+    fn kind(source: Nodes, at: u32) -> breact.layout.Kind { if source.texts.is_text(at) { .Text } else { .Box } }
+    fn measure(mut source: Nodes, at: u32, space: breact.layout.Space) -> breact.layout.Measured { source.texts.measure(at, space) }
+}
+
+/// This node or the next one that is not inside of a text.
+priv fn first_box(nodes: Nodes, from: u32) -> u32 {
+    let at = from
+    while at != breact.core.NONE && nodes.texts.is_passed(at) { at = nodes.tree.next_at(at) }
+    at
+}
+
+/// Whether the node stands for a text of several nodes, and not only for itself, as a text field does.
+priv fn is_run(nodes: Nodes, at: u32) -> bool { nodes.texts.is_text(at) && is_textual(nodes.tree, at) }
+
+/// What a frame or a measure is for. A window can already have another size than the one that JavaScript knows, so all
+/// of it comes from the request.
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub structural_epoch: u64
+    pub font_epoch: u64
+    /// Device pixels per CSS px, in thousandths.
+    pub scale: u32
+    /// In thousandths of a CSS px.
+    pub width: i32
+    pub height: i32
+}
+
+/// What the host keeps for each root, beside its tree.
+pub struct Boxes {
+    pub nodes: Nodes
+    pub layout: breact.layout.Layout
+    priv frame: Option<Frame> = .None
+    /// By position in the tree: what layout was told about the node.
+    priv told: Vec<Told> = []
+}
+
+@derive(Copy)
+priv struct Told {
+    parent: u32 = 0xFFFF_FFFF
+    sees: Sees = .Nothing
+}
+
+/// How layout sees a node.
+@derive(Copy, Eq)
+priv enum Sees { Nothing, Text, Box }
+
+pub fn Boxes.new() -> Boxes {
+    Boxes { nodes: Nodes { tree: breact.core.Tree.new(), styles: Styles.new(1_000), texts: Texts.new() }, layout: breact.layout.Layout.new() }
+}
+
+/// Puts the lent tree in, and called again, takes it out. All functions below need the tree.
+pub fn Boxes.swap_tree(mut boxes: Boxes, mut tree: breact.core.Tree) { std.mem.swap(mut boxes.nodes.tree, mut tree) }
+
+/// Brings styles, texts and boxes up to date, and forgets the changes that the tree noted. Returns whether anything can
+/// look different. After a resync, or with another font or scale, nothing is kept.
+pub fn Boxes.update(mut boxes: Boxes, frame: Frame) -> bool needs { breact.text.Shaper } {
+    assert frame.scale > 0 && frame.width >= 0 && frame.height >= 0
+    if boxes.nodes.tree.position_count() == 0 { return false }
+    if !is_kept(boxes, frame) {
+        // The root is new to the styles then, and with it all that is in the tree.
+        drop_all(mut boxes, frame.scale)
+    } else if boxes.nodes.tree.changed_positions().is_empty() && boxes.frame == .Some(frame) {
+        return false
+    }
+    boxes.frame = .Some(frame)
+    boxes.nodes.styles.update(boxes.nodes.tree)
+    boxes.nodes.texts.update(boxes.nodes.tree, boxes.nodes.styles)
+    tell_layout(mut boxes)
+    // All texts are shaped, so nothing is pending.
+    let progress = boxes.layout.run(mut boxes.nodes, frame.width, frame.height)
+    assert progress is .Done
+    boxes.nodes.tree.clear_changes()
+    boxes.nodes.styles.clear_changes()
+    boxes.nodes.texts.clear_changes()
+    true
+}
+
+/// Whether what is kept is of the same nodes and fonts. The size may differ.
+priv fn is_kept(boxes: Boxes, frame: Frame) -> bool {
+    let .Some(old) = boxes.frame else { return false }
+    old.structural_epoch == frame.structural_epoch && old.font_epoch == frame.font_epoch && old.scale == frame.scale
+}
+
+priv fn drop_all(mut boxes: Boxes, scale: u32) {
+    boxes.nodes.styles = Styles.new(scale)
+    boxes.nodes.texts = Texts.new()
+    boxes.layout = breact.layout.Layout.new()
+    boxes.told.clear()
+}
+
+priv fn tell_layout(mut boxes: Boxes) {
+    let count = boxes.nodes.tree.position_count()
+    let old = boxes.told.len()
+    if old < count {
+        boxes.told.reserve(count - old)
+        for _ in old..count { boxes.told.push(Told {}) }
+    }
+    for at in boxes.nodes.tree.changed_positions() {
+        if !boxes.nodes.tree.is_live_at(at) { continue }
+        let change = boxes.nodes.tree.change_at(at)
+        let parent = boxes.nodes.tree.parent_at(at)
+        // A node that only moved among its siblings keeps its answers.
+        if (change & breact.core.CHANGED_NODE) != 0 || parent != boxes.told[at.to_u64()].parent {
+            boxes.told[at.to_u64()] = Told { parent, sees: sees(boxes.nodes, at) }
+            boxes.layout.forget(at)
+        }
+        if (change & breact.core.CHANGED_CHILDREN) != 0 { boxes.layout.mark_content(at) }
+    }
+    for at in boxes.nodes.styles.relaid() { boxes.layout.mark_style(at) }
+    for at in boxes.nodes.texts.changed() { boxes.layout.mark_content(at) }
+    for at in boxes.nodes.texts.relisted() { relist(mut boxes, at) }
+}
+
+priv fn sees(nodes: Nodes, at: u32) -> Sees {
+    if nodes.texts.is_text(at) { .Text } else if nodes.texts.is_passed(at) { .Nothing } else { .Box }
+}
+
+/// Some children of a container are other boxes than before, although they can be the same nodes. `forget` also tells
+/// the container.
+priv fn relist(mut boxes: Boxes, container: u32) {
+    let child = boxes.nodes.tree.first_child_at(container)
+    while child != breact.core.NONE {
+        let now = sees(boxes.nodes, child)
+        if now != boxes.told[child.to_u64()].sees {
+            boxes.told[child.to_u64()].sees = now
+            boxes.layout.forget(child)
+        }
+        child = boxes.nodes.tree.next_at(child)
+    }
+}
+
+/// The border box of a node from the top left of the window, for a measure. For a string or an inline span it is the
+/// box around its letters. All is 0 for a node that is not displayed. `scrolled` says how far the content of a box is
+/// scrolled to the right and down. The shift of `sticky` boxes is not in it.
+pub fn Boxes.rect_of(mut boxes: Boxes, at: u32, scrolled: |u32| -> (i32, i32)) -> breact.wire.Rect {
+    if !is_shown(boxes.nodes, at) { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    let below = at
+    let own = boxes.layout.rect(at)
+    let (width, height) = (own.width, own.height)
+    let (x, y) = (0i64, 0i64)
+    let text = text_around(boxes.nodes, at)
+    if text != breact.core.NONE {
+        // Layout can have asked for another width last.
+        let _ = boxes.nodes.texts.measure(text, .Width(boxes.layout.rect(text).width.to_i64()))
+        let letters = boxes.nodes.texts.box_of(at) ?? breact.scene.Rect {}
+        x = letters.x.to_i64()
+        y = letters.y.to_i64()
+        width = letters.width
+        height = letters.height
+        below = text
+    }
+    while below != breact.core.ROOT {
+        let rect = boxes.layout.rect(below)
+        x += rect.x.to_i64()
+        y += rect.y.to_i64()
+        let position = boxes.nodes.style(below).position
+        let holder = if position is .Absolute | .Fixed { boxes.layout.container(below) } else { boxes.nodes.tree.parent_at(below) }
+        // A box that is fixed to the window does not scroll with the page.
+        if holder != breact.core.ROOT || position != .Fixed {
+            let offset = scrolled(holder)
+            x -= offset.0.to_i64()
+            y -= offset.1.to_i64()
+        }
+        below = holder
+    }
+    breact.wire.Rect { x_milli: short(x), y_milli: short(y), width_milli: width, height_milli: height }
+}
+
+/// Whether the node has a box: it is in the tree, and nothing above it is hidden.
+priv fn is_shown(nodes: Nodes, at: u32) -> bool {
+    let above = at
+    while above != breact.core.ROOT {
+        let parent = nodes.tree.parent_at(above)
+        if parent == breact.core.NONE || nodes.styles.layout(above).display == .None || !shows(nodes, parent, above) { return false }
+        above = parent
+    }
+    true
+}
+
+/// Text fields show nothing of their children, and texts only strings and spans.
+priv fn shows(nodes: Nodes, parent: u32, child: u32) -> bool {
+    if !is_textual(nodes.tree, parent) { return !is_field(nodes.tree, parent) }
+    nodes.texts.parts[parent.to_u64()].role is .Box | .OutOfFlow || is_textual(nodes.tree, child)
+}
+
+/// The first node of the text that a string or an inline span is in, or `NONE`.
+priv fn text_around(nodes: Nodes, at: u32) -> u32 {
+    if is_textual(nodes.tree, at) { nodes.texts.parts[at.to_u64()].head } else { breact.core.NONE }
+}

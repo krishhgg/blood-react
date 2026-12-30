@@ -13,6 +13,7 @@ Workspace {
         "pkg/web_text_probe",
         "pkg/text",
         "pkg/text_check",
+        "pkg/view",
         "pkg/js",
         "pkg/js_check",
         "pkg/js/spike",

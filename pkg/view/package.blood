@@ -1,0 +1,14 @@
+Package {
+    name: "breact.view"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "breact.core" },
+        Dep { name: "breact.layout" },
+        Dep { name: "breact.scene" },
+        Dep { name: "breact.style" },
+        Dep { name: "breact.text" },
+        Dep { name: "breact.wire" },
+    ]
+}

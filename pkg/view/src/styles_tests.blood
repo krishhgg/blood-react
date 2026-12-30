@@ -1,0 +1,587 @@
+/// Resolved styles of trees that were built as the bridge builds them, by commits.
+namespace breact.view
+
+priv struct Ops {
+    bytes: Vec<u8> = []
+    count: u32 = 0
+    /// The generation of each index, where it is not the first.
+    gens: Vec<u32> = []
+}
+
+priv fn op_start(mut ops: Ops, opcode: u8, index: u32) {
+    ops.count += 1
+    ops.bytes.push_byte(opcode)
+    op_id(mut ops, index)
+}
+
+/// 0 is the null node.
+priv fn op_id(mut ops: Ops, index: u32) {
+    ops.bytes.push_u32_le(index)
+    ops.bytes.push_u32_le(if index == 0 { 0 } else if index.to_u64() < ops.gens.len() { ops.gens[index.to_u64()] } else { 1 })
+}
+
+priv fn op_create(mut ops: Ops, index: u32, kind: u8) {
+    op_start(mut ops, breact.wire.OP_CREATE_NODE, index)
+    ops.bytes.push_byte(kind)
+    ops.bytes.push_byte(0)
+    ops.bytes.push_u16_le(0)
+}
+
+/// `before` 0 appends.
+priv fn op_place(mut ops: Ops, opcode: u8, parent: u32, child: u32, before: u32) {
+    op_start(mut ops, opcode, parent)
+    op_id(mut ops, child)
+    op_id(mut ops, before)
+}
+
+priv fn op_remove(mut ops: Ops, parent: u32, child: u32) {
+    op_start(mut ops, breact.wire.OP_REMOVE_CHILD, parent)
+    op_id(mut ops, child)
+}
+
+priv fn op_hide(mut ops: Ops, index: u32, hidden: bool) {
+    op_start(mut ops, breact.wire.OP_SET_HIDDEN, index)
+    ops.bytes.push_u32_le(if hidden { 1 } else { 0 })
+}
+
+/// `.None` takes the value away.
+priv fn op_style(mut ops: Ops, index: u32, prop_id: u16, value: Option<breact.core.StyleValue>) {
+    op_start(mut ops, breact.wire.OP_SET_STYLE, index)
+    ops.bytes.push_u16_le(0)
+    ops.bytes.push_u16_le(1)
+    ops.bytes.push_u64_le(0)
+    ops.bytes.push_u16_le(prop_id)
+    let .Some(given) = value else {
+        op_kind(mut ops, breact.wire.STYLE_VAL_UNSET)
+        return
+    }
+    match given {
+        .MilliPx(px) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_MILLI_PX)
+            ops.bytes.push_u32_le(px.to_u32())
+        }
+        .PercentMilli(percent) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_PERCENT_MILLI)
+            ops.bytes.push_u32_le(percent.to_u32())
+        }
+        .Enum(keyword) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_ENUM)
+            ops.bytes.push_u32_le(keyword)
+        }
+        .ColorRgba8(color) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_COLOR_RGBA8)
+            ops.bytes.push_u32_le(color)
+        }
+        .Float64(number) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_FLOAT64)
+            ops.bytes.push_u64_le(number.to_bits())
+        }
+        .Int32(number) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_INT32)
+            ops.bytes.push_u32_le(number.to_u32())
+        }
+        .String(text) => {
+            op_kind(mut ops, breact.wire.STYLE_VAL_STRING)
+            ops.bytes.push_u32_le(text.len().to_u32())
+            ops.bytes.push_str(text)
+        }
+    }
+}
+
+priv fn op_kind(mut ops: Ops, kind: u8) {
+    ops.bytes.push_byte(kind)
+    ops.bytes.push_byte(0)
+}
+
+priv fn commit_ops(ops: Ops, mut tree: breact.core.Tree, seq: u64) { assert tree_takes(ops, mut tree, seq) }
+
+/// Whether the tree took it.
+priv fn tree_takes(ops: Ops, mut tree: breact.core.Tree, seq: u64) -> bool {
+    let valid = breact.wire.check_commit_ops(ops.bytes, ops.count) catch {
+        breact.wire.Error { .. } => {
+            assert false
+            return false
+        }
+    }
+    tree.apply(valid, seq) is .Applied(_)
+}
+
+/// A view 1 in the root, with a view 2 in it.
+priv fn two_views() -> breact.core.Tree {
+    let tree = breact.core.Tree.new()
+    let ops = Ops {}
+    op_create(mut ops, 1, breact.wire.NODE_KIND_VIEW)
+    op_create(mut ops, 2, breact.wire.NODE_KIND_VIEW)
+    op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 1, 2, 0)
+    op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 0, 1, 0)
+    commit_ops(ops, mut tree, 1)
+    tree
+}
+
+priv fn position(tree: breact.core.Tree, index: u32) -> u32 {
+    tree.position(breact.wire.NodeId { index, gen: 1 }) ?? breact.core.NONE
+}
+
+priv fn updated(mut styles: Styles, mut tree: breact.core.Tree) {
+    styles.clear_changes()
+    styles.update(tree)
+    tree.clear_changes()
+}
+
+priv fn set(mut styles: Styles, mut tree: breact.core.Tree, seq: u64, index: u32, prop_id: u16, value: Option<breact.core.StyleValue>) {
+    let ops = Ops {}
+    op_style(mut ops, index, prop_id, value)
+    commit_ops(ops, mut tree, seq)
+    updated(mut styles, mut tree)
+}
+
+const INHERIT: breact.core.StyleValue = .Enum(breact.style.KEYWORD_INHERIT)
+
+/// The values as numbers that no other property has, so that a wrong one shows.
+priv fn layout_cases() -> Vec<(u16, breact.core.StyleValue, breact.layout.Style)> {
+    [
+        (1, .Enum(2), breact.layout.Style { display: .Flex }),
+        (2, .Enum(3), breact.layout.Style { direction: .Column }),
+        (3, .Enum(2), breact.layout.Style { wrap: .Yes }),
+        (4, .Enum(5), breact.layout.Style { justify_content: .Center }),
+        (5, .Enum(10), breact.layout.Style { align_items: .Baseline }),
+        (6, .Enum(1), breact.layout.Style { align_self: .Some(.Normal) }),
+        (7, .Enum(13), breact.layout.Style { align_content: .FlexStart }),
+        (8, .Float64(2.0), breact.layout.Style { grow: 2 * breact.layout.FACTOR_ONE }),
+        (9, .Float64(0.5), breact.layout.Style { shrink: breact.layout.FACTOR_ONE / 2 }),
+        (10, .Enum(5), breact.layout.Style { basis: .Content }),
+        (11, .MilliPx(11), breact.layout.Style { row_gap: .Px(11) }),
+        (12, .PercentMilli(12), breact.layout.Style { column_gap: .Percent(12) }),
+        (13, .MilliPx(13), breact.layout.Style { width: .Px(13) }),
+        (14, .PercentMilli(14), breact.layout.Style { height: .Percent(14) }),
+        (15, .Enum(2), breact.layout.Style { min_width: .MinContent }),
+        (16, .Enum(3), breact.layout.Style { min_height: .MaxContent }),
+        (17, .Enum(4), breact.layout.Style { max_width: .FitContent }),
+        (18, .MilliPx(18), breact.layout.Style { max_height: .Px(18) }),
+        (19, .Enum(1), breact.layout.Style { margin: [.Auto, .Px(0), .Px(0), .Px(0)] }),
+        (20, .MilliPx(-20), breact.layout.Style { margin: [.Px(0), .Px(-20), .Px(0), .Px(0)] }),
+        (21, .PercentMilli(-21), breact.layout.Style { margin: [.Px(0), .Px(0), .Percent(-21), .Px(0)] }),
+        (22, .MilliPx(22), breact.layout.Style { margin: [.Px(0), .Px(0), .Px(0), .Px(22)] }),
+        (23, .MilliPx(23), breact.layout.Style { padding: [.Px(23), .Px(0), .Px(0), .Px(0)] }),
+        (24, .PercentMilli(24), breact.layout.Style { padding: [.Px(0), .Percent(24), .Px(0), .Px(0)] }),
+        (25, .MilliPx(25), breact.layout.Style { padding: [.Px(0), .Px(0), .Px(25), .Px(0)] }),
+        (26, .MilliPx(26), breact.layout.Style { padding: [.Px(0), .Px(0), .Px(0), .Px(26)] }),
+        (27, .MilliPx(27_000), breact.layout.Style { border: [27_000, 0, 0, 0] }),
+        (28, .MilliPx(28_000), breact.layout.Style { border: [0, 28_000, 0, 0] }),
+        (29, .MilliPx(29_000), breact.layout.Style { border: [0, 0, 29_000, 0] }),
+        (30, .MilliPx(30_000), breact.layout.Style { border: [0, 0, 0, 30_000] }),
+        (38, .Enum(5), breact.layout.Style { position: .Sticky }),
+        (39, .MilliPx(-39), breact.layout.Style { inset: [.Px(-39), .Auto, .Auto, .Auto] }),
+        (40, .PercentMilli(40), breact.layout.Style { inset: [.Auto, .Percent(40), .Auto, .Auto] }),
+        (41, .MilliPx(41), breact.layout.Style { inset: [.Auto, .Auto, .Px(41), .Auto] }),
+        (42, .MilliPx(42), breact.layout.Style { inset: [.Auto, .Auto, .Auto, .Px(42)] }),
+        (53, .Int32(53), breact.layout.Style { grid_columns: 53 }),
+        (54, .Int32(54), breact.layout.Style { grid_rows: 54 }),
+    ]
+}
+
+test "each property for layout goes where it belongs, also with inherit, and is gone again when it is unset" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    updated(mut styles, mut tree)
+    let (outer, inner) = (position(tree, 1), position(tree, 2))
+    let seq = 2u64
+    for item in layout_cases() {
+        let (prop_id, value, expected) = item
+        set(mut styles, mut tree, seq, 1, prop_id, .Some(value.clone()))
+        assert styles.layout(outer) == expected
+        assert styles.layout(inner) == breact.layout.Style {}
+        assert styles.relaid() == [outer]
+        set(mut styles, mut tree, seq + 1, 2, prop_id, .Some(INHERIT))
+        assert styles.layout(inner) == expected
+        set(mut styles, mut tree, seq + 2, 1, prop_id, .Some(.Enum(breact.style.KEYWORD_INITIAL)))
+        assert styles.layout(outer) == breact.layout.Style {}
+        assert styles.layout(inner) == breact.layout.Style {}
+        assert styles.retexted().is_empty()
+        set(mut styles, mut tree, seq + 3, 2, prop_id, .None)
+        set(mut styles, mut tree, seq + 4, 1, prop_id, .None)
+        assert styles.relaid().is_empty() && !styles.repaints()
+        seq += 5
+    }
+}
+
+/// All keywords of a property, as the node then has them.
+priv fn each_keyword(prop_id: u16, shown: |Styles, u32| -> str) -> str {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let at = position(tree, 1)
+    let names: Vec<str> = []
+    for keyword in 1u32..=breact.style.RULES[prop_id.to_u64() - 1].keywords {
+        set(mut styles, mut tree, keyword.to_u64() + 1, 1, prop_id, .Some(.Enum(keyword)))
+        let shown_type = shown(styles, at)
+        // Without the name of the enum.
+        let start = shown_type.find(".") ?? { shown_type.len() }
+        names.push(if start < shown_type.len() { shown_type[start + 1..shown_type.len()].clone() } else { shown_type })
+    }
+    std.text.join(names, " ")
+}
+
+test "keywords have the meaning of their number in the contract" {
+    assert each_keyword(1, { styles, at => "${styles.layout(at).display}" }) == "None Flex Block Grid InlineBlock InlineFlex InlineGrid"
+    assert each_keyword(2, { styles, at => "${styles.layout(at).direction}" }) == "Row RowReverse Column ColumnReverse"
+    assert each_keyword(3, { styles, at => "${styles.layout(at).wrap}" }) == "No Yes Reverse"
+    let shared = "Stretch Stretch FlexStart FlexEnd Center Start End SafeCenter SafeFlexEnd SpaceBetween SpaceAround SpaceEvenly"
+    assert each_keyword(4, { styles, at => "${styles.layout(at).justify_content}" }) == shared
+    assert each_keyword(7, { styles, at => "${styles.layout(at).align_content}" }) == "$shared FlexStart"
+    let aligns = "Normal Stretch FlexStart FlexEnd Center Start End SafeCenter SafeFlexEnd Baseline LastBaseline"
+    assert each_keyword(5, { styles, at => "${styles.layout(at).align_items}" }) == aligns
+    assert each_keyword(6, { styles, at => if styles.layout(at).align_self is .Some(align) { "$align" } else { "auto" } }) == "$aligns auto"
+    assert each_keyword(10, { styles, at => "${styles.layout(at).basis}" }) == "Auto MinContent MaxContent FitContent Content"
+    assert each_keyword(17, { styles, at => "${styles.layout(at).max_width}" }) == "Auto MinContent MaxContent FitContent"
+    assert each_keyword(38, { styles, at => "${styles.layout(at).position}" }) == "Static Relative Absolute Fixed Sticky"
+    assert each_keyword(36, { styles, at => "${styles.paint(at).overflow_x}" }) == "Visible Hidden Clip Scroll Auto"
+    assert each_keyword(37, { styles, at => "${styles.paint(at).overflow_y}" }) == "Visible Hidden Clip Scroll Auto"
+    assert each_keyword(49, { styles, at => "${styles.text(at).align}" }) == "Left Right Left Right Center"
+    assert each_keyword(50, { styles, at => "${styles.text(at).white_space}" }) == "Normal Nowrap Pre PreWrap PreLine BreakSpaces"
+    assert each_keyword(50, { styles, at => "${styles.layout(at).rows_wrap}" }) == "true false false true true true"
+    assert each_keyword(51, { styles, at => "${styles.paint(at).has_ellipsis}" }) == "false true"
+    assert each_keyword(57, { styles, at => "${styles.paint(at).is_visible}" }) == "true false false"
+    assert each_keyword(59, { styles, at => "${styles.paint(at).is_hit}" }) == "true false"
+    assert each_keyword(58, { styles, at => "${styles.paint(at).cursor}" }).starts_with("1 2 3 4 5 6")
+}
+
+test "each property for paint goes where it belongs, also with inherit" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    updated(mut styles, mut tree)
+    let (outer, inner) = (position(tree, 1), position(tree, 2))
+    let cases: [(u16, breact.core.StyleValue, Paint); 9] = [
+        (31, .PercentMilli(31), Paint { radius: .Percent(31) }),
+        // The bytes are red, green, blue and alpha, and the wire has the first one lowest.
+        (32, .ColorRgba8(0x4433_2211), Paint { border_color: 0x1122_3344, is_current_border: false }),
+        (33, .ColorRgba8(0x4433_2211), Paint { background: 0x1122_3344 }),
+        (35, .Float64(7.0), Paint {}),
+        (35, .Float64(-1.0), Paint { opacity: 0.0 }),
+        (43, .Int32(-43), Paint { z_index: .Some(-43) }),
+        (51, .Enum(2), Paint { has_ellipsis: true }),
+        (52, .Int32(3), Paint { max_lines: .Some(3) }),
+        (37, .Enum(3), Paint { overflow_y: .Clip }),
+    ]
+    let seq = 2u64
+    for item in cases {
+        let (prop_id, value, expected) = item
+        set(mut styles, mut tree, seq, 1, prop_id, .Some(value.clone()))
+        assert styles.paint(outer) == expected
+        assert styles.paint(inner) == Paint {}
+        set(mut styles, mut tree, seq + 1, 2, prop_id, .Some(INHERIT))
+        assert styles.paint(inner) == expected
+        set(mut styles, mut tree, seq + 2, 2, prop_id, .None)
+        set(mut styles, mut tree, seq + 3, 1, prop_id, .None)
+        assert styles.paint(outer) == Paint {} && styles.paint(inner) == Paint {}
+        seq += 4
+    }
+}
+
+test "text, visibility, the cursor and pointer events are inherited" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let inner = position(tree, 2)
+    let cases: [(u16, breact.core.StyleValue, TextStyle, Paint); 9] = [
+        (34, .ColorRgba8(0xFF00_00AA), TextStyle { color: 0xAA00_00FF }, Paint { border_color: 0xAA00_00FF }),
+        (45, .MilliPx(20_000), TextStyle { size: 20_000 }, Paint {}),
+        (46, .Int32(700), TextStyle { weight: 700 }, Paint {}),
+        (48, .PercentMilli(2_500), TextStyle { letter_spacing: 400 }, Paint {}),
+        (49, .Enum(5), TextStyle { align: .Center }, Paint {}),
+        (50, .Enum(3), TextStyle { white_space: .Pre }, Paint {}),
+        (57, .Enum(2), TextStyle {}, Paint { is_visible: false }),
+        (58, .Enum(6), TextStyle {}, Paint { cursor: breact.style.CURSOR_POINTER }),
+        (59, .Enum(2), TextStyle {}, Paint { is_hit: false }),
+    ]
+    let seq = 2u64
+    for item in cases {
+        let (prop_id, value, text, paint) = item
+        set(mut styles, mut tree, seq, 1, prop_id, .Some(value.clone()))
+        assert styles.text(inner) == text && styles.paint(inner) == paint
+        set(mut styles, mut tree, seq + 1, 2, prop_id, .Some(.Enum(breact.style.KEYWORD_INITIAL)))
+        assert styles.text(inner) == TextStyle {} && styles.paint(inner) == Paint {}
+        set(mut styles, mut tree, seq + 2, 2, prop_id, .Some(INHERIT))
+        assert styles.text(inner) == text && styles.paint(inner) == paint
+        set(mut styles, mut tree, seq + 3, 2, prop_id, .None)
+        set(mut styles, mut tree, seq + 4, 1, prop_id, .None)
+        assert styles.text(inner) == TextStyle {} && styles.paint(inner) == Paint {}
+        seq += 5
+    }
+}
+
+test "layout knows how rows of inline boxes stand and whether they wrap" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let inner = position(tree, 2)
+    set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_TEXT_ALIGN, .Some(.Enum(breact.style.TEXT_ALIGN_END)))
+    set(mut styles, mut tree, 3, 1, breact.wire.STYLE_PROP_WHITE_SPACE, .Some(.Enum(breact.style.WHITE_SPACE_NOWRAP)))
+    assert styles.layout(inner) == breact.layout.Style { text_align: .Right, rows_wrap: false }
+}
+
+test "percentages of a font are inherited as lengths, and a number as line height as a number" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let (outer, inner) = (position(tree, 1), position(tree, 2))
+    let height = breact.wire.STYLE_PROP_LINE_HEIGHT
+    set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.PercentMilli(150_000)))
+    set(mut styles, mut tree, 3, 2, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.PercentMilli(50_000)))
+    assert styles.text(outer).size == 24_000 && styles.text(inner).size == 12_000
+    set(mut styles, mut tree, 10, 2, breact.wire.STYLE_PROP_LETTER_SPACING, .Some(.PercentMilli(10_000)))
+    assert styles.text(inner).letter_spacing == 1_200
+    set(mut styles, mut tree, 4, 1, height, .Some(.PercentMilli(150_000)))
+    assert styles.text(outer).line_height == .Px(36_000) && styles.text(inner).line_height == .Px(36_000)
+    set(mut styles, mut tree, 5, 1, height, .Some(.Float64(1.5)))
+    assert styles.text(outer).line_height == .Px(36_000) && styles.text(inner).line_height == .Px(18_000)
+    set(mut styles, mut tree, 6, 2, height, .Some(INHERIT))
+    assert styles.text(inner).line_height == .Px(18_000)
+    set(mut styles, mut tree, 7, 2, height, .Some(.Enum(breact.style.LINE_HEIGHT_NORMAL)))
+    assert styles.text(inner).line_height == .Normal
+    set(mut styles, mut tree, 8, 2, height, .Some(.Float64(1.0e300)))
+    assert styles.text(inner).line_height == .Px(std.i32.MAX)
+    set(mut styles, mut tree, 9, 2, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.PercentMilli(std.i32.MAX)))
+    assert styles.text(inner).size == 515_396_075
+}
+
+test "currentcolor is the color of the node that has it, also of one that inherits it" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let (outer, inner) = (position(tree, 1), position(tree, 2))
+    set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_BACKGROUND_COLOR, .Some(.Enum(breact.style.BACKGROUND_COLOR_CURRENTCOLOR)))
+    set(mut styles, mut tree, 3, 2, breact.wire.STYLE_PROP_BACKGROUND_COLOR, .Some(INHERIT))
+    set(mut styles, mut tree, 4, 2, breact.wire.STYLE_PROP_COLOR, .Some(.ColorRgba8(0x0000_0001)))
+    assert styles.paint(outer).background == 0xFF && styles.paint(outer).border_color == 0xFF
+    assert styles.paint(inner).background == 0x0100_0000 && styles.paint(inner).border_color == 0x0100_0000
+    set(mut styles, mut tree, 5, 2, breact.wire.STYLE_PROP_COLOR, .Some(.Enum(breact.style.COLOR_CURRENTCOLOR)))
+    set(mut styles, mut tree, 6, 1, breact.wire.STYLE_PROP_COLOR, .Some(.ColorRgba8(0x0000_0002)))
+    assert styles.text(inner).color == 0x0200_0000 && styles.paint(inner).background == 0x0200_0000
+    // Text does not have to be measured again for another color.
+    assert styles.retexted().is_empty() && styles.relaid().is_empty() && styles.repaints()
+}
+
+test "an axis that is visible beside one that scrolls scrolls too, and clip stays" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let at = position(tree, 1)
+    set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_HIDDEN)))
+    assert styles.paint(at) == Paint { overflow_x: .Auto, overflow_y: .Hidden }
+    assert styles.layout(at) == breact.layout.Style { scrolls_x: true, scrolls_y: true }
+    set(mut styles, mut tree, 3, 1, breact.wire.STYLE_PROP_OVERFLOW_X, .Some(.Enum(breact.style.OVERFLOW_X_CLIP)))
+    assert styles.paint(at) == Paint { overflow_x: .Clip, overflow_y: .Hidden }
+    assert styles.layout(at) == breact.layout.Style { clips_x: true, scrolls_y: true }
+    set(mut styles, mut tree, 4, 1, breact.wire.STYLE_PROP_OVERFLOW_X, .Some(.Enum(breact.style.OVERFLOW_X_SCROLL)))
+    set(mut styles, mut tree, 5, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_CLIP)))
+    assert styles.paint(at) == Paint { overflow_x: .Scroll, overflow_y: .Clip }
+    set(mut styles, mut tree, 6, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .None)
+    assert styles.paint(at) == Paint { overflow_x: .Scroll, overflow_y: .Auto }
+}
+
+test "a value that the contract does not know is as if it were not there" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let at = position(tree, 1)
+    let cases: [(u16, breact.core.StyleValue); 14] = [
+        (1, .Enum(0)),
+        (1, .Enum(8)),
+        (1, .MilliPx(1)),
+        (8, .Float64(-1.0)),
+        (8, .Float64(std.f64.from_bits(0x7FF8_0000_0000_0000))),
+        (8, .Float64(std.f64.from_bits(0x7FF0_0000_0000_0000))),
+        (8, .Int32(1)),
+        (13, .MilliPx(-1)),
+        (13, .PercentMilli(-1)),
+        // Below 0, but not a number that can be moved to it.
+        (35, .Float64(std.f64.from_bits(0xFFF0_0000_0000_0000))),
+        (45, .MilliPx(-1)),
+        (46, .Int32(0)),
+        (44, .Enum(1)),
+        (53, .Int32(10_001)),
+    ]
+    let seq = 2u64
+    for item in cases {
+        set(mut styles, mut tree, seq, 1, item.0, .Some(item.1))
+        assert styles.layout(at) == breact.layout.Style {} && styles.text(at) == TextStyle {} && styles.paint(at) == Paint {}
+        set(mut styles, mut tree, seq + 1, 1, item.0, .None)
+        seq += 2
+    }
+}
+
+test "borders are whole device pixels" {
+    let tree = two_views()
+    let styles = Styles.new(2_000)
+    let at = position(tree, 1)
+    let seq = 2u64
+    for item in [(0i32, 0i32), (1, 500), (999, 500), (1_000, 1_000), (1_499, 1_000), (std.i32.MAX, 2_147_483_500)] {
+        set(mut styles, mut tree, seq, 1, breact.wire.STYLE_PROP_BORDER_TOP_WIDTH, .Some(.MilliPx(item.0)))
+        assert styles.layout(at).border[0] == item.1
+        seq += 1
+    }
+    set(mut styles, mut tree, seq, 1, breact.wire.STYLE_PROP_BORDER_TOP_WIDTH, .Some(.MilliPx(1_500)))
+    styles.clear_changes()
+    styles.set_scale(tree, 1_000)
+    assert styles.layout(at).border[0] == 1_000
+    assert styles.relaid() == [at]
+}
+
+test "equal font families have one number, and the first is the one of the contract" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let (outer, inner) = (position(tree, 1), position(tree, 2))
+    let family = breact.wire.STYLE_PROP_FONT_FAMILY
+    set(mut styles, mut tree, 2, 2, family, .Some(.String("Menlo, monospace")))
+    assert styles.families(styles.text(outer).families) == "sans-serif"
+    assert styles.families(styles.text(inner).families) == "Menlo, monospace"
+    set(mut styles, mut tree, 3, 1, family, .Some(.String("Menlo, monospace")))
+    assert styles.text(outer) == styles.text(inner)
+    set(mut styles, mut tree, 4, 1, family, .Some(.Enum(breact.style.KEYWORD_INITIAL)))
+    set(mut styles, mut tree, 5, 2, family, .Some(INHERIT))
+    assert styles.text(inner).families == 0
+    set(mut styles, mut tree, 6, 1, family, .Some(.String("Menlo, monospace")))
+    set(mut styles, mut tree, 7, 2, family, .Some(.Enum(breact.style.KEYWORD_INITIAL)))
+    assert styles.text(inner).families == 0 && styles.text(outer).families == 1
+}
+
+test "a hidden node is not displayed, whatever its style says" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    let at = position(tree, 1)
+    set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_FLEX)))
+    let ops = Ops {}
+    op_hide(mut ops, 1, true)
+    commit_ops(ops, mut tree, 3)
+    updated(mut styles, mut tree)
+    assert styles.layout(at).display == .None && styles.relaid() == [at]
+    let back = Ops {}
+    op_hide(mut back, 1, false)
+    commit_ops(back, mut tree, 4)
+    updated(mut styles, mut tree)
+    assert styles.layout(at).display == .Flex
+}
+
+// Random commits. After each update, the styles must be the ones of `Styles` that know nothing yet.
+
+/// Few, so that they are deleted and created again.
+const NODES: u32 = 12
+
+@derive(Copy)
+priv struct Random {
+    state: u64
+}
+
+priv fn below(mut random: Random, limit: u64) -> u64 {
+    random.state = random.state * 48_271 % 2_147_483_647
+    random.state % limit
+}
+
+priv fn random_value(mut random: Random, prop_id: u16) -> Option<breact.core.StyleValue> {
+    let rule = breact.style.RULES[prop_id.to_u64() - 1]
+    let small = below(mut random, 4).to_i32()
+    match below(mut random, 9) {
+        0 => .None,
+        1 => .Some(INHERIT),
+        2 => .Some(.Enum(breact.style.KEYWORD_INITIAL)),
+        3 => if rule.keywords > 0 { .Some(.Enum(1 + below(mut random, rule.keywords.to_u64()).to_u32())) } else { .Some(INHERIT) },
+        4 => .Some(.PercentMilli(small * 50_000)),
+        5 => .Some(if takes(rule, breact.wire.STYLE_VAL_INT32) { .Int32(small) } else { .Float64(small.to_f64() / 2.0) }),
+        6 => .Some(.ColorRgba8(small.to_u32())),
+        7 => .Some(if prop_id == breact.wire.STYLE_PROP_FONT_FAMILY { .String("Font $small") } else { .MilliPx(small * 1_500) }),
+        _ => .Some(.MilliPx(small * 1_500)),
+    }
+}
+
+/// One operation, which the tree may refuse.
+priv fn random_op(mut random: Random, mut ops: Ops) {
+    let at = 1 + below(mut random, NODES.to_u64()).to_u32()
+    let other = below(mut random, NODES.to_u64() + 1).to_u32()
+    match below(mut random, 20) {
+        0 => op_start(mut ops, breact.wire.OP_DELETE_SUBTREE, at),
+        1 => op_remove(mut ops, other, at),
+        2 => op_hide(mut ops, at, below(mut random, 2) == 0),
+        3 | 4 => op_place(mut ops, breact.wire.OP_MOVE_BEFORE, other, at, 0),
+        5 | 6 | 7 => op_create(mut ops, at, breact.wire.NODE_KIND_VIEW),
+        8 | 9 | 10 | 11 => op_place(mut ops, breact.wire.OP_INSERT_BEFORE, other, at, 0),
+        _ => {
+            // Half of them of what is inherited or used by others.
+            let prop_id = if below(mut random, 2) == 0 { [32u16, 33, 34, 36, 37, 44, 45, 47, 48, 57][below(mut random, 10)] } else { 1 + below(mut random, 60).to_u16() }
+            op_style(mut ops, at, prop_id, random_value(mut random, prop_id))
+        }
+    }
+}
+
+/// The nodes that one can reach from the root.
+priv fn attached(tree: breact.core.Tree) -> Vec<u32> {
+    let found: Vec<u32> = [breact.core.ROOT]
+    let i = 0u64
+    while i < found.len() {
+        let child = tree.first_child_at(found[i])
+        while child != breact.core.NONE {
+            found.push(child)
+            child = tree.next_at(child)
+        }
+        i += 1
+    }
+    found
+}
+
+/// The numbers of families can differ between two `Styles`.
+priv fn text_of(styles: Styles, at: u32) -> (TextStyle, str) {
+    let text = styles.text(at)
+    (TextStyle { families: 0, ..text }, "${styles.families(text.families)}")
+}
+
+/// Returns how many commits the tree took.
+priv fn check_random(seed: u64) -> u32 {
+    let random = Random { state: seed }
+    let tree = breact.core.Tree.new()
+    let styles = Styles.new(1_000)
+    updated(mut styles, mut tree)
+    let gens: Vec<u32> = [1u32 for _ in 0..=NODES]
+    let lives: Vec<bool> = [false for _ in 0..=NODES]
+    let taken = 0u32
+    let seq = 1u64
+    for _ in 0..150 {
+        let before = styles.clone()
+        for _ in 0..1 + below(mut random, 4) {
+            let ops = Ops { gens: gens.clone() }
+            random_op(mut random, mut ops)
+            if tree_takes(ops, mut tree, seq) {
+                taken += 1
+                count_gens(tree, mut gens, mut lives)
+            }
+            seq += 1
+        }
+        let is_new = [(tree.change_at(at.to_u32()) & breact.core.CHANGED_NODE) != 0 for at in 0..tree.position_count()]
+        updated(mut styles, mut tree)
+        let fresh = Styles.new(2_000)
+        fresh.set_scale(tree, 1_000)
+        for at in attached(tree) {
+            assert styles.layout(at) == fresh.layout(at)
+            assert text_of(styles, at) == text_of(fresh, at)
+            assert styles.paint(at) == fresh.paint(at)
+            let is_first = is_new[at.to_u64()] || at.to_u64() >= before.nodes.len()
+            assert has(styles.relaid(), at) == (is_first || before.layout(at) != styles.layout(at))
+            let looks_other = is_first || TextStyle { color: 0, ..before.text(at) } != TextStyle { color: 0, ..styles.text(at) }
+            assert has(styles.retexted(), at) == looks_other
+            if paints_other(before, styles, at, is_first) { assert styles.repaints() }
+        }
+        for at in styles.relaid() { assert tree.is_live_at(at) }
+        for each in styles.nodes { assert !each.is_due && !each.is_linked && each.first_due == breact.core.NONE }
+    }
+    taken
+}
+
+priv fn has(list: [u32], at: u32) -> bool {
+    for each in list { if each == at { return true } }
+    false
+}
+
+priv fn paints_other(before: Styles, now: Styles, at: u32, is_first: bool) -> bool {
+    is_first || before.paint(at) != now.paint(at) || before.text(at).color != now.text(at).color
+}
+
+/// It needs more memory than the VM has.
+@tag("native")
+test "after random commits the styles are the ones from nothing, and only what changed is reported" {
+    let taken = 0u32
+    for seed in 1u64..=60 { taken += check_random(seed * 7_919) }
+    // The tree refuses more than half of about 22,000 commits.
+    assert taken > 8_000
+}
