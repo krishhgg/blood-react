@@ -115,6 +115,16 @@
   {"name":"pre-wrap: two lines at most","style":"max-lines:2;white-space:pre-wrap","content":["ab   cd ef\n\ngh   ij"],"widths":[40.1,60.1]},
   {"name":"pre-line: a newline at the end is no more line","style":"max-lines:1;white-space:pre-line","content":["abc\n"],"widths":[60.1]},
   {"name":"both ellipses","style":"text-overflow:ellipsis;max-lines:2","content":["incomprehensibilities a few words more"],"widths":[60.1]},
+  {"name":"normal line height with several scripts","style":"line-height:normal","content":["ab 日本 नमस्ते 🎉 עולם cd"],"widths":[20.1,60.1,100.1,300.1]},
+  {"name":"normal line height with spans of several sizes","style":"line-height:normal","content":["ab ",["font-size:29.5px","日 cd"]," नम ",["font-size:12px","日本"]," ef"],"widths":[30.1,60.1,300.1]},
+  {"name":"a fixed line height with several scripts","style":"","content":["ab 日本 नमस्ते"],"widths":[30.1,300.1]},
+  {"name":"a fixed line height in a normal one","style":"line-height:normal","content":["ab ",["line-height:20px;font-size:29.5px","日本"]," cd"],"widths":[60.1,300.1]},
+  {"name":"a normal line height in a fixed one","style":"","content":["ab ",["line-height:normal;font-size:29.5px","日本 cd"]," 日"],"widths":[60.1,300.1]},
+  {"name":"normal line height with a first font that has a gap","style":"line-height:normal;font-family:Gap","content":["नमस्ते दुनिया ab 日本"],"widths":[60.1,300.1]},
+  {"name":"normal line height with another font that has a gap","style":"line-height:normal;font-family:Sans,Gap","content":["ab नम ",["font-size:29.5px","न"]," cd"],"widths":[20.1,60.1,300.1]},
+  {"name":"an ellipsis in another font than the text","style":"line-height:normal;white-space:nowrap;text-overflow:ellipsis;font-family:Emoji","content":["🎉🎉🎉🎉"],"widths":[60.1]},
+  {"name":"only an ellipsis in another font","style":"line-height:normal;max-lines:1;white-space:pre-line;font-family:Emoji","content":["\n🎉"],"widths":[60.1]},
+  {"name":"one line at most before a higher font","style":"line-height:normal;max-lines:1","content":["ab cd 日本"],"widths":[60.1]},
   {"name":"Thai","style":"","content":["สวัสดีชาวโลก"],"widths":[50.1],"refused":"words without spaces"},
   {"name":"Lao, Khmer and Burmese","style":"","content":["ສະບາຍດີ សួស្ដី မင်္ဂလာပါ"],"widths":[50.1],"refused":"words without spaces"}
 ]

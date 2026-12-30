@@ -124,35 +124,58 @@ priv fn line_of(paragraph: Paragraph, first: u64, end: u64) -> Line {
     }
 }
 
-/// How far a line reaches above and below its baseline. Each span in it counts, with all spans around it.
+/// How far a line reaches above and below its baseline. Each span in it counts, with all spans around it, and each
+/// font that a span with a normal line height uses.
 priv fn height_of(paragraph: Paragraph, from: u32, to: u32) -> (i64, i64) {
-    let (above, below) = reach(paragraph.spans[0])
-    if paragraph.spans.len() == 1 { return (above, below) }
+    let highest = height_of_fallbacks(paragraph, from, to, reach(paragraph.spans[0]))
+    if paragraph.spans.len() == 1 { return highest }
     let last: u32 = 0
     for i in from.to_u64()..to.to_u64() {
         let span = paragraph.stops[i].span
         if span == last { continue }
         last = span
         while span != 0 {
-            let (over, under) = reach(paragraph.spans[span.to_u64()])
-            above = std.num.max(above, over)
-            below = std.num.max(below, under)
+            highest = higher(highest, reach(paragraph.spans[span.to_u64()]))
             span = paragraph.spans[span.to_u64()].parent
         }
     }
-    (above, below)
+    highest
+}
+
+priv fn height_of_fallbacks(paragraph: Paragraph, from: u32, to: u32, highest: (i64, i64)) -> (i64, i64) {
+    let found = highest
+    let low: u64 = 0
+    let high = paragraph.fallbacks.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if paragraph.fallbacks[middle].to <= from { low = middle + 1 } else { high = middle }
+    }
+    for i in low..paragraph.fallbacks.len() {
+        if paragraph.fallbacks[i].from >= to { break }
+        found = higher(found, normal_reach(paragraph.metrics[paragraph.fallbacks[i].metrics.to_u64() - 1]))
+    }
+    found
+}
+
+priv fn higher(a: (i64, i64), b: (i64, i64)) -> (i64, i64) { (std.num.max(a.0, b.0), std.num.max(a.1, b.1)) }
+
+priv fn reach(span: Span) -> (i64, i64) {
+    let metrics = Metrics { ascent: span.ascent, descent: span.descent, line_gap: span.line_gap }
+    match span.line_height {
+        .Normal => normal_reach(metrics),
+        .Px(px) => reach_with(metrics, px.to_i64()),
+    }
+}
+
+priv fn normal_reach(metrics: Metrics) -> (i64, i64) {
+    reach_with(metrics, metrics.ascent.to_i64() + metrics.descent.to_i64() + metrics.line_gap.to_i64())
 }
 
 /// Half of what the line height adds goes above the letters, rounded down to whole px as in Chromium.
-priv fn reach(span: Span) -> (i64, i64) {
-    let letters = span.ascent.to_i64() + span.descent.to_i64()
-    let height = match span.line_height {
-        .Normal => letters + span.line_gap.to_i64(),
-        .Px(px) => px.to_i64(),
-    }
-    let half = height - letters
+priv fn reach_with(metrics: Metrics, height: i64) -> (i64, i64) {
+    let half = height - metrics.ascent.to_i64() - metrics.descent.to_i64()
     let over = (half - (half % 2_000 + 2_000) % 2_000) / 2
-    (span.ascent.to_i64() + over, height - span.ascent.to_i64() - over)
+    (metrics.ascent.to_i64() + over, height - metrics.ascent.to_i64() - over)
 }
 
 /// Where a line starts. One that is too wide starts at the left.

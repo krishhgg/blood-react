@@ -33,6 +33,16 @@ pub struct Span {
 pub struct Cluster {
     pub from: u32
     pub advance: i32
+    /// Its font, as a place in the list of metrics, counted from 1. 0 is the first font of the span.
+    pub metrics: u32 = 0
+}
+
+/// How high a font is, rounded to whole px as in browsers.
+@derive(Copy, Eq, Show)
+pub struct Metrics {
+    pub ascent: i32
+    pub descent: i32
+    pub line_gap: i32 = 0
 }
 
 /// What the engine cannot lay out yet.
@@ -89,16 +99,27 @@ priv struct Segment {
     hyphen: i32
 }
 
+/// Stops in another font than the first one of their span, where that font makes a line higher.
+@derive(Copy)
+priv struct Fallback {
+    from: u32
+    to: u32
+    metrics: u32
+}
+
 pub struct Paragraph {
     pub content: Content
     pub spans: Vec<Span>
     priv stops: Vec<Stop> = []
     priv segments: Vec<Segment> = []
+    priv metrics: Vec<Metrics>
+    priv fallbacks: Vec<Fallback> = []
 }
 
-/// `clusters` start at 0 and follow each other. A cluster can hold several letters, as in a ligature.
-pub fn Paragraph.new(move content: Content, move spans: Vec<Span>, clusters: [Cluster]) -> Paragraph fails { Refused } {
-    let paragraph = Paragraph { content, spans }
+/// `clusters` start at 0 and follow each other. A cluster can hold several letters, as in a ligature. `metrics` are
+/// the ones of the fonts that clusters name.
+pub fn Paragraph.new(move content: Content, move spans: Vec<Span>, move metrics: Vec<Metrics>, clusters: [Cluster]) -> Paragraph fails { Refused } {
+    let paragraph = Paragraph { content, spans, metrics }
     find_stops(mut paragraph)?
     give_advances(mut paragraph, clusters)
     find_segments(mut paragraph)
@@ -150,6 +171,21 @@ priv fn give_advances(mut paragraph: Paragraph, clusters: [Cluster]) {
         let first = stop
         while stop < paragraph.stops.len() && paragraph.stops[stop].at < end { stop += 1 }
         share(mut paragraph.stops, first, stop, clusters[i].advance)
+        // A cluster that starts inside of a grapheme belongs to the stop before it.
+        if clusters[i].metrics > 0 && stop > 0 { add_fallback(mut paragraph, std.num.min(first, stop - 1), stop, clusters[i].metrics) }
+    }
+}
+
+/// With a `line-height` in px, only the first font counts.
+priv fn add_fallback(mut paragraph: Paragraph, from: u64, to: u64, metrics: u32) {
+    for stop in from..to {
+        if !(paragraph.spans[paragraph.stops[stop].span.to_u64()].line_height is .Normal) { continue }
+        let count = paragraph.fallbacks.len()
+        if count > 0 && paragraph.fallbacks[count - 1].to.to_u64() == stop && paragraph.fallbacks[count - 1].metrics == metrics {
+            paragraph.fallbacks[count - 1].to += 1
+        } else {
+            paragraph.fallbacks.push(Fallback { from: stop.to_u32(), to: stop.to_u32() + 1, metrics })
+        }
     }
 }
 

@@ -30,6 +30,8 @@ export const FONTS = [
   ['Devanagari', `${NOTO}/NotoSansDevanagari-Regular.woff2`, 'f77f8a5b'],
   ['CJK', `${NOTO}/Noto Sans CJK Regular.woff2`, '264ed928'],
   ['Emoji', `${NOTO}/NotoEmoji-VariableFont_wght.woff2`, 'b74c9b37'],
+  // None of them has a line gap, so one gets it here.
+  ['Gap', `${NOTO}/NotoSansDevanagari-Regular.woff2`, 'f77f8a5b', 'line-gap-override: 40%'],
 ];
 const FALLBACK = ['Devanagari', 'CJK', 'Emoji'];
 
@@ -81,6 +83,8 @@ const questionOf = (test) => {
     largeCss: `${largeCss(styleOf(test))};white-space:pre;width:max-content`,
     largeHtml: htmlOf(test, largeCss),
     spans: spansOf(test).map(({ style }) => [css(style), largeCss(style)]),
+    // Which font a character has is only asked for where it matters, because it takes long.
+    hasNormalHeight: spansOf(test).some(({ style }) => style['line-height'] === 'normal'),
     widths: test.widths,
     isMixed: isRightToLeft(test),
     canBeCut: canBeCut(test),
@@ -125,22 +129,68 @@ function ask(questions, enlarged) {
     const isSkipped = root.lastChild.getBoundingClientRect().width * 1000 / enlarged > zero;
     return Math.round((isSkipped ? zero : space) / 2);
   };
-  const fontOf = ([css, largeCss]) => {
-    const root = show(`${css};line-height:normal`, 'x<span style="display:inline-block;width:0;height:0"></span>');
+  const MARK = '<span style="display:inline-block;width:0;height:0"></span>';
+  /** Of the first font: a zero width space takes no other one. */
+  const metricsOf = (css) => {
+    const root = show(`${css};line-height:normal`, `\u200b${MARK}`);
     const letter = rangeOf(root.firstChild, 0, 1).getBoundingClientRect();
     const baseline = root.lastChild.getBoundingClientRect().bottom;
-    const ascent = milli(baseline - letter.top);
-    const descent = milli(letter.bottom - baseline);
-    const gap = milli(root.getBoundingClientRect().height) - ascent - descent;
+    const [ascent, descent] = [milli(baseline - letter.top), milli(letter.bottom - baseline)];
+    return { ascent, descent, gap: milli(root.getBoundingClientRect().height) - ascent - descent };
+  };
+  /** How far a line reaches above and below its baseline. */
+  const reachOf = (css, text) => {
+    const root = show(`${css};line-height:normal;white-space:pre`, MARK);
+    root.append(text);
+    const above = root.firstChild.getBoundingClientRect().bottom;
+    return [above, root.getBoundingClientRect().height - above];
+  };
+  const reaches = new Map();
+  const keptReach = (css, text) => {
+    const key = `${css}|${text}`;
+    if (!reaches.has(key)) reaches.set(key, reachOf(css, text));
+    return reaches.get(key);
+  };
+  /**
+   * The place of the font of a character in the families of its span: the first one with which the height of a
+   * line that has only this character is explained.
+   */
+  const fontIn = (css, families, text) => {
+    const own = keptReach(css, '');
+    const found = keptReach(css, text);
+    const place = families.findIndex((family) => {
+      const other = keptReach(css.replace(/font-family:[^;]*/, `font-family:${family}`), '');
+      return own.every((length, i) => Math.abs(Math.max(length, other[i]) - found[i]) < 0.01);
+    });
+    if (place < 0) throw new Error(`no font explains the height of ${text}: ${found}`);
+    return place;
+  };
+  const fontOf = ([css, largeCss]) => {
+    const { ascent, descent, gap } = metricsOf(css);
     const plain = `${largeCss};letter-spacing:0`;
     return { ascent, descent, gap, space: widthOf(largeCss, ' '), least_tab: leastTab(plain), hyphen: widthOf(plain, '\u2010'), ellipsis: widthOf(plain, '\u2026') };
   };
-  return questions.map(({ css, html, largeCss, largeHtml, spans, widths, isMixed, canBeCut }) => {
+  return questions.map(({ css, html, largeCss, largeHtml, spans, widths, isMixed, canBeCut, hasNormalHeight }) => {
     const fonts = spans.map(fontOf);
-    const advances = nodesOf(show(largeCss, largeHtml)).map(({ node, parts }) =>
-      parts.map(([from, to]) => [to - from, milli(rangeOf(node, from, to).getBoundingClientRect().width / enlarged)]));
+    const large = show(largeCss, largeHtml);
+    const elements = [large, ...large.querySelectorAll('span')];
+    const nodes = nodesOf(large).map(({ node, parts }) => ({ parts, text: node.data, span: elements.indexOf(node.parentElement),
+      advances: parts.map(([from, to]) => milli(rangeOf(node, from, to).getBoundingClientRect().width / enlarged)) }));
+    const metrics = [];
+    const advances = nodes.map(({ parts, text, span, advances: own }) => {
+      const [css] = spans[span];
+      const families = css.match(/font-family:([^;]*)/)[1].split(',');
+      return parts.map(([from, to], i) => {
+        const place = hasNormalHeight && !/^\s$/.test(text.slice(from, to)) ? fontIn(css, families, text.slice(from, to)) : 0;
+        if (place === 0) return [to - from, own[i]];
+        const found = metricsOf(css.replace(/font-family:[^;]*/, `font-family:${families[place]}`));
+        const key = JSON.stringify([found.ascent, found.descent, found.gap]);
+        if (!metrics.includes(key)) metrics.push(key);
+        return [to - from, own[i], metrics.indexOf(key) + 1];
+      });
+    });
     const widest = ['min-content', 'max-content'].map((width) => milli(show(`${css};width:${width}`, html).getBoundingClientRect().width));
-    return { fonts, advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts, isMixed, canBeCut)) };
+    return { fonts, ...(metrics.length > 0 ? { metrics: metrics.map((each) => JSON.parse(each)) } : {}), advances, widest, answers: widths.map((width) => answer(show(`${css};width:${width}px`, html), width, fonts, isMixed, canBeCut)) };
   });
 
   /** The offset at a point, or null. */
@@ -225,15 +275,11 @@ function ask(questions, enlarged) {
   }
 }
 
-/** The answers for each case, in the order of `questionOf`. */
-export function askChromium(executable, cases) {
-  checkFonts();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'text-chromium-'));
-  try {
-    const file = path.join(dir, 'page.html');
-    const faces = FONTS.map(([name, font]) => `@font-face { font-family: ${name}; src: url("${pathToFileURL(font).href}") }`).join('\n');
-    const questions = JSON.stringify(cases.map(questionOf)).replace(/</g, '\\u003c');
-    fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>
+/** The page that asks all cases, and then has the answers as its text. */
+function pageOf(cases, urlOf) {
+  const faces = FONTS.map(([name, font,, more = '']) => `@font-face { font-family: ${name}; src: url("${urlOf(font)}"); ${more} }`).join('\n');
+  const questions = JSON.stringify(cases.map(questionOf)).replace(/</g, '\\u003c');
+  return `<!doctype html><meta charset="utf-8"><style>
 ${faces}
 body { margin: 0 }
 </style><body><div id="host"></div><script>
@@ -242,7 +288,16 @@ const answer = (value) => { document.body.textContent = 'answers:' + encodeURICo
 Promise.all(${JSON.stringify(FONTS.map(([name]) => `20px ${name}`))}.map((font) => document.fonts.load(font)))
   .then((fonts) => answer(fonts.every(({ length }) => length === 1) ? ask(${questions}, ${ENLARGED}) : 'a font is missing'))
   .catch((error) => answer(String(error.stack)));
-</script>`);
+</script>`;
+}
+
+/** The answers for each case, in the order of `questionOf`. */
+export function askChromium(executable, cases) {
+  checkFonts();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'text-chromium-'));
+  try {
+    const file = path.join(dir, 'page.html');
+    fs.writeFileSync(file, pageOf(cases, (font) => pathToFileURL(font).href));
     const html = execFileSync(executable, [
       '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', '--allow-file-access-from-files',
       `--user-data-dir=${path.join(dir, 'profile')}`, '--virtual-time-budget=10000', '--dump-dom', pathToFileURL(file).href,

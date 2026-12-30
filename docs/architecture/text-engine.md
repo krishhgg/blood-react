@@ -18,7 +18,7 @@ Shaping is the slow step, and its answer does not depend on the width. So a word
 
 ### The border
 
-A **cluster** is `{from, advance}`: the text from `from` to the next cluster moves the pen by `advance`. That is all that lines need. Glyph numbers and offsets stay with the shaper. The painter gives it a fragment and gets glyphs, so a layout in Wasm never sees one.
+A **cluster** is `{from, advance, metrics}`: the text from `from` to the next cluster moves the pen by `advance`. `metrics` is a place in a list of `{ascent, descent, line_gap}`, counted from 1, and 0 is the first font of the span. That is all that lines need. Glyph numbers and offsets stay with the shaper. The painter gives it a fragment and gets glyphs, so a layout in Wasm never sees one.
 
 A **span** brings what the shaper knows of its font: ascent, descent and line gap in whole px, and the advances of a space, a hyphen and the least tab. Its `font` is one number for all that changes shapes: families, size, weight, style and `letter-spacing`.
 
@@ -57,6 +57,8 @@ All this and the directions below need 20,356 bytes of tables for 169 kinds of c
 ### Heights
 
 A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
+
+**Other fonts:** With `line-height: normal`, each font that a line uses counts, as in Chromium and Firefox: `abc` in DejaVu Sans at 16px is 19 px high, and 24 px with `日本` from Noto Sans CJK beside it. The first font of a span always counts. With a `line-height` in px only the first one does. The line gap of another font counts as in Chromium, but not in Firefox. The font of an ellipsis or a hyphen does not count.
 
 A text without letters has no lines and no height. A line end at the end of the text does not start another line. Both are so in browsers, but wire V1 §8.6 says otherwise, see [proposals](#proposals).
 
@@ -213,13 +215,15 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 118 cases and 300 random texts with 3,895 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 20,000 more random texts agree with Chromium 159, and 4,000 with 161. CI uses the record.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 128 cases and 300 random texts with 3,943 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. CI uses the record.
+
+The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`.
 
 **What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
 
 | Left out | Why |
 | --- | --- |
-| texts where up to 6/64 px more or less space gives Chromium's answer (16 of the 20,000) | a line or a tab exactly fits, and Chromium rounds each part |
+| texts where up to 6/64 px more or less space gives Chromium's answer (23 of the 18,000) | a line or a tab exactly fits, and Chromium rounds each part |
 | the smallest width, if a hyphen starts a span or a part in another direction | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
 | offsets within 0.7 px of the next one | Chromium seems to round the ends of parts to whole px |
 | offsets in texts with spans, or with letters higher than the line | letters reach into other lines, and Chromium takes the one drawn last |
@@ -229,6 +233,7 @@ Not tried: color fonts, variable weights, vertical text, CoreText and DirectWrit
 | soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
 | ellipses that are not inside of a part with one span, direction and script | a cut between two parts cannot be seen in the page |
 | the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
+| the font of a hyphen, if it is another one than the first | no recorded text has one. A page of its own showed that it changes no height |
 
 Offsets and selections are asked for only in texts without an ellipsis. Tests in Blood hold our rule in the rows that are choices.
 
@@ -248,7 +253,7 @@ Refused by name: Thai, Lao, Khmer and Burmese, which need a dictionary to find w
 | --- | --- |
 | 1. Unicode tables and break rules | `LineBreakTest`-like samples on native and VM |
 | 2. White space, lines, carets | unit tests on both |
-| 3. The oracle | 418 recorded texts, CI |
+| 3. The oracle | 428 recorded texts, CI |
 | 4. Kept words | unit tests |
 | 5. The experiment | `compare.mjs` |
 | 6. `text-overflow` and `max-lines` | more cases for the oracle, `-webkit-line-clamp` in Chromium |
@@ -273,8 +278,3 @@ They change other pages. The first two go there with step 8:
 1. **Wire V1 §8.6** gives a text that ends in a line end one more, empty line. Browsers don't. Proposal: only for TextArea.
 2. **Wire V1 §8:** say that measured advances contain `letter-spacing`.
 3. **The next wire version:** add `overflow-wrap`, because TextArea needs `break-word` and Tailwind has `break-words`. The 60 properties of V1 stay as they are. `word-break` and `hyphens` can wait.
-
-And one at the border to the shaper, for step 8 or 9:
-
-4. **A cluster names its metrics.** With `line-height: normal`, a line is as high as each font in it asks for. Chromium 159 and 161 and Firefox 162 agree: `abc` in DejaVu Sans at 16px is 19 px high, and 24 px with `日本` from Noto Sans CJK beside it. Only lines with such a character grow. The first font always counts. With a `line-height` in px, fallback fonts change nothing in Chromium.
-   Proposal: `Cluster` gets `metrics: u32`, a place in a list of `{ascent, descent, line_gap}` that comes with the clusters, and 0 is the first font of the span. A list is enough, because `pkg/text` needs no name of a font. Until then such lines are too low.

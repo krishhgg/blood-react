@@ -72,7 +72,7 @@ const milli = (px) => Math.round(parseFloat(px) * 1000);
 const escapeText = (text) => text.replace(/\\/g, '\\s').replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r');
 
 /** A case as pkg/text_check reads it, with what a browser or a shaper measured. */
-export function encodeCase(test, { fonts, advances }, answers) {
+export function encodeCase(test, { fonts, metrics = [], advances }, answers) {
   const style = styleOf(test);
   const lines = [[style['white-space'], style['text-align'], style['max-lines'] === 'none' ? 0 : style['max-lines'], style['text-overflow']]];
   spansOf(test).forEach(({ parent, style: own }, i) => {
@@ -80,6 +80,7 @@ export function encodeCase(test, { fonts, advances }, answers) {
     const { ascent, descent, gap, space, least_tab, hyphen, ellipsis } = fonts[i];
     lines.push(['span', parent, ascent, descent, gap, lineHeight, space, least_tab, hyphen, ellipsis]);
   });
+  for (const each of metrics) lines.push(['metrics', ...each]);
   textsOf(test).forEach(({ span, text }, i) => {
     lines.push(['text', span, escapeText(text), advances[i].map((pair) => pair.join()).join(' ')]);
   });
@@ -137,7 +138,8 @@ export function randomCase(seed) {
     ...(random.chance(0.25) ? [`max-lines:${1 + random.below(4)}`] : []),
     ...(random.chance(0.25) ? ['text-overflow:ellipsis'] : []),
   ];
-  const style = [`white-space:${whiteSpace}`, `text-align:${align}`, own, ...cuts].filter(Boolean).join(';');
+  const lineHeight = random.chance(0.35) ? ['line-height:normal'] : [];
+  const style = [`white-space:${whiteSpace}`, `text-align:${align}`, own, ...cuts, ...lineHeight].filter(Boolean).join(';');
   // Chromium does not say where the letters are beside a soft hyphen in a line that it cuts.
   const kept = cuts.length === 0 ? content : JSON.parse(JSON.stringify(content).replaceAll('\u00ad', ''));
   return { style, content: kept, widths };

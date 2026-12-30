@@ -14,11 +14,20 @@ priv struct Case {
     overflow: breact.text.Overflow
     spans: Vec<breact.text.Span> = []
     /// Of each character that is one for a reader, by its offset in the original.
-    advances: Vec<(u64, i32)> = []
+    advances: Vec<Advance> = []
+    metrics: Vec<breact.text.Metrics> = []
     /// Of each span.
     texts: Vec<(u32, str)> = []
     length: u64 = 0
     questions: Vec<Question> = []
+}
+
+/// What the shaper would say of a character.
+@derive(Copy)
+priv struct Advance {
+    at: u64
+    advance: i32
+    metrics: u32
 }
 
 @derive(Copy)
@@ -55,6 +64,8 @@ priv fn read_case(text: str) -> Case fails { Wrong } {
         let fields = lines[i].split("\t")
         if fields[0] == "span" {
             case.spans.push(read_span(fields)?)
+        } else if fields[0] == "metrics" {
+            case.metrics.push(breact.text.Metrics { ascent: number(fields[1])?.to_i32(), descent: number(fields[2])?.to_i32(), line_gap: number(fields[3])?.to_i32() })
         } else if fields[0] == "text" {
             read_text(mut case, fields)?
         } else if fields[0] == "width" {
@@ -105,17 +116,15 @@ priv fn read_text(mut case: Case, fields: Vec<str>) fails { Wrong } {
     let units: u64 = 0
     for pair in fields[3].split(" ") {
         if pair.is_empty() { continue }
-        let (length, advance) = read_advance(pair)?
-        case.advances.push((start + breact.text.utf8_offset(text, units), advance.to_i32()))
-        units += length.to_u64()
+        // The length, the advance, and the metrics if they are not the ones of the span.
+        let parts = pair.split(",")
+        if parts.len() < 2 { fail Wrong { what: pair.clone() } }
+        let metrics = if parts.len() > 2 { number(parts[2])?.to_u32() } else { 0 }
+        case.advances.push(Advance { at: start + breact.text.utf8_offset(text, units), advance: number(parts[1])?.to_i32(), metrics })
+        units += number(parts[0])?.to_u64()
     }
     case.length += text.len()
     case.texts.push((number(fields[1])?.to_u32(), text))
-}
-
-priv fn read_advance(pair: str) -> (i64, i64) fails { Wrong } {
-    let comma = pair.find(",") ?? { fail Wrong { what: pair.clone() } }
-    (number(pair[0..comma].clone())?, number(pair[comma + 1..pair.len()].clone())?)
 }
 
 /// The advances of what is left after the white-space rules.
@@ -123,13 +132,13 @@ priv fn clusters_of(case: Case, content: breact.text.Content) -> Vec<breact.text
     let clusters: Vec<breact.text.Cluster> = []
     let last: i64 = -1
     let run: u64 = 0
-    for (source, advance) in case.advances {
+    for Advance { at: source, advance, metrics } in case.advances {
         let from = content.text_offset(source)
         if from.to_i64() == last || from >= content.text.len() || content.source_offset(from) != source { continue }
         while run + 1 < content.runs.len() && content.runs[run + 1].from.to_u64() <= from { run += 1 }
         // A line end or a tab can have become a space.
         let is_space = content.text.byte(from) == 32
-        clusters.push(breact.text.Cluster { from: from.to_u32(), advance: if is_space { case.spans[content.runs[run].span.to_u64()].space } else { advance } })
+        clusters.push(breact.text.Cluster { from: from.to_u32(), advance: if is_space { case.spans[content.runs[run].span.to_u64()].space } else { advance }, metrics: if is_space { 0 } else { metrics } })
         last = from.to_i64()
     }
     clusters
@@ -141,7 +150,7 @@ priv fn answer(case: Case) -> str fails { breact.text.Refused } {
     for (_, text) in case.texts { original.push(text) }
     let content = breact.text.Content.new(case.white_space, case.texts)
     let clusters = clusters_of(case, content)
-    let paragraph = breact.text.Paragraph.new(move content, case.spans.clone(), clusters)?
+    let paragraph = breact.text.Paragraph.new(move content, case.spans.clone(), case.metrics.clone(), clusters)?
     let (min, max) = paragraph.widths()
     let out = "$min $max"
     let lines = paragraph.lines(0, .None)

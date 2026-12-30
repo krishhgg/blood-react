@@ -53,5 +53,5 @@ pub fn paragraph_with(shaper: Shaper, mut words: breact.text.Words, texts: [(u32
             words.clusters(content, spans) ?? []
         }
     }
-    breact.text.Paragraph.new(move content, move spans, clusters)?
+    breact.text.Paragraph.new(move content, move spans, shaper.metrics(), clusters)?
 }

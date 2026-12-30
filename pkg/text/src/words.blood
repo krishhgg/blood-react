@@ -74,7 +74,7 @@ priv fn push_known(mut words: Words, mut found: Vec<Cluster>, word: Word, at: u3
         words.add(word.clone(), move clusters)
     }
     let .Some(clusters) = words.recent.get_view(word) else { return false }
-    for i in 0..clusters.len() { found.push(Cluster { from: at + clusters[i].from, advance: clusters[i].advance }) }
+    for i in 0..clusters.len() { found.push(Cluster { from: at + clusters[i].from, ..clusters[i] }) }
     true
 }
 
