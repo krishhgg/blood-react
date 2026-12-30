@@ -73,10 +73,17 @@ pub fn Fields.new() -> Fields { Fields { places: Map.new() } }
 pub fn Fields.find(fields: Fields, node: breact.wire.NodeId) -> Option<u64> { fields.places.get_cloned(node) }
 
 /// Notes new fields. Call it before `Boxes.update`, which forgets what changed.
-pub fn Fields.note(mut fields: Fields, tree: breact.core.Tree) {
-    for at in tree.changed_positions() {
-        if tree.is_live_at(at) && is_field(tree, at) && !fields.places.contains(tree.id_at(at)) { fields.noted.push(tree.id_at(at)) }
+pub fn Fields.note(mut fields: Fields, boxes: Boxes) {
+    let tree: view breact.core.Tree = boxes.nodes.tree
+    if boxes.frame.is_none() {
+        for at in 0..tree.position_count().to_u32() { note_field(mut fields, tree, at) }
+        return
     }
+    for at in tree.changed_positions() { note_field(mut fields, tree, at) }
+}
+
+priv fn note_field(mut fields: Fields, tree: breact.core.Tree, at: u32) {
+    if tree.is_live_at(at) && is_field(tree, at) && !fields.places.contains(tree.id_at(at)) { fields.noted.push(tree.id_at(at)) }
 }
 
 /// Brings all fields up to date with the tree, the styles and layout, after `Boxes.update`. Those that are not

@@ -51,7 +51,7 @@ function describeRecord(bridge) {
   const visit = (node, parent) => {
     const { props = new Map(), text = '' } = node.fields;
     nodes.push({
-      id: idOf(node), parent, kind: node.kind, flags: node.hidden ? wire.NODE_FLAG_HIDDEN : 0, children: childrenOf(node).map(idOf),
+      id: idOf(node), parent, kind: node.kind, flags: (node.hidden ? wire.NODE_FLAG_HIDDEN : 0) | (node.focusable ? wire.NODE_FLAG_FOCUSABLE : 0), children: childrenOf(node).map(idOf),
       text: node.input?.text ?? text, props: [...props].map(([key, { value }]) => `${key}=${value}`).sort(),
     });
     for (const child of childrenOf(node)) visit(child, idOf(node));

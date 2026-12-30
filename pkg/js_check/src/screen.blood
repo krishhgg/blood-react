@@ -8,6 +8,8 @@ priv enum Way {
     Lend
     /// It copies what changed under the lock, and reads the copy.
     Copy
+    /// It lends the tree to the real view (window.blood) instead of the stand-ins.
+    View
 }
 
 priv struct Screen {
@@ -22,6 +24,7 @@ priv struct Screen {
     commit_seq: u64 = 0
     /// JavaScript used the lane while the host read a tree.
     raced: u32 = 0
+    view: breact.view.View
 }
 
 /// The host makes no other call between looking at the state and laying out, so both are of one commit.
@@ -33,7 +36,8 @@ priv fn prepare(mut screen: Screen, state: breact.core.RootState) {
 }
 
 /// Makes the list of the current tree at a size. Returns what is wrong with it, or an empty string.
-priv fn draw(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.Size, pause: u32) -> str {
+priv fn draw(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.Size, pause: u32) -> str needs { breact.text.Shaper } {
+    if screen.way is .View { return draw_view(mut screen, runtime, size, pause) }
     let mount = screen.mount
     let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return "" }
     prepare(mut screen, state)
@@ -47,7 +51,7 @@ priv fn draw(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.S
             draw_list(mut screen.list, screen.rows, tree, size.height_milli)
             expected_list(tree, size.width_milli, size.height_milli)
         } ?? List {},
-        .Copy => {
+        _ => {
             let expected = copy_tree(mut screen, runtime, size)
             stand_still(pause)
             lay_out(mut screen.rows, screen.copy, size.width_milli)
@@ -61,7 +65,8 @@ priv fn draw(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.S
 }
 
 /// The rectangle of a node in the current tree, or an empty one if it is gone.
-priv fn measure_node(mut screen: Screen, runtime: breact.js.Runtime, node_id: breact.wire.NodeId) -> breact.wire.Rect {
+priv fn measure_node(mut screen: Screen, runtime: breact.js.Runtime, node_id: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
+    if screen.way is .View { return measure_in_view(mut screen, runtime, node_id) }
     let mount = screen.mount
     let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
     let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return nothing }
