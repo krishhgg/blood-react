@@ -89,6 +89,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
         }
         .PointerUp { x, y, button, mods } => {
             let pointer = Pointer { x, y, mods }
+            user.pointer = .Some(pointer)
             // The node that saw the press hears of the end too, if it only listens for that.
             send(mut user, epoch, target, user.held ?? target, pointer_event(breact.wire.POINTER_PHASE_UP, button, pointer), time)
             if (mods & BUTTONS) == 0 { user.held = .None }
@@ -230,6 +231,20 @@ pub fn Interaction.keep(mut user: Interaction, tree: breact.core.Tree) {
     user.scrolls.retain(tree)
 }
 
+/// The nodes of a new epoch are other ones, also if their IDs are the same. What waits is refused by its old epoch.
+pub fn Interaction.forget(mut user: Interaction) {
+    user.focus = breact.wire.NULL_NODE_ID
+    user.place.clear()
+    user.reveals = .None
+    user.hovered.clear()
+    if user.held.is_some() { user.held = .Some(breact.wire.NULL_NODE_ID) }
+    user.is_selecting = false
+    user.scrolling = .None
+    user.bars = .None
+    user.scrolls = Scrolls.new()
+    user.steps.retain { step => !(step is .Focus { .. } | .Type { to: .Some(_), .. }) }
+}
+
 /// The answers to events that a commit brought.
 pub fn Interaction.take_answers(mut user: Interaction, answers: [breact.core.EventDisposition]) {
     for answer in answers {
@@ -245,6 +260,7 @@ pub fn Interaction.is_waiting(user: Interaction) -> bool { !user.steps.is_empty(
 /// Takes as many steps as it can. `is_shown` says of a position whether the node has a box that one sees.
 /// Stops at an edit whose field is stale.
 pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut fields: Fields, is_shown: (u32) -> bool) {
+    if fields.ends_preedit { user.drop_preedits() }
     while !user.steps.is_empty() {
         let .Some(at) = find_open(lane, user.mount) else {
             user.steps.clear()
@@ -255,8 +271,15 @@ pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut 
             if lane.thread().roots()[at].root.tree().pending_acks().any({ ack => ack.event_seq == seq }) { return }
             user.awaited = .None
         }
-        if !take_step(mut user, mut lane, at, mut fields, is_shown) { return }
+        let goes_on = take_step(mut user, mut lane, at, mut fields, is_shown)
+        if fields.ends_preedit { user.drop_preedits() }
+        if !goes_on { return }
     }
+}
+
+/// The input method hears that its composition is over. So what waits of it may not begin one in the next field.
+priv fn Interaction.drop_preedits(mut user: Interaction) {
+    user.steps.retain { step => !(step is .Type { typed: .Preedit { .. }, .. }) }
 }
 
 priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u64> {
