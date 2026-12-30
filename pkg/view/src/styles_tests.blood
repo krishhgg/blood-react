@@ -8,95 +8,95 @@ priv struct Ops {
     gens: Vec<u32> = []
 }
 
-priv fn Ops.start(mut ops: Ops, opcode: u8, index: u32) {
+priv fn op_start(mut ops: Ops, opcode: u8, index: u32) {
     ops.count += 1
     ops.bytes.push_byte(opcode)
-    ops.id(index)
+    op_id(mut ops, index)
 }
 
 /// 0 is the null node.
-priv fn Ops.id(mut ops: Ops, index: u32) {
+priv fn op_id(mut ops: Ops, index: u32) {
     ops.bytes.push_u32_le(index)
     ops.bytes.push_u32_le(if index == 0 { 0 } else if index.to_u64() < ops.gens.len() { ops.gens[index.to_u64()] } else { 1 })
 }
 
-priv fn Ops.create(mut ops: Ops, index: u32, kind: u8) {
-    ops.start(breact.wire.OP_CREATE_NODE, index)
+priv fn op_create(mut ops: Ops, index: u32, kind: u8) {
+    op_start(mut ops, breact.wire.OP_CREATE_NODE, index)
     ops.bytes.push_byte(kind)
     ops.bytes.push_byte(0)
     ops.bytes.push_u16_le(0)
 }
 
 /// `before` 0 appends.
-priv fn Ops.place(mut ops: Ops, opcode: u8, parent: u32, child: u32, before: u32) {
-    ops.start(opcode, parent)
-    ops.id(child)
-    ops.id(before)
+priv fn op_place(mut ops: Ops, opcode: u8, parent: u32, child: u32, before: u32) {
+    op_start(mut ops, opcode, parent)
+    op_id(mut ops, child)
+    op_id(mut ops, before)
 }
 
-priv fn Ops.remove(mut ops: Ops, parent: u32, child: u32) {
-    ops.start(breact.wire.OP_REMOVE_CHILD, parent)
-    ops.id(child)
+priv fn op_remove(mut ops: Ops, parent: u32, child: u32) {
+    op_start(mut ops, breact.wire.OP_REMOVE_CHILD, parent)
+    op_id(mut ops, child)
 }
 
-priv fn Ops.hide(mut ops: Ops, index: u32, hidden: bool) {
-    ops.start(breact.wire.OP_SET_HIDDEN, index)
+priv fn op_hide(mut ops: Ops, index: u32, hidden: bool) {
+    op_start(mut ops, breact.wire.OP_SET_HIDDEN, index)
     ops.bytes.push_u32_le(if hidden { 1 } else { 0 })
 }
 
 /// `.None` takes the value away.
-priv fn Ops.style(mut ops: Ops, index: u32, prop_id: u16, value: Option<breact.core.StyleValue>) {
-    ops.start(breact.wire.OP_SET_STYLE, index)
+priv fn op_style(mut ops: Ops, index: u32, prop_id: u16, value: Option<breact.core.StyleValue>) {
+    op_start(mut ops, breact.wire.OP_SET_STYLE, index)
     ops.bytes.push_u16_le(0)
     ops.bytes.push_u16_le(1)
     ops.bytes.push_u64_le(0)
     ops.bytes.push_u16_le(prop_id)
     let .Some(given) = value else {
-        ops.kind(breact.wire.STYLE_VAL_UNSET)
+        op_kind(mut ops, breact.wire.STYLE_VAL_UNSET)
         return
     }
     match given {
         .MilliPx(px) => {
-            ops.kind(breact.wire.STYLE_VAL_MILLI_PX)
+            op_kind(mut ops, breact.wire.STYLE_VAL_MILLI_PX)
             ops.bytes.push_u32_le(px.to_u32())
         }
         .PercentMilli(percent) => {
-            ops.kind(breact.wire.STYLE_VAL_PERCENT_MILLI)
+            op_kind(mut ops, breact.wire.STYLE_VAL_PERCENT_MILLI)
             ops.bytes.push_u32_le(percent.to_u32())
         }
         .Enum(keyword) => {
-            ops.kind(breact.wire.STYLE_VAL_ENUM)
+            op_kind(mut ops, breact.wire.STYLE_VAL_ENUM)
             ops.bytes.push_u32_le(keyword)
         }
         .ColorRgba8(color) => {
-            ops.kind(breact.wire.STYLE_VAL_COLOR_RGBA8)
+            op_kind(mut ops, breact.wire.STYLE_VAL_COLOR_RGBA8)
             ops.bytes.push_u32_le(color)
         }
         .Float64(number) => {
-            ops.kind(breact.wire.STYLE_VAL_FLOAT64)
+            op_kind(mut ops, breact.wire.STYLE_VAL_FLOAT64)
             ops.bytes.push_u64_le(number.to_bits())
         }
         .Int32(number) => {
-            ops.kind(breact.wire.STYLE_VAL_INT32)
+            op_kind(mut ops, breact.wire.STYLE_VAL_INT32)
             ops.bytes.push_u32_le(number.to_u32())
         }
         .String(text) => {
-            ops.kind(breact.wire.STYLE_VAL_STRING)
+            op_kind(mut ops, breact.wire.STYLE_VAL_STRING)
             ops.bytes.push_u32_le(text.len().to_u32())
             ops.bytes.push_str(text)
         }
     }
 }
 
-priv fn Ops.kind(mut ops: Ops, kind: u8) {
+priv fn op_kind(mut ops: Ops, kind: u8) {
     ops.bytes.push_byte(kind)
     ops.bytes.push_byte(0)
 }
 
-priv fn Ops.commit(ops: Ops, mut tree: breact.core.Tree, seq: u64) { assert ops.is_taken(mut tree, seq) }
+priv fn commit_ops(ops: Ops, mut tree: breact.core.Tree, seq: u64) { assert tree_takes(ops, mut tree, seq) }
 
 /// Whether the tree took it.
-priv fn Ops.is_taken(ops: Ops, mut tree: breact.core.Tree, seq: u64) -> bool {
+priv fn tree_takes(ops: Ops, mut tree: breact.core.Tree, seq: u64) -> bool {
     let valid = breact.wire.check_commit_ops(ops.bytes, ops.count) catch {
         breact.wire.Error { .. } => {
             assert false
@@ -110,11 +110,11 @@ priv fn Ops.is_taken(ops: Ops, mut tree: breact.core.Tree, seq: u64) -> bool {
 priv fn two_views() -> breact.core.Tree {
     let tree = breact.core.Tree.new()
     let ops = Ops {}
-    ops.create(1, breact.wire.NODE_KIND_VIEW)
-    ops.create(2, breact.wire.NODE_KIND_VIEW)
-    ops.place(breact.wire.OP_INSERT_BEFORE, 1, 2, 0)
-    ops.place(breact.wire.OP_INSERT_BEFORE, 0, 1, 0)
-    ops.commit(mut tree, 1)
+    op_create(mut ops, 1, breact.wire.NODE_KIND_VIEW)
+    op_create(mut ops, 2, breact.wire.NODE_KIND_VIEW)
+    op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 1, 2, 0)
+    op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 0, 1, 0)
+    commit_ops(ops, mut tree, 1)
     tree
 }
 
@@ -130,8 +130,8 @@ priv fn updated(mut styles: Styles, mut tree: breact.core.Tree) {
 
 priv fn set(mut styles: Styles, mut tree: breact.core.Tree, seq: u64, index: u32, prop_id: u16, value: Option<breact.core.StyleValue>) {
     let ops = Ops {}
-    ops.style(index, prop_id, value)
-    ops.commit(mut tree, seq)
+    op_style(mut ops, index, prop_id, value)
+    commit_ops(ops, mut tree, seq)
     updated(mut styles, mut tree)
 }
 
@@ -445,13 +445,13 @@ test "a hidden node is not displayed, whatever its style says" {
     let at = position(tree, 1)
     set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_FLEX)))
     let ops = Ops {}
-    ops.hide(1, true)
-    ops.commit(mut tree, 3)
+    op_hide(mut ops, 1, true)
+    commit_ops(ops, mut tree, 3)
     updated(mut styles, mut tree)
     assert styles.layout(at).display == .None && styles.relaid() == [at]
     let back = Ops {}
-    back.hide(1, false)
-    back.commit(mut tree, 4)
+    op_hide(mut back, 1, false)
+    commit_ops(back, mut tree, 4)
     updated(mut styles, mut tree)
     assert styles.layout(at).display == .Flex
 }
@@ -492,16 +492,16 @@ priv fn random_op(mut random: Random, mut ops: Ops) {
     let at = 1 + random.below(NODES.to_u64()).to_u32()
     let other = random.below(NODES.to_u64() + 1).to_u32()
     match random.below(20) {
-        0 => ops.start(breact.wire.OP_DELETE_SUBTREE, at),
-        1 => ops.remove(other, at),
-        2 => ops.hide(at, random.below(2) == 0),
-        3 | 4 => ops.place(breact.wire.OP_MOVE_BEFORE, other, at, 0),
-        5 | 6 | 7 => ops.create(at, breact.wire.NODE_KIND_VIEW),
-        8 | 9 | 10 | 11 => ops.place(breact.wire.OP_INSERT_BEFORE, other, at, 0),
+        0 => op_start(mut ops, breact.wire.OP_DELETE_SUBTREE, at),
+        1 => op_remove(mut ops, other, at),
+        2 => op_hide(mut ops, at, random.below(2) == 0),
+        3 | 4 => op_place(mut ops, breact.wire.OP_MOVE_BEFORE, other, at, 0),
+        5 | 6 | 7 => op_create(mut ops, at, breact.wire.NODE_KIND_VIEW),
+        8 | 9 | 10 | 11 => op_place(mut ops, breact.wire.OP_INSERT_BEFORE, other, at, 0),
         _ => {
             // Half of them of what is inherited or used by others.
             let prop_id = if random.below(2) == 0 { [32u16, 33, 34, 36, 37, 44, 45, 47, 48, 57][random.below(10)] } else { 1 + random.below(60).to_u16() }
-            ops.style(at, prop_id, random_value(mut random, prop_id))
+            op_style(mut ops, at, prop_id, random_value(mut random, prop_id))
         }
     }
 }
@@ -542,13 +542,9 @@ priv fn check_random(seed: u64) -> u32 {
         for _ in 0..1 + random.below(4) {
             let ops = Ops { gens: gens.clone() }
             random_op(mut random, mut ops)
-            if ops.is_taken(mut tree, seq) {
+            if tree_takes(ops, mut tree, seq) {
                 taken += 1
-                for i in 1..gens.len() {
-                    let is_live = tree.position(breact.wire.NodeId { index: i.to_u32(), gen: gens[i] }).is_some()
-                    if lives[i] && !is_live { gens[i] += 1 }
-                    lives[i] = is_live
-                }
+                count_gens(tree, mut gens, mut lives)
             }
             seq += 1
         }
@@ -581,6 +577,8 @@ priv fn paints_other(before: Styles, now: Styles, at: u32, is_first: bool) -> bo
     is_first || before.paint(at) != now.paint(at) || before.text(at).color != now.text(at).color
 }
 
+/// It needs more memory than the VM has.
+@tag("native")
 test "after random commits the styles are the ones from nothing, and only what changed is reported" {
     let taken = 0u32
     for seed in 1u64..=60 { taken += check_random(seed * 7_919) }
