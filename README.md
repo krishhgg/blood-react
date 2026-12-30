@@ -77,7 +77,6 @@ node scripts/compare-tree.mjs
 node scripts/compare-scheduler.mjs
 node scripts/compare-lane.mjs
 node scripts/compare-layout.mjs
-node scripts/compare-scene.mjs
 node --test scripts/layout-pages.test.mjs
 node scripts/compare-text.mjs
 node scripts/compare-field.mjs
