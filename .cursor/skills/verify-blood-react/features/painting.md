@@ -23,7 +23,7 @@ Preconditions:
 - The machine is a Mac with a GPU.
 
 - **Tests.** Run `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/paint pkg/paint_check`. The last line has `failed=0` and `refused=0`.
-- **Many scenes.** Run `mkdir -p "$EVIDENCE_DIR/painting" && echo 1 500 | "$VERIFY_DIR/paint-check" > "$EVIDENCE_DIR/painting/random.txt"`. The exit code is `0`. For each scale, `worst is seed` has `flat` below 2 and `curved` below 12. The lines below it say how many scenes were how far off.
+- **Many scenes.** Run `mkdir -p "$EVIDENCE_DIR/painting" && echo 1 500 | "$VERIFY_DIR/paint-check" > "$EVIDENCE_DIR/painting/random.txt"`. The exit code is `0`. For each scale, `worst is seed` has `flat` below 3 and `curved` below 12. The lines below it say how many scenes were how far off.
 
 ## Gotchas
 

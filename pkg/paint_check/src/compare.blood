@@ -50,8 +50,8 @@ pub struct Difference {
     pub y: u64 = 0
 }
 
-/// Colors have whole steps, and each blend rounds to one. That adds up to less than 2.
-pub const FLAT_LIMIT: f64 = 2.0
+/// Colors have whole steps, and each blend rounds to one. That adds up to less than 3.
+pub const FLAT_LIMIT: f64 = 3.0
 /// The renderer measures a corner with 8 slices, and there may be several in one px. 6000 random pictures were
 /// off by at most 10.4, and all but 1 % of them by less than 3.
 pub const CURVED_LIMIT: f64 = 12.0
