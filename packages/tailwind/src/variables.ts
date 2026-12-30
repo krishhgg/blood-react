@@ -1,7 +1,7 @@
 /** Replaces `var()` in a value. */
 
-import { isFunctionNode, isTokenNode, type ComponentValue } from '@csstools/css-parser-algorithms';
-import { isTokenComma, isTokenIdent, tokenize } from '@csstools/css-tokenizer';
+import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue } from '@csstools/css-parser-algorithms';
+import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
 import { Unsupported, isSpace, isWideKeyword, parseList } from './values.js';
 
 export interface Variables {
@@ -30,7 +30,12 @@ const NONE: ReadonlyMap<string, string> = new Map();
 
 export function resolveVariables(text: string, variables: Variables): Resolved {
   const reads: string[] = [];
-  const resolveText = (value: string, scope: Scope) => resolveNodes(parseList(value), scope);
+
+  function resolveText(value: string, scope: Scope): string {
+    const nodes = parseList(value);
+    checkSyntax(nodes);
+    return resolveNodes(nodes, scope);
+  }
 
   function resolveNodes(nodes: readonly ComponentValue[], scope: Scope): string {
     return nodes.map(node => {
@@ -41,12 +46,7 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   }
 
   function resolveVar(argument: readonly ComponentValue[], { own, open }: Scope): string {
-    const comma = argument.findIndex(node => isTokenNode(node) && isTokenComma(node.value));
-    const [first, ...others] = argument.slice(0, comma < 0 ? undefined : comma).filter(node => !isSpace(node));
-    const token = first && isTokenNode(first) ? first.value : undefined;
-    // Without escapes, as the theme has it: --spacing-1.5 and not --spacing-1\\.5.
-    const name = token && isTokenIdent(token) ? token[4].value : '';
-    if (others.length > 0 || !/^--./.test(name)) throw new Unsupported(`var(${argument.join('')}) needs one name`);
+    const { name, fallback } = readVar(argument);
     if (open.includes(name)) throw new Unsupported(`${name} refers to itself`);
     const isTailwinds = name.startsWith('--tw-');
     // With `prefix(tw)` the variables of the theme start with --tw- too.
@@ -56,8 +56,8 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
     const value = ownValue(name, own.get(name)?.trim());
     if (value !== undefined) return resolveText(value, { own, open: [...open, name] });
     if (!isTailwinds && !own.has(name)) throw new Unsupported(`V1 has no CSS variables, and ${name} is not in the theme`);
-    if (comma < 0) throw new Unsupported(`${name} has no value`);
-    return resolveNodes(argument.slice(comma + 1), { own, open });
+    if (fallback === undefined) throw new Unsupported(`${name} has no value`);
+    return resolveNodes(fallback, { own, open });
   }
 
   /** `initial` leaves only the value of `@property`. The other keywords ask for the variable of the parent. */
@@ -68,6 +68,31 @@ export function resolveVariables(text: string, variables: Variables): Resolved {
   }
 
   return { text: resolveText(text, { own: variables.own, open: [] }), reads };
+}
+
+/** Splits what stands in `var()`. */
+function readVar(argument: readonly ComponentValue[]): { name: string; fallback?: readonly ComponentValue[] } {
+  const comma = argument.findIndex(node => isTokenNode(node) && isTokenComma(node.value));
+  const [first, ...others] = argument.slice(0, comma < 0 ? undefined : comma).filter(node => !isSpace(node));
+  const token = first && isTokenNode(first) ? first.value : undefined;
+  // Without escapes, as the theme has it: --spacing-1.5 and not --spacing-1\\.5.
+  const name = token && isTokenIdent(token) ? token[4].value : '';
+  if (others.length > 0 || !/^--./.test(name)) throw new Unsupported(`var(${argument.join('')}) needs one name`);
+  if (comma < 0) return { name };
+  const fallback = argument.slice(comma + 1);
+  if (fallback.some(node => isTokenNode(node) && (isTokenSemicolon(node.value) || (isTokenDelim(node.value) && node.value[4].value === '!')))) {
+    throw new Unsupported(`the fallback of ${name} is not valid`);
+  }
+  return { name, fallback };
+}
+
+/** A mistake in a fallback makes the whole value wrong, also when the fallback is not used. */
+function checkSyntax(nodes: readonly ComponentValue[]): void {
+  for (const node of nodes) {
+    if (!isFunctionNode(node) && !isSimpleBlockNode(node)) continue;
+    if (isFunctionNode(node) && node.getName().toLowerCase() === 'var') readVar(node.value);
+    checkSyntax(node.value);
+  }
 }
 
 /** Joins two pieces of CSS. A comment keeps `12` and `px` from becoming one token, as they stay two in a browser. */

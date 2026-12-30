@@ -234,10 +234,15 @@ test('utilities of the app', async () => {
   assert.deepEqual(reasons('parent', own), ['V1 has no CSS variables', 'V1 has no CSS variables, and --number is inherit']);
   for (const argument of ['--number+2px', '--number*2', '1,--number', 'number', '--', '']) {
     assert.match(reasons(`[z-index:var(${argument})]`, own)[0], / needs one name$/, argument);
+    // Also in a fallback that is not used.
+    assert.match(reasons(`[z-index:var(--number,x(var(${argument})))]`, own)[0], / needs one name$/, argument);
+    assert.match(reasons(`[z-index:var(--number,[var(${argument})])]`, own)[0], / needs one name$/, argument);
   }
   assert.deepEqual(values('hidden-first', own), {
     'border-top-width': ['milli_px', 2000], 'border-right-width': ['milli_px', 0], 'border-bottom-width': ['milli_px', 0], 'border-left-width': ['milli_px', 0],
   });
+  assert.deepEqual(reasons('[z-index:var(--number,1_!_2)]', own), ['the fallback of --number is not valid']);
+  assert.deepEqual(values('[z-index:var(--number,)]', own), { 'z-index': ['int32', 12] });
   assert.deepEqual(values('spaced', own), { 'z-index': ['int32', 12] });
   assert.deepEqual(values('m-(--pair)', own), values('m-[1px_2px]'));
   // In a browser the two stay two tokens.
