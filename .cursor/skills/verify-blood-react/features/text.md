@@ -11,6 +11,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, words, kept words and the places of glyphs on native and VM targets.
 - `text-editing` drives the state of a text field without a window: motions, long words that are cut, selections, clicks, deleting, clipboard, undo, input methods and scrolling, and compares 3,600 random edits with a list of letters.
 - `text-field-mac` compares text and selection after 3,546 commands in 792 cases with what a text view of macOS 26.2.0 did.
+- `text-nodes` builds trees with real commits and checks which strings and spans are one text, what layout and a scene get of it, and that random commits lead to the same texts as making all of them from nothing.
 
 ## How to get to it (user POV)
 
@@ -27,6 +28,7 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 - **Text fields:** Run `node scripts/compare-field.mjs`. Expect `ok`, 792 cases and 13 of them on purpose, with their reasons. It needs no Mac.
 - **New field cases:** Change `scripts/field-cases.mjs`, run it, and then record on a Mac with the two commands at the top of `scripts/field-mac.m`. It opens no window. Review what changed in `text/v1/field-mac.json`.
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/text/ pkg/text_check/` and the same with `--engine vm`. Expect all tests to pass on each, with zero skips and refusals.
+- **Texts of a tree:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/view/`. Expect all tests to pass, with zero skips and refusals.
 
 ## Gotchas
 
