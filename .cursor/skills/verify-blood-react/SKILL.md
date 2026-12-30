@@ -22,7 +22,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
   - [Wire V1 conformance](./features/wire-v1.md) provides standalone Node, TypeScript and Blood checks for contributors, including outbound measurement and presentation frames, measurement replay, commit rejection, resync and rebuild, new sizes and fonts, several roots with full queues, and sparse allocator snapshots. Skip host setup when running only these checks.
     The same checks cover reassembled commit limits and UTF-8 validation.
   - [Style contract](./features/style-contract.md) checks what each style value means, against the wire vectors and against Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
-  - [Tailwind classes](./features/tailwind-classes.md) turns class names into values of the style contract. Only Node 22 and Corepack are needed.
+  - [Tailwind classes](./features/tailwind-classes.md) turns class names into values of the style contract and compares them with Chromium. Only Node 22 and Corepack are needed, and a Chromium for new answers.
   - [Layout](./features/layout.md) checks where `pkg/layout` puts boxes, against recorded answers of Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Text](./features/text.md) checks where `pkg/text` breaks lines, how large texts are and where carets and selections are, against recorded answers of Chromium. It needs the same tools.
   - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.

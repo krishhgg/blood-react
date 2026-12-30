@@ -61,6 +61,12 @@ function readSelector(selector: string, name: string): StyleCondition[] | undefi
   }
   const end = closingParenthesis(selector, 3);
   const inside = selector.slice(4, end);
+  if (inside.startsWith('.')) {
+    // Tailwind puts a class around which it sees a space in `:is()`, such as `.\32 xl\:p-1` for `2xl:p-1`.
+    const inner = readSelector(inside, name);
+    const own = readStates(selector.slice(end + 1));
+    return inner && own && [...inner, ...own];
+  }
   const [marker, groupClass] = GROUP.exec(inside) ?? [];
   if (marker === undefined || groupClass === undefined) return undefined;
   const [, group] = /^group(?:\/(.+))?$/s.exec(className(groupClass)) ?? [undefined, null];
