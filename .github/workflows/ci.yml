@@ -203,7 +203,7 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/ pkg/view_check/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -247,6 +247,9 @@ jobs:
 
       - name: Painted boxes, clips and groups against the recorded pictures of Chromium
         run: node scripts/compare-paint.mjs
+
+      - name: Boxes under a point against the recorded ones of Chromium
+        run: node scripts/compare-scene.mjs
 
       - name: Scheduler and lane in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood

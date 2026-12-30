@@ -1,0 +1,120 @@
+/// Pages of plain boxes, to compare what lies under a point with a browser.
+///
+/// A line is a box: the depth from 1, and then the numbers in the order of `read_box`.
+/// `scripts/compare-scene.mjs` writes the lines.
+namespace breact.view_check
+
+const NONE: u32 = 0xFFFF_FFFF
+
+/// `auto` for an inset or a `z-index`.
+const AUTO: i64 = -9999
+
+priv struct Page {
+    nodes: Vec<Node>
+}
+
+priv struct Node {
+    style: breact.layout.Style = breact.layout.Style {}
+    paint: breact.view.Paint
+    scroll: breact.view.Scroll = breact.view.Scroll {}
+    /// Its width, if the node is a text. It is as high as wide.
+    text: i32 = 0
+    parent: u32 = 0xFFFF_FFFF
+    first_child: u32 = 0xFFFF_FFFF
+    next: u32 = 0xFFFF_FFFF
+}
+
+impl breact.layout.Source for Page {
+    fn count(source: Page) -> u64 { source.nodes.len() }
+    fn parent(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].parent }
+    fn first_child(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].first_child }
+    fn next(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].next }
+    fn style(source: Page, at: u32) -> view breact.layout.Style { source.nodes[at.to_u64()].style }
+    fn kind(source: Page, at: u32) -> breact.layout.Kind { if source.nodes[at.to_u64()].text > 0 { .Text } else { .Box } }
+    fn measure(mut source: Page, at: u32, _space: breact.layout.Space) -> breact.layout.Measured {
+        let side = source.nodes[at.to_u64()].text.to_i64()
+        .Ready { width: side, height: side, baseline: side, last_baseline: side }
+    }
+}
+
+impl breact.view.Drawn for Page {
+    fn id(page: Page, at: u32) -> breact.wire.NodeId { breact.wire.NodeId { index: at, gen: 1 } }
+    fn paint(page: Page, at: u32) -> breact.view.Paint { page.nodes[at.to_u64()].paint }
+    /// One glyph in the top left corner.
+    fn draw(mut page: Page, at: u32, place: breact.view.ContentPlace, mut scene: breact.scene.Scene) {
+        if page.nodes[at.to_u64()].text == 0 { return }
+        let from = scene.glyphs.len().to_u32()
+        scene.glyphs.push(breact.scene.Glyph { id: at, x: place.rect.x, y: place.rect.y })
+        scene.items.push(.Text(breact.scene.Text { node: page.id(at), group: place.group, font: 0, color: 255, from, to: from + 1 }))
+    }
+}
+
+priv fn empty_page() -> Page { Page { nodes: [new_node(breact.layout.Style { display: .Block })] } }
+
+priv fn new_node(move style: breact.layout.Style) -> Node { Node { style, paint: breact.view.Paint.new() } }
+
+priv fn read_page(text: str) -> Page {
+    let page = empty_page()
+    let last: Vec<u32> = [0]
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let numbers: Vec<i64> = []
+        for word in line.split(" ") { numbers.push(std.num.parse_i64(word) ?? AUTO) }
+        let depth = numbers[0].to_u64()
+        if depth == 0 {
+            page.nodes[0].scroll = breact.view.Scroll { x: px(numbers[1]), y: px(numbers[2]) }
+            continue
+        }
+        add(mut page, mut last, depth, read_box(numbers))
+    }
+    page
+}
+
+/// Adds a node at the end of the page. `last` has the last node of each depth.
+priv fn add(mut page: Page, mut last: Vec<u32>, depth: u64, move node: Node) {
+    let at = page.nodes.len().to_u32()
+    let parent = last[depth - 1]
+    page.nodes.push(Node { parent, ..node })
+    if last.len() > depth { page.nodes[last[depth].to_u64()].next = at } else { page.nodes[parent.to_u64()].first_child = at }
+    last.truncate(depth)
+    last.push(at)
+}
+
+priv fn px(value: i64) -> i32 { (value * 1000).to_i32() }
+
+priv fn size(value: i64) -> breact.layout.Size { if value == AUTO { .Auto } else { .Px(px(value)) } }
+
+priv fn read_box(numbers: [i64]) -> Node {
+    let overflow = [breact.view.Overflow.Visible, .Hidden, .Clip, .Scroll, .Auto]
+    let (across, down) = (overflow[numbers[7].to_u64()], overflow[numbers[8].to_u64()])
+    let style = breact.layout.Style {
+        display: [breact.layout.Display.None, .Block, .Flex, .InlineBlock][numbers[1].to_u64()],
+        position: [breact.layout.Position.Static, .Relative, .Absolute, .Fixed, .Sticky][numbers[2].to_u64()],
+        shrink: 0,
+        width: size(numbers[9]),
+        height: size(numbers[10]),
+        margin: [size(numbers[11]), .Px(0), .Px(0), size(numbers[12])],
+        inset: [size(numbers[13]), .Auto, .Auto, size(numbers[14])],
+        border: [px(numbers[15]), px(numbers[16]), px(numbers[16]), px(numbers[15])],
+        scrolls_x: across is .Hidden | .Scroll | .Auto,
+        scrolls_y: down is .Hidden | .Scroll | .Auto,
+        clips_x: across is .Clip,
+        clips_y: down is .Clip,
+    }
+    let node = new_node(move style)
+    node.paint.radius = .Px(px(numbers[17]))
+    node.paint.opacity = numbers[4].to_f64() / 100.0
+    node.paint.overflow_x = across
+    node.paint.overflow_y = down
+    node.paint.z_index = if numbers[3] == AUTO { .None } else { .Some(numbers[3].to_i32()) }
+    node.paint.is_visible = numbers[5] == 1
+    node.paint.is_hit = numbers[6] == 1
+    node.scroll = breact.view.Scroll { x: px(numbers[18]), y: px(numbers[19]) }
+    node
+}
+
+priv fn scrolls_of(page: Page) -> breact.view.Scrolls {
+    let scrolls = breact.view.Scrolls.new()
+    for at in 0..page.nodes.len() { scrolls.set(breact.wire.NodeId { index: at.to_u32(), gen: 1 }, page.nodes[at].scroll) }
+    scrolls
+}
