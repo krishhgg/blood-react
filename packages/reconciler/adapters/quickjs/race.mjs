@@ -11,6 +11,7 @@ import { openRecordRenderer } from '../record-renderer.mjs';
 import { sameTree } from './canonical.mjs';
 import { decodeUtf8 } from './shims.mjs';
 import { sameFrame } from './frame.mjs';
+import { must, seeded, unreliable } from './race-tools.mjs';
 
 const { React, attach, change, settle, flushSync, errors } = openRecordRenderer(packages);
 const h = React.createElement;
@@ -19,40 +20,9 @@ const roots = new Map(); // root_id -> the root that is mounted now
 let unanswered = 0; // Key events whose handler runs later.
 let activity = 0; // Grows with everything that happens, so the host can see that nothing does any more.
 
-let state = globalThis.raceSeed * 2 + 1; // The host's numbers start from the seed itself.
-/** A whole number below `limit`. */
-function random(limit) {
-  state = (state + 0x6d2b79f5) | 0;
-  let mixed = Math.imul(state ^ state >>> 15, state | 1);
-  mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, mixed | 61);
-  return ((mixed ^ mixed >>> 14) >>> 0) % limit;
-}
-const oneIn = chance => random(chance) === 0;
-
-const must = (holds, what) => { if (!holds) throw new Error(what); };
-
+const { random, oneIn } = seeded(globalThis.raceSeed * 2 + 1); // The host's numbers start from the seed itself.
+/** What a damaged chunk is rejected with. */
 const damage = [wire.ERR_TRUNCATED, wire.ERR_BAD_MAGIC];
-const noMemory = new Error('no memory for a chunk');
-/** Loses or damages a commit now and then. The host never hears of the first kind but by the abort. */
-function unreliable(transport) {
-  let fails = null;
-  return {
-    __proto__: transport,
-    bindCommit(binding) {
-      fails = calm ? null : [() => null, () => { throw noMemory; }, () => new Uint8Array(random(60))][oneIn(12) ? 1 + random(2) : 0];
-      transport.bindCommit(binding);
-    },
-    sendChunk(frame) {
-      activity++;
-      try {
-        transport.sendChunk(fails && oneIn(2) ? fails(frame) ?? frame : frame);
-      } catch (error) {
-        if (error !== noMemory) errors.push({ error }); // The bridge takes every error for a lost commit.
-        throw error;
-      }
-    },
-  };
-}
 let calm = false;
 
 function openRoot(root_id, root_incarnation) {
@@ -68,7 +38,7 @@ function openRoot(root_id, root_incarnation) {
   };
   const bridge = app.bridge = new RootBridge({
     root_id, root_incarnation, flushSync,
-    transport: unreliable(thread.openRoot({ root_id, root_incarnation }, listener)),
+    transport: unreliable(thread.openRoot({ root_id, root_incarnation }, listener), { isCalm: () => calm, oneIn, random, errors, onSend: () => { activity++; } }),
     schedule: queueMicrotask,
     onResize({ width_milli }) { app.change({ width: width_milli }); },
     onClose() {

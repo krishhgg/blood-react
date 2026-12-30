@@ -553,6 +553,24 @@ test "tab finds what a commit put where the focus was, and goes on from a press"
     }
 }
 
+test "after a rebuild tab starts at the top, and nothing scrolls to what had the focus" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_rows(mut ops, 0, 1, 9)
+        on.commit(ops)
+        on.draw()
+        // The 8th is below the window, so the next frame would scroll to it. In that frame the same ID is another node.
+        assert tab(mut on, 8, 0) == 8
+        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
+        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, on.time)
+        let _ = on.lane.return_tree(mount_one(), move tree)
+        assert on.view.focus() == breact.wire.NULL_NODE_ID
+        assert on.view.scene.origin(box_named(on.view.scene, 8).group).1 == 0
+        assert tab(mut on, 1, 0) == 1
+    }
+}
+
 test "tab scrolls to what gets the focus, each scroller as far as it has to" {
     provide { breact.text.Shaper.Fixed } {
         let on = stand(64)
