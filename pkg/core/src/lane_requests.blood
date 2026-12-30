@@ -83,6 +83,16 @@ pub fn Lane.read(mut lane: Lane, mount: breact.wire.Mount) -> Option<breact.wire
     message
 }
 
+/// Whether `read` has something for this root.
+pub fn Lane.has_message(lane: Lane, mount: breact.wire.Mount) -> bool {
+    let .Some(at) = find_root(lane.thread, mount) else { return false }
+    let records: view Records = lane.records[at]
+    if records.done { return false }
+    if lane.thread.unread_font.is_some() { return true }
+    if records.accepted.is_some() || records.rejected.is_some() || records.closed.is_some() { return true }
+    lane.thread.roots[at].sizes.unread.is_some() || lane.events.any { event => event.epoch.mount == mount }
+}
+
 priv fn next_message(mut lane: Lane, mount: breact.wire.Mount) -> Option<breact.wire.Message> {
     let .Some(at) = find_root(lane.thread, mount) else { return .None }
     if lane.records[at].done { return .None }

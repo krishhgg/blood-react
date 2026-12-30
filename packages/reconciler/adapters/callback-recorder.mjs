@@ -1,7 +1,7 @@
 // Mounts real React roots on a small in-memory host and records every host
 // callback React makes, in order. It holds no renderer logic, so a fixture that
 // uses it can later run against the real host config instead.
-import { openReact } from './react-host.mjs';
+import { loadReact, openReact } from './react-host.mjs';
 
 // React handles children and refs itself, and only React 19 passes refs as props.
 const hostProps = props => Object.entries(props)
@@ -157,7 +157,7 @@ export function openRenderer(directory) {
     },
   };
 
-  const { React, major, ...react } = openReact(directory, version => ({
+  const { React, major, ...react } = openReact(loadReact(directory), version => ({
     ...shared, ...(version === 18 ? react18 : react19),
   }));
 

@@ -2,16 +2,15 @@ Package {
     name: "breact.js"
     version: "0.1.0"
     src: "src"
-    caps: []
-    test_caps: [.Fs]
+    caps: [.Clock, .Scheduler]
     deps: [
         Dep { name: "breact.core" }
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["breact_qjs_*"]
+        symbols: ["breact_js_*", "breact_port_*"]
         common: Link {
             c_sources: [
-                "c/breact_qjs.c",
+                "c/breact_js.c",
                 "c/qjs_quickjs.c",
                 "c/qjs_dtoa.c",
                 "c/qjs_libregexp.c",
@@ -22,7 +21,7 @@ Package {
                 "-std=c11",
                 "-D_GNU_SOURCE",
                 "-DQUICKJS_NG_BUILD",
-                "-Os",
+                "-O2",
                 "-Wno-sign-compare",
                 "-Wno-missing-field-initializers",
                 "-Wno-unused-parameter",

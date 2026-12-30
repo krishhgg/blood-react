@@ -236,6 +236,22 @@ class Player {
     ]) });
   }
 
+  /** The user types. The host stores it only if the event was delivered. Often the node takes no edits, and nothing may happen. */
+  type(js = this.target()) {
+    const { random, lane } = this;
+    const nodes = [...js.sim.nodes.values()].slice(0, 5);
+    const inputs = nodes.filter(({ kind }) => kind === C.NODE_KIND_INPUT || kind === C.NODE_KIND_TEXT_AREA);
+    const node = nodes.length > 0 ? random.pick([...nodes, ...inputs, ...inputs]) : { id: { index: 3000, gen: 1 }, edit_rev: 0n };
+    const text = random.pick(['a', 'é漢', '']);
+    const [end_utf8, end_utf16] = [Buffer.byteLength(text), text.length];
+    const edit = { edit_rev: node.edit_rev + 1n, text, sel_start_utf8: 0, sel_end_utf8: end_utf8, sel_start_utf16: 0, sel_end_utf16: end_utf16 };
+    const { status } = lane.dispatch(js.key, { event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC,
+      structural_epoch: js.sim.structural_epoch, timestamp_us: this.time(), target_node: node.id, ...edit });
+    if (status === 'delivered') lane.recordLocalEdit(js.key, node.id, edit);
+    // A host must not do this, but then nothing happens.
+    else if (!lane.isOpen(js.key) || nodes.length === 0) lane.recordLocalEdit(js.key, node.id, edit);
+  }
+
   /** Fills the table of acknowledgments, so that an event has to wait. */
   flood() {
     const { lane } = this;
@@ -341,7 +357,7 @@ const shortFrame = (random, frame) => {
 };
 const encodeAll = (ops) => ({ payload: encodeOpsPayload(ops), op_count: ops.length });
 
-const HOST = [[400, 'step'], [60, 'size'], [20, 'font'], [100, 'event'], [10, 'retry'], [6, 'closeRoot']];
+const HOST = [[400, 'step'], [60, 'size'], [20, 'font'], [100, 'event'], [40, 'type'], [10, 'retry'], [6, 'closeRoot']];
 const ACTIONS = [...HOST, [180, 'commit'], [8, 'abort'], [10, 'resync'], [140, 'present'], [80, 'measure'], [6, 'close'], [300, 'read'], [15, 'mount']];
 
 // --- What must have happened ---
@@ -373,6 +389,7 @@ const EXPECTED = {
   event: ['delivered true', 'delivered false', 'exhausted', ...STALE, ...refused(C.ERR_LIMIT_EXCEEDED, C.ERR_NODE_NOT_FOUND)],
   retry: ['delivered true', 'delivered false', 'ignored', 'exhausted',
     ...refused(C.ERR_LIMIT_EXCEEDED, C.ERR_NODE_NOT_FOUND, C.ERR_GENERATION_MISMATCH, C.ERR_RESYNC_REQUIRED)],
+  edit: ['recorded', 'ignored'],
   host_close: ['closed', 'ignored'],
   lane: [
     'abort takes the place of an older one',

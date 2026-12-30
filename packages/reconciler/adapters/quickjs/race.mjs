@@ -1,0 +1,196 @@
+// One random run of React on JavaScript's own thread, while the host's thread does what it likes
+// (pkg/js_check/src/race.blood). Nothing here looks at the reference model. The host answers what this
+// script logs by running another script. In the end both sides must be at rest with the same tree.
+import './globals.mjs'; // For the test code. The bridge itself needs none of it.
+import * as packages from 'react-of-this-bundle';
+import * as wire from '../../../../wire/v1/constants.js';
+import { NativeThread } from '../../dist/packages/reconciler/src/native-transport.js';
+import { RootBridge } from '../../dist/packages/reconciler/src/root-bridge.js';
+import { openRecordRenderer } from '../record-renderer.mjs';
+import { sameTree } from './canonical.mjs';
+
+const { React, attach, change, settle, flushSync, errors } = openRecordRenderer(packages);
+const h = React.createElement;
+const thread = new NativeThread(globalThis.bloodLane);
+const roots = new Map(); // root_id -> the root that is mounted now
+let unanswered = 0; // Key events whose handler runs later.
+let activity = 0; // Grows with everything that happens, so the host can see that nothing does any more.
+
+let state = globalThis.raceSeed * 2 + 1; // The host's numbers start from the seed itself.
+/** A whole number below `limit`. */
+function random(limit) {
+  state = (state + 0x6d2b79f5) | 0;
+  let mixed = Math.imul(state ^ state >>> 15, state | 1);
+  mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, mixed | 61);
+  return ((mixed ^ mixed >>> 14) >>> 0) % limit;
+}
+const oneIn = chance => random(chance) === 0;
+
+const must = (holds, what) => { if (!holds) throw new Error(what); };
+
+const noMemory = new Error('no memory for a chunk');
+/** Loses or damages a commit now and then. The host never hears of the first kind but by the abort. */
+function unreliable(transport) {
+  let fails = null;
+  return {
+    __proto__: transport,
+    bindCommit(binding) {
+      fails = calm ? null : [() => null, () => { throw noMemory; }, () => new Uint8Array(random(60))][oneIn(12) ? 1 + random(2) : 0];
+      transport.bindCommit(binding);
+    },
+    sendChunk(frame) {
+      activity++;
+      try {
+        transport.sendChunk(fails && oneIn(2) ? fails(frame) ?? frame : frame);
+      } catch (error) {
+        if (error !== noMemory) errors.push({ error }); // The bridge takes every error for a lost commit.
+        throw error;
+      }
+    },
+  };
+}
+let calm = false;
+
+function openRoot(root_id, root_incarnation) {
+  const app = { root_id, root_incarnation, state: { items: [], value: 'start', width: 800_000 } };
+  const listener = {
+    receive(message) { activity++; bridge.receive(message); },
+    onEvent(event) { activity++; onEvent(app, event); },
+  };
+  const bridge = app.bridge = new RootBridge({
+    root_id, root_incarnation, flushSync,
+    transport: unreliable(thread.openRoot({ root_id, root_incarnation }, listener)),
+    schedule: queueMicrotask,
+    onResize({ width_milli }) { app.change({ width: width_milli }); },
+    onClose() {
+      activity++;
+      roots.delete(root_id);
+      // Its React tree stays, and may go on drawing. Another takes its place.
+      if (!calm) console.log(`mount ${root_id} ${root_incarnation + 1n}`);
+    },
+  });
+  app.root = attach({
+    record: bridge.record,
+    begin: () => { activity++; bridge.beginCommit(); },
+    commit: () => bridge.endCommit(),
+  });
+  app.change = update => {
+    app.state = { ...app.state, ...update };
+    app.root.render(h(App, { app, ...app.state }));
+  };
+  roots.set(root_id, app);
+  app.change({});
+}
+
+function App({ app, items, value, width }) {
+  return [
+    h('input', {
+      key: 'input', value, width, events: { prevent_default_mask: wire.EVENT_MASK_KEY_DOWN },
+      onChange: text => { if (!oneIn(4)) app.change({ value: oneIn(3) ? text.toUpperCase() : text }); },
+    }),
+    ...items.map(({ id, kind, label }) => (kind === 'sized' ? h(Sized, { key: id, app, label }) : h('view', { key: id, label }, `text of ${label}`))),
+    isDeep && h(Deep, { key: 'deep', levels: 150 }),
+  ];
+}
+
+/** React and the bridge both walk down a tree by recursion somewhere. It makes a run slow. */
+const isDeep = globalThis.raceSeed % 8 === 0;
+function Deep({ levels }) {
+  return h('view', { label: levels }, levels > 0 && h(Deep, { levels: levels - 1 }));
+}
+
+/** Shows the epochs it was last measured in. */
+function Sized({ app: { bridge }, label }) {
+  const ref = React.useRef(null);
+  const [size, setSize] = React.useState('none');
+  React.useLayoutEffect(() => bridge.registerMeasuring(() => {
+    // Without an ID the node is new in an epoch that has failed. It is measured again after the rebuild.
+    const isKnown = bridge.record.nodeId(ref.current) !== null;
+    const { status, width_milli } = bridge.measure(ref.current);
+    must(status !== wire.MEASURE_STATUS_INVALID_NODE || !isKnown, 'Blood does not know a node that has an ID');
+    if (status !== wire.MEASURE_STATUS_OK) return;
+    must(width_milli === 120_000, 'a measure had another answer');
+    setSize(`${bridge.structural_epoch}/${bridge.resize_epoch}`);
+  }), []);
+  return h('view', { ref, size, label });
+}
+
+function onEvent(app, event) {
+  const node = app.bridge.record.root.first; // The host only aims at the input, which is always there.
+  if (event.kind === 'input') {
+    app.bridge.handleEdit(node, event, () => change(node, event.text));
+    return;
+  }
+  must(event.kind === 'key', `the host sent ${event.kind}`);
+  const { structural_epoch, target_node: node_id, event_seq } = event;
+  unanswered++;
+  const answer = () => {
+    activity++;
+    unanswered--;
+    app.bridge.acknowledgeEvent(node, { structural_epoch, node_id, event_seq, event_bit: wire.EVENT_MASK_KEY_DOWN, prevented: oneIn(2) });
+  };
+  if (oneIn(3)) setTimeout(answer, random(3)); else answer();
+}
+
+let lastItem = 0;
+const newItem = () => ({ id: ++lastItem, kind: oneIn(2) ? 'sized' : 'plain', label: `item ${lastItem}` });
+
+/** What an application might do next. */
+function act() {
+  const mounted = [...roots.values()];
+  if (mounted.length === 0) return;
+  const app = mounted[random(mounted.length)];
+  const { items } = app.state;
+  const update = [
+    () => app.change({ items: [...items, newItem()] }),
+    () => app.change({ items: items.filter(() => !oneIn(3)) }),
+    () => app.change({ items: [...items].reverse() }),
+    () => app.change({ items: items.map(item => (oneIn(2) ? { ...item, label: `${item.label}'` } : item)) }),
+    () => app.change({ value: `value ${++lastItem}` }),
+    // Too much for one chunk.
+    () => app.change({ items: oneIn(4) ? [...items, { ...newItem(), label: 'long '.repeat(30_000) }] : items }),
+    () => { if (oneIn(4)) app.bridge.close(); },
+  ][random(7)];
+  if (oneIn(2)) flushSync(update); else update();
+}
+
+const pauses = [
+  () => null,
+  () => new Promise(resolve => { setTimeout(resolve, random(3)); }),
+  () => new Promise(resolve => { const { port1, port2 } = new MessageChannel(); port1.onmessage = resolve; port2.postMessage(null); }),
+  () => { const end = performance.now() + random(300) / 1000; while (performance.now() < end) { /* JavaScript is busy. */ } },
+];
+
+async function run() {
+  for (let i = 0; i < 60; i++) {
+    act();
+    await pauses[random(pauses.length)]();
+  }
+  calm = true;
+  console.log('quiet');
+}
+
+/** The host asks until two answers are the same and it had nothing to do in between. */
+async function rest() {
+  await settle();
+  const busy = unanswered > 0 || [...roots.values()].some(({ bridge }) => bridge.scheduled);
+  console.log(`rest ${busy ? 'busy' : activity}`);
+}
+
+function check(root_id, root_incarnation, hex) {
+  const app = roots.get(root_id);
+  must(app && app.root_incarnation === root_incarnation, `root ${root_id}/${root_incarnation} is only open in Blood`);
+  const { bridge } = app;
+  const difference = sameTree(hex, bridge);
+  must(!difference, `root ${root_id}/${root_incarnation} differs: ${difference}`);
+  roots.delete(root_id);
+}
+
+function finish() {
+  // React also takes the errors of effects.
+  if (errors.length > 0) throw errors[0].error;
+  must(roots.size === 0, `${roots.size} roots are only open in JavaScript`);
+  console.log('done');
+}
+
+Object.assign(globalThis, { openRoot, run, rest, check, finish });
