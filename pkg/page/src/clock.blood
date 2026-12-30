@@ -1,0 +1,46 @@
+/// When a page draws. The display shows one frame each time that it refreshes, so more than that is work for nothing.
+namespace breact.page
+
+/// What a page knows when something could be drawn.
+@derive(Copy, Eq, Show)
+priv struct Moment {
+    /// JavaScript asked for a frame, and the tree is still the one that it is for.
+    is_authorized: bool = false
+    /// Something changed without JavaScript: what is hovered, a text, the caret, how far something is scrolled.
+    needs_draw: bool = false
+    /// The tree may be drawn for that without asking JavaScript.
+    can_redraw: bool = false
+    /// The last scene has moved, so it can be shown again as it is.
+    has_moved: bool = false
+    /// The display begins a frame, and nothing was drawn for it yet.
+    is_tick: bool = false
+    /// The window waits for the new size, and would show the old frame otherwise.
+    is_resize: bool = false
+    is_hidden: bool = false
+    /// Microseconds since the last frame, if there was one.
+    since_last: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+priv enum When {
+    /// Make a new scene.
+    Draw
+    /// Show the last scene again.
+    Show
+    /// At the next frame of the display.
+    NextTick
+    /// Not before something else happens.
+    Later
+}
+
+/// The shortest time between two frames of a display that we know of, at 120 per second. Without ticks nobody knows
+/// better whether the last frame is still to come.
+const SHORTEST_REFRESH: u64 = 8_000
+
+priv fn decide(moment: Moment) -> When {
+    let draws = moment.is_authorized || (moment.needs_draw && moment.can_redraw)
+    if moment.is_hidden || !(draws || moment.has_moved) { return .Later }
+    let is_over = if moment.since_last is .Some(time) { time >= SHORTEST_REFRESH } else { true }
+    if !(is_over || moment.is_tick || moment.is_resize) { return .NextTick }
+    if draws { .Draw } else { .Show }
+}

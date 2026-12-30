@@ -19,6 +19,10 @@ pub struct Config {
     /// The address of a C function `void setup(JSContext *)`, or 0. It runs before any script, and can
     /// add functions of your own.
     pub setup: u64 = 0
+    /// The address of a C function `void wake(uint64_t)`, or 0, and its argument. It tells a host with an event
+    /// loop of its own that there is something to do, see `Runtime.rest`. JavaScript's thread calls it.
+    pub wake: u64 = 0
+    pub wake_arg: u64 = 0
 }
 
 /// The system gave no thread.
@@ -44,13 +48,14 @@ pub shareable extern service Engine {
     fn take_output(js: u64, mut out: [u8]) = "breact_js_take_output"
     fn turn(js: u64, has_messages: i32) -> u64 = "breact_js_turn"
     fn frame(js: u64) = "breact_js_frame"
+    fn wake(function: u64, arg: u64) = "breact_js_wake"
 }
 
 /// What the stack keeps for the functions that JavaScript calls.
 const NATIVE_STACK_BYTES: u64 = 524_288
 
 pub fn Runtime.start(move config: Config) -> Runtime needs { std.sys.Threads, Engine } fails { StartError } {
-    let line = new_line(breact.core.Lane.new(config.lane))
+    let line = new_line(breact.core.Lane.new(config.lane), Wake { function: config.wake, arg: config.wake_arg })
     let options = std.sys.Thread.Options { name: .Some("javascript"), stack_bytes: .Some(config.stack_bytes) }
     match std.sys.Thread.spawn((share_line(line), config), options, { move arg => run_thread(move arg) }) {
         .Ok(thread) => Runtime { line, thread },
@@ -74,9 +79,22 @@ pub fn Runtime.close(move runtime: Runtime) {
 }
 
 /// Runs calls of lane_host.blood and `Lane.mount`. JavaScript has to stand still if it needs the lane
-/// meanwhile, so do no layout and no drawing in `work`. Use `Runtime.step` instead of `Lane.step`.
+/// meanwhile, so do no layout and no drawing in `work`, but in `Runtime.with_tree`. Use `Runtime.step` instead of `Lane.step`.
 pub fn Runtime.call<R: std.Storable>(runtime: Runtime, work: (mut breact.core.Lane) -> R) -> R {
     enter(runtime.line) { mut port => work(mut port.lane) }
+}
+
+/// Runs `work` with the tree of a root and without the lock, so JavaScript goes on meanwhile. `work` must
+/// not call the runtime. `.None` if the root is closed. It can also close while `work` runs.
+pub fn Runtime.with_tree<R>(runtime: Runtime, mount: breact.wire.Mount, work: (mut breact.core.Tree) -> R) -> Option<R> {
+    let .Some(tree) = enter(runtime.line) { mut port => port.lane.lend_tree(mount) } else { return .None }
+    let result = work(mut tree)
+    let waiting = Option<breact.core.Tree>.Some(move tree)
+    // The tree of a closed root is freed here, without the lock.
+    let _ = enter(runtime.line) { mut port =>
+        if waiting.take() is .Some(tree) { port.lane.return_tree(mount, move tree) } else { Option<breact.core.Tree>.None }
+    }
+    .Some(result)
 }
 
 /// Handles the first entry of the lane, unless there is a new font that the host has not heard of.
@@ -97,8 +115,21 @@ pub fn Runtime.is_blocked(runtime: Runtime) -> bool {
     enter(runtime.line) { mut port => port.js_wait is .Slot(_) || port.js_wait is .MeasureReply }
 }
 
-/// Sleeps until there is something to step, a log or the end of the thread, but not longer than `most_ns`.
-/// For a host without an event loop of its own.
+/// The last call before a host with an event loop of its own sleeps. `work` sends the events that waited, and
+/// returns whether some still have no room. If this returns true, there is something to step already. Otherwise
+/// `Config.wake` is called once, as soon as JavaScript's thread brings something to step, a log, a first callback
+/// for a frame, its own end, or, if asked for, room for an event.
+pub fn Runtime.rest(runtime: Runtime, work: (mut breact.core.Lane) -> bool) -> bool {
+    enter(runtime.line) { mut port =>
+        port.room_wanted = work(mut port.lane)
+        port.has_news = false
+        port.host_waits = !has_step(port)
+        !port.host_waits
+    }
+}
+
+/// Sleeps until there is something for the host as in `rest`, but not longer than `most_ns`. For a host without
+/// an event loop of its own, and so without `Config.wake`.
 pub fn Runtime.wait(runtime: Runtime, most_ns: u64) {
     enter(runtime.line) { mut port => port.host_waits = true }
     sleep(runtime.line.host_bell, most_ns)
@@ -123,7 +154,15 @@ priv fn add_script(runtime: Runtime, move script: Script) {
 /// The host is about to draw. The callbacks of `requestAnimationFrame` run once, however often this is
 /// called before JavaScript gets to it.
 pub fn Runtime.frame(runtime: Runtime) {
-    enter(runtime.line) { mut port => port.frame_due = true }
+    enter(runtime.line) { mut port =>
+        port.frame_due = true
+        port.frame_wanted = false
+    }
+}
+
+/// Whether callbacks of `requestAnimationFrame` wait for a call of `frame`.
+pub fn Runtime.wants_frame(runtime: Runtime) -> bool {
+    enter(runtime.line) { mut port => port.frame_wanted }
 }
 
 pub fn Runtime.take_logs(runtime: Runtime) -> Vec<Log> {
@@ -162,7 +201,7 @@ priv fn run_thread(move arg: (Line, Config)) -> u64 needs { Engine } {
     let port = match std.hot.try_box_new(move line) {
         .Ok(port) => port,
         .Err(line) => {
-            enter(line) { mut port => port.stopped = true }
+            enter_js(line) { mut port => port.stopped = true }
             drop_line(move line)
             return 0
         }
@@ -174,7 +213,7 @@ priv fn run_thread(move arg: (Line, Config)) -> u64 needs { Engine } {
         Engine.close(js)
     }
     let line = std.hot.box_into_inner<Line>(port)
-    enter(line) { mut port => port.stopped = true }
+    enter_js(line) { mut port => port.stopped = true }
     drop_line(move line)
     0
 }
@@ -200,9 +239,9 @@ priv fn run_tasks(port: u64, js: u64) -> bool needs { Engine } {
     true
 }
 
-priv fn take_work(line: Line) -> Option<Work> {
+priv fn take_work(line: Line) -> Option<Work> needs { Engine } {
     if is_closing(line) { return .None }
-    let work = enter(line) { mut port =>
+    let work = enter_js(line) { mut port =>
         let script: Option<Script> = if port.scripts.is_empty() { .None } else { port.scripts.try_remove(0) }
         let frame_due = port.frame_due
         port.frame_due = false
@@ -211,8 +250,8 @@ priv fn take_work(line: Line) -> Option<Work> {
     .Some(work)
 }
 
-priv fn wait_for_work(line: Line, most_ns: u64) {
-    enter(line) { mut port => port.js_wait = .Work }
+priv fn wait_for_work(line: Line, most_ns: u64) needs { Engine } {
+    enter_js(line) { mut port => port.js_wait = .Work }
     sleep(line.js_bell, most_ns)
-    enter(line) { mut port => port.js_wait = .None }
+    enter_js(line) { mut port => port.js_wait = .None }
 }

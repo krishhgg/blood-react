@@ -30,11 +30,15 @@ uint64_t breact_js_turn(uint64_t js, int32_t has_messages);
 /* Runs the callbacks of requestAnimationFrame. */
 void breact_js_frame(uint64_t js);
 
+/* Calls `void function(uint64_t arg)`. */
+void breact_js_wake(uint64_t function, uint64_t arg);
+
 /* ---------- What Blood provides, in src/port_calls.blood ---------- */
 
 uint64_t breact_port_now(void);
 int32_t breact_port_is_closing(uint64_t port);
 void breact_port_log(uint64_t port, uint32_t level, const uint8_t *text, size_t len);
+void breact_port_want_frame(uint64_t port);
 void breact_port_listen(uint64_t port, uint32_t root_id, uint64_t incarnation);
 void breact_port_send_chunk(uint64_t port, uint32_t root_id, uint64_t incarnation, uint64_t epoch, uint64_t seq,
                             const uint8_t *frame, size_t len);

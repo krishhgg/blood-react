@@ -1191,6 +1191,7 @@ function verifySchedulerTraces() {
       if (exp.cancelled_requests !== undefined) assert.deepEqual(res.cancelled_requests, exp.cancelled_requests, `${ctx}: cancelled_requests`);
       if (exp.preserved_retired_slots !== undefined) assert.deepEqual(res.preserved_retired_slots, exp.preserved_retired_slots, `${ctx}: preserved_retired_slots`);
       if (exp.structural_epoch !== undefined) assert.equal(res.structural_epoch, exp.structural_epoch, `${ctx}: structural_epoch`);
+      if (exp.size !== undefined) assert.deepEqual(res.size, exp.size, `${ctx}: the size of the frame`);
       if (exp.presented_frames !== undefined) assert.deepEqual(sim.presented_frames, exp.presented_frames, `${ctx}: presented_frames`);
       if (exp.resolved_measures !== undefined) {
         const simplified = (res.resolved_measures ?? []).map(({ request_id, measure_status }) => ({ request_id, measure_status }));

@@ -19,6 +19,8 @@ Workspace {
         "pkg/text_check",
         "pkg/view",
         "pkg/view_check",
+        "pkg/page",
+        "pkg/page_check",
         "pkg/js",
         "pkg/js_check",
         "pkg/js/spike",

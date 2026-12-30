@@ -375,7 +375,7 @@ export class MirroredRoot extends RootSim {
   authorizePresent(auth) {
     return this.mirrorFrame(`present ${auth.commit_seq}`, 10, () => super.authorizePresent(auth),
       () => encodeControlFrame({ ...auth, ctrl_kind: C.CTRL_PRESENT_AUTH }), false,
-      (res) => [res.status === 'authorized' ? 'authorized' : `refused ${res.error_code}`]);
+      (res) => [res.status === 'authorized' ? `authorized ${describeSize(res.size)}` : `refused ${res.error_code}`]);
   }
 
   resync(target) {

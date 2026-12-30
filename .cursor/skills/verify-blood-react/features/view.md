@@ -9,12 +9,13 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-changes` applies random commits, compares every style with one from nothing, and expects exactly the nodes that changed to be reported.
 - `view-layout` checks boxes, texts and text fields of small trees in px, also after another size, font or scale and after a resync.
 - `view-layout-changes` applies random commits and sizes, and compares every measure with one of a layout from nothing.
-- `view-pointer` sends moves, enter and leave, down and up to the node under the pointer, keeps moves with the pressed node while a button is down, and sets the cursor.
+- `view-pointer` sends moves, enter and leave, down, up and click to the node under the pointer, keeps them there while a button is down, and sets the cursor.
 - `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away. Tab goes on from there, and scrolls to what gets the focus.
 - `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one.
 - `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
 - `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
+- `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
 
 ## How to get to it (user POV)
 
@@ -25,6 +26,9 @@ Run the tests from the checkout root. The [style contract](../../../../docs/arch
 Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 
 - **All of it:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/view/`. Expect all tests to pass, with zero skips and refusals.
+- **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It is a table of cases without a window.
+- **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. Add `--asan` for the address sanitizer.
+- **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
 
 ## Gotchas
 
@@ -33,3 +37,5 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - The place of a `sticky` box is the one without scrolling, also in a measure.
 - Style tables, `hover` and other conditions are not there yet. A node has only the values that `OP_SET_STYLE` gives it.
 - The names of font families are not checked.
+- [Native bridge](../../../../docs/architecture/native-bridge.md#limits) lists what works differently from a browser.
+- `pkg/page_check` fails if nothing wakes its loop within 20 seconds, although the right picture comes then. So a failure can take that long.

@@ -8,7 +8,7 @@ priv fn test_line(slots: u32) -> Line {
     let lane = breact.core.Lane.new(breact.core.LaneConfig { slots, events: 4 })
     assert lane.mount(breact.core.Root.new(MOUNT, SIZE))
     assert lane.mount(breact.core.Root.new(OTHER, SIZE))
-    new_line(move lane)
+    new_line(move lane, Wake {})
 }
 
 /// Takes a ring if there is one.
@@ -123,6 +123,35 @@ test "the host wakes for entries, logs, a new font and the end, but not for its 
         port.host_waits = true
         port.stopped = true
     }
+    assert has_rung(line.host_bell)
+    drop_line(move line)
+}
+
+test "callbacks for a frame wake the host once, and only a frame ends their wait" {
+    let line = test_line(1)
+    enter(line) { mut port => want_frame(mut port) }
+    assert !has_rung(line.host_bell)
+    enter(line) { mut port => port.host_waits = true }
+    assert has_rung(line.host_bell)
+    enter(line) { mut port => port.host_waits = true }
+    assert !has_rung(line.host_bell) && enter(line) { mut port => port.frame_wanted }
+    drop_line(move line)
+}
+
+test "a host without room for an event wakes when JavaScript reads one, and only then" {
+    let line = test_line(1)
+    enter(line) { mut port =>
+        port.listening = [MOUNT]
+        let _ = port.lane.resize(MOUNT, SIZE, 0)
+    }
+    let inbox: [u8; 200] = [0; 200]
+    enter(line) { mut port => port.host_waits = true }
+    assert enter(line) { mut port => read_message(mut port, mut inbox) } > 0
+    assert !has_rung(line.host_bell)
+    enter(line) { mut port => { let _ = port.lane.resize(MOUNT, SIZE, 0) } }
+    enter(line) { mut port => port.room_wanted = true }
+    assert !has_rung(line.host_bell)
+    assert enter(line) { mut port => read_message(mut port, mut inbox) } > 0
     assert has_rung(line.host_bell)
     drop_line(move line)
 }
