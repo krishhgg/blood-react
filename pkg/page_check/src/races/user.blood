@@ -252,8 +252,12 @@ priv fn User.compose(mut user: User, page: breact.page.Page, mut inputs: Vec<bre
 priv fn User.edit(mut user: User, mut inputs: Vec<breact.view.Input>, way: u32, by: u32) -> str {
     user.end_composing(mut inputs)
     user.model.is_known = false
-    let motions: [breact.text.Motion; 10] = [.Left, .Right, .Up, .Down, .WordLeft, .WordRight, .LineStart, .LineEnd, .TextStart, .TextEnd]
-    let motion = motions[(by % 10).to_u64()]
+    let motions: [breact.text.Motion; 20] = [
+        .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft,
+        .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight, .LineStart, .LineEnd,
+        .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd, .ParagraphBack, .ParagraphForward,
+    ]
+    let motion = motions[(by % 20).to_u64()]
     let (name, input) = match way % 10 {
         0 => ("select all", breact.view.Input.Edit(.SelectAll)),
         1 => ("copy", breact.view.Input.Edit(.Copy)),
