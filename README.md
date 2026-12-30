@@ -140,6 +140,7 @@ node benchmarks/harness/run-startup.mjs --runs 10 -- node -e "process.exit(0)"
 - [Style Value Contract](docs/architecture/style-contract.md)
 - [Layout Engine](docs/architecture/layout-engine.md)
 - [Text Engine](docs/architecture/text-engine.md)
+- [Tailwind utilities](docs/compatibility/tailwind-utilities.md)
 - [Pre-Lock Architecture Research](docs/architecture/research.md)
 - [Phase 0 Feasibility Decision (Linux GPU & Windows WARP)](docs/architecture/phase0-feasibility.md)
 - [Phase 0 WindowHost Capability & Resource-Lifetime Spike](docs/architecture/phase0-windowhost-spike.md)
