@@ -199,9 +199,6 @@ jobs:
       - name: Blood lint
         run: blood lint
 
-      - name: Blood test
-        run: blood test
-
       # The other window tests keep their windows hidden. This one needs a screen that is on, and the focus.
       - name: A visible window on the Mac
         if: runner.os == 'macOS' && !cancelled()
@@ -217,6 +214,9 @@ jobs:
         with:
           name: window
           path: ${{ runner.temp }}/window.png
+
+      - name: Blood test
+        run: blood test
 
       - name: Blood VM tests (pure packages)
         run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/ pkg/view_check/
