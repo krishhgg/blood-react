@@ -289,15 +289,24 @@ priv fn User.follow(mut user: User, page: breact.page.Page, runtime: breact.js.R
     for letter: u32 in std.text.chars(text) { user.model.text.push(letter) }
 }
 
+/// After a commit that was lost, the page takes nothing until JavaScript has made the tree again.
+priv fn is_running(lane: breact.core.Lane) -> bool {
+    lane.thread().roots().any { mounted => mounted.root.state().phase is .Running }
+}
+
 /// The text of a field that is only the user's, whether the app may prevent keys there, and the epoch of the node.
-/// After a commit that was lost, the field takes no text until JavaScript has made the tree again.
 priv fn plain_text(lane: breact.core.Lane, node: breact.wire.NodeId) -> Option<(str, bool, u64)> {
-    if lane.thread().roots().is_empty() { return .None }
+    if !is_running(lane) { return .None }
     let state = lane.thread().roots()[0].root.state()
-    if !(state.phase is .Running) { return .None }
     let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
     let .Some(at) = tree.position(node) else { return .None }
     if !tree.has_prop_at(at, "plain") { return .None }
+    // While something in a Suspense waits, React hides it all and keeps the old value, whatever the app has.
+    let above = at
+    while above != breact.core.ROOT && above != breact.core.NONE {
+        if tree.is_hidden_at(above) { return .None }
+        above = tree.parent_at(above)
+    }
     .Some((tree.text_at(at).to_owned(), tree.masks_at(at).prevent_default != 0, state.structural_epoch))
 }
 
@@ -309,7 +318,7 @@ pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.R
     user.is_composing = page.is_composing()
     if user.is_composing && !was_composing { composed += 1 }
     if was_composing && !user.is_composing && !user.composed.is_empty() { return "the page ended a composition and nobody told the input method" }
-    if user.is_composing && user.composed.is_empty() { return "the page composes a text that the input method does not have" }
+    if user.is_composing && user.composed.is_empty() && (runtime.call { mut lane => is_running(lane) }) { return "the page composes a text that the input method does not have" }
     if !user.model.is_known { return "" }
     let model: view Model = user.model
     if page.focus() != model.node || user.is_restored(model.node) {

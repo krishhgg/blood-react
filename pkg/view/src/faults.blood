@@ -33,7 +33,8 @@ pub fn View.describe(view: View) -> str {
     }
     for (at, offset) in view.maker.offsets { all.push("position $at moved by $offset") }
     let frame = if view.boxes.frame is .Some(known) { "$known" } else { "no frame" }
-    "$frame, a scene of ${(view.scene.width, view.scene.height)}, ${std.text.join(all, "; ")}"
+    let blinks = "blinks ${view.shown.fields.blinks}, bars ${view.user.bars}, focus ${view.user.focus.index}, window focus ${view.shown.fields.is_window_focused}, noted ${view.shown.fields.noted.len()}"
+    "$blinks, $frame, a scene of ${(view.scene.width, view.scene.height)}, ${std.text.join(all, "; ")}"
 }
 
 /// Whether the user composes a text in the field with the focus.
@@ -80,6 +81,8 @@ priv fn Fields.find_other(fields: Fields, boxes: Boxes, focus: breact.wire.NodeI
         if entry.is_stale { return "the text of the field $name is not laid out" }
         let (_, stored) = nodes.tree.edit_at(at)
         if stored != entry.stored { return "the field $name has another selection than the tree" }
+        let own = selection_of(entry.editor)
+        if own != stored { return "in the field $name $own is selected, and the tree has $stored" }
         let (look, width, height) = fields.look(boxes, at, focus)
         if look != entry.look || width != entry.width || height != entry.height { return "the field $name looks as before" }
         let length = text.len()
@@ -97,9 +100,12 @@ priv fn Boxes.find_other(boxes: Boxes, fresh: Boxes) -> str {
         let name = nodes.tree.id_at(at).index
         let (old, new) = (boxes.layout.rect(at), fresh.layout.rect(at))
         if old != new { return "the box $name is at $old, and in a new layout at $new, in ${around(nodes, at)}" }
-        // What is too far away to be seen is left out. `.None` never leaves out anything, so it may stay for too long.
-        let (reached, reaches) = (boxes.layout.reach(nodes, at), fresh.layout.reach(nodes, at))
-        if reached.is_some() && reached != reaches { return "the box $name reaches to $reached, and in a new layout to $reaches, in ${around(nodes, at)}" }
+        let (old_area, new_area) = (boxes.layout.scroll_area(nodes, at), fresh.layout.scroll_area(nodes, at))
+        if old_area != new_area { return "the box $name scrolls over $old_area, and in a new layout over $new_area, in ${around(nodes, at)}" }
+        let (old_reach, new_reach) = (boxes.layout.reach(nodes, at), fresh.layout.reach(nodes, at))
+        // `.None` means that nobody knows, and layout may say so for longer than it must.
+        if old_reach is .Some(_) && old_reach != new_reach { return "the box $name reaches $old_reach, and in a new layout $new_reach, in ${around(nodes, at)}" }
+        if boxes.layout.sticky(nodes, at) != fresh.layout.sticky(nodes, at) { return "the box $name sticks elsewhere in a new layout, in ${around(nodes, at)}" }
     }
     ""
 }
@@ -119,7 +125,8 @@ priv fn around(nodes: Nodes, at: u32) -> str {
 priv fn is_in_text(nodes: Nodes, at: u32) -> bool {
     let above = at
     while above != breact.core.NONE && above != breact.core.ROOT {
-        if nodes.texts.is_passed(above) { return true }
+        let part = nodes.texts.parts[above.to_u64()]
+        if is_textual(nodes.tree, above) && part.head != above && !(part.role is .Box | .OutOfFlow) { return true }
         above = nodes.tree.parent_at(above)
     }
     false
@@ -136,12 +143,13 @@ priv fn View.find_other_text(view: View, mut fresh: Boxes) -> str needs { breact
     ""
 }
 
-/// How far things are scrolled and the time stay as they are.
+/// How far things are scrolled and the time stay as they are. The layout stays too: it was compared before, and may draw
+/// a box out of sight that a new one would leave out.
 priv fn View.find_other_scene(mut view: View, mut fresh: Boxes) -> str {
     let .Some(frame) = view.boxes.frame else { return "" }
     std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
     let maker = Maker.new()
-    let scene = maker.scene(mut view.shown, view.user.scrolls, fresh.layout, frame.width, frame.height)
+    let scene = maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
     std.mem.swap(mut view.shown.nodes, mut fresh.nodes)
     if scene.groups.len() != view.scene.groups.len() { return "the scene has ${view.scene.groups.len()} groups, and a new one ${scene.groups.len()}" }
     for i in 0..scene.groups.len() {
