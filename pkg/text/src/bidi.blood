@@ -363,9 +363,9 @@ priv fn is_ignored(class: u16) -> bool { class == BIDI_BN || class == BIDI_LRE |
 /// White space that L1 puts at the base level, at the end of a line and before tabs. Marks count with it.
 priv fn is_bidi_space(class: u16) -> bool { (class >= BIDI_BN && class <= BIDI_PDI && class != BIDI_ON) || class >= BIDI_RLE }
 
-/// L1, but for the ends of lines.
+/// L1, but for the ends of wrapped lines. The end of the text is one of a paragraph.
 priv fn reset_spaces(mut chars: Vec<Bidi>) {
-    let is_reset = false
+    let is_reset = true
     for back in 0..chars.len() {
         let i = chars.len() - 1 - back
         let class = chars[i].original
