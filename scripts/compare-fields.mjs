@@ -3,16 +3,19 @@
  * Compares the text fields of `pkg/view` with Chrome on this Mac, px for px: the text, the caret, the selection, what
  * is composed, the placeholder and the scrolling.
  *
- *   node scripts/compare-fields.mjs CHROME [DIR]
+ *   node scripts/compare-fields.mjs CHROME [DIR] [--record]
  *
  * It needs `blood` on PATH. Chrome runs without a window and with a profile of its own. With DIR, the pictures of the
  * fields that differ are written there, ours beside Chrome's.
+ * It ends with 1 if something differs that is not in `scripts/known-differences/fields.json`, or differs in another way. With
+ * --record, what differs now becomes that list.
  */
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { judge, readArguments } from './known-differences.mjs';
 import { readPng } from './png.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
 
@@ -75,7 +78,7 @@ function show(each, style) {
 /** The pictures of Chrome, over its debugging protocol. */
 async function drawInChrome(executable, asked, scale, dir) {
   const chrome = spawn(executable, ['--headless', '--no-first-run', `--user-data-dir=${path.join(dir, `profile-${scale}`)}`, '--remote-debugging-port=0',
-    `--force-device-scale-factor=${scale}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    `--force-device-scale-factor=${scale}`, '--disable-partial-raster', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const ended = new Promise((resolve) => chrome.on('exit', resolve));
   try {
     const port = await new Promise((resolve, reject) => {
@@ -107,7 +110,7 @@ async function drawInChrome(executable, asked, scale, dir) {
       const { exceptionDetails } = await send('Runtime.evaluate', { expression });
       if (exceptionDetails) throw new Error(exceptionDetails.exception.description);
     };
-    await run(`document.head.innerHTML = '<style>body{margin:0;background:#fff}::placeholder{color:color-mix(in srgb,currentcolor 50%,transparent)}::-webkit-scrollbar{display:none}</style>'`);
+    await run(`document.head.innerHTML = '<style>body{margin:0;background:#fff}*{caret-animation:manual}::placeholder{color:color-mix(in srgb,currentcolor 50%,transparent)}::-webkit-scrollbar{display:none}</style>'`);
     const pictures = [];
     for (const each of asked) {
       const style = `all:unset;position:absolute;left:10px;top:10px;box-sizing:border-box;width:${each.width}px;height:${each.height}px;padding:${each.padding.join('px ')}px;`
@@ -116,6 +119,8 @@ async function drawInChrome(executable, asked, scale, dir) {
       if (each.hasWindow) await send('Emulation.setFocusEmulationEnabled', { enabled: true });
       await run(`(${show})(${JSON.stringify(each)}, ${JSON.stringify(style)})`);
       if (each.composed) await send('Input.imeSetComposition', { text: each.composed, selectionStart: each.composed.length, selectionEnd: each.composed.length });
+      // The picture could show the field before it lost the focus, or before it scrolled.
+      await send('Runtime.evaluate', { expression: 'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))', awaitPromise: true });
       const { data } = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: 1 } });
       pictures.push(readPng(Buffer.from(data, 'base64')));
     }
@@ -164,11 +169,7 @@ function writePair(file, ours, theirs, scale) {
 }
 
 async function main() {
-  const [chrome, pairs, ...rest] = process.argv.slice(2);
-  if (chrome === undefined || rest.length > 0) {
-    console.error('Usage: node scripts/compare-fields.mjs CHROME [DIR]');
-    process.exit(2);
-  }
+  const { chrome, dir: pairs, isRecording } = readArguments('compare-fields', true);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fields-'));
   try {
     const program = path.join(dir, 'fields');
@@ -178,7 +179,8 @@ async function main() {
     const theirs = await Promise.all(scales.map((scale) => drawInChrome(chrome, asked, scale, dir)));
     const input = ['fields', ...scales.flatMap((scale) => asked.map((each) => lineOf(each, scale)))].join('\n');
     const all = execFileSync(program, { input, maxBuffer: 1 << 29, timeout: 55_000 });
-    let [at, wrong] = [0, 0];
+    const differences = new Map();
+    let at = 0;
     for (const [i, scale] of scales.entries()) {
       const size = WIDTH * HEIGHT * 4 * scale * scale;
       const found = asked.map((each, k) => {
@@ -194,13 +196,12 @@ async function main() {
         console.log(`${way} at ${scale}x: ${places.length - different.length} of ${places.length} fields have the pixels of Chrome`);
         for (const k of different) {
           const changed = Object.entries(asked[k]).filter(([name, value]) => name !== 'way' && JSON.stringify(value) !== JSON.stringify(PLAIN[name]));
-          console.log(`  ${k}: ${found[k].count} px, at most ${found[k].most}: ${JSON.stringify(Object.fromEntries(changed))}`);
+          differences.set(`${way} at ${scale}x, ${k}: ${JSON.stringify(Object.fromEntries(changed))}`, `${found[k].count} px, at most ${found[k].most}`);
         }
-        wrong += different.length;
       }
     }
     if (at !== all.length) throw new Error(`${all.length} bytes of pictures instead of ${at}`);
-    process.exitCode = wrong === 0 ? 0 : 1;
+    process.exitCode = judge('fields', chrome, differences, isRecording);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }

@@ -3,10 +3,12 @@
  * Compares demos/first-app in our own window with the same app in the Chrome of this Mac, px for px, with the fonts of
  * the Mac. React, the native host and the painter run as for a user, but the window stays hidden.
  *
- *   node scripts/compare-app-text.mjs CHROME [DIR]
+ *   node scripts/compare-app-text.mjs CHROME [DIR] [--record]
  *
  * Build the app with demos/first-app/build.sh first. It needs `blood` on PATH. With DIR, the pictures of each step are
  * written there: ours, Chrome's, and what differs.
+ * It ends with 1 if something differs that is not in `scripts/known-differences/app-text.json`, or differs in another way. With
+ * --record, what differs now becomes that list.
  */
 
 import fs from 'node:fs';
@@ -17,6 +19,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { openPage } from '../packages/tailwind/test/browser.mjs';
 import { readPng, writePng } from '../pkg/app_check/web/png.mjs';
+import { judge, readArguments } from './known-differences.mjs';
 import { REPO_ROOT } from './style-contract.mjs';
 
 const [WIDTH, HEIGHT] = [800, 600];
@@ -98,7 +101,8 @@ function textsOf() {
 /** The pictures and texts of Chrome after each step, and where it was clicked. */
 async function askChrome(executable, dir, scale) {
   // Not with `Emulation`, which rounds to whole CSS px at 2x too. A real screen does not.
-  const page = await openPage(executable, path.join(dir, `profile-${scale}`), [`--force-device-scale-factor=${scale}`]);
+  // Partial raster would draw round corners a bit differently from run to run.
+  const page = await openPage(executable, path.join(dir, `profile-${scale}`), [`--force-device-scale-factor=${scale}`, '--disable-partial-raster']);
   try {
     const { send, evaluate } = page;
     await send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0, mobile: false });
@@ -182,15 +186,14 @@ function compare(ours, theirs, { from, to }, right, down, channels, seen) {
   return { count, most, right, down };
 }
 
-/** Prints what differs at each step, and returns how many steps differ. */
-function report(steps, all, scale, pictures) {
-  let wrong = 0;
+/** Prints how much differs at each step, and adds each difference. */
+function report(steps, all, scale, pictures, differences) {
   for (const [i, { name, texts, picture, channels }] of steps.entries()) {
     const ours = all[i];
     if (ours?.width !== picture.width || ours.height !== picture.height) throw new Error(`ours has ${ours?.width} x ${ours?.height} px and not ${picture.width} x ${picture.height}`);
     const seen = new Uint8Array(ours.width * ours.height);
     let same = 0;
-    for (const { text, x, y, width, height } of texts) {
+    for (const [k, { text, x, y, width, height }] of texts.entries()) {
       const part = { from: [Math.max(Math.floor(x * scale) - 2, 0), Math.max(Math.floor(y * scale) - 2, 0)], to: [Math.min(Math.ceil((x + width) * scale) + 2, ours.width), Math.min(Math.ceil((y + height) * scale) + 2, ours.height)] };
       const found = compare(ours, picture, part, 0, 0, channels, seen);
       if (found.count === 0) { same++; continue; }
@@ -199,11 +202,11 @@ function report(steps, all, scale, pictures) {
         const other = compare(ours, picture, part, right, down, channels);
         if (other.count < best.count) best = other;
       }
-      console.log(`${name}: ${text}: ${found.count} px, at most ${found.most}. Moved by ${best.right}, ${best.down} it is ${best.count} px`);
+      differences.set(`${name} at ${scale}x, ${k}: ${text}`, `${found.count} px, at most ${found.most}. Moved by ${best.right}, ${best.down} it is ${best.count} px`);
     }
     const beside = compare(ours, picture, { from: [0, 0], to: [ours.width, ours.height] }, 0, 0, channels, seen);
     console.log(`${name} at ${scale}x: ${same} of ${texts.length} texts have the pixels of Chrome, ${beside.count} px beside them differ, at most ${beside.most}`);
-    if (same < texts.length || beside.count > 0) wrong++;
+    if (beside.count > 0) differences.set(`${name} at ${scale}x, beside the texts`, `${beside.count} px, at most ${beside.most}`);
     if (pictures) {
       const differing = Buffer.alloc(ours.rgb.length, 255);
       for (let at = 0; at < ours.rgb.length; at += 3) if ([0, 1, 2].slice(0, channels).some((channel) => Math.abs(ours.rgb[at + channel] - picture.rgb[at + channel]) > 2)) differing.fill(0, at + 1, at + 3);
@@ -211,15 +214,10 @@ function report(steps, all, scale, pictures) {
     }
   }
   if (all.length !== steps.length) throw new Error(`${all.length} pictures for ${steps.length} steps`);
-  return wrong;
 }
 
 async function main() {
-  const [chrome, pictures, ...rest] = process.argv.slice(2);
-  if (chrome === undefined || rest.length > 0) {
-    console.error('Usage: node scripts/compare-app-text.mjs CHROME [DIR]');
-    process.exit(2);
-  }
+  const { chrome, dir: pictures, isRecording } = readArguments('compare-app-text', true);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-text-'));
   try {
     const program = path.join(dir, 'app');
@@ -228,8 +226,9 @@ async function main() {
       promisify(execFile)('blood', ['build', 'breact.coretext_app_check.main', '-o', program], { cwd: REPO_ROOT }),
     ]);
     const ours = await Promise.all(SCALES.map((scale, i) => askOurs(program, chromes[i], scale)));
-    const wrong = SCALES.map((scale, i) => report(chromes[i], ours[i], scale, pictures));
-    process.exitCode = wrong.every((count) => count === 0) ? 0 : 1;
+    const differences = new Map();
+    for (const [i, scale] of SCALES.entries()) report(chromes[i], ours[i], scale, pictures, differences);
+    process.exitCode = judge('app-text', chrome, differences, isRecording);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
