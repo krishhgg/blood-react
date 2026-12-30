@@ -1,0 +1,176 @@
+/// The glyphs of a scene as places in two pictures: one with the coverage of plain glyphs, and one for
+/// glyphs that have colors of their own.
+namespace breact.paint
+
+/// Draws glyphs. Whoever shapes the text knows its fonts, and does this too.
+pub service GlyphSource {
+    /// Appends the pixels of a glyph to `pixels`, row by row from the top, without padding: one byte of
+    /// coverage for each, or four if the glyph has its own colors (B, G, R, A in sRGB, multiplied by alpha).
+    /// `face` is `breact.scene.Text.font`. `scale` is device px per CSS px, in thousandths. `place` is how
+    /// far right of a whole device px the origin of the glyph is, in quarters: 0 to 3.
+    fn mask(face: u32, id: u32, scale: u32, place: u32, mut pixels: Vec<u8>) -> Mask
+}
+
+/// Where the pixels of a glyph go, in device px. `left` and `top` lead from the origin, which is on a whole
+/// px, to the top left corner. y grows downwards, so `top` is mostly below 0. A glyph without pixels, like a
+/// space, has the size 0 and appends nothing.
+@derive(Copy, Eq, Show)
+pub struct Mask {
+    pub left: i32 = 0
+    pub top: i32 = 0
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub is_color: bool = false
+}
+
+/// The first size of a picture, and the largest one that it may grow to. Every Mac draws 8192.
+pub const FIRST_ATLAS: u32 = 1024
+pub const MAX_ATLAS: u32 = 8192
+
+/// A picture that glyphs are put into, from the top left in shelves. A place is never written twice: if the
+/// picture is full, a new one is started, with another `version`. So the GPU can go on reading the old one.
+pub struct Atlas {
+    pub size: u32
+    /// Another number whenever the picture starts anew.
+    pub version: u32
+    pub pixels: Vec<u8>
+    /// The parts written since the last `Atlas.sent`.
+    pub added: Vec<Part>
+    priv bytes: u32
+    priv x: u32
+    priv y: u32
+    priv shelf: u32
+}
+
+/// A part of a picture, in px. The names are those of the C side.
+@repr(C, nopad) @derive(Copy, Eq, Show)
+pub struct Part {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+}
+
+pub fn Atlas.new(bytes_per_pixel: u32) -> Atlas {
+    let size = FIRST_ATLAS
+    Atlas {
+        size
+        version: 1
+        pixels: Vec.filled(byte_count(size, bytes_per_pixel), 0u8)
+        added: []
+        bytes: bytes_per_pixel
+        x: 0
+        y: 0
+        shelf: 0
+    }
+}
+
+priv fn byte_count(size: u32, bytes: u32) -> u64 { size.to_u64() * size.to_u64() * bytes.to_u64() }
+
+/// The renderer has the picture as it is now.
+pub fn Atlas.sent(mut atlas: Atlas) { atlas.added.clear() }
+
+/// Forgets all glyphs, for a picture that is at least `size` px wide and high.
+priv fn Atlas.restart(mut atlas: Atlas, size: u32) {
+    if size > atlas.size { atlas.size = size }
+    atlas.version += 1
+    atlas.pixels = Vec.filled(byte_count(atlas.size, atlas.bytes), 0u8)
+    atlas.added.clear()
+    atlas.x = 0
+    atlas.y = 0
+    atlas.shelf = 0
+}
+
+/// Copies a mask into the picture, or nothing if there is no room.
+priv fn Atlas.add(mut atlas: Atlas, width: u32, height: u32, pixels: [u8]) -> Option<Part> {
+    if width > atlas.size || height > atlas.size { return .None }
+    let (x, y, shelf) = if width <= atlas.size - atlas.x { (atlas.x, atlas.y, atlas.shelf) } else { (0u32, atlas.y + atlas.shelf, 0u32) }
+    if height > atlas.size - y { return .None }
+    let row = (width * atlas.bytes).to_u64()
+    let start = ((y.to_u64() * atlas.size.to_u64()) + x.to_u64()) * atlas.bytes.to_u64()
+    for line in 0u64..height.to_u64() {
+        let to = start + line * (atlas.size * atlas.bytes).to_u64()
+        for i in 0u64..row { atlas.pixels[to + i] = pixels[line * row + i] }
+    }
+    atlas.x = x + width
+    atlas.y = y
+    atlas.shelf = std.num.max(shelf, height)
+    let part = Part { x, y, width, height }
+    atlas.added.push(part)
+    .Some(part)
+}
+
+@derive(Copy, Eq, Hash)
+struct GlyphKey {
+    face: u32
+    id: u32
+    scale: u32
+    place: u32
+}
+
+/// A glyph in its picture.
+@derive(Copy)
+struct Placed {
+    mask: Mask
+    x: u32
+    y: u32
+}
+
+/// The masks that were asked for so far.
+pub struct GlyphCache {
+    pub coverage: Atlas
+    pub colors: Atlas
+    priv placed: Map<GlyphKey, Placed>
+    priv pixels: Vec<u8>
+}
+
+pub fn GlyphCache.new() -> GlyphCache {
+    GlyphCache { coverage: Atlas.new(1), colors: Atlas.new(4), placed: Map.new(), pixels: [] }
+}
+
+/// What `find` says if a picture was full, and the frame has to start again.
+@derive(Copy)
+enum Found { Placed(Placed), Restarted, TooLarge }
+
+/// A picture that is full starts anew, as most of its glyphs are from older frames. If it is full again within
+/// the same frame, it starts anew with twice the size. `restarts` counts that, for coverage and for colors.
+fn GlyphCache.find(mut cache: GlyphCache, key: GlyphKey, mut restarts: [u32; 2]) -> Found needs { GlyphSource } {
+    if cache.placed.lookup(key) is .Some(placed) { return .Placed(placed) }
+    cache.pixels.clear()
+    let mask = GlyphSource.mask(key.face, key.id, key.scale, key.place, mut cache.pixels)
+    let bytes: u64 = if mask.is_color { 4 } else { 1 }
+    assert cache.pixels.len() == mask.width.to_u64() * mask.height.to_u64() * bytes
+    if mask.width == 0 || mask.height == 0 {
+        let placed = Placed { mask: Mask {}, x: 0, y: 0 }
+        cache.placed.insert(key, placed)
+        return .Placed(placed)
+    }
+    if mask.width > MAX_ATLAS || mask.height > MAX_ATLAS { return .TooLarge }
+    let part = if mask.is_color {
+        cache.colors.add(mask.width, mask.height, cache.pixels.view_of())
+    } else {
+        cache.coverage.add(mask.width, mask.height, cache.pixels.view_of())
+    }
+    if part is .Some(at) {
+        let placed = Placed { mask, x: at.x, y: at.y }
+        cache.placed.insert(key, placed)
+        return .Placed(placed)
+    }
+    let size = if mask.is_color { cache.colors.size } else { cache.coverage.size }
+    let kind: u64 = if mask.is_color { 1 } else { 0 }
+    if restarts[kind] > 0 {
+        if size >= MAX_ATLAS { return .TooLarge }
+        size *= 2
+    }
+    while size < std.num.max(mask.width, mask.height) { size *= 2 }
+    restarts[kind] += 1
+    cache.forget(mask.is_color, size)
+    .Restarted
+}
+
+priv fn GlyphCache.forget(mut cache: GlyphCache, is_color: bool, size: u32) {
+    if is_color { cache.colors.restart(size) } else { cache.coverage.restart(size) }
+    let kept: Map<GlyphKey, Placed> = Map.new()
+    cache.placed.for_each { key, placed => if placed.mask.is_color != is_color { kept.insert(key, placed) } }
+    cache.placed = move kept
+}
