@@ -5,7 +5,7 @@
  *
  * Usage:
  *   node scripts/text-chromium.mjs CHROMIUM          # ask again and write the answers
- *   node scripts/text-chromium.mjs CHROMIUM --check  # compare this Chromium with the record, write nothing
+ *   node scripts/text-chromium.mjs CHROMIUM --check  # compare a Chromium of the same version with the record, write nothing
  *
  * It needs the fonts of `FONTS`. They are in the packages fonts-dejavu-core and blender-data of Ubuntu.
  */
@@ -42,6 +42,9 @@ const SEEDS = Array.from({ length: 300 }, (_, i) => i + 1);
 export function recordedCases() {
   return [...loadCases(), ...SEEDS.map((seed) => ({ name: `random ${seed}`, ...randomCase(seed) }))];
 }
+
+/** Changes with the texts, their styles and what the page does with them. */
+export const questionsHash = (cases) => createHash('sha256').update(JSON.stringify(cases.map(questionOf)) + ask).digest('hex').slice(0, 16);
 
 export function loadRecord() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, RECORD_PATH), 'utf8'));
@@ -181,7 +184,7 @@ function ask(questions, enlarged) {
       const [css] = spans[span];
       const families = css.match(/font-family:([^;]*)/)[1].split(',');
       return parts.map(([from, to], i) => {
-        const place = hasNormalHeight && !/^\s$/.test(text.slice(from, to)) ? fontIn(css, families, text.slice(from, to)) : 0;
+        const place = hasNormalHeight && !/^[ \t\r\n]$/.test(text.slice(from, to)) ? fontIn(css, families, text.slice(from, to)) : 0;
         if (place === 0) return [to - from, own[i]];
         const found = metricsOf(css.replace(/font-family:[^;]*/, `font-family:${families[place]}`));
         const key = JSON.stringify([found.ascent, found.descent, found.gap]);
@@ -221,6 +224,9 @@ function ask(questions, enlarged) {
         const isAgain = boxes.length > 1 && ['left', 'top'].every((each) => Math.abs(boxes.at(-2)[each] - boxes.at(-1)[each]) < 0.1);
         const box = isAgain ? boxes.at(-2) : boxes.at(-1);
         if (!box || milli(box.top) + ascent > end - 40) continue;
+        // The space after a soft hyphen that ends a line has the box of the hyphen.
+        const { space, hyphen } = fonts[elements.indexOf(node.parentElement)];
+        if (node.data.slice(from - 1, to) === '\u00ad ' && Math.abs(milli(box.width) - hyphen) < Math.abs(milli(box.width) - space)) continue;
         const baseline = milli(box.top) + ascent;
         if (lines.length === 0 || Math.abs(lines.at(-1).baseline - baseline) > 40) lines.push({ from: base + from, left: box.left, right: box.right, baseline });
         const line = lines.at(-1);
@@ -229,25 +235,25 @@ function ask(questions, enlarged) {
         if (isAgain && Math.abs(boxes.at(-1).width - box.width) < 0.1) line.cut = Math.max(line.cut ?? 0, box.right);
       }
     }
-    /** The left and the width of what is selected, line by line. Parts that touch are one. */
+    /** The line, the left and the width of what is selected. Parts that touch are one. */
     const selectedIn = (from, to) => {
       const boxes = nodes.flatMap(({ node, base }) => {
         const [start, end] = [from, to].map((at) => Math.min(Math.max(at - base, 0), node.data.length));
         const { ascent } = fonts[elements.indexOf(node.parentElement)];
         return start === end ? [] : [...rangeOf(node, start, end).getClientRects()].filter((box) => box.width > 0)
-          .map((box) => ({ line: Math.round((box.top + ascent / 1000) * 4), left: box.left, right: box.right }));
+          .map((box) => ({ line: lines.findIndex(({ baseline }) => Math.abs(baseline - milli(box.top) - ascent) < 500), left: box.left, right: box.right }));
       });
       boxes.sort((a, b) => a.line - b.line || a.left - b.left);
       const parts = [];
       for (const box of boxes) {
         const last = parts.at(-1);
-        if (last && Math.abs(last.line - box.line) < 2 && box.left - last.right < 0.04) last.right = Math.max(last.right, box.right);
+        if (last && last.line === box.line && box.left - last.right < 0.04) last.right = Math.max(last.right, box.right);
         else parts.push({ ...box });
       }
-      return parts.map(({ left, right }) => [milli(left), milli(right - left)]);
+      return parts.map(({ line, left, right }) => [line, milli(left), milli(right - left)]);
     };
     // Where the letters of a line reach into another one, Chromium takes the one that is drawn last.
-    const isApart = elements.length === 1 && parseFloat(getComputedStyle(root).lineHeight) * 1000 >= fonts[0].ascent + fonts[0].descent;
+    const isApart = elements.length === 1 && (lineHeight === 'normal' || parseFloat(lineHeight) * 1000 >= fonts[0].ascent + fonts[0].descent);
     // Where white space sticks out of a line, Chromium does not look for the part from left to right.
     const { whiteSpace } = getComputedStyle(root);
     const isOdd = isMixed && whiteSpace === 'pre-wrap';
@@ -313,8 +319,9 @@ export function askChromium(executable, cases) {
 }
 
 /** One line for each text, so that a change is easy to read. */
-const format = ({ browser, texts }) => `{
+const format = ({ browser, questions, texts }) => `{
   "browser": ${JSON.stringify(browser)},
+  "questions": ${JSON.stringify(questions)},
   "texts": [
 ${texts.map((text) => `    ${JSON.stringify(text)}`).join(',\n')}
   ]
@@ -328,9 +335,15 @@ function main() {
     process.exit(2);
   }
   const browser = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
+  const major = (name) => /(\d+)\./.exec(name)?.[1];
+  if (rest.includes('--check') && major(browser) !== major(loadRecord().browser)) {
+    // Chromium 161 has another least width for a tab, for example.
+    console.error(`FAIL: the record is from ${loadRecord().browser}, and this is ${browser}. Compare it with scripts/compare-text.mjs --chromium`);
+    process.exit(1);
+  }
   const cases = recordedCases();
   const answers = askChromium(executable, cases);
-  const record = { browser, texts: cases.map((test, i) => ({ ...test, ...answers[i] })) };
+  const record = { browser, questions: questionsHash(cases), texts: cases.map((test, i) => ({ ...test, ...answers[i] })) };
   if (!rest.includes('--check')) {
     fs.writeFileSync(path.join(REPO_ROOT, RECORD_PATH), format(record));
     console.log(`ok: recorded ${cases.length} texts from ${browser}`);

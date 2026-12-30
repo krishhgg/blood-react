@@ -19,7 +19,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
 import { encodeCase, isRightToLeft, randomCase, spansOf, styleOf, textsOf } from './text-cases.mjs';
-import { askChromium, loadRecord, recordedCases } from './text-chromium.mjs';
+import { askChromium, loadRecord, questionsHash, recordedCases } from './text-chromium.mjs';
 import { buildProgram, execute } from './tree-check.mjs';
 import { WasmProgram } from './wasm-program.mjs';
 
@@ -34,6 +34,9 @@ const TOLERANCE_OF_LINE = 16;
 
 /** The same for a text in one line, which can have many parts. */
 const TOLERANCE_OF_ALL = 250;
+
+/** The recorded texts in which a line or a tab exactly fits its space. */
+const FITTING = ['random 139'];
 
 /** One line for each text. */
 export function runProgram(program, inputs) {
@@ -97,9 +100,9 @@ function isSamePlace(text, a, b) {
  */
 const hasHyphenAtBorder = (text) => textsOf(text).some((each) => each.text[0] === '-' || (isRightToLeft(text) && each.text.includes('-')));
 
-/** Whether the parts of a selection are the same, each with its left and its width. */
+/** Whether the parts of a selection are the same, each with its line, its left and its width. */
 const areNear = (text, found, expected) => found.length === expected.length
-  && expected.every(([left, width], i) => isNear(found[i][0], left, toleranceOfLine(text, left)) && isNear(found[i][1], width, toleranceOfLine(text, left + width)));
+  && expected.every(([line, left, width], i) => found[i][0] === line && isNear(found[i][1], left, toleranceOfLine(text, left)) && isNear(found[i][2], width, toleranceOfLine(text, left + width)));
 
 /**
  * Whether a line is cut where Chromium does it. That can only be seen inside of a part with one span, one
@@ -108,7 +111,7 @@ const areNear = (text, found, expected) => found.length === expected.length
  */
 function isSameCut(text, { cuts, lines }, line, expected) {
   const cut = cuts.find(([at]) => at === line);
-  if (isRightToLeft(text) && styleOf(text)['white-space'] === 'break-spaces') return true;
+  if (isRightToLeft(text) && styleOf(text)['white-space'] === 'break-spaces' && lines.length > 1) return true;
   if (text.style.includes('max-lines') && line + 1 === lines.length && lines[line][1] > 0) return true;
   if (expected === undefined) return cut === undefined || !/^[ -~][!-~]$/.test(contentOf(text).slice(cut[2] - 1, cut[2] + 1));
   return cut !== undefined && isNear(cut[1], expected, toleranceOf(expected));
@@ -134,8 +137,9 @@ export function differenceOf(text, line) {
     if (wrongCut >= 0) return `at ${width} px, line ${wrongCut}: expected a cut at ${lines[wrongCut][4]}, found ${JSON.stringify(found.answers[i].cuts)}`;
     const wrong = found.answers[i].points.findIndex((at, j) => !isSamePlace(text, at, points[j][2]));
     if (wrong >= 0) return `at ${width} px, point ${points[wrong].slice(0, 2)}: expected ${points[wrong][2]}, found ${found.answers[i].points[wrong]}`;
-    const wrongRange = ranges.findIndex(([,, parts], j) => !areNear(text, found.answers[i].ranges[j], parts));
-    if (wrongRange >= 0) return `at ${width} px, range ${JSON.stringify(ranges[wrongRange])}: found ${JSON.stringify(found.answers[i].ranges[wrongRange])}`;
+    const selected = found.answers[i].ranges.map((parts) => parts.map(([line, ...rest]) => [seen.indexOf(all[line]), ...rest]));
+    const wrongRange = ranges.findIndex(([,, parts], j) => !areNear(text, selected[j], parts));
+    if (wrongRange >= 0) return `at ${width} px, range ${JSON.stringify(ranges[wrongRange])}: found ${JSON.stringify(selected[wrongRange])}`;
   }
   return null;
 }
@@ -163,14 +167,17 @@ function isAtEdge(program, text) {
   });
 }
 
-/** Compares texts with the lines they should have. Returns whether all agree. */
-function compare(program, texts, lines) {
+/**
+ * Compares texts with the lines they should have. Returns whether all agree. `known` has the only texts that
+ * may exactly fit their space, if it is given.
+ */
+function compare(program, texts, lines, known) {
   let failed = 0;
   const edges = [];
   for (const [i, text] of texts.entries()) {
     const difference = differenceOf(text, lines[i]);
     if ((text.refused ?? null) !== null ? difference === `refused ${text.refused}` : difference === null) continue;
-    if (isAtEdge(program, text)) {
+    if ((known?.includes(text.name) ?? true) && isAtEdge(program, text)) {
       edges.push(text.name);
       continue;
     }
@@ -184,10 +191,11 @@ function compare(program, texts, lines) {
 
 /** The recorded texts, if they are still the ones that `text-cases.mjs` gives. */
 function expectedTexts() {
-  const { texts } = loadRecord();
+  const { texts, questions } = loadRecord();
   const cases = recordedCases();
   const isSame = texts.length === cases.length && cases.every((test, i) => Object.keys(test).every((key) => JSON.stringify(test[key]) === JSON.stringify(texts[i][key])));
   if (!isSame) throw new Error('the record has other texts; run scripts/text-chromium.mjs');
+  if (questions !== questionsHash(cases)) throw new Error('the page asks something else than for the record; run scripts/text-chromium.mjs');
   return texts;
 }
 
@@ -220,7 +228,7 @@ const countOf = (texts) => {
 function compareRecorded(program, write) {
   const texts = expectedTexts();
   const lines = runProgram(program, texts.map(encode));
-  if (!compare(program, texts, lines)) return false;
+  if (!compare(program, texts, lines, FITTING)) return false;
   const source = fixtureSource(texts, lines);
   const file = path.join(REPO_ROOT, FIXTURE_PATH);
   if (write) {
@@ -300,6 +308,8 @@ function main() {
     wasm: { type: 'boolean', default: false },
     measure: { type: 'boolean', default: false },
   } });
+  const [first, seeds] = [Number(values.first), Number(values.seeds)];
+  if (!Number.isSafeInteger(first) || !(Number.isSafeInteger(seeds) && seeds > 0)) throw new Error('--first and --seeds take whole numbers');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'text-check-'));
   try {
     const build = (wasm) => buildProgram(dir, { wasm }, 'text_check');
@@ -307,7 +317,7 @@ function main() {
     if (values.measure) return measure(program, build(true));
     const agrees = values.wasm ? compareWasm(program, build(true))
       : values.chromium === undefined ? compareRecorded(program, values.write)
-        : compareLive(program, values.chromium, Number(values.first), Number(values.seeds));
+        : compareLive(program, values.chromium, first, seeds);
     if (!agrees) process.exitCode = 1;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

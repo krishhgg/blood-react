@@ -103,6 +103,7 @@ priv fn line_end(paragraph: Paragraph, first: u64, width: i64) -> u64 {
     let x: i64 = 0
     for i in first..paragraph.segments.len() {
         let segment = paragraph.segments[i]
+        if segment.starts_line && i > first { break }
         let (visible, spaces) = widths_at(paragraph, segment, x)
         if !fits(x + visible, width) { break }
         if fits(x + visible + segment.hyphen.to_i64(), width) { end = i + 1 }
