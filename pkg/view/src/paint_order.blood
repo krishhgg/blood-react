@@ -17,7 +17,7 @@ priv fn sort_layers(mut maker: Maker) {
     }
 }
 
-priv fn paint<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
+priv fn paint<P: Drawn + breact.layout.Source>(mut maker: Maker, mut page: P, scrolls: Scrolls, layout: breact.layout.Layout, mut scene: breact.scene.Scene) {
     maker.turns.clear()
     start(mut maker, 0)
     while !maker.turns.is_empty() {
@@ -30,7 +30,7 @@ priv fn paint<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout
                 maker.turns[last].phase = .Below
             }
             .Below => {
-                if turn.layer < atom.to && maker.layers[turn.layer].z < 0 { next_layer(mut maker, page, mut scene, last) } else { maker.turns[last].phase = .Blocks }
+                if turn.layer < atom.to && maker.layers[turn.layer].z < 0 { next_layer(mut maker, scrolls, mut scene, last) } else { maker.turns[last].phase = .Blocks }
             }
             .Blocks => {
                 let next = atom.blocks.first
@@ -51,12 +51,12 @@ priv fn paint<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, layout
                 maker.turns[last].draw = draw.next
                 match draw.what {
                     .Atom(other) => start(mut maker, other),
-                    .Content(placed) => push_content(maker, page, layout, mut scene, placed),
+                    .Content(placed) => push_content(mut maker, mut page, layout, mut scene, placed),
                     .Box(_) => {}
                 }
             }
             .Above => {
-                if turn.layer < atom.to { next_layer(mut maker, page, mut scene, last) } else { maker.turns.truncate(last) }
+                if turn.layer < atom.to { next_layer(mut maker, scrolls, mut scene, last) } else { maker.turns.truncate(last) }
             }
         }
     }
@@ -67,12 +67,12 @@ priv fn start(mut maker: Maker, atom: u32) {
     maker.turns.push(Turn { atom, layer })
 }
 
-priv fn next_layer<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, mut scene: breact.scene.Scene, turn: u64) {
+priv fn next_layer(mut maker: Maker, scrolls: Scrolls, mut scene: breact.scene.Scene, turn: u64) {
     let layer = maker.layers[maker.turns[turn].layer]
     maker.turns[turn].layer += 1
     match layer.what {
         .Atom(atom) => start(mut maker, atom),
-        .Bars(scroller) => push_bars(page, mut maker.scrollers[scroller.to_u64()], mut scene),
+        .Bars(scroller) => push_bars(scrolls, mut maker.scrollers[scroller.to_u64()], mut scene),
     }
 }
 
@@ -94,12 +94,14 @@ priv fn push_box<P: Drawn + breact.layout.Source>(maker: Maker, page: P, layout:
     }))
 }
 
-priv fn push_content<P: Drawn + breact.layout.Source>(maker: Maker, page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, index: u32) {
+priv fn push_content<P: Drawn + breact.layout.Source>(mut maker: Maker, mut page: P, layout: breact.layout.Layout, mut scene: breact.scene.Scene, index: u32) {
     let placed = maker.placed[index.to_u64()]
     let bounds = maker.bounds[placed.inner.to_u64()]
     if is_nothing(bounds) { return }
     let content = layout.content_box(page, placed.at)
     let rect = breact.scene.Rect { x: stored(placed.inner_x + content.x.to_i64()), y: stored(placed.inner_y + content.y.to_i64()), width: content.width, height: content.height }
     let visible = breact.scene.Rect { x: stored(bounds.left), y: stored(bounds.top), width: stored(bounds.right - bounds.left), height: stored(bounds.bottom - bounds.top) }
-    page.draw(placed.at, ContentPlace { group: placed.inner, rect, visible }, mut scene)
+    let place = ContentPlace { group: placed.inner, rect, visible }
+    maker.contents.push((placed.at, place))
+    page.draw(placed.at, place, mut scene)
 }
