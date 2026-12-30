@@ -68,7 +68,7 @@ pub fn Field.new(mut words: breact.text.Words, editor: breact.text.Editor, look:
     let made = made_of(editor, look, width, height)
     let (layout, placeholder) = lay_out(mut words, made)
     let field = Field { layout, scroll: (0, 0), placeholder, made, width, height, seen: seen_of(editor, look), since: now }
-    if look.is_focused { field.reveal(editor) }
+    if look.is_focused { field.reveal(editor, true) }
     field
 }
 
@@ -76,6 +76,7 @@ pub fn Field.new(mut words: breact.text.Words, editor: breact.text.Editor, look:
 pub fn Field.update(mut field: Field, mut words: breact.text.Words, editor: breact.text.Editor, look: FieldLook, width: i64, height: i64, now: i64) needs { breact.text.Shaper } {
     let made = made_of(editor, look, width, height)
     let is_other = made != field.made
+    let is_edited = made.text != field.made.text
     if is_other {
         let (layout, placeholder) = lay_out(mut words, made)
         field.layout = layout
@@ -92,7 +93,7 @@ pub fn Field.update(mut field: Field, mut words: breact.text.Words, editor: brea
     // Without the focus, a line shows its start.
     if !look.is_focused && !editor.is_multiline { field.scroll = (0, 0) }
     let _ = field.scroll_by(0, 0)
-    if look.is_focused { field.reveal(editor) }
+    if look.is_focused { field.reveal(editor, !is_edited) }
 }
 
 priv fn made_of(editor: breact.text.Editor, look: FieldLook, width: i64, height: i64) -> Made {
@@ -113,17 +114,16 @@ priv fn seen_of(editor: breact.text.Editor, look: FieldLook) -> Seen {
     Seen { anchor: editor.anchor, caret: editor.caret, is_active: look.is_focused && look.is_window_focused }
 }
 
-/// How wide the text is, in whole px as browsers say it.
 priv fn Field.text_width(field: Field) -> i64 {
     let widest: i64 = 0
     for line in field.layout.lines.lines { widest = std.num.max(widest, line.width) }
-    (widest + PX / 2) / PX * PX
+    widest
 }
 
-/// How far the text can be scrolled.
+/// How far the text can be scrolled. Browsers round its width.
 priv fn Field.most(field: Field) -> (i64, i64) {
     let down = if field.made.is_multiline { field.layout.lines.height - field.height } else { 0 }
-    (std.num.max(field.text_width() - field.width, 0), std.num.max(down, 0))
+    (std.num.max((field.text_width() + PX / 2) / PX * PX - field.width, 0), std.num.max(down, 0))
 }
 
 /// Scrolls the text as far as it goes. Returns whether it moved.
@@ -136,20 +136,21 @@ pub fn Field.scroll_by(mut field: Field, x: i64, y: i64) -> bool {
 }
 
 /// Scrolls to where the end of the selection is that moves. All of the text can be selected from where one is.
-priv fn Field.reveal(mut field: Field, editor: breact.text.Editor) {
+/// As in Chrome, a caret that was moved out of the box goes to its middle, and one that typing or a selection took
+/// there only as far as it has to.
+priv fn Field.reveal(mut field: Field, editor: breact.text.Editor, is_moved: bool) {
     let (first, last) = editor.selection()
     let has_range = first != last
     if has_range && first == 0 && last == editor.text.len() { return }
     let caret = field.caret_in_text(editor)
     let (x, y) = (caret.x.to_i64(), caret.y.to_i64())
-    let (left, top) = (seen_from(field.scroll.0, x, caret.width.to_i64(), field.width, has_range), seen_from(field.scroll.1, y, caret.height.to_i64(), field.height, has_range))
+    let (left, top) = (seen_from(field.scroll.0, x, caret.width.to_i64(), field.width, is_moved && !has_range), seen_from(field.scroll.1, y, caret.height.to_i64(), field.height, is_moved && !has_range))
     let _ = field.scroll_by(left - field.scroll.0, top - field.scroll.1)
 }
 
-/// Where the visible part starts so that something is in it. As in Chrome, a caret that was outside goes to the middle.
-/// One that was cut off, or that a selection follows, moves only as far as it has to.
-priv fn seen_from(start: i64, from: i64, length: i64, size: i64, has_range: bool) -> i64 {
-    if !has_range && (from + length <= start || from >= start + size) { return (from + length / 2 - size / 2) / PX * PX }
+/// Where the visible part starts so that something is in it.
+priv fn seen_from(start: i64, from: i64, length: i64, size: i64, to_middle: bool) -> i64 {
+    if to_middle && (from + length <= start || from >= start + size) { return (from + length / 2 - size / 2) / PX * PX }
     if from < start || length > size { from } else if from + length > start + size { from + length - size } else { start }
 }
 
@@ -244,7 +245,9 @@ priv fn Field.selected(field: Field, from: u64, to: u64) -> Vec<breact.text.Sele
         if from >= end || to < end || end > field.made.text.len() || number + 1 == lines.len() || start == end { continue }
         // Its last letter is the one before the line end, and an empty line has none.
         let x = field.layout.paragraph.place(field.layout.lines, field.layout.align, breact.text.Caret { at: end, side: .Before }).x
-        found.push(breact.text.Selected { line: number.to_u32(), x, width: field.made.span.space.to_i64() })
+        // Chrome takes all of the last device px, which can be half a px.
+        let right = (x + field.made.span.space.to_i64() + PX / 2 - 1) / (PX / 2) * (PX / 2)
+        found.push(breact.text.Selected { line: number.to_u32(), x, width: right - x })
     }
     found
 }

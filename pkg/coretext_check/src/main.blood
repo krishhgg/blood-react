@@ -1,5 +1,5 @@
 /// Test program: says how wide and how high texts are with the fonts of this Mac, or draws them.
-/// `scripts/compare-coretext.mjs` runs it and compares the answers with Chrome.
+/// `scripts/compare-coretext.mjs` and `scripts/compare-fields.mjs` run it and compare the answers with Chrome.
 namespace breact.coretext_check
 
 /// Each line has the families, the size and the `letter-spacing` in 1/1000 px, the weight, and a text. The answer
@@ -7,9 +7,15 @@ namespace breact.coretext_check
 ///
 /// If a line also has the scale in thousandths, the colors of the text and of the ground, 1 for plain glyphs, and a
 /// width and a height in device px, the answer is a picture: B, G, R, A for each px. The text starts 10 CSS px from the left.
+///
+/// After a first line `fields`, the other lines are for `draw_fields`.
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks } {
+    provide { breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer } {
+        if input.starts_with("fields\n") {
+            draw_fields(input[7..input.len()])?
+            return 0
+        }
         let words = breact.text.Words.new()
         for line in input.lines() {
             let fields = line.split("\t")
