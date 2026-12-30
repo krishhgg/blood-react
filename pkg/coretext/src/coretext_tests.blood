@@ -102,6 +102,20 @@ test "fallback fonts and emoji are named" {
 }
 
 @target(os: "macos")
+test "emoji without a font of the list are those of browsers" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let named = shape(breact.text.Shaper.font(request("Menlo, Apple Color Emoji", 16_000)), "😀", false)
+        let found = shape(breact.text.Shaper.font(request("system-ui", 16_000)), "a😀b😀", false)
+        assert found.clusters[1].advance == named.clusters[0].advance && found.clusters[3].advance == named.clusters[0].advance
+        let (here, there) = (breact.text.Shaper.metrics(found.clusters[1].metrics), breact.text.Shaper.metrics(named.clusters[0].metrics))
+        assert here.ascent == there.ascent && here.descent == there.descent
+        // A sign that is a letter for the system stays one.
+        let heart = shape(breact.text.Shaper.font(request("system-ui", 16_000)), "❤", false)
+        assert breact.text.Shaper.metrics(heart.clusters[0].metrics).ascent != there.ascent
+    }
+}
+
+@target(os: "macos")
 test "a weight changes the width, also between the named ones" {
     provide { CoreText, Fonts.Opened, Shaper } {
         for family in ["system-ui", "Helvetica Neue"] {

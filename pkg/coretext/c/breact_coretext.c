@@ -315,6 +315,34 @@ void breact_coretext_metrics(uint64_t handle, uint32_t number, int32_t *out, siz
 
 /* ---------- Shaping ---------- */
 
+static CTLineRef line_in(CFAttributedStringRef string, CFDictionaryRef options) {
+    CTTypesetterRef typesetter = CTTypesetterCreateWithAttributedStringAndOptions(string, options);
+    CTLineRef line = typesetter ? CTTypesetterCreateLine(typesetter, CFRangeMake(0, 0)) : 0;
+    if (typesetter) CFRelease(typesetter);
+    return line;
+}
+
+/* As a fallback of its own font, the system takes emoji for its menus, which are wider and as low as a letter. Browsers
+ * take the usual ones. Returns whether there was something to change in the string. */
+static int take_usual_emoji(CTLineRef line, CFMutableAttributedStringRef string) {
+    int has_changed = 0;
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
+        CTRunRef run = CFArrayGetValueAtIndex(runs, i);
+        CTFontRef used = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        if (!used || !(CTFontGetSymbolicTraits(used) & kCTFontTraitColorGlyphs)) continue;
+        CFStringRef name = CTFontCopyPostScriptName(used);
+        if (CFEqual(name, CFSTR(".AppleColorEmojiUI"))) {
+            CTFontRef usual = CTFontCreateWithName(CFSTR("AppleColorEmoji"), CTFontGetSize(used), 0);
+            CFAttributedStringSetAttribute(string, CTRunGetStringRange(run), kCTFontAttributeName, usual);
+            CFRelease(usual);
+            has_changed = 1;
+        }
+        CFRelease(name);
+    }
+    return has_changed;
+}
+
 static CTLineRef line_of(CFStringRef text, Font font, int is_right_to_left, int has_ligatures) {
     int32_t level = is_right_to_left ? 1 : 0, ligatures = has_ligatures ? 1 : 0;
     CFNumberRef level_number = CFNumberCreate(0, kCFNumberSInt32Type, &level);
@@ -323,14 +351,18 @@ static CTLineRef line_of(CFStringRef text, Font font, int is_right_to_left, int 
     const void *values[] = {font.font, ligatures_number};
     CFDictionaryRef attributes = CFDictionaryCreate(0, names, values, 2, &kCFTypeDictionaryKeyCallBacks,
                                                     &kCFTypeDictionaryValueCallBacks);
-    CFAttributedStringRef string = CFAttributedStringCreate(0, text, attributes);
+    CFMutableAttributedStringRef string = CFAttributedStringCreateMutable(0, 0);
+    CFAttributedStringReplaceString(string, CFRangeMake(0, 0), text);
+    CFAttributedStringSetAttributes(string, CFRangeMake(0, CFStringGetLength(text)), attributes, 1);
     const void *option_names[] = {kCTTypesetterOptionForcedEmbeddingLevel, kCTTypesetterOptionAllowUnboundedLayout};
     const void *option_values[] = {level_number, kCFBooleanTrue};
     CFDictionaryRef options = CFDictionaryCreate(0, option_names, option_values, 2, &kCFTypeDictionaryKeyCallBacks,
                                                  &kCFTypeDictionaryValueCallBacks);
-    CTTypesetterRef typesetter = CTTypesetterCreateWithAttributedStringAndOptions(string, options);
-    CTLineRef line = typesetter ? CTTypesetterCreateLine(typesetter, CFRangeMake(0, 0)) : 0;
-    if (typesetter) CFRelease(typesetter);
+    CTLineRef line = line_in(string, options);
+    if (line && take_usual_emoji(line, string)) {
+        CFRelease(line);
+        line = line_in(string, options);
+    }
     CFRelease(options);
     CFRelease(string);
     CFRelease(attributes);
