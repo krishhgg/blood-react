@@ -1,14 +1,14 @@
 /** Turns the text of one CSS value into a wire value of `style/v1/contract.json`. */
 
 import { calc } from '@csstools/css-calc';
-import { color } from '@csstools/css-color-parser';
+import { ColorNotation, color, type ColorData } from '@csstools/css-color-parser';
 import {
   isFunctionNode, isTokenNode, isWhitespaceNode, isCommentNode, parseComponentValue, parseListOfComponentValues,
   type ComponentValue, type TokenNode,
 } from '@csstools/css-parser-algorithms';
 import {
   NumberType, isTokenComma, isTokenDelim, isTokenDimension, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
-  isTokenWhitespace, tokenize,
+  isTokenWhitespace, tokenize, type CSSToken,
 } from '@csstools/css-tokenizer';
 import { STYLE_PROPERTIES, STYLE_WIDE_KEYWORDS } from '../../../style/v1/constants.js';
 
@@ -186,16 +186,18 @@ function evaluate(text: string): Quantity {
     throw noForm(text);
   }
   if (isTokenNode(node)) return writtenNumber(node);
-  checkMath(node);
+  checkMath(node.tokens(), LENGTHS);
   const result = calc(forCalc(node.toString()), { precision: 17, toCanonicalUnits: true });
   const { value, unit } = readResult(result, text);
+  // The font size can be 0, and then sign(1em) is 0 and not 1.
+  if (unit !== 'em' && node.tokens().some(token => unitOf(token) === 'em')) throw new Unsupported('V1 cannot calculate with em here');
   const finite = Number.isNaN(value) ? 0 : intoFinite(value);
   const decimal = String(withoutNoise(finite, 14));
   return { value: finite, decimal, factor: PX['px']!, unit, isCalculated: true, isInteger: false };
 }
 
 function writtenNumber({ value: token }: TokenNode): Quantity {
-  if (!isTokenNumber(token) && !isTokenPercentage(token) && !isTokenDimension(token)) throw new Error('not a number');
+  if (!isNumericToken(token)) throw new Error('not a number');
   const written = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit.toLowerCase();
   const isLength = Object.hasOwn(PX, written);
   const factor = isLength ? PX[written]! : PX['px']!;
@@ -204,24 +206,29 @@ function writtenNumber({ value: token }: TokenNode): Quantity {
   return { value: intoFinite(token[4].value), decimal, factor, unit: isLength ? 'px' : written, isCalculated: false, isInteger };
 }
 
+const LENGTHS = [...Object.keys(PX), 'em'];
+/** In a color a length only occurs in a comparison such as `sign(1px)`. */
+const UNITS_IN_COLORS = [...Object.keys(PX), 'deg', 'grad', 'rad', 'turn'];
+
 /** `calc` takes any unit, even `fr` and the one of `1px-2`, and signs without spaces. CSS does not. */
-function checkMath(node: ComponentValue): void {
-  const tokens = node.tokens();
+function checkMath(tokens: readonly CSSToken[], units: readonly string[]): void {
   const isSpaceAt = (i: number) => tokens[i] !== undefined && isTokenWhitespace(tokens[i]);
   tokens.forEach((token, i) => {
     const isSign = isTokenDelim(token) && /^[+-]$/.test(token[4].value);
     if (isSign && !(isSpaceAt(i - 1) && isSpaceAt(i + 1))) throw new Unsupported(`${token[4].value} needs a space on both sides`);
-    const unit = isTokenDimension(token) ? token[4].unit.toLowerCase() : 'em';
-    if (unit !== 'em' && !Object.hasOwn(PX, unit)) throw new Unsupported(`V1 has no unit ${unit} here`);
+    const unit = unitOf(token);
+    if (unit !== undefined && !units.includes(unit)) throw new Unsupported(`V1 has no unit ${unit} here`);
   });
 }
 
-const isNumeric = (node: ComponentValue): boolean =>
-  isTokenNode(node) && (isTokenNumber(node.value) || isTokenPercentage(node.value) || isTokenDimension(node.value));
+const unitOf = (token: CSSToken): string | undefined => isTokenDimension(token) ? token[4].unit.toLowerCase() : undefined;
+
+const isNumericToken = (token: CSSToken) => isTokenNumber(token) || isTokenPercentage(token) || isTokenDimension(token);
+const isNumeric = (node: ComponentValue): boolean => isTokenNode(node) && isNumericToken(node.value);
 
 /** `rem` in px, and a number too large for a double as the largest one: in CSS `1e999px * 0` is 0 and not NaN. */
 const forCalc = (text: string): string => tokenize({ css: text }).map(token => {
-  if (!isTokenNumber(token) && !isTokenPercentage(token) && !isTokenDimension(token)) return token[1];
+  if (!isNumericToken(token)) return token[1];
   const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit;
   // The comment keeps the number apart from one before it: in -1+1rem the sign belongs to the second.
   if (unit.toLowerCase() === 'rem') return `/**/${intoFinite(token[4].value * ROOT_FONT_SIZE_PX)}px`;
@@ -249,15 +256,27 @@ function readResult(result: string, text: string): { value: number; unit: string
 }
 
 function translateColor(text: string): Rgba {
-  // The relative color brings every color space to sRGB and leaves the channels unclamped.
-  const node = parseComponentValue(tokenize({ css: `color(from ${text.trim()} srgb r g b / alpha)` }));
-  const parsed = node && color(node);
+  const tokens = tokenize({ css: text });
+  checkMath(tokens, UNITS_IN_COLORS);
+  // In CSS `1e999 * 0` is 0, and for `color` it is NaN.
+  if (tokens.some(token => isNumericToken(token) && !Number.isFinite(token[4].value))) throw noForm(text);
+  const own = parseColor(text);
+  // The relative color brings every other color space to sRGB and leaves the channels unclamped.
+  // Going through it, a channel that is far too large would change the others.
+  const parsed = own && IN_SRGB.has(own.colorNotation) ? own : parseColor(`color(from ${text.trim()} srgb r g b / alpha)`);
   if (!parsed || typeof parsed.alpha !== 'number') {
     if (/currentcolor/i.test(text)) throw new Unsupported('V1 has no currentcolor with an alpha or in a mix');
     throw noForm(text);
   }
   const [red, green, blue] = parsed.channels;
   return [channelByte(red), channelByte(green), channelByte(blue), channelByte(parsed.alpha)];
+}
+
+const IN_SRGB = new Set([ColorNotation.HEX, ColorNotation.RGB, ColorNotation.sRGB]);
+
+function parseColor(css: string): ColorData | undefined {
+  const node = parseComponentValue(tokenize({ css }));
+  return node && color(node) || undefined;
 }
 
 /** A channel written as `none` counts as 0. */

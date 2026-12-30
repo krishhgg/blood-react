@@ -248,6 +248,7 @@ test('utilities of the app', async () => {
     @utility strong { --number: 6px !important; --number: 7px; width: var(--number); }
     @utility unset { --number: initial; width: var(--number, 8px); height: var(--number); }
     @utility parent { --number: inherit; width: var(--number, 8px); }
+    @utility aside { --tw-aside: 2px !important; height: 5px; }
     @utility nested { --other: var(--number); --number: 9px; width: var(--other); }`);
   assert.deepEqual(values('cut', own), { display: ['enum', 4], 'max-lines': ['int32', 2], width: ['milli_px', 5000] });
   assert.deepEqual(values('uncut', own), { display: ['enum', 3], 'max-lines': ['enum', 1001] });
@@ -262,6 +263,8 @@ test('utilities of the app', async () => {
   // Without a number of lines there is no clamp, and the box stays.
   for (const name of ['line-clamp-[none]', 'line-clamp-[-1]']) assert.ok(reasons(name).includes('-webkit-box-orient is not planned'), name);
   assert.deepEqual(reasons('line-clamp-3!'), Array(4).fill('V1 has no !important'));
+  assert.deepEqual(reasons('leading-6!'), Array(2).fill('V1 has no !important'));
+  assert.deepEqual([width('aside'), reasons('aside', own)], [[['height', 5000]], ['V1 has no !important']]);
   assert.deepEqual(width('local'), [['width', 5000]]);
   // The theme stands on the root element and doesn't see the other value.
   assert.deepEqual(width('root'), [['width', 3000]]);

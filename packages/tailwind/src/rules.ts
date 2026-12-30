@@ -103,6 +103,8 @@ function collectBlocks(nodes: readonly CssNode[], selector: string, at: readonly
 
 type UnplacedRule = Omit<StyleRule, 'order'>;
 type Context = Pick<Variables, 'theme' | 'initial'>;
+const NO_IMPORTANT = 'V1 has no !important';
+
 type Report = (declaration: Declaration, reason: string) => void;
 
 function translateBlock(
@@ -139,11 +141,12 @@ function translateDeclarations(
     const { property, value, important } = declaration;
     if (property.startsWith('--')) {
       if (!property.startsWith('--tw-')) report(declaration, 'V1 has no CSS variables');
+      else if (important) report(declaration, NO_IMPORTANT);
       else if (own.length === declarations.length) report(declaration, 'it only sets a variable for other classes to read');
       continue;
     }
     if (important) {
-      report(declaration, 'V1 has no !important');
+      report(declaration, NO_IMPORTANT);
       continue;
     }
     if (isLineClamp && (property === 'display' || property === '-webkit-box-orient')) continue;
