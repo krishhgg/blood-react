@@ -89,6 +89,12 @@ test('shorthands', () => {
 test('font families', () => {
   assert.deepEqual(values('font-["Open_Sans",Arial_Black,serif]'), { 'font-family': ['string', '"Open Sans", Arial Black, serif'] });
   assert.deepEqual(values(String.raw`[font-family:\33_a]`), { 'font-family': ['string', '"3a"'] });
+  // In browsers every character outside of ASCII can be part of a name.
+  for (const name of ['My©Font', 'x®', 'a\u00a0b', '©\\2a', '\u{1f600}']) {
+    const string = name.replace('\\2a', '*');
+    assert.deepEqual(values(`[font-family:'${name}']`), { 'font-family': ['string', `"${string}"`] });
+    assert.deepEqual(values(`hover:[font-family:${name}]`), { 'font-family': ['string', string === name ? name : `"${string}"`] });
+  }
 });
 
 test('conditions', () => {
@@ -288,6 +294,7 @@ test('variables of the theme that Tailwind writes', async () => {
   assert.deepEqual(values('w-[var(--size,3px)]', called), { width: ['milli_px', 16000] });
   assert.deepEqual(values('w-brand', called), { width: ['milli_px', 12000] });
   assert.deepEqual(values('bg-half', called), { 'background-color': ['color_rgba8', [255, 0, 0, 128]] });
+  assert.deepEqual(values('w-(--©)', await loadTranslator('@theme { --©: 5px; }')), { width: ['milli_px', 5000] });
   // The browser does not have these, as Tailwind reads `1*var` as the name of a function.
   const missing = ['[z-index:VAR(--number)]', String.raw`[z-index:v\61r(--number)]`, `[z-index:var(/*'*/--number/*'*/)]`, 'z-(--hidden)', 'tight', '[z-index:max(var(--tw-leading,1),VAR(--number))]'];
   for (const name of missing) assert.deepEqual(reasons(name, own), ['Tailwind does not see that the class uses --number'], name);

@@ -73,6 +73,7 @@ test('every value is accepted by the contract', () => {
     ['font-family', '-apple-system,\n  "Segoe UI"', 'string', '-apple-system, "Segoe UI"'],
     ['font-family', String.raw`"a\"b"`, 'string', `'a"b'`],
     ['grid-template-rows', 'repeat(2,minmax(0,1fr))', 'int32', 2],
+    ['grid-template-rows', 'repeat(/**/2 /*,*/ , minmax(0/**/, 1fr)/**/)', 'int32', 2], ['width', 'calc(1px /**/+/**/ 2px)', 'milli_px', 3000],
   ];
   for (const [css, text, kind, value] of cases) {
     assert.deepEqual(translateValue(css, text), { kind, value }, `${css}: ${text}`);
@@ -95,7 +96,7 @@ test('values without a form give a reason', () => {
   ];
   // JavaScript makes the Kelvin sign a k and takes the no-break space off. In CSS both are part of a name.
   cases.push(['display', 'bloc\u212a'], ['color', 'blac\u212a'], ['color', 'o\u212alab(1 0 0)'], ['color', 'color-mix(in o\u212alab, red, blue)'],
-    ['display', 'block\u00a0'], ['color', 'red\u00a0'], ['width', '5px\u00a0'], ['width', '\ufeffauto']);
+    ['width', 'calc(1px/**/+ 2px)'], ['grid-template-rows', 'repeat(2, minmax(0, 1/**/fr))'], ['display', 'block\u00a0'], ['color', 'red\u00a0'], ['width', '5px\u00a0'], ['width', '\ufeffauto']);
   for (const [css, text] of cases) assert.throws(() => translateValue(css, text), Unsupported, `${css}: ${text}`);
 });
 

@@ -7,7 +7,7 @@ import {
   type ComponentValue, type TokenNode,
 } from '@csstools/css-parser-algorithms';
 import {
-  NumberType, isTokenComma, isTokenDelim, isTokenDimension, isTokenFunction, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
+  NumberType, isTokenComma, isTokenComment, isTokenDelim, isTokenDimension, isTokenEOF, isTokenFunction, isTokenIdent, isTokenNumber, isTokenPercentage, isTokenString,
   isTokenWhitespace, tokenize, type CSSToken,
 } from '@csstools/css-tokenizer';
 import { STYLE_PROPERTIES, STYLE_WIDE_KEYWORDS } from '../../../style/v1/constants.js';
@@ -62,20 +62,32 @@ const WIDE_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)
 /** Only for ASCII, as in CSS. JavaScript also turns the Kelvin sign into a k. */
 export const lowerCase = (text: string): string => text.replace(/[A-Z]+/g, letters => letters.toLowerCase());
 
+/**
+ * As in browsers, where every character outside of ASCII can be part of a name. The tokenizer follows a later
+ * draft, which leaves some out, such as U+00A9. An escape means the same and always is part of a name.
+ */
+export function tokensOf(text: string, onParseError?: () => void): CSSToken[] {
+  const css = text.replace(/\\?[^\0-\x7f]|\\[^]/gu, part => {
+    const code = part.codePointAt(part.length > 1 && part.startsWith('\\') ? 1 : 0)!;
+    return code < 0x80 ? part : `\\${code.toString(16)} `;
+  });
+  return tokenize({ css }, { onParseError });
+}
+
 export function parseList(text: string): ComponentValue[] {
   // Such as an open bracket, which also takes the CSS after the value.
   const onParseError = () => { throw new Unsupported(`${text} is not valid CSS`); };
-  return parseListOfComponentValues(tokenize({ css: text }, { onParseError }), { onParseError });
+  return parseListOfComponentValues(tokensOf(text, onParseError), { onParseError });
 }
 
 /** The name without escapes: spacing-1.5 and not spacing-1\.5. */
 export function identOf(css: string): string {
-  const [token] = tokenize({ css });
-  return token && isTokenIdent(token) && token[1] === css ? token[4].value : '';
+  const [token, end] = tokensOf(css);
+  return token && isTokenIdent(token) && end && isTokenEOF(end) ? token[4].value : '';
 }
 
 /** Writes words and names of functions without escapes, so that all later code can compare them. */
-export const withoutEscapes = (css: string): string => tokenize({ css }).map(token => {
+export const withoutEscapes = (css: string): string => tokensOf(css).map(token => {
   if (!isTokenIdent(token) && !isTokenFunction(token)) return token[1];
   return PLAIN_NAME.test(token[4].value) ? token[4].value + (isTokenFunction(token) ? '(' : '') : token[1];
 }).join('');
@@ -129,7 +141,8 @@ const wideKeyword = (name: 'inherit' | 'initial'): StyleValue => ({ kind: 'enum'
 const noForm = (text: string) => new Unsupported(`V1 has no form for ${text.trim()}`);
 
 function trackCount(text: string, range: Range): number {
-  const count = /^repeat\( *(\d+) *, *minmax\( *0(?:px)? *, *1fr *\) *\)$/.exec(text)?.[1];
+  const css = text.replace(/\/\*[^]*?\*\//g, ' ');
+  const count = /^repeat\( *(\d+) *, *minmax\( *0(?:px)? *, *1fr *\) *\)$/.exec(css)?.[1];
   if (count === undefined) throw new Unsupported('V1 only has repeat(N, minmax(0, 1fr)) for grid tracks');
   return intoRange(Number(count), range, false);
 }
@@ -236,7 +249,8 @@ function writtenNumber({ value: token }: TokenNode): Quantity {
 const UNITS = [...Object.keys(PX), 'deg', 'grad', 'rad', 'turn'];
 
 /** `calc` takes any unit, even `fr` and the one of `1px-2`, and signs without spaces. CSS does not. */
-function checkMath(tokens: readonly CSSToken[], units: readonly string[]): void {
+function checkMath(all: readonly CSSToken[], units: readonly string[]): void {
+  const tokens = all.filter(token => !isTokenComment(token));
   const isSpaceAt = (i: number) => tokens[i] !== undefined && isTokenWhitespace(tokens[i]);
   tokens.forEach((token, i) => {
     const isSign = isTokenDelim(token) && /^[+-]$/.test(token[4].value);
@@ -257,7 +271,7 @@ const isNumeric = (node: ComponentValue): boolean => isTokenNode(node) && isNume
  * Gives every length in px, so that round(1cm, 1px) rounds px and not cm.
  * For a number like 1e999, functions such as mod() give what the browser's largest number gives.
  */
-const forCalc = (text: string): string => tokenize({ css: text }).map(token => {
+const forCalc = (text: string): string => tokensOf(text).map(token => {
   if (!isNumericToken(token)) return token[1];
   const unit = isTokenNumber(token) ? '' : isTokenPercentage(token) ? '%' : token[4].unit;
   const isLength = Object.hasOwn(PX, lowerCase(unit));
@@ -275,21 +289,21 @@ function readResult(result: string, text: string): { value: number; unit: string
     const [, name = '', unit = ''] = special;
     return { value: name === 'NaN' ? NaN : name.startsWith('-') ? -Infinity : Infinity, unit };
   }
-  const node = parseComponentValue(tokenize({ css: result }));
+  const node = parseComponentValue(tokensOf(result));
   if (node && isTokenNode(node)) {
     const token = node.value;
     if (isTokenNumber(token)) return { value: token[4].value, unit: '' };
     if (isTokenPercentage(token)) return { value: token[4].value, unit: '%' };
     if (isTokenDimension(token)) return { value: token[4].value, unit: lowerCase(token[4].unit) };
   }
-  const units = new Set(tokenize({ css: result }).flatMap(token =>
+  const units = new Set(tokensOf(result).flatMap(token =>
     isTokenDimension(token) ? [lowerCase(token[4].unit)] : isTokenPercentage(token) ? ['%'] : []));
   if (units.size > 1) throw new Unsupported(`V1 cannot mix the units ${[...units].join(' and ')}`);
   throw noForm(text);
 }
 
 function translateColor(text: string): Rgba {
-  const tokens = tokenize({ css: text });
+  const tokens = tokensOf(text);
   const css = forCalc(withoutSpaces(text));
   checkMath(tokens, UNITS);
   const own = parseColor(css);
@@ -307,9 +321,7 @@ function translateColor(text: string): Rgba {
 const IN_SRGB = new Set([ColorNotation.HEX, ColorNotation.RGB, ColorNotation.sRGB]);
 
 function parseColor(css: string): ColorData | undefined {
-  // The Kelvin sign, which `color` takes for a k. No color has one.
-  if (css.includes('\u212a')) return undefined;
-  const node = parseComponentValue(tokenize({ css }));
+  const node = parseComponentValue(tokensOf(css));
   return node && color(node) || undefined;
 }
 

@@ -1,9 +1,9 @@
 /** Replaces `var()` in a value. */
 
 import { isFunctionNode, isSimpleBlockNode, isTokenNode, type ComponentValue, type FunctionNode } from '@csstools/css-parser-algorithms';
-import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon, tokenize } from '@csstools/css-tokenizer';
+import { isTokenComma, isTokenDelim, isTokenIdent, isTokenSemicolon } from '@csstools/css-tokenizer';
 import { EMPTY_VARIABLES, OTHER_VARIABLES } from './tailwind.js';
-import { Unsupported, identOf, isSpace, isWideKeyword, keywordOf, lowerCase, parseList, withoutEscapes } from './values.js';
+import { Unsupported, identOf, isSpace, isWideKeyword, keywordOf, lowerCase, parseList, tokensOf, withoutEscapes } from './values.js';
 
 export interface Variables {
   /** The value of a theme variable, by its name in the CSS. */
@@ -158,7 +158,7 @@ function checkSyntax(nodes: readonly ComponentValue[]): void {
 /** Joins two pieces of CSS. A comment keeps `12` and `px` from becoming one token, as they stay two in a browser. */
 function joinTokens(before: string, after: string): string {
   if (before === '' || after === '') return before + after;
-  const count = (css: string) => tokenize({ css }).length;
+  const count = (css: string) => tokensOf(css).length;
   // Each count has one token for the end.
   return count(before + after) === count(before) + count(after) - 1 ? before + after : `${before}/**/${after}`;
 }
