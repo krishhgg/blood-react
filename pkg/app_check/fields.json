@@ -806,7 +806,7 @@
       {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"nemow text","selection":[4,4],"placeholder":"","text_rect":[25000,265000,80000,30000]},
       {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,9],"placeholder":"","text_rect":[25000,313000,224000,94000],"has_focus":true,"scrolls":true}
     ]},
-    {"name": "pasted lines into a field of one line", "actions": [["key","a","KeyA",8,"all"],["key","c","KeyC",8,"copy"],["point",144,280],["press"],["release"],["key","a","KeyA",8,"all"],["key","v","KeyV",8,"paste"]], "written": ["keydown notes \"second\\nthird linefirst line\\n\" a meta","keydown notes \"second\\nthird linefirst line\\n\" c meta","blur notes \"second\\nthird linefirst line\\n\"","focus free \"nemow text\"","click free \"nemow text\"","keydown free \"nemow text\" a meta","keydown free \"nemow text\" v meta","change free \"second third linefirst line\""],  "nodes": [
+    {"name": "pasted lines into a field of one line", "actions": [["key","a","KeyA",8,"all"],["key","c","KeyC",8,"copy"],["key","ArrowUp","ArrowUp",8,"move","TextStart"],["key","ArrowRight","ArrowRight",0,"move","Right"],["key","ArrowRight","ArrowRight",0,"move","Right"],["key","ArrowRight","ArrowRight",0,"move","Right"],["point",144,280],["press"],["release"],["key","a","KeyA",8,"all"],["key","v","KeyV",8,"paste"]], "written": ["keydown notes \"second\\nthird linefirst line\\n\" a meta","keydown notes \"second\\nthird linefirst line\\n\" c meta","keydown notes \"second\\nthird linefirst line\\n\" ArrowUp meta","keydown notes \"second\\nthird linefirst line\\n\" ArrowRight","keydown notes \"second\\nthird linefirst line\\n\" ArrowRight","keydown notes \"second\\nthird linefirst line\\n\" ArrowRight","blur notes \"second\\nthird linefirst line\\n\"","focus free \"nemow text\"","click free \"nemow text\"","keydown free \"nemow text\" a meta","keydown free \"nemow text\" v meta","change free \"second third linefirst line\""],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"kind":"input","rect":[16000,16000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"NN","selection":[2,2],"placeholder":"","text_rect":[25000,17000,16000,30000]},
@@ -822,7 +822,43 @@
       {"kind":"div","rect":[16000,248000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"text":"one","rect":[16000,250000,24016,20000],"color":[0,0,0,255],"size":16,"weight":400},
       {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"second third linefirst line","selection":[27,27],"placeholder":"","text_rect":[25000,265000,216000,30000],"has_focus":true},
-      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[0,28],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
+      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,3],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
+    ]},
+    {"name": "Tab leaves the selection of a text area", "actions": [["key","Tab","Tab",0,"nothing"]], "written": ["keydown free \"second third linefirst line\" Tab","blur free \"second third linefirst line\"","focus notes \"second\\nthird linefirst line\\n\""],  "nodes": [
+      {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"kind":"input","rect":[16000,16000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"NN","selection":[2,2],"placeholder":"","text_rect":[25000,17000,16000,30000]},
+      {"kind":"input","rect":[16000,64000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"abxcd","selection":[5,5],"placeholder":"","text_rect":[25000,65000,40000,30000]},
+      {"kind":"input","rect":[16000,112000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"1245","selection":[4,4],"placeholder":"","text_rect":[25000,113000,32000,30000]},
+      {"kind":"div","rect":[16000,160000,768000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"kind":"input","rect":[16000,160000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"two","selection":[3,3],"placeholder":"Message","text_rect":[25000,161000,24000,30000]},
+      {"kind":"div","rect":[16000,200000,256000,48000],"fill":[255,255,255,255],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255],"scrolls":true},
+      {"kind":"div","rect":[16000,200000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"text":"hello","rect":[16000,202000,40016,20000],"color":[0,0,0,255],"size":16,"weight":400},
+      {"kind":"div","rect":[16000,224000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"text":"日本","rect":[16000,226000,16016,20000],"color":[0,0,0,255],"size":16,"weight":400},
+      {"kind":"div","rect":[16000,248000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"text":"one","rect":[16000,250000,24016,20000],"color":[0,0,0,255],"size":16,"weight":400},
+      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[27,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
+      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,3],"placeholder":"","text_rect":[25000,313000,224000,94000],"has_focus":true,"scrolls":true}
+    ]},
+    {"name": "Tab back selects all of a line", "actions": [["key","Tab","Tab",1,"nothing"]], "written": ["keydown notes \"second\\nthird linefirst line\\n\" Tab shift","blur notes \"second\\nthird linefirst line\\n\"","focus free \"second third linefirst line\""],  "nodes": [
+      {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"kind":"div","rect":[0,0,800000,600000],"fill":[241,245,249,255],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"kind":"input","rect":[16000,16000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"NN","selection":[2,2],"placeholder":"","text_rect":[25000,17000,16000,30000]},
+      {"kind":"input","rect":[16000,64000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"abxcd","selection":[5,5],"placeholder":"","text_rect":[25000,65000,40000,30000]},
+      {"kind":"input","rect":[16000,112000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"1245","selection":[4,4],"placeholder":"","text_rect":[25000,113000,32000,30000]},
+      {"kind":"div","rect":[16000,160000,768000,88000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"kind":"input","rect":[16000,160000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"two","selection":[3,3],"placeholder":"Message","text_rect":[25000,161000,24000,30000]},
+      {"kind":"div","rect":[16000,200000,256000,48000],"fill":[255,255,255,255],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255],"scrolls":true},
+      {"kind":"div","rect":[16000,200000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"text":"hello","rect":[16000,202000,40016,20000],"color":[0,0,0,255],"size":16,"weight":400},
+      {"kind":"div","rect":[16000,224000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"text":"日本","rect":[16000,226000,16016,20000],"color":[0,0,0,255],"size":16,"weight":400},
+      {"kind":"div","rect":[16000,248000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
+      {"text":"one","rect":[16000,250000,24016,20000],"color":[0,0,0,255],"size":16,"weight":400},
+      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[21,93,252,255],"value":"second third linefirst line","selection":[0,27],"placeholder":"","text_rect":[25000,265000,216000,30000],"has_focus":true},
+      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,3],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
     ]},
     {"name": "Tab selects all", "actions": [["point",144,32],["press"],["release"],["key","Tab","Tab",0,"nothing"]], "written": ["blur free \"second third linefirst line\"","focus upper \"NN\"","click upper \"NN\"","keydown upper \"NN\" Tab","blur upper \"NN\"","focus short \"abxcd\""],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
@@ -839,8 +875,8 @@
       {"text":"日本","rect":[16000,226000,16016,20000],"color":[0,0,0,255],"size":16,"weight":400},
       {"kind":"div","rect":[16000,248000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"text":"one","rect":[16000,250000,24016,20000],"color":[0,0,0,255],"size":16,"weight":400},
-      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[27,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
-      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[0,28],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
+      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[0,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
+      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,3],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
     ]},
     {"name": "Home", "actions": [["key","ArrowRight","ArrowRight",0,"move","Right"],["key","Home","Home",0,"nothing"]], "written": ["keydown short \"abxcd\" ArrowRight","keydown short \"abxcd\" Home"],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
@@ -857,8 +893,8 @@
       {"text":"日本","rect":[16000,226000,16016,20000],"color":[0,0,0,255],"size":16,"weight":400},
       {"kind":"div","rect":[16000,248000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"text":"one","rect":[16000,250000,24016,20000],"color":[0,0,0,255],"size":16,"weight":400},
-      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[27,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
-      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[0,28],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
+      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[0,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
+      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,3],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
     ]},
     {"name": "End", "actions": [["key","ArrowLeft","ArrowLeft",8,"move","LineLeft"],["key","End","End",0,"nothing"]], "written": ["keydown short \"abxcd\" ArrowLeft meta","keydown short \"abxcd\" End"],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
@@ -875,8 +911,8 @@
       {"text":"日本","rect":[16000,226000,16016,20000],"color":[0,0,0,255],"size":16,"weight":400},
       {"kind":"div","rect":[16000,248000,256000,24000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},
       {"text":"one","rect":[16000,250000,24016,20000],"color":[0,0,0,255],"size":16,"weight":400},
-      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[27,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
-      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[0,28],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
+      {"kind":"input","rect":[16000,264000,256000,32000],"fill":[255,255,255,255],"radius":4,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second third linefirst line","selection":[0,27],"placeholder":"","text_rect":[25000,265000,216000,30000]},
+      {"kind":"textarea","rect":[16000,312000,256000,96000],"fill":[255,255,255,255],"radius":0,"border":[1,1,1,1],"border_color":[144,161,185,255],"value":"second\nthird linefirst line\n","selection":[3,3],"placeholder":"","text_rect":[25000,313000,224000,94000],"scrolls":true}
     ]},
     {"name": "undo beyond the first change of a field", "actions": [["point",144,280],["press"],["release"],["key","z","KeyZ",8,"undo"],["key","z","KeyZ",8,"undo"],["key","z","KeyZ",8,"undo"],["key","z","KeyZ",9,"redo"],["key","z","KeyZ",9,"redo"],["key","z","KeyZ",9,"redo"]], "written": ["blur short \"abxcd\"","focus free \"second third linefirst line\"","click free \"second third linefirst line\"","keydown free \"second third linefirst line\" z meta","change free \"nemow text\"","keydown free \"nemow text\" z meta","change notes \"first line\\n\"","blur free \"nemow text\"","focus notes \"first line\\n\"","keydown notes \"first line\\n\" z meta","change notes \"first line\\nsecond\\nthird line\"","keydown notes \"first line\\nsecond\\nthird line\" z shift meta","change notes \"first line\\n\"","keydown notes \"first line\\n\" z shift meta","change notes \"second\\nthird linefirst line\\n\"","keydown notes \"second\\nthird linefirst line\\n\" z shift meta","change free \"second third linefirst line\"","blur notes \"second\\nthird linefirst line\\n\"","focus free \"second third linefirst line\""],  "nodes": [
       {"kind":"div","rect":[0,0,800000,600000],"fill":[0,0,0,0],"radius":0,"border":[0,0,0,0],"border_color":[0,0,0,255]},

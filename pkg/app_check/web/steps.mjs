@@ -150,7 +150,9 @@ const fieldSteps = [
   { name: 'notes: a line end over the selection', actions: key('Enter') },
   { name: 'notes: undo', actions: key('cmd+z') },
 
-  { name: 'pasted lines into a field of one line', actions: [...key('cmd+a'), ...key('cmd+c'), ...click('free'), ...key('cmd+a'), ...key('cmd+v')] },
+  { name: 'pasted lines into a field of one line', actions: [...key('cmd+a'), ...key('cmd+c'), ...key('cmd+ArrowUp'), ...key('ArrowRight', 3), ...click('free'), ...key('cmd+a'), ...key('cmd+v')] },
+  { name: 'Tab leaves the selection of a text area', actions: key('Tab') },
+  { name: 'Tab back selects all of a line', actions: key('shift+Tab') },
   { name: 'Tab selects all', actions: [...click('upper'), ...key('Tab')] },
   { name: 'Home', actions: [...key('ArrowRight'), ...key('Home')] },
   { name: 'End', actions: [...key('cmd+ArrowLeft'), ...key('End')] },
@@ -188,7 +190,7 @@ export const APPS = [
       Home: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 5 to 5, in Chromium .*0 to 0$/ },
       End: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 0 to 0, in Chromium .*5 to 5$/ },
       'undo beyond the first change of a field': {
-        what: UNDO_IN_FIELD, looks: /^field 1: "abxcd" from 0 to 0, |^field 5: "second\\nthird linefirst line\\n" from 0 to 28, |^event \d+: (none|(change|keydown) free .*), in Chromium /,
+        what: UNDO_IN_FIELD, looks: /^field 1: "abxcd" from 0 to 0, |^field 5: "second\\nthird linefirst line\\n" from 3 to 3, |^event \d+: (none|(change|keydown) free .*), in Chromium /,
       },
     },
   },
