@@ -9,7 +9,7 @@ priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
     let at = tree.first_child_at(breact.core.ROOT)
     while at != breact.core.NONE {
         let is_text = tree.kind_at(at) == breact.wire.NODE_KIND_TEXT
-        lines.push(if is_text { text_of(scene, tree.id_at(at)) } else { box_of(scene, tree.id_at(at)) })
+        lines.push(if is_text { text_of(scene, tree.id_at(at), tree.id_at(tree.parent_at(at))) } else { box_of(scene, tree.id_at(at)) })
         at = after(tree, at)
     }
     std.text.join(lines, "\n")
@@ -40,14 +40,15 @@ priv fn box_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
     "none"
 }
 
-/// The glyphs of the test font are numbered as their letters.
-priv fn text_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+/// The glyphs of the test font are numbered as their letters. The `…` of a line that is cut off belongs to the
+/// element around the string.
+priv fn text_of(scene: breact.scene.Scene, node: breact.wire.NodeId, parent: breact.wire.NodeId) -> str {
     let letters = ""
     let looks = ""
     let (left, top, right, bottom) = (std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN)
     for item in scene.items {
         let .Text(text) = item else { continue }
-        if text.node != node { continue }
+        if text.node != node && text.node != parent { continue }
         let (x, y) = scene.origin(text.group)
         let (size, spacing) = parts_of(text.font)
         for i in text.from.to_u64()..text.to.to_u64() {
