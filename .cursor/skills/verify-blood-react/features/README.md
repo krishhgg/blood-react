@@ -55,7 +55,7 @@ Keep internal implementation details out of the map. Name only user entry points
 - [Tailwind classes](./tailwind-classes.md) covers class names, themes, variants and what V1 cannot carry.
 - [Layout](./layout.md) covers where `pkg/layout` puts boxes, compared with Chromium, and what is laid out again after a change.
 - [Text](./text.md) covers white space, line breaks, sizes, alignment, directions, carets and selections of shaped text, compared with Chromium, and the kept words.
-- [View](./view.md) covers the resolved style of each node of a tree: its own values, what it inherits, and which nodes a commit changes.
+- [View](./view.md) covers what the host makes of a tree: the resolved style of each node, its box, and the answers to measures, also after random commits.
 - [Scene](./scene.md) covers what the host paints of a tree, in which order, what is cut off, and which box is under a point, compared with Chromium.
 - [Painting](./painting.md) covers how a scene of boxes, borders, clips, faded groups and glyphs becomes pixels with Metal, compared with a slow painter on the CPU.
 - [Wire V1 conformance](./wire-v1.md) covers generated constants, binary fixtures, TypeScript measurement and presentation frames, scheduler traces, commit rejection and abort ownership, resync and rebuild, new sizes and fonts, several roots with full queues, measurement ID collisions, completed text batches, sparse allocator snapshots, and native and VM decoder results.
