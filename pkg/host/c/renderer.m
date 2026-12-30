@@ -144,10 +144,20 @@ fragment float4 layer_px(float4 at [[position]], constant float &opacity [[buffe
 @implementation BreactAtlas
 @end
 
-@interface BreactRenderer : NSObject {
+@interface BreactShaders : NSObject {
 @public
     id<MTLDevice> device;
+    // `layer` is the last one, and nil if any could not be made.
     id<MTLRenderPipelineState> quads, glyphs, colorGlyphs, layer;
+}
+@end
+@implementation BreactShaders
+@end
+
+static uint32_t shaderSets;
+
+@interface BreactRenderer : NSObject {
+@public
     id<MTLTexture> layers[MAX_LAYERS];
     BreactAtlas *atlases[2];
     // The frame, and the buffer with it once a pass has made one.
@@ -177,20 +187,25 @@ static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> 
     return [device newRenderPipelineStateWithDescriptor:d error:nil];
 }
 
-static bool makePipelines(BreactRenderer *r, id<MTLDevice> device) {
-    if (r->device == device) return r->layer != nil;
-    r->device = device;
+// All windows of a device share one set, which stays. A virtual GPU keeps memory of each set that has drawn, also when
+// it is gone.
+static BreactShaders *shadersOf(id<MTLDevice> device) {
+    static BreactShaders *all;
+    if (all && all->device == device) return all;
+    all = [BreactShaders new];
+    all->device = device;
+    shaderSets++;
     NSError *error = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:SHADERS options:nil error:&error];
     if (!library) {
         NSLog(@"breact: the shaders do not compile: %@", error);
-        return false;
+        return all;
     }
-    r->quads = pipeline(device, library, @"quad_corner", @"quad_px");
-    r->glyphs = pipeline(device, library, @"sprite_corner", @"glyph_px");
-    r->colorGlyphs = pipeline(device, library, @"sprite_corner", @"color_glyph_px");
-    if (r->quads && r->glyphs && r->colorGlyphs) r->layer = pipeline(device, library, @"layer_corner", @"layer_px");
-    return r->layer != nil;
+    all->quads = pipeline(device, library, @"quad_corner", @"quad_px");
+    all->glyphs = pipeline(device, library, @"sprite_corner", @"glyph_px");
+    all->colorGlyphs = pipeline(device, library, @"sprite_corner", @"color_glyph_px");
+    if (all->quads && all->glyphs && all->colorGlyphs) all->layer = pipeline(device, library, @"layer_corner", @"layer_px");
+    return all;
 }
 
 static id<MTLTexture> makeTexture(id<MTLDevice> device, MTLPixelFormat format, NSUInteger width, NSUInteger height, MTLTextureUsage usage) {
@@ -201,13 +216,13 @@ static id<MTLTexture> makeTexture(id<MTLDevice> device, MTLPixelFormat format, N
 }
 
 // Copies the new glyphs into the texture, before anything of this frame reads it.
-static bool fillAtlas(BreactRenderer *r, BreactAtlas *atlas, id<MTLCommandBuffer> commands) {
+static bool fillAtlas(id<MTLDevice> device, BreactAtlas *atlas, id<MTLCommandBuffer> commands) {
     if (atlas->pixels.length == 0) return true;
     if (!atlas->texture) {
         MTLPixelFormat format = atlas->bytes == 4 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatR8Unorm;
-        atlas->texture = makeTexture(r->device, format, atlas->size, atlas->size, MTLTextureUsageShaderRead);
+        atlas->texture = makeTexture(device, format, atlas->size, atlas->size, MTLTextureUsageShaderRead);
     }
-    id<MTLBuffer> from = [r->device newBufferWithBytes:atlas->pixels.bytes length:atlas->pixels.length options:MTLResourceStorageModeShared];
+    id<MTLBuffer> from = [device newBufferWithBytes:atlas->pixels.bytes length:atlas->pixels.length options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> copy = atlas->texture && from ? [commands blitCommandEncoder] : nil;
     if (!copy) return false;
     const Part *parts = atlas->parts.bytes;
@@ -247,10 +262,11 @@ static MTLClearColor opaque(uint32_t rgba) {
 }
 
 static uint64_t drawFrame(BreactRenderer *r, id<MTLDevice> device, id<MTLCommandBuffer> commands, id<MTLTexture> target) {
-    if (!makePipelines(r, device)) return FAILED_SHADERS;
+    BreactShaders *shaders = shadersOf(device);
+    if (!shaders->layer) return FAILED_SHADERS;
     if (!r->buffer) r->buffer = [device newBufferWithBytes:r->tables.bytes length:r->tables.length options:MTLResourceStorageModeShared];
     if (!r->buffer) return FAILED_MEMORY;
-    for (int i = 0; i < 2; i++) if (!fillAtlas(r, r->atlases[i], commands)) return FAILED_MEMORY;
+    for (int i = 0; i < 2; i++) if (!fillAtlas(device, r->atlases[i], commands)) return FAILED_MEMORY;
     // Before the first pass, so that a frame is drawn as a whole or not at all.
     const Step *steps = r->steps.bytes;
     size_t count = r->steps.length / sizeof(Step), depth = 0;
@@ -277,14 +293,14 @@ static uint64_t drawFrame(BreactRenderer *r, id<MTLDevice> device, id<MTLCommand
             [pass endEncoding];
             depth--;
             pass = startPass(r, commands, depth ? r->layers[depth - 1] : view, MTLLoadActionLoad, MTLClearColorMake(0, 0, 0, 0));
-            [pass setRenderPipelineState:r->layer];
+            [pass setRenderPipelineState:shaders->layer];
             [pass setVertexBytes:step->bounds length:sizeof step->bounds atIndex:1];
             [pass setFragmentBytes:&step->opacity length:sizeof step->opacity atIndex:0];
             [pass setFragmentTexture:r->layers[depth] atIndex:0];
             [pass drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         } else {
             size_t table = step->kind == DRAW_QUADS ? 0 : r->spritesAt;
-            [pass setRenderPipelineState:step->kind == DRAW_QUADS ? r->quads : step->kind == DRAW_GLYPHS ? r->glyphs : r->colorGlyphs];
+            [pass setRenderPipelineState:step->kind == DRAW_QUADS ? shaders->quads : step->kind == DRAW_GLYPHS ? shaders->glyphs : shaders->colorGlyphs];
             if (step->kind != DRAW_QUADS) [pass setFragmentTexture:r->atlases[step->kind == DRAW_COLOR_GLYPHS]->texture atIndex:0];
             [pass setVertexBuffer:r->buffer offset:table atIndex:1];
             [pass setFragmentBuffer:r->buffer offset:table atIndex:1];
@@ -385,3 +401,6 @@ void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t lengt
     out[3] = r->format;
     out[4] = r->failed ? r->failed : atomic_exchange(&r->gpuFailed, false) ? FAILED_GPU : FAILED_NONE;
 }
+
+// For tests: how often the shaders were made.
+uint32_t breact_host_drive_shader_sets(void) { return shaderSets; }
