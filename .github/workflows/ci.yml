@@ -283,6 +283,9 @@ jobs:
       - name: Painted boxes, clips and groups against the recorded pictures of Chromium
         run: node scripts/compare-paint.mjs
 
+      - name: Boxes under a point against the recorded ones of Chromium
+        run: node scripts/compare-scene.mjs
+
       - name: Scheduler and lane in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood
 
