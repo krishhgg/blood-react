@@ -133,21 +133,21 @@ function lineOf(each, scale) {
     ...each.padding.map(px), Number(each.isFocused), Number(each.hasWindow), bytes(each.from), bytes(each.to), each.text.replaceAll('\n', '↵'), each.placeholder, each.composed].join('\t');
 }
 
-/** How many px are more than 2 of 255 away from Chrome, if ours is moved down by `shift`, and the largest step. */
-function compare(ours, theirs, scale, shift) {
+/** How many px are more than 2 of 255 away from Chrome, and the largest step. */
+function compare(ours, theirs, scale) {
   const [width, height] = [WIDTH * scale, HEIGHT * scale];
   let [count, most] = [0, 0];
-  for (let y = Math.max(shift, 0); y < Math.min(height, height + shift); y++) {
+  for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       let step = 0;
       for (let channel = 0; channel < 3; channel++) {
-        step = Math.max(step, Math.abs(ours[((y - shift) * width + x) * 4 + channel] - theirs.pixels[(y * width + x) * theirs.size + 2 - channel]));
+        step = Math.max(step, Math.abs(ours[(y * width + x) * 4 + channel] - theirs.pixels[(y * width + x) * theirs.size + 2 - channel]));
       }
       if (step > 2) count++;
       most = Math.max(most, step);
     }
   }
-  return { count, most, shift };
+  return { count, most };
 }
 
 /** Both as one picture without colors that are not theirs, for eyes. */
@@ -184,22 +184,17 @@ async function main() {
       const found = asked.map((each, k) => {
         const ours = all.subarray(at, at + size);
         at += size;
-        let best = compare(ours, theirs[i][k], scale, 0);
-        // At 2x, Chrome rounds the ascent to half CSS px, and we to whole ones.
-        for (const shift of scale === 2 ? [-1, 1, -2, 2] : []) {
-          const other = compare(ours, theirs[i][k], scale, shift);
-          if (other.count < best.count) best = other;
-        }
+        const best = compare(ours, theirs[i][k], scale);
         if (pairs && best.count > 0) writePair(path.join(pairs, `${scale}x-${k}.ppm`), ours, theirs[i][k], scale);
         return best;
       });
       for (const way of new Set(asked.map((each) => each.way))) {
         const places = asked.keys().filter((k) => asked[k].way === way).toArray();
         const different = places.filter((k) => found[k].count > 0);
-        console.log(`${way} at ${scale}x: ${places.length - different.length} of ${places.length} fields have the pixels of Chrome, ${places.filter((k) => found[k].shift !== 0).length} of all after moving them up or down`);
+        console.log(`${way} at ${scale}x: ${places.length - different.length} of ${places.length} fields have the pixels of Chrome`);
         for (const k of different) {
           const changed = Object.entries(asked[k]).filter(([name, value]) => name !== 'way' && JSON.stringify(value) !== JSON.stringify(PLAIN[name]));
-          console.log(`  ${k}: ${found[k].count} px, at most ${found[k].most}, moved by ${found[k].shift}: ${JSON.stringify(Object.fromEntries(changed))}`);
+          console.log(`  ${k}: ${found[k].count} px, at most ${found[k].most}: ${JSON.stringify(Object.fromEntries(changed))}`);
         }
         wrong += different.length;
       }
