@@ -395,7 +395,7 @@ function check(hex, places, rested) {
     const measured = [x_milli, y_milli, width_milli, height_milli];
     must(status === wire.MEASURE_STATUS_OK && measured.join() === place.join(), `${index}:${gen} is measured at ${measured} and shown at ${place}, in ${around(node)}`);
   }
-  const error = errors.find(each => each.error !== onPurpose);
+  const error = errors.find(({ error: found }) => found !== onPurpose && found?.cause !== onPurpose);
   if (error) throw error.error;
   console.log('checked');
 }

@@ -33,7 +33,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock } fail
         // With room for two events only, so that some have to wait.
         let lane = breact.core.LaneConfig { slots: 2, events: 2 }
         let runtime = breact.js.Runtime.start(breact.js.Config { lane, wake: Loop.wake(), wake_arg: WAKE_ARG })?
-        let size = breact.wire.Size { width_milli: 200_000, height_milli: 100_000, dpi_scale_milli: 2_000 }
+        let size = breact.wire.Size { width_milli: 200_000, height_milli: 200_000, dpi_scale_milli: 2_000 }
         let session = Session { page: breact.page.Page.open(runtime, 1, size) }
         runtime.run_source("app.js", script.view_of().to_vec())
         let problem = check(mut session, runtime)
@@ -46,12 +46,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock } fail
 
 /// Returns what went wrong, or an empty string.
 priv fn check(mut session: Session, runtime: breact.js.Runtime) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
-    if !session.run_until(runtime, "clicks:0,frames:0,width:200") { return "the first frame shows '${shown(session)}'" }
+    if !session.run_until(runtime, "sent:,clicks:0,frames:0,width:200") { return "the first frame shows '${shown(session)}'" }
     if session.frames == 0 { return "there was no frame" }
     // Beside the button nothing happens.
-    session.click(runtime, 100, 50)
+    session.click(runtime, 100, 10)
     session.click(runtime, 10, 10)
-    if !session.run_until(runtime, "clicks:1,frames:0,width:200") { return "after a click it shows '${shown(session)}'" }
+    if !session.run_until(runtime, "sent:,clicks:1,frames:0,width:200") { return "after a click it shows '${shown(session)}'" }
     // More than fits into the lane at once, and faster than a display shows it.
     let (start, frames, ticks) = (std.sys.Clock.now() / 1_000, session.frames, session.ticks)
     for _ in 0..20 {
@@ -59,7 +59,7 @@ priv fn check(mut session: Session, runtime: breact.js.Runtime) -> str needs { s
         session.page.turn(runtime)
         session.count_frame()
     }
-    if !session.run_until(runtime, "clicks:21,frames:0,width:200") { return "after 20 fast clicks it shows '${shown(session)}'" }
+    if !session.run_until(runtime, "sent:,clicks:21,frames:0,width:200") { return "after 20 fast clicks it shows '${shown(session)}'" }
     let most = (std.sys.Clock.now() / 1_000 - start) / 8_000 + (session.ticks - ticks).to_u64() + 1
     if (session.frames - frames).to_u64() > most { return "20 fast clicks drew ${session.frames - frames} frames, and the display had time for $most" }
     let ticks = session.ticks
@@ -67,13 +67,15 @@ priv fn check(mut session: Session, runtime: breact.js.Runtime) -> str needs { s
     // when it sees the next key there.
     session.page.input(runtime, .KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false })
     session.page.input(runtime, .KeyDown { key: "f", code: "KeyF", mods: 0, is_repeat: false })
-    if !session.run_until(runtime, "clicks:21,frames:3,width:200") { return "after animation frames it shows '${shown(session)}'" }
+    if !session.run_until(runtime, "sent:,clicks:21,frames:3,width:200") { return "after animation frames it shows '${shown(session)}'" }
     if session.ticks < ticks + 3 { return "three animation frames came with ${session.ticks - ticks} frames of the display" }
     // The app measures, so a new size goes through JavaScript.
-    session.page.resize(runtime, breact.wire.Size { width_milli: 300_000, height_milli: 100_000, dpi_scale_milli: 2_000 })
-    if !session.run_until(runtime, "clicks:21,frames:3,width:300") { return "after a new size it shows '${shown(session)}'" }
+    session.page.resize(runtime, breact.wire.Size { width_milli: 300_000, height_milli: 200_000, dpi_scale_milli: 2_000 })
+    if !session.run_until(runtime, "sent:,clicks:21,frames:3,width:300") { return "after a new size it shows '${shown(session)}'" }
     let hidden = check_hidden(mut session, runtime)
     if hidden != "" { return hidden }
+    let typing = check_typing(mut session, runtime)
+    if typing != "" { return typing }
     let problem = check_rest(mut session, runtime)
     if problem != "" { return problem }
     session.page.close(runtime)
@@ -99,17 +101,79 @@ priv fn check_hidden(mut session: Session, runtime: breact.js.Runtime) -> str ne
     if session.frames != frames { return "a hidden window drew ${session.frames - frames} frames" }
     if session.page.wants_frames(runtime) { return "a hidden window asks for frames of the display" }
     session.page.set_hidden(false)
-    if !session.run_until(runtime, "clicks:22,frames:6,width:300") { return "after it was hidden it shows '${shown(session)}'" }
+    if !session.run_until(runtime, "sent:,clicks:22,frames:6,width:300") { return "after it was hidden it shows '${shown(session)}'" }
     ""
 }
 
 priv fn commits(runtime: breact.js.Runtime) -> u64 { runtime.call { mut lane => lane.thread().roots()[0].root.state().applied_commit } }
+
+/// The user types faster than React answers, into fields that change the text.
+priv fn check_typing(mut session: Session, runtime: breact.js.Runtime) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
+    let rest = "clicks:22,frames:6,width:300"
+    // Upper case. The letters show before React has seen them.
+    session.click(runtime, 100, 30)
+    if !session.run_to(runtime, { _now => !runtime.wants_frame() }) { return "there is no rest before typing" }
+    let commit = commits(runtime)
+    session.type_letters(runtime, "ab")
+    let _ = Loop.sleep(FRAME_MS)
+    session.page.frame(runtime)
+    if commits(runtime) == commit && shown(session) != "absent:,$rest" { return "typed letters wait for React: '${shown(session)}'" }
+    session.type_letters(runtime, "cdefgh")
+    if !session.run_until(runtime, "ABCDEFGHsent:,$rest") { return "upper case shows '${shown(session)}'" }
+    // The caret stays where the user types.
+    for _ in 0..3 { session.page.input(runtime, .Edit(.Move { by: .Left, extends: false })) }
+    session.type_letters(runtime, "xyz")
+    if !session.run_until(runtime, "ABCDEXYZFGHsent:,$rest") { return "in the middle it shows '${shown(session)}'" }
+    if session.caret() != 8 { return "the caret went to ${session.caret()}" }
+    session.page.input(runtime, .Edit(.Delete(.Back)))
+    session.page.input(runtime, .Edit(.Delete(.Back)))
+    if !session.run_until(runtime, "ABCDEXFGHsent:,$rest") { return "after deleting it shows '${shown(session)}'" }
+    // Only digits, and at most five letters.
+    session.click(runtime, 100, 50)
+    session.type_letters(runtime, "1a2b3c")
+    if !session.run_until(runtime, "ABCDEXFGH123sent:,$rest") { return "digits show '${shown(session)}'" }
+    session.click(runtime, 100, 70)
+    session.type_letters(runtime, "abcdefgh")
+    if !session.run_until(runtime, "ABCDEXFGH123abcdesent:,$rest") { return "five letters show '${shown(session)}'" }
+    // Enter sends and clears. What is typed after it is not of the old text.
+    session.click(runtime, 100, 90)
+    session.type_letters(runtime, "hello")
+    session.page.input(runtime, .KeyDown { key: "Enter", code: "Enter", mods: 0, is_repeat: false })
+    session.page.input(runtime, .Edit(.NewLine))
+    session.page.input(runtime, .KeyUp { key: "Enter", code: "Enter", mods: 0 })
+    session.type_letters(runtime, "you")
+    if !session.run_until(runtime, "ABCDEXFGH123abcdeyousent:hello,$rest") { return "after Enter it shows '${shown(session)}'" }
+    if session.caret() != 3 { return "after Enter the caret went to ${session.caret()}" }
+    // Nothing comes back later. The caret blinks as long as a field has the focus.
+    session.click(runtime, 100, 10)
+    let problem = check_rest(mut session, runtime)
+    if problem != "" { return problem }
+    if shown(session) != "ABCDEXFGH123abcdeyousent:hello,$rest" { return "in the end it shows '${shown(session)}'" }
+    ""
+}
+
+/// Without a pause, as a program types.
+priv fn Session.type_letters(mut session: Session, runtime: breact.js.Runtime, text: str) needs { std.sys.Clock, breact.text.Shaper } {
+    for i in 0..text.len() {
+        let letter = text[i..i + 1].clone()
+        session.page.input(runtime, .KeyDown { key: letter.clone(), code: letter.clone(), mods: 0, is_repeat: false })
+        session.page.input(runtime, .Insert { text: letter.clone(), replaces: .None })
+        session.page.input(runtime, .KeyUp { key: letter.clone(), code: letter.clone(), mods: 0 })
+    }
+}
+
+/// 99 if no field takes text.
+priv fn Session.caret(session: Session) -> u32 { if session.page.text_target() is .Some(target) { target.selection.to } else { 99 } }
 
 /// Nothing may wake a window in which nothing happens.
 priv fn check_rest(mut session: Session, runtime: breact.js.Runtime) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
     // React may still finish something.
     let quiet = 0u32
     for _ in 0..50 {
+        if session.page.wants_frames(runtime) {
+            let _ = Loop.sleep(FRAME_MS)
+            session.page.frame(runtime)
+        }
         session.page.turn(runtime)
         if session.page.next_turn().is_none() && !session.page.wants_frames(runtime) && Loop.sleep(100) == 0 { quiet += 1 } else { quiet = 0 }
         if quiet == 3 { return "" }

@@ -497,3 +497,19 @@ test "the fields of a rebuilt tree are other ones" {
         assert !(on.view.shown.fields.all.any { entry => entry.editor.marked.is_some() })
     }
 }
+
+test "a commit can move the caret and leave the text" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(25, 5))
+        on.input(insert("s"))
+        assert selected(on) == (4, 4)
+        let ops = Ops {}
+        op_value(mut ops, 1, 2, "ones two", 1)
+        on.commit(ops)
+        on.draw()
+        assert selected(on) == (1, 1)
+        on.input(insert("!"))
+        assert value_of(on, 1) == "o!nes two"
+    }
+}

@@ -7,13 +7,13 @@ import { openReact } from '../react-host.mjs';
 
 /**
  * `packages` are those of `loadReact`. `fieldsOf` gives what the record keeps of an element's props.
- * All elements are views, and all strings are texts. The host must have mounted root 1. An element with the prop
+ * An `input` is a text field, all other elements are views, and all strings are texts. The host must have mounted root 1. An element with the prop
  * `focusable` can have the focus.
  */
 export function openBridgeRoot(packages, { fieldsOf, onAccepted = () => {}, onEvent = () => {}, onResize = () => {}, onClose = failOnClose }) {
   const place = (parent, node, before) => record.insertBefore(parent, node, before);
   const { React, createRoot, flushSync } = openReact(packages, major => ({
-    createInstance: (_type, props) => record.createNode(wire.NODE_KIND_VIEW, fieldsOf(props), props.focusable === true),
+    createInstance: (type, props) => record.createNode(type === 'input' ? wire.NODE_KIND_INPUT : wire.NODE_KIND_VIEW, fieldsOf(props), props.focusable === true),
     createTextInstance: text => record.createNode(wire.NODE_KIND_TEXT, { text }),
     appendInitialChild: (parent, node) => place(parent, node),
     prepareForCommit() { bridge.beginCommit(); return null; },
