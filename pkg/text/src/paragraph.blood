@@ -72,8 +72,6 @@ priv struct Stop {
 @derive(Copy, Eq)
 priv enum SegmentEnd {
     Soft
-    /// Shows a hyphen if the line ends here.
-    Hyphen
     Newline
     Text
 }
@@ -90,7 +88,7 @@ priv struct Segment {
     /// Without the white space, and only that. Both are 0 if there is a tab, which depends on its place.
     width: i64
     space_width: i64
-    /// Shown if the line ends here.
+    /// The width of the hyphen that a soft hyphen before the white space shows if the line ends here, or 0.
     hyphen: i32
 }
 
@@ -102,6 +100,13 @@ priv struct Fallback {
     metrics: u32
 }
 
+/// A span without a stop. It counts for the line of this stop.
+@derive(Copy)
+priv struct EmptySpan {
+    stop: u32
+    span: u32
+}
+
 pub struct Paragraph {
     pub content: Content
     pub spans: Vec<Span>
@@ -109,6 +114,7 @@ pub struct Paragraph {
     priv segments: Vec<Segment> = []
     priv metrics: Vec<Metrics>
     priv fallbacks: Vec<Fallback> = []
+    priv empty_spans: Vec<EmptySpan> = []
     /// In the order of the text. Empty if the shaper gives none, as in a browser.
     priv glyphs: Vec<PlacedGlyph> = []
     /// What the text does not have, but its lines can end in. There is a hyphen for each font.
@@ -124,6 +130,7 @@ pub struct Paragraph {
 pub fn Paragraph.new(move content: Content, move spans: Vec<Span>, move metrics: Vec<Metrics>, clusters: [Cluster]) -> Paragraph {
     let paragraph = Paragraph { content, spans, metrics }
     find_stops(mut paragraph)
+    place_empty_spans(mut paragraph)
     give_advances(mut paragraph, clusters)
     find_segments(mut paragraph)
     paragraph
@@ -146,11 +153,24 @@ priv fn find_stops(mut paragraph: Paragraph) {
         let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
         while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at { run += 1 }
         if starts {
-            let kind = kind_of(char.c, white_space)
+            // One with a carriage return before it is in the same cluster.
+            let is_newline = char.c == 13 && at + 1 < length && paragraph.content.text.byte(at + 1) == 10
+            let kind = if is_newline { StopKind.Newline } else { kind_of(char.c, white_space) }
             let Run { span, level, .. } = paragraph.content.runs[run]
             paragraph.stops.push(Stop { at: at.to_u32(), advance: 0, span, kind, level, can_break: can_break && wraps(white_space) })
         }
         at += char.len
+    }
+}
+
+/// As in Chromium, an empty span stays on the line of what is before it, but not after a line end in the text.
+priv fn place_empty_spans(mut paragraph: Paragraph) {
+    let stop: u64 = 0
+    for i in 0..paragraph.content.empty.len() {
+        let Run { from, span, .. } = paragraph.content.empty[i]
+        while stop < paragraph.stops.len() && paragraph.stops[stop].at < from { stop += 1 }
+        let is_after = stop > 0 && paragraph.stops[stop - 1].kind != .Newline
+        paragraph.empty_spans.push(EmptySpan { stop: (if is_after { stop - 1 } else { stop }).to_u32(), span })
     }
 }
 
@@ -214,7 +234,7 @@ priv fn find_segments(mut paragraph: Paragraph) {
     for next in 1..count + 1 {
         let is_newline = paragraph.stops[next - 1].kind == .Newline
         if next < count && !is_newline && !paragraph.stops[next].can_break && !breaks_spaces(paragraph, next) { continue }
-        let end: SegmentEnd = if is_newline { .Newline } else if next == count { .Text } else if is_soft_hyphen(paragraph, next - 1) { .Hyphen } else { .Soft }
+        let end: SegmentEnd = if is_newline { .Newline } else if next == count { .Text } else { .Soft }
         paragraph.segments.push(segment_of(paragraph, from, next, end))
         from = next
     }
@@ -226,8 +246,6 @@ priv fn breaks_spaces(paragraph: Paragraph, next: u64) -> bool {
     let char = char_at(paragraph, next - 1)
     char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE
 }
-
-priv fn is_soft_hyphen(paragraph: Paragraph, stop: u64) -> bool { char_at(paragraph, stop) == SOFT_HYPHEN }
 
 priv fn char_at(paragraph: Paragraph, stop: u64) -> u32 {
     std.text.decode_char(paragraph.content.text, paragraph.stops[stop].at.to_u64()).c
@@ -241,13 +259,22 @@ priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) ->
         if !(kind is .Space | .WideSpace | .Newline) && !(kind is .Tab && hangs_tabs) { break }
         spaces -= 1
     }
-    let segment = Segment { from: from.to_u32(), spaces: spaces.to_u32(), to: to.to_u32(), end, has_tab: false, width: 0, space_width: 0, hyphen: 0 }
+    let is_hyphen = end == .Soft && spaces > from && char_at(paragraph, spaces - 1) == SOFT_HYPHEN
+    let segment = Segment {
+        from: from.to_u32(),
+        spaces: spaces.to_u32(),
+        to: to.to_u32(),
+        end,
+        has_tab: false,
+        width: 0,
+        space_width: 0,
+        hyphen: if is_hyphen { paragraph.spans[paragraph.stops[spaces - 1].span.to_u64()].hyphen } else { 0 },
+    }
     for i in from..to { segment.has_tab = segment.has_tab || paragraph.stops[i].kind == .Tab }
     if !segment.has_tab {
         segment.width = width_between(paragraph, from, spaces, 0)
         segment.space_width = width_between(paragraph, spaces, to, 0)
     }
-    if end is .Hyphen { segment.hyphen = paragraph.spans[paragraph.stops[to - 1].span.to_u64()].hyphen }
     segment
 }
 

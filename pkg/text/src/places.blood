@@ -73,7 +73,7 @@ priv fn visible_end(paragraph: Paragraph, line: Line) -> u64 {
 /// The parts of a line from left to right.
 priv fn pieces_of(paragraph: Paragraph, lines: Lines, line: Line, align: Align) -> Vec<Piece> {
     let pieces = pieces_in_text(paragraph, line)
-    if line.hyphen > 0 { pieces[pieces.len() - 1].hyphen = line.hyphen }
+    if line.hyphen > 0 { for piece in mut pieces { if piece.to == line.spaces.to_u64() { piece.hyphen = line.hyphen } } }
     reorder(mut pieces)
     let x = line_left(paragraph, lines, line, align)
     for piece in mut pieces {
@@ -95,7 +95,7 @@ priv fn pieces_in_text(paragraph: Paragraph, line: Line) -> Vec<Piece> {
         let span = paragraph.stops[from].span
         let level = level_at(paragraph, from, spaces)
         let (to, start) = (from, x)
-        while to < end && paragraph.stops[to].span == span && level_at(paragraph, to, spaces) == level {
+        while to < end && !(line.hyphen > 0 && to > from && to == line.spaces.to_u64()) && paragraph.stops[to].span == span && level_at(paragraph, to, spaces) == level {
             x += advance_at(paragraph, to, x)
             to += 1
         }
