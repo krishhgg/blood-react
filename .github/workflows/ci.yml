@@ -221,7 +221,13 @@ jobs:
           BREACT_PICTURES: ${{ runner.temp }}
         run: |
           demos/first-app/build.sh
-          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 -k "the first app" pkg/app
+          node packages/cli/dist/packages/cli/src/main.js build demos/first-app/test/full-list.tsx --out demos/first-app/dist/full-list.js
+          BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" blood test --timeout 60 -k "the first app" pkg/app
+
+      - name: The pictures of the first app against Chromium
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        run: node scripts/compare-window.mjs --save "$RUNNER_TEMP" "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "$RUNNER_TEMP"/{1-start,2-pressed,3-typed,4-scrolled,5-narrow}{,@2x}.png
 
       - name: The start command on the Mac
         if: runner.os == 'macOS' && !cancelled()
