@@ -27,10 +27,12 @@ priv fn is_right_to_left(found: Properties) -> bool { bidi_class(found) >= BIDI_
 /// A code point that is reserved for a pictograph.
 priv fn is_reserved_pictograph(found: Properties) -> bool { found.bits & 0x4000 != 0 }
 
-/// The UTF-16 length of the text up to a byte offset.
+/// The UTF-16 length of the text up to a byte offset. In the middle of a character it is the start of that one.
 pub fn utf16_offset(text: str, at: u64) -> u64 {
+    let end = std.num.min(at, text.len())
+    while end > 0 && end < text.len() && text.byte(end) & 0xC0 == 0x80 { end -= 1 }
     let units: u64 = 0
-    for i in 0..at {
+    for i in 0..end {
         // Each character counts at its first byte, and twice if it has four.
         let byte = text.byte(i)
         if byte & 0xC0 != 0x80 { units += if byte >= 0xF0 { 2 } else { 1 } }
