@@ -158,6 +158,7 @@ static uint32_t shaderSets;
 
 @interface BreactRenderer : NSObject {
 @public
+    id<MTLDevice> device;
     id<MTLTexture> layers[MAX_LAYERS];
     BreactAtlas *atlases[2];
     // The frame, and the buffer with it once a pass has made one.
@@ -170,6 +171,8 @@ static uint32_t shaderSets;
     // What the last pass saw.
     uint64_t passes, width, height, format, failed;
     _Atomic bool gpuFailed;
+    // For tests: why the next pass fails, or 0.
+    uint64_t driven;
 }
 @end
 
@@ -275,6 +278,13 @@ static MTLClearColor opaque(uint32_t rgba) {
 static uint64_t drawFrame(BreactRenderer *r, id<MTLDevice> device, id<MTLCommandBuffer> commands, id<MTLTexture> target) {
     BreactShaders *shaders = shadersOf(device);
     if (!shaders->layer) return FAILED_SHADERS;
+    if (target.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB) return FAILED_TARGET;
+    // What we have is on another GPU. After this error, everything is made again.
+    if (r->device && r->device != device) return FAILED_GPU;
+    r->device = device;
+    uint64_t driven = r->driven;
+    r->driven = FAILED_NONE;
+    if (driven) return driven;
     if (!r->buffer) r->buffer = [device newBufferWithBytes:r->tables.bytes length:r->tables.length options:MTLResourceStorageModeShared];
     if (!r->buffer) return FAILED_MEMORY;
     for (int i = 0; i < 2; i++) if (!fillAtlas(device, r->atlases[i], commands)) return FAILED_MEMORY;
@@ -341,14 +351,25 @@ static void drawPass(void *ctx, void *device, void *buffer, void *texture, uint3
     }
 }
 
-uint64_t breact_host_renderer_open(uint64_t host) {
-    BreactRenderer *r = [BreactRenderer new];
+// Forgets the frame, the glyphs and all errors.
+static void restart(BreactRenderer *r) {
+    r->device = nil;
+    for (int i = 0; i < MAX_LAYERS; i++) r->layers[i] = nil;
     for (int i = 0; i < 2; i++) {
         BreactAtlas *atlas = r->atlases[i] = [BreactAtlas new];
         atlas->bytes = i ? 4 : 1;
         atlas->pixels = [NSMutableData new];
         atlas->parts = [NSMutableData new];
     }
+    r->hasFrame = false;
+    r->buffer = nil;
+    r->failed = FAILED_NONE;
+    atomic_store(&r->gpuFailed, false);
+}
+
+uint64_t breact_host_renderer_open(uint64_t host) {
+    BreactRenderer *r = [BreactRenderer new];
+    restart(r);
     void *ctx = (void *)CFBridgingRetain(r);
     blood_mac_set_post_pass(host, drawPass, ctx);
     return (uint64_t)ctx;
@@ -360,13 +381,18 @@ void breact_host_renderer_close(uint64_t renderer, uint64_t host) {
     CFRelease((void *)renderer);
 }
 
+// After an error, the next frame comes with all glyphs again. What the GPU still draws keeps its resources.
+void breact_host_renderer_restart(uint64_t renderer) {
+    @autoreleasepool { restart((__bridge BreactRenderer *)(void *)renderer); }
+}
+
 // Takes over the glyphs of an atlas (0 for coverage, 1 for colors) that the renderer does not have.
 void breact_host_renderer_add_glyphs(uint64_t renderer, uint32_t which, uint32_t version, uint32_t size,
                                      const uint8_t *pixels, uint64_t length, const Part *parts, uint64_t count) {
     (void)length;
     @autoreleasepool {
         BreactAtlas *atlas = ((__bridge BreactRenderer *)(void *)renderer)->atlases[which];
-        if (atlas->version != version) {
+        if (atlas->version != version || atlas->size != size) {
             atlas->version = version;
             atlas->size = size;
             atlas->texture = nil;
@@ -402,7 +428,8 @@ void breact_host_renderer_set_frame(uint64_t renderer, uint32_t background, cons
     }
 }
 
-// What the last pass saw: passes so far, width, height, format, why it failed.
+// What the last pass saw: passes so far, width, height, format, why it failed. An error of the GPU comes later, and
+// stays until the renderer starts anew.
 void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t length) {
     BreactRenderer *r = (__bridge BreactRenderer *)(void *)renderer;
     if (length < 5) return;
@@ -410,7 +437,14 @@ void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t lengt
     out[1] = r->width;
     out[2] = r->height;
     out[3] = r->format;
-    out[4] = r->failed ? r->failed : atomic_exchange(&r->gpuFailed, false) ? FAILED_GPU : FAILED_NONE;
+    out[4] = r->failed ? r->failed : atomic_load(&r->gpuFailed) ? FAILED_GPU : FAILED_NONE;
+}
+
+// For tests: the next pass fails with this error, or for FAILED_GPU one that is already with the GPU.
+void breact_host_drive_fail(uint64_t renderer, uint32_t error) {
+    BreactRenderer *r = (__bridge BreactRenderer *)(void *)renderer;
+    if (error == FAILED_GPU) atomic_store(&r->gpuFailed, true);
+    else r->driven = error;
 }
 
 // For tests: how often the shaders were made.

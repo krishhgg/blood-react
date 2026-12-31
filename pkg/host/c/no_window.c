@@ -15,6 +15,9 @@ void breact_host_renderer_set_frame(uint64_t renderer, uint32_t background, cons
 }
 void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t length) { (void)renderer; (void)out; (void)length; }
 
+void breact_host_renderer_restart(uint64_t renderer) { (void)renderer; }
+void breact_host_drive_fail(uint64_t renderer, uint32_t error) { (void)renderer; (void)error; }
+
 void breact_host_view_prepare(void) {}
 uint64_t breact_host_view_open(uint64_t host) { (void)host; return 0; }
 void breact_host_view_close(uint64_t view) { (void)view; }

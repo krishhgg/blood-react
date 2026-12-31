@@ -12,6 +12,7 @@ pub extern service NativeDriver {
     fn shader_sets() -> u32 = "breact_host_drive_shader_sets"
     fn is_key(view: u64) -> u32 = "breact_host_drive_is_key"
     fn no_link(view: u64) = "breact_host_drive_no_link"
+    fn fail(renderer: u64, error: u32) = "breact_host_drive_fail"
     fn button(view: u64, kind: u32, button: u32, x: i32, y: i32) = "breact_host_drive_button"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
@@ -80,6 +81,18 @@ pub fn Window.drive_mouse(window: Window, kind: u32, x: f64, y: f64, clicks: u32
 /// A button that is neither left nor right, as `breact.wire.POINTER_BUTTON_*`.
 pub fn Window.drive_button(window: Window, kind: u32, button: u8, x: f64, y: f64) needs { NativeDriver } {
     if window.view != 0 { NativeDriver.button(window.view, kind, button.to_u32() - 1, (x * 1000.0).to_i32(), (y * 1000.0).to_i32()) }
+}
+
+/// Lets the next frame fail with this error, or for `Gpu` the last one. `BadFrame` and `Unavailable` do nothing.
+pub fn Window.drive_error(window: Window, error: RenderError) needs { NativeDriver } {
+    let number: u32 = match error {
+        .Shaders => 1
+        .Memory => 2
+        .Target => 3
+        .Gpu => 4
+        _ => 0
+    }
+    if window.renderer != 0 { NativeDriver.fail(window.renderer, number) }
 }
 
 /// The deltas are as `NSEvent` has them: above 0 for what is further up. `phase` 1, 2 and 4 are the start, the

@@ -126,7 +126,7 @@ test "a frame that points outside of its tables is refused" {
         let scene = plain(0xFF)
         for id in 0u32..3 { scene.glyphs.push(breact.scene.Glyph { id, x: 20_000, y: 40_000 }) }
         scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: 0, to: 3 }))
-        for broken in 0u32..12 {
+        for broken in 0u32..20 {
             stage.painter.paint(scene, stage.scale, stage.side, stage.side)
             assert stage.painter.frame.sprites.len() > 0
             match broken {
@@ -141,14 +141,61 @@ test "a frame that points outside of its tables is refused" {
                 8 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_END })
                 9 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_START })
                 10 => stage.painter.frame.steps.push(breact.paint.Step { kind: 6 })
+                // Metal refuses to draw nothing.
+                11 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.DRAW_QUADS })
+                12 => { stage.painter.frame.steps[1].from = stage.painter.frame.steps[1].to }
+                // An atlas without glyphs has no texture.
+                13 => {
+                    stage.painter.frame.steps[1].kind = breact.paint.DRAW_COLOR_GLYPHS
+                    stage.painter.glyphs.colors = breact.paint.Atlas.new(4)
+                }
+                14 => { stage.painter.glyphs.coverage = breact.paint.Atlas.new(1) }
+                15 => { stage.painter.glyphs.coverage.size *= 2 }
+                16 => stage.painter.glyphs.coverage.pixels.push(0)
+                17 => stage.painter.glyphs.coverage.added.push(breact.paint.Part { x: 1000, y: 0, width: 25, height: 1 })
+                18 => stage.painter.glyphs.coverage.added.push(breact.paint.Part { x: 1, y: 0, width: 0xFFFF_FFFF, height: 1 })
                 _ => {
                     for _ in 0..9 { stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_START }) }
                     for _ in 0..9 { stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_END }) }
                 }
             }
             std.test.assert_msg(stage.window.draw(mut stage.painter) is .Err(.BadFrame), "case $broken")
+            if broken >= 13 { stage.painter = breact.paint.Painter.new() }
         }
         assert stage.window.last_pass().count == 0
+    }
+}
+
+test "each error is said once, and the frame after it has all its glyphs" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        let scene = breact.paint_check.random_scene(7)
+        for id in 0u32..20 { scene.glyphs.push(breact.scene.Glyph { id, x: (id % 5).to_i32() * 18_000, y: (id / 5).to_i32() * 24_000 + 20_000 }) }
+        let count = scene.glyphs.len().to_u32()
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: count - 20, to: count }))
+        assert stage.show(scene) is .Ok(.Drawn)
+        for error in [breact.host.RenderError.Shaders, .Memory, .Target, .Gpu] {
+            stage.window.drive_error(error)
+            // Looking at it doesn't end it.
+            if error == .Gpu { assert stage.window.last_pass().error == .Some(error) && stage.window.last_pass().error == .Some(error) }
+            let shown = stage.show(scene)
+            std.test.assert_msg(shown == .Err(error), "$shown instead of $error")
+            assert stage.window.last_pass().error is .None
+            let shown = stage.show(scene)
+            std.test.assert_msg(shown == .Ok(.Drawn), "$shown after $error")
+            let off = stage.compare(scene)
+            std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "after $error: $off")
+        }
+        // An atlas has at least 1 MiB, and no failed frame leaves one behind.
+        let before = breact.host.NativeDriver.memory(0)
+        for _ in 0..40 {
+            stage.window.drive_error(.Memory)
+            assert stage.show(scene) is .Err(.Memory)
+        }
+        let grown = breact.host.NativeDriver.memory(0).to_i64() - before.to_i64()
+        std.test.assert_msg(grown < 8 << 20, "$grown bytes more")
     }
 }
 
