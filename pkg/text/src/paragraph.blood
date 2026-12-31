@@ -245,12 +245,23 @@ priv fn find_segments(mut paragraph: Paragraph) {
     }
 }
 
-/// With `break-spaces` a line may end after each white space, but not before a newline or a carriage return that belongs
-/// to it.
+/// With `break-spaces` a line may end after each white space, but not before a newline. As in Chromium, carriage returns
+/// alone belong to the space or tab before them, and to a newline after them.
 priv fn breaks_spaces(paragraph: Paragraph, next: u64) -> bool {
-    if !(paragraph.content.white_space is .BreakSpaces) || paragraph.stops[next].kind == .Newline { return false }
-    let char = char_at(paragraph, next - 1)
-    if char == 32 || char == 9 { char_at(paragraph, next) != 13 } else { char == IDEOGRAPHIC_SPACE }
+    if !(paragraph.content.white_space is .BreakSpaces) { return false }
+    if is_return(paragraph, next) && char_at(paragraph, next - 1) != IDEOGRAPHIC_SPACE { return false }
+    let after = next
+    while after + 1 < paragraph.stops.len() && is_return(paragraph, after) { after += 1 }
+    if paragraph.stops[after].kind == .Newline { return false }
+    let last = next - 1
+    while last > 0 && is_return(paragraph, last) { last -= 1 }
+    let char = char_at(paragraph, last)
+    char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE && last == next - 1
+}
+
+/// Whether it is a carriage return without a line feed.
+priv fn is_return(paragraph: Paragraph, stop: u64) -> bool {
+    paragraph.stops[stop].kind != .Newline && char_at(paragraph, stop) == 13
 }
 
 priv fn char_at(paragraph: Paragraph, stop: u64) -> u32 {

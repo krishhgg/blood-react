@@ -105,6 +105,10 @@ test "no line ends before a line end" {
     assert paragraph(.PreWrap, "ab \rcd")?.lines(20_000, .None).lines[0].width == 20_000
     assert broken(.BreakSpaces, "a \rb", 0)? == "a \r|b" && broken(.BreakSpaces, "a\t\rb", 0)? == "a\t\r|b"
     assert broken(.BreakSpaces, "ab \rbcd", 20_000)? == "ab \r|bcd" && broken(.BreakSpaces, "a \r\r\nb", 0)? == "a \r\r\n|b"
+    assert broken(.BreakSpaces, "a \r b", 0)? == "a \r| |b" && broken(.BreakSpaces, "a \r b", 20_000)? == "a \r| b"
+    assert broken(.BreakSpaces, "a \r\r b", 0)? == "a \r\r| |b" && broken(.BreakSpaces, "a\t\r\tb", 0)? == "a\t\r|\t|b"
+    // One before a line end belongs to that, also after an ideographic space.
+    assert broken(.BreakSpaces, "a\u{3000}\r\r\nb", 0)? == "a\u{3000}\r\r\n|b" && broken(.BreakSpaces, "a\u{3000}\r\nb", 0)? == "a\u{3000}\r\n|b"
 }
 
 test "a line may end after a separator of Unicode, but does not have to" {
