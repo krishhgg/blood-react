@@ -36,6 +36,22 @@ test "white space collapses across spans" {
     assert content.runs == [Run { from: 0, span: 0 }, Run { from: 2, span: 1 }, Run { from: 4, span: 0 }]
 }
 
+test "white space looks at the spans after it" {
+    // A line end beside a zero width space is no space, and before a line end that counts there is none.
+    let cases: [(WhiteSpace, Vec<(u32, str)>, str); 7] = [
+        (.Normal, [(0, "a\n"), (1, "\u{200B}b")], "a\u{200B}b"),
+        (.Normal, [(0, "a "), (1, ""), (2, "\n"), (0, " \u{200B}b")], "a\u{200B}b"),
+        (.Normal, [(0, "a\u{200B} "), (1, "\nb")], "a\u{200B}b"),
+        (.Normal, [(0, "a "), (1, "\u{200B}b")], "a \u{200B}b"),
+        (.PreLine, [(0, "a "), (1, "\nb")], "a\nb"),
+        (.PreLine, [(0, "a "), (1, " \t"), (0, " \n b")], "a\nb"),
+        (.PreLine, [(0, "a "), (1, " "), (0, "b ")], "a b "),
+    ]
+    for (white_space, texts, expected) in cases { assert Content.new(white_space, texts).text == expected }
+    let content = Content.new(.PreLine, [(0, "a "), (1, "\nb")])
+    assert content.runs == [Run { from: 0, span: 0 }, Run { from: 1, span: 1 }] && content.source_offset(1) == 2
+}
+
 test "offsets lead to the original and back" {
     let content = Content.new(.Normal, [(0, "  a  b")])
     assert content.text == "a b"
@@ -52,6 +68,20 @@ test "words wrap at spaces" {
     assert broken(.Normal, "abcdef gh", 30_000) == "abcdef |gh"
 }
 
+test "any width is allowed" {
+    let found = paragraph(.Normal, "aa bb cc")?
+    for width in [std.i64.MAX, std.i64.MAX / 64, 1_000_000_000_000] {
+        let lines = found.lines(width, .None)
+        assert lines.lines.len() == 1 && found.fragments(lines, .Left, .Ellipsis).len() == 1
+        assert found.caret_at(lines, .Right, std.i64.MAX, 0).at == 8 && found.caret_at(lines, .Right, std.i64.MIN, 0).at == 0
+    }
+    for width in [std.i64.MIN, -1i64, 0] {
+        let lines = found.lines(width, .Some(2))
+        assert lines.lines.len() == 2 && lines.width == 0
+        for align in [Align.Left, Align.Center, Align.Right] { assert found.fragments(lines, align, .Ellipsis)[0].x == 0 }
+    }
+}
+
 test "line ends in the text" {
     assert broken(.PreLine, "a  b\n\nc\n", 90_000) == "a b\n|\n|c\n"
     assert broken(.Pre, "a  b\nc", 10_000) == "a  b\n|c"
@@ -60,6 +90,19 @@ test "line ends in the text" {
         assert broken(white_space, "ab\r\ncd\r\n", 90_000) == "ab\r\n|cd\r\n" && broken(white_space, "ab\rcd", 90_000) == "ab\rcd"
     }
     assert paragraph(.Pre, "ab\r\ncd").widths() == (20_000, 20_000)
+}
+
+test "no line ends before a line end" {
+    assert broken(.PreWrap, "ab \r\ncd", 20_000)? == "ab \r\n|cd" && broken(.PreWrap, "ab\t\r\ncd", 0)? == "ab\t\r\n|cd"
+    assert broken(.BreakSpaces, "ab \r\ncd", 30_000)? == "ab \r\n|cd"
+    for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        assert broken(.PreWrap, "a$separator\r\nb", 0)? == "a$separator\r\n|b"
+        assert broken(.Normal, "a$separator\u{B}b", 0)? == "a$separator\u{B}b" && broken(.Normal, "a$separator\u{C}b", 0)? == "a$separator\u{C}b"
+    }
+    // A carriage return alone is part of the white space before it.
+    assert broken(.PreWrap, "a \rb", 0)? == "a \r|b" && broken(.PreWrap, "a \r b", 0)? == "a \r |b"
+    assert broken(.PreWrap, "a\n\rb", 0)? == "a\n|\rb"
+    assert paragraph(.PreWrap, "ab \rcd")?.lines(20_000, .None).lines[0].width == 20_000
 }
 
 test "a line may end after a separator of Unicode, but does not have to" {
@@ -199,6 +242,15 @@ test "a span of which nothing is left makes the line of what is before it higher
     assert heights(.Pre, [(0, "abc "), (1, "\n"), (0, "def")], 90_000) == [41, 20]
 }
 
+test "a span that starts inside of a character makes its line higher" {
+    assert heights(.Normal, [(0, "e"), (1, "\u{301}")], 90_000)? == [41]
+    // It counts again where it has letters.
+    assert heights(.Normal, [(0, "x e"), (1, "\u{301} y"), (0, " z")], 0)? == [20, 41, 41, 20]
+    assert heights(.Pre, [(0, "a\r"), (1, "\n"), (0, "b")], 90_000)? == [41, 20]
+    // Together with one of which nothing is left.
+    assert heights(.Normal, [(0, "x "), (1, ""), (0, "e"), (1, "\u{301}"), (0, " z "), (1, "")], 0)? == [41, 41, 41]
+}
+
 test "a line height of 0 is allowed" {
     let flat = Span { line_height: .Px(0), ..test_span() }
     let lines = paragraph_of(.Normal, [flat], [(0, "a b")]).lines(10_000, .None)
@@ -286,6 +338,17 @@ test "both ends of a line follow the base direction" {
     assert found.place(lines, .Left, Caret { at: 4, side: .Before }) == Place { line: 0, x: 20_000, baseline: 13_000 }
 }
 
+test "a caret on a line without letters" {
+    for (white_space, text) in [(WhiteSpace.PreLine, "a\n\nb"), (WhiteSpace.PreWrap, "a\n\nb")] {
+        let found = paragraph(white_space, text)?
+        let lines = found.lines(90_000, .None)
+        for (y, at) in [(5_000i64, 1u64), (25_000, 2), (45_000, 4)] {
+            let caret = found.caret_at(lines, .Left, 50_000, y)
+            assert caret.at == at && found.place(lines, .Left, caret).line == (y / 20_000).to_u64()
+        }
+    }
+}
+
 test "a selection has a part for each direction" {
     let found = paragraph(.Normal, "ab אבג c")
     let lines = found.lines(1_000_000, .None)
@@ -293,6 +356,15 @@ test "a selection has a part for each direction" {
     assert found.selection(lines, .Left, 3, 3).is_empty()
     let wrapped = found.lines(30_000, .None)
     assert found.selection(wrapped, .Left, 0, 11).len() == 3
+}
+
+test "a selection inside of a character has all of it, and an empty one nothing" {
+    for (text, inside) in [("e\u{301}x", 1u64), ("a👨‍👩‍👧b", 5)] {
+        let found = paragraph(.Normal, text)?
+        let lines = found.lines(1_000_000, .None)
+        assert found.selection(lines, .Left, inside, inside + 1).len() == 1
+        assert found.selection(lines, .Left, inside, inside).is_empty() && found.selection(lines, .Left, inside + 1, inside).is_empty()
+    }
 }
 
 test "fragments from right to left" {
@@ -368,6 +440,10 @@ test "an ellipsis cuts what is at the right" {
     // A hyphen goes first.
     let hyphen = paragraph(.Normal, "abc\u{AD}def")
     assert drawn(hyphen, 40_000, .Some(1), .Clip) == "abc\u{AD}…" && drawn(hyphen, 50_000, .Some(1), .Clip) == "abc\u{AD}-…"
+    // From right to left it is at the left, so it stays without the letters, as in Chromium.
+    let left = paragraph(.Normal, "a ב\u{AD}גד")?
+    let shown = left.fragments(left.lines(40_000, .Some(1)), .Left, .Clip)
+    assert shown.len() == 3 && shown[1].from == 4 && shown[1].width == 0 && shown[1].hyphen == 10_000 && shown[2].x == 30_000
 }
 
 test "brackets run as what is in them" {
@@ -377,6 +453,8 @@ test "brackets run as what is in them" {
     assert levels("a\u{2067}b\u{2069}א") == "0:0 4:2 5:0 8:1"
     assert levels("א\tב") == "0:1 2:0 3:1"
     assert levels("\u{202B}\u{202C}") == "0:0"
+    // A mark on a bracket follows it.
+    assert levels("א(ב)\u{301}a") == "0:1 8:0"
     assert levels("א ") == "0:1 2:0" && levels("א \u{202B} ") == "0:1 2:0"
 }
 

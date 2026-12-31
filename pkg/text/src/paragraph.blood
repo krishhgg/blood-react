@@ -104,8 +104,8 @@ priv struct Fallback {
     metrics: u32
 }
 
-/// A span without a stop. It counts for the line of this stop.
-@derive(Copy)
+/// A span without a stop, or one that starts inside of a cluster. It counts for the line of this stop.
+@derive(Copy, Eq, Ord)
 priv struct EmptySpan {
     stop: u32
     span: u32
@@ -155,7 +155,10 @@ priv fn find_stops(mut paragraph: Paragraph) {
         if line_class(found) == LINE_SA { paragraph.needs_dictionary = true }
         let starts = starts_cluster(mut clusters, found, at == 0)
         let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
-        while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at { run += 1 }
+        while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at {
+            run += 1
+            if !starts { paragraph.empty_spans.push(EmptySpan { stop: (paragraph.stops.len() - 1).to_u32(), span: paragraph.content.runs[run].span }) }
+        }
         if starts {
             // One with a carriage return before it is in the same cluster.
             let is_newline = char.c == 13 && at + 1 < length && paragraph.content.text.byte(at + 1) == 10
@@ -176,6 +179,7 @@ priv fn place_empty_spans(mut paragraph: Paragraph) {
         let is_after = stop > 0 && paragraph.stops[stop - 1].kind != .Newline
         paragraph.empty_spans.push(EmptySpan { stop: (if is_after { stop - 1 } else { stop }).to_u32(), span })
     }
+    paragraph.empty_spans.sort()
 }
 
 /// Browsers let no other space of Unicode hang.
@@ -183,7 +187,7 @@ priv fn kind_of(char: u32, white_space: WhiteSpace) -> StopKind {
     if char == 10 { return .Newline }
     if char == 9 { return .Tab }
     if white_space is .BreakSpaces { return .Visible }
-    if char == 32 { .Space } else if char == IDEOGRAPHIC_SPACE { .WideSpace } else { .Visible }
+    if char == 32 || char == 13 { .Space } else if char == IDEOGRAPHIC_SPACE { .WideSpace } else { .Visible }
 }
 
 const IDEOGRAPHIC_SPACE: u32 = 0x3000
