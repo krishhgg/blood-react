@@ -53,6 +53,7 @@ Two scripts compare us with the Chrome of the same Mac. What differs is recorded
 | Latin with `letter-spacing` | 212 of 216 |
 | other scripts and emoji | 124 of 162 |
 | the same with `letter-spacing` | 40 of 54 |
+| emoji, spaces and digits in `Apple Color Emoji` alone | 18 of 18 |
 
 The pixels of single words, in 5 font lists at 5 sizes and weights, and in 6 pairs of colors or with `antialiased`. A word counts only if no channel of any px is off by more than 2 of 255.
 
@@ -78,7 +79,7 @@ Known differences:
 
 Chrome rounds ascent, descent, line gap and half of what a `line-height` adds to **device** px. On a Retina display that is half a CSS px. `FontRequest.scale` tells the shaper how many device px a CSS px has, and `Span.device_px` tells `pkg/text` what to round to. The font numbers contain the scale, so nothing else has to carry it. Another scale makes all texts and the layout again, so a window that moves to another display is right by itself.
 
-Emoji also depend on it. Below 28 px, a picture of `AppleColorEmoji` is larger than its size: 20 px at 16 px, but 32 px at 32 px. Chrome asks for the size in device px, so the same emoji is 20 px wide at 1x and 16 px at 2x. The room it takes is the width of the picture in whole device px, and not the advance of CoreText, which is often 1 px more. Chrome also draws emoji at whole device px, while letters can be at quarters of one. We do the same.
+Emoji also depend on it. Below 28 px, a picture of `AppleColorEmoji` is larger than its size: 20 px at 16 px, but 32 px at 32 px. Chrome asks for the size in device px, so the same emoji is 20 px wide at 1x and 16 px at 2x. The room it takes is the width of the picture in whole device px, and not the advance of CoreText, which is often 1 px more. Spaces and digits of that font have the same room, for example with `font-family: "Apple Color Emoji"` alone. Chrome also draws emoji at whole device px, while letters can be at quarters of one. We do the same.
 
 A Chrome with `Emulation.setDeviceMetricsOverride` still rounds to CSS px. Compare only with a Chrome that has `--force-device-scale-factor=2`, as the scripts do.
 

@@ -68,8 +68,8 @@ static int32_t clamped(int64_t number) {
     return number > INT32_MAX ? INT32_MAX : number < -INT32_MAX ? -INT32_MAX : (int32_t)number;
 }
 
-/* CoreText takes a size of 0 as 12. */
-static double points(int32_t size) { return size > 0 ? size / 1000.0 : 1; }
+/* CoreText takes a size of 0 as 12. Here it gets one that no other size has, so that it has faces of its own. */
+static double points(int32_t size) { return size > 0 ? size / 1000.0 : 1.0005; }
 
 /* ---------- The store ---------- */
 
@@ -292,7 +292,8 @@ uint32_t breact_coretext_font(uint64_t handle, const uint8_t *families, size_t l
 }
 
 uint32_t breact_coretext_first_face(uint64_t handle, uint32_t font) {
-    return ((Store *)(uintptr_t)handle)->fonts[font].face;
+    Store *store = (Store *)(uintptr_t)handle;
+    return font < store->font_count ? store->fonts[font].face : 0;
 }
 
 /* Emoji are wider and higher than their size below 28 px. What counts is their size in device px, so this is the font to
@@ -308,9 +309,11 @@ static CTFontRef emoji_in_device_px(CTFontRef font, uint32_t scale) {
 static int32_t whole_px(double length, uint32_t scale) { return clamped(lround(length * scale) * 1000L / scale); }
 
 void breact_coretext_metrics(uint64_t handle, uint32_t number, uint32_t scale, int32_t *out, size_t len) {
-    Face face = ((Store *)(uintptr_t)handle)->faces[number - 1];
+    Store *store = (Store *)(uintptr_t)handle;
     if (len < 3) return;
     memset(out, 0, 3 * sizeof *out);
+    if (number == 0 || number > store->face_count || scale == 0) return;
+    Face face = store->faces[number - 1];
     if (face.size == 0) return;
     CTFontRef emoji = emoji_in_device_px(face.font, scale);
     if (emoji) {
@@ -389,6 +392,15 @@ static CTLineRef line_of(CFStringRef text, Font font, int is_right_to_left, int 
     return line;
 }
 
+/* Browsers give each glyph of the emoji font the room of a picture, also a space or a digit. All pictures are equally
+ * wide. The advance of CoreText is often 1 px more. */
+static double emoji_room(CTFontRef emoji, uint32_t scale) {
+    const UniChar face[] = {0xD83D, 0xDE00};
+    CGGlyph ids[2] = {0};
+    CTFontGetGlyphsForCharacters(emoji, face, ids, 2);
+    return (double)lround(CTFontGetBoundingRectsForGlyphs(emoji, kCTFontOrientationHorizontal, ids, 0, 1).size.width) / scale;
+}
+
 /* The glyphs of a line, from the left. */
 static Piece *pieces_of(Store *store, CTLineRef line, Font font, uint32_t scale, size_t *count) {
     size_t most = line ? (size_t)CTLineGetGlyphCount(line) : 0;
@@ -411,14 +423,10 @@ static Piece *pieces_of(Store *store, CTLineRef line, Font font, uint32_t scale,
         CTFontRef used = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
         uint32_t face = used ? face_of(store, used, font.size) : font.face;
         CTFontRef emoji = used ? emoji_in_device_px(used, scale) : 0;
+        double room = emoji ? emoji_room(emoji, scale) : 0;
         for (size_t j = 0; j < glyphs; j++) {
-            double more = 0;
-            if (emoji) {
-                /* Browsers give an emoji the room of its picture. The advance is often 1 px more. */
-                double wide = CTFontGetBoundingRectsForGlyphs(emoji, kCTFontOrientationHorizontal, &ids[j], 0, 1).size.width;
-                more = (double)lround(wide) / scale -
-                       CTFontGetAdvancesForGlyphs(used, kCTFontOrientationHorizontal, &ids[j], 0, 1);
-            }
+            double usual = emoji ? CTFontGetAdvancesForGlyphs(used, kCTFontOrientationHorizontal, &ids[j], 0, 1) : 0;
+            double more = usual > 0 ? room - usual : 0;
             pieces[(*count)++] = (Piece){places[j], face, ids[j], points[j].x + moved, points[j].y, advances[j].width + more};
             moved += more;
         }
@@ -449,17 +457,27 @@ static void put(Store *store, int64_t number) {
     store->out[store->out_count++] = clamped(number);
 }
 
-/* Where each UTF-16 unit is in the UTF-8. Both halves of a pair are at its start. */
-static uint32_t *utf8_places(const uint8_t *text, size_t len, size_t units) {
-    uint32_t *places = allocated(units + 1, sizeof *places);
-    size_t unit = 0;
-    for (size_t at = 0; at < len && unit < units; at++) {
-        if ((text[at] & 0xC0) == 0x80) continue;
-        places[unit++] = (uint32_t)at;
-        if (text[at] >= 0xF0 && unit < units) places[unit++] = (uint32_t)at;
+/* The text in UTF-16, and where each unit is in the UTF-8. Both halves of a pair are at its start. CoreFoundation would
+ * drop a U+FEFF at the start. */
+static CFStringRef utf16_of(const uint8_t *utf8, size_t len, uint32_t *places) {
+    UniChar *units = allocated(len, sizeof *units);
+    size_t count = 0;
+    for (size_t at = 0; at < len;) {
+        uint32_t from = (uint32_t)at, c = utf8[at++];
+        if (c >= 0x80) c &= c < 0xE0 ? 0x1F : c < 0xF0 ? 0x0F : 0x07;
+        while (at < len && (utf8[at] & 0xC0) == 0x80) c = c << 6 | (utf8[at++] & 0x3F);
+        places[count] = from;
+        if (c < 0x10000) {
+            units[count++] = (UniChar)c;
+            continue;
+        }
+        places[count + 1] = from;
+        units[count++] = (UniChar)(0xD7C0 + (c >> 10));
+        units[count++] = (UniChar)(0xDC00 | (c & 0x3FF));
     }
-    places[units] = (uint32_t)len;
-    return places;
+    CFStringRef text = CFStringCreateWithCharacters(0, units, (CFIndex)count);
+    free(units);
+    return text;
 }
 
 /* A cluster in the order of the text. */
@@ -489,7 +507,7 @@ static void add_cluster(CFStringRef text, Cluster cluster, CFIndex to, Cluster *
         }
     }
     /* The glyphs of invisible characters are not drawn, but they count as pieces. */
-    if (!has_glyphs) clusters[*count - 1].end = cluster.end;
+    if (!has_glyphs && *count > 0) clusters[*count - 1].end = cluster.end;
 }
 
 /* A cluster starts where all glyphs before it belong to earlier text, and all after it to later text. */
@@ -526,15 +544,15 @@ uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, uint32_t scale,
     Store *store = (Store *)(uintptr_t)handle;
     store->out_count = 0;
     put(store, 0);
-    CFStringRef text = len ? CFStringCreateWithBytes(0, utf8, (CFIndex)len, kCFStringEncodingUTF8, 0) : 0;
-    if (!text) return store->out_count;
+    if (len == 0 || number >= store->font_count || scale == 0) return store->out_count;
+    uint32_t *places = allocated(len, sizeof *places);
+    CFStringRef text = utf16_of(utf8, len, places);
     void *pool = objc_autoreleasePoolPush();
     Font font = store->fonts[number];
     int64_t letter_spacing = has_letter_spacing ? font.letter_spacing : 0;
     CTLineRef line = line_of(text, font, is_right_to_left, letter_spacing == 0);
     size_t count, cluster_count;
     Piece *pieces = pieces_of(store, line, font, scale, &count);
-    uint32_t *places = utf8_places(utf8, len, (size_t)CFStringGetLength(text));
     Cluster *clusters = clusters_of(text, pieces, count, is_right_to_left, &cluster_count);
     double unit_px = font.size > 0 ? 1000 : 0;
 
@@ -596,7 +614,8 @@ uint64_t breact_coretext_shape(uint64_t handle, uint32_t number, uint32_t scale,
 
 void breact_coretext_take(uint64_t handle, int32_t *out, size_t len) {
     Store *store = (Store *)(uintptr_t)handle;
-    memcpy(out, store->out, (len < store->out_count ? len : store->out_count) * sizeof *out);
+    if (len > store->out_count) len = store->out_count;
+    if (len > 0) memcpy(out, store->out, len * sizeof *out);
 }
 
 /* ---------- Drawing ---------- */
@@ -692,6 +711,8 @@ uint64_t breact_coretext_mask(uint64_t handle, uint32_t number, uint32_t id, uin
         if (!draw(font, (CGGlyph)id, scale, shift, box, is_color, shade > 0, store->pixels)) count = 0;
         for (size_t i = 0; !is_color && i < count; i++) store->pixels[i] = curve[255 - store->pixels[i]];
         box = count ? trimmed(store->pixels, box, size) : (Box){0};
+        /* The smoothing and the place can add a px to the outline. */
+        if (box.right - box.left > MOST_PIXELS || box.bottom - box.top > MOST_PIXELS) box = (Box){0};
         store->pixel_count = (size_t)(box.right - box.left) * (size_t)(box.bottom - box.top) * size;
     }
     if (store->pixel_count > 0) {
@@ -708,5 +729,6 @@ uint64_t breact_coretext_mask(uint64_t handle, uint32_t number, uint32_t id, uin
 
 void breact_coretext_take_pixels(uint64_t handle, uint8_t *out, size_t len) {
     Store *store = (Store *)(uintptr_t)handle;
-    if (store->pixels) memcpy(out, store->pixels, len < store->pixel_count ? len : store->pixel_count);
+    if (len > store->pixel_count) len = store->pixel_count;
+    if (len > 0) memcpy(out, store->pixels, len);
 }

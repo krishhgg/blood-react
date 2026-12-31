@@ -51,6 +51,10 @@ function cases() {
     }
     for (const text of OTHER) found.push({ way: 'other scripts with letter-spacing', families, size: 16, spacing: 1.3, text });
   }
+  // Also a space and digits have the room of a picture there.
+  for (const size of [12, 14, 16, 20, 29.5, 48]) {
+    for (const text of ['🎉 👋🏽', '1 #', '🎉 2 ❤️']) found.push({ way: 'the emoji font alone', families: '"Apple Color Emoji"', size, text });
+  }
   return found.map((each) => ({ weight: 400, spacing: 0, ...each }));
 }
 

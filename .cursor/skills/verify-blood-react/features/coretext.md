@@ -4,10 +4,10 @@ Contributors can check that `pkg/coretext` shapes and draws text with the instal
 
 ## Sub-features
 
-- `coretext-blood` checks widths, heights, weights, `letter-spacing`, ligatures, both directions, fallback fonts, emoji, invisible characters and extreme sizes.
+- `coretext-blood` checks widths, heights, weights, `letter-spacing`, ligatures, both directions, fallback fonts, emoji, invisible characters, extreme sizes and unknown fonts.
 - `coretext-masks` checks the pixels of single glyphs: their place, smoothing and colors, and that together they look like a line that CoreText draws in one piece.
 - `coretext-window` checks the pixels of a paragraph in an offscreen window that the Metal renderer drew, also with a round clip and with opacity.
-- `coretext-chrome` compares the widths and heights of 1,836 texts with Chrome: 12 font lists, 7 sizes, 8 weights and `letter-spacing` in Latin, and other scripts and emoji in three lists.
+- `coretext-chrome` compares the widths and heights of 1,854 texts with Chrome: 12 font lists, 7 sizes, 8 weights and `letter-spacing` in Latin, other scripts and emoji in three lists, and `Apple Color Emoji` alone.
 - `coretext-pixels` compares the pixels of 362 words and emoji with Chrome, at 1x and at 2x.
 - `coretext-fields` compares the pixels of 154 text fields with Chrome, at 1x and at 2x: caret, selection, composition, placeholder, scrolling, text areas and other scripts. The rules of the look, such as when the caret blinks, are tests of `pkg/view`.
 
@@ -29,4 +29,4 @@ Preconditions: Use macOS, Node 22 and Blood 0.0.23. A GPU is needed for `coretex
 - The lists depend on the versions of macOS and Chrome and on the installed fonts. With other versions the script says so, and then `NEW` can be the fault of the version. Compare with the commit before on the same Mac.
 - Run a script with `--record` only when each new difference has been looked at and is explained in `docs/architecture/coretext.md`.
 - For 2x, start Chrome with `--force-device-scale-factor=2`. The emulated scale of the debugging protocol rounds heights in another way.
-- On Linux only the test of the font lists runs.
+- On Linux only two tests run: the one of the font lists and the one of the color that decides the smoothing. The others need macOS.

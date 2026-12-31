@@ -60,6 +60,19 @@ test "a mask fits tightly around its glyph" {
 }
 
 @target(os: "macos")
+test "a mark is above the dots of its letter" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        let shaped = shape(breact.text.Shaper.font(request("system-ui", 100_000)), "كِتَاب", true)
+        // From the left: ba, alif, the mark and the dots of ta, its tooth, the mark of kaf, kaf.
+        let (mark, dots, low_mark) = (shaped.glyphs[2], shaped.glyphs[3], shaped.glyphs[5])
+        assert mark.from == 4 && dots.from == 4 && low_mark.from == 0
+        let (above, below, lowest) = (draw(mark, 1_000, 0, 0).mask, draw(dots, 1_000, 0, 0).mask, draw(low_mark, 1_000, 0, 0).mask)
+        assert mark.y / 1_000 + above.top + above.height.to_i32() < dots.y / 1_000 + below.top
+        assert low_mark.y > 1_000 && lowest.top + low_mark.y / 1_000 > 0
+    }
+}
+
+@target(os: "macos")
 test "places and shades change a glyph" {
     provide { CoreText, Fonts.Opened, Shaper, Masks } {
         let letter = glyph_of("system-ui", 40_000, "o")
@@ -126,13 +139,16 @@ test "what can not be drawn has no pixels" {
         for (face, id) in [(0u32, letter.id), (1_000, letter.id), (std.u32.MAX, letter.id), (letter.face, 65_535), (letter.face, 65_536 + letter.id), (letter.face, 60_000)] {
             assert draw(breact.text.ShapedGlyph { from: 0, face, id, x: 0, y: 0 }, 1_000, 0, 1).mask == nothing
         }
+        // One is just narrow enough. The other has the last px only because of its smoothing and its place.
+        assert draw(glyph_of("Helvetica", 2_670_000, "—"), 1_000, 0, 4).mask.width > 2_000
+        assert draw(glyph_of("Helvetica", 2_679_500, "—"), 1_000, 2, 4).mask == nothing
         for text in ["m", "🎉"] {
             for size in [1i32, 500, 1_900_000, 3_000_000, std.i32.MAX] {
                 let glyph = glyph_of("Helvetica", size, text)
                 for scale in [1u32, 1_000, 3_333, std.u32.MAX] {
                     // A place and a shade that nobody has are taken as others.
                     let mask = draw(glyph, scale, 7, 99).mask
-                    assert mask.width <= 2_052 && mask.height <= 2_052
+                    assert mask.width <= 2_048 && mask.height <= 2_048
                     if size == 1_900_000 && scale == 1_000 { assert mask.width > 1_000 }
                 }
             }
