@@ -16,7 +16,7 @@ The tree notes each position that a commit or a typed text changed, once, from t
 | Note | Styles | Texts | Layout |
 | --- | --- | --- | --- |
 | `CHANGED_NODE`, a new node | from nothing | from nothing | `forget` |
-| `CHANGED_PLACE`, one that was moved | again, for what it inherits | its containers | `forget`, if its parent is another one |
+| `CHANGED_PLACE`, one that was moved or taken out | again when it is in the tree, for what it inherits | its containers | `forget`, if its parent is another one |
 | `CHANGED_CHILDREN`, at the old and at the new parent | | its texts | `mark_content` |
 | `CHANGED_CONTENT` | again | again, if it is a string | |
 

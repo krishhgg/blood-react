@@ -99,7 +99,9 @@ pub fn Styles.update(mut styles: Styles, tree: breact.core.Tree) {
             styles.nodes[at.to_u64()].is_known = false
             styles.nodes[at.to_u64()].lends = false
         }
-        if (change & (255 ^ breact.core.CHANGED_CHILDREN)) != 0 { link(mut styles, tree, at) }
+        // What was only taken out keeps its styles until it comes back.
+        let is_out = change == breact.core.CHANGED_PLACE && tree.parent_at(at) == breact.core.NONE
+        if (change & (255 ^ breact.core.CHANGED_CHILDREN)) != 0 && !is_out { link(mut styles, tree, at) }
     }
     resolve_all(mut styles, tree)
 }
