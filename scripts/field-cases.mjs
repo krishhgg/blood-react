@@ -7,8 +7,8 @@
  * Each case has a text, the selection it starts with and commands. `[` and `|` are both ends of the selection, or
  * `|` is the caret. A line is `columns` letters wide. A command is the selector of a key binding of the Mac, or
  *
- *   ["insertText", TEXT]
- *   ["setMarkedText", TEXT, FROM, TO]   what an input method shows, with its own selection
+ *   ["insertText", TEXT]                or with FROM and TO, the part that it takes the place of
+ *   ["setMarkedText", TEXT, FROM, TO]   what an input method shows, with its own selection, and FROM and TO as above
  *   ["select", FROM, TO]                a program sets the selection
  *   ["unmarkText"], ["selectAll"], ["undo"], ["redo"]
  *   ["word", AT], ["paragraph", AT]     a double and a triple click on a character
@@ -149,6 +149,24 @@ function casesByHand() {
   add('a composition before a mark that ends', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['unmarkText'], 'moveRight:']);
   add('a composition before a mark that is given up', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ...typed('d')]);
   add('a caret inside of a character of a composition', 'a|x', [['setMarkedText', `e${mark}o`, 1, 1], ['setMarkedText', `e${mark}o`, 1, 2], ['unmarkText']]);
+  // The system can name any part of the text, also one that starts or ends inside of a character.
+  for (const [text, ranges] of [[`ae${mark}o${mark}x|`, [[2, 2], [2, 3], [2, 4], [0, 2], [1, 4], [1, 3]]], ['z\u1100\u1161y|', [[2, 2], [2, 3], [1, 2]]], ['z\u{1F1FA}\u{1F1F8}y|', [[3, 3], [3, 5], [1, 3]]]]) {
+    for (const [from, to] of ranges) {
+      add(`${from} to ${to} of ${text} replaced`, text, [['insertText', 'Z', from, to], ['insertText', 'Q']]);
+      add(`${from} to ${to} of ${text} composed`, text, [['setMarkedText', 'k', 1, 1, from, to], ['setMarkedText', 'ka', 2, 2], ['insertText', 'c']]);
+    }
+  }
+  for (const [from, to] of [[1, 1], [2, 2], [2, 3], [1, 2], [2, 4]]) {
+    add(`${from} to ${to} replaced in a composition`, 'a|x', [['setMarkedText', `e${mark}o`, 3, 3], ['insertText', 'Z', from, to], ['insertText', 'Q']]);
+    add(`${from} to ${to} composed in a composition`, 'a|x', [['setMarkedText', `e${mark}o`, 3, 3], ['setMarkedText', 'k', 1, 1, from, to], ['insertText', 'Q']]);
+  }
+  for (const text of ['a|bcdef', 'ab|cdef', 'abc|def', 'abcd|ef', 'abcde|f', 'a[b|cdef', 'a[bc|def', 'abc[d|ef', 'abcd[e|f', 'abcd|e[f']) {
+    add(`2 to 4 replaced in ${text}`, text, [['insertText', 'XYZ', 2, 4], ['insertText', 'Q']]);
+    add(`2 to 4 deleted in ${text}`, text, [['insertText', '', 2, 4]]);
+    add(`2 to 2 replaced in ${text}`, text, [['insertText', 'XY', 2, 2]]);
+  }
+  add('2 to 4 deleted by an input method', 'abcdef|', [['setMarkedText', '', 0, 0, 2, 4], ['insertText', 'Q']]);
+  add('deleting between Korean letters, with the caret after them', 'z\u1100x\u1161y|', [['insertText', '', 2, 3], ['insertText', 'Q']]);
   return cases;
 }
 
