@@ -97,7 +97,7 @@ test('a slot is reused only after its delete is acknowledged', () => {
   const second = view({}, record.root);
   seal();
   assert.deepEqual(record.nodeId(second), { index: 2, gen: 1 });
-  record.acknowledgeDeletes(1n, 1n); // The delete was in commit 2.
+  record.acknowledgeCommit(1n, 1n, 1n); // The delete was in commit 2.
   const third = view({}, record.root);
   seal();
   assert.deepEqual(record.nodeId(third), { index: 3, gen: 1 });
@@ -116,7 +116,7 @@ test('an acknowledgment from an old epoch frees nothing', () => {
   rebuild();
   record.removeChild(record.root, node);
   send(record.seal());
-  record.acknowledgeDeletes(1n, 99n);
+  record.acknowledgeCommit(1n, 99n, 99n);
   const next = view({}, record.root);
   send(record.seal());
   assert.deepEqual(record.nodeId(next), { index: 3, gen: 1 });
@@ -373,7 +373,7 @@ test('changes over the operation limit are sealed and rebuilt in several commits
 
   // The delete is in the second commit, so accepting the first frees nothing.
   send([first]);
-  record.acknowledgeDeletes(1n, sim.acked_delete_seq);
+  record.acknowledgeCommit(1n, sim.latest_applied_commit, sim.acked_delete_seq);
   const last = view({}, record.root);
   const third = record.seal();
   assert.deepEqual(record.nodeId(last), { index: 25_003, gen: 1 });
@@ -702,6 +702,35 @@ test('a selection event does not undo the text React sent for the same revision'
   fail();
   rebuild();
   assert.deepEqual(shown(node), ['😺', 2, 2]);
+});
+
+test('a selection counts again once the part of a commit with the text is accepted', () => {
+  const long = letter => text(letter.repeat(C.MAX_COMMIT_PAYLOAD_BYTES * 0.2)); // Counted as three bytes for each letter, so two don't fit into one commit.
+  for (const isTextFirst of [true, false]) {
+    const { record, view, field, commit, send, sim, select, type, receive } = setup();
+    const node = field({ value: '' });
+    const others = [1, 2].map(() => record.createNode(C.NODE_KIND_TEXT, long('a')));
+    for (const other of others) record.insertBefore(record.root, other);
+    send(record.seal());
+    receive(node, type(node, 'abc'));
+    commit();
+    const changes = [() => record.update(node, { value: 'ABC' }), () => { for (const other of others) record.update(other, long('b')); }];
+    for (const change of isTextFirst ? changes : changes.reverse()) change();
+    const [first, second, ...rest] = record.seal();
+    assert.deepEqual([first, second].map(part => kinds(part).includes('SetEditState')), [isTextFirst, !isTextFirst]);
+    assert.equal(rest.length, 0);
+    const accept = () => record.acknowledgeCommit(1n, sim.latest_applied_commit, 0n);
+    if (isTextFirst) send([first]);
+    const edit = select(node, 1);
+    if (!isTextFirst) send([first]);
+    accept();
+    receive(node, edit);
+    assert.deepEqual(node.input.selection, isTextFirst ? [1, 1] : [3, 3]);
+    send([second]);
+    accept();
+    receive(node, select(node, 2));
+    assert.deepEqual(node.input.selection, [2, 2]);
+  }
 });
 
 test('the caret stays beside what React left as it was', () => {

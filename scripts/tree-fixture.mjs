@@ -36,6 +36,12 @@ class RecordingRoot extends RootSim {
     return res;
   }
 
+  recordLocalEdit(node_id, edit) {
+    const isStored = super.recordLocalEdit(node_id, edit);
+    if (isStored) this.steps.push({ line: `typed(${node_id.index}, ${node_id.gen}, ${edit.edit_rev}, ${JSON.stringify(edit.text)}, ${edit.sel_start_utf8})` });
+    return isStored;
+  }
+
   recordPending() {
     const [seq, { node_id, event_bit }] = [...this.pending_event_acks].at(-1);
     this.steps.push({ line: `pending(${seq}, ${node_id.index}, ${node_id.gen}, ${event_bit})` });

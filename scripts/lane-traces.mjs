@@ -9,6 +9,12 @@ const add = (node_id) => [
   { opcode: C.OP_CREATE_NODE, node_id, node_kind: C.NODE_KIND_VIEW, initial_flags: 0 },
   { opcode: C.OP_INSERT_BEFORE, parent: nil, child: node_id, before_sibling: nil },
 ];
+const input = (node_id) => [{ ...add(node_id)[0], node_kind: C.NODE_KIND_INPUT }, add(node_id)[1]];
+const setText = (node_id, ack_edit_rev, text, caret) => [
+  { opcode: C.OP_SET_TEXT, node_id, text_flags: C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, ack_edit_rev, text },
+  { opcode: C.OP_SET_EDIT_STATE, node_id, ack_edit_rev, edit_flags: C.EDIT_FLAG_HAS_SELECTION,
+    sel_start_utf8: caret, sel_end_utf8: caret, sel_start_utf16: caret, sel_end_utf16: caret },
+];
 const remove = (node_id) => [{ opcode: C.OP_DELETE_SUBTREE, node_id }];
 
 // Every value that can pass 32 bits is text, as in scheduler_traces.json.
@@ -30,6 +36,9 @@ const step = (expect) => ({ action: 'step', expect });
 const size = (key, width_milli, expect) => ({ action: 'size', key, width_milli, expect });
 const font = (dpi_scale_milli, expect) => ({ action: 'font', dpi_scale_milli, expect });
 const key_down = (key, expect, epoch = '1') => ({ action: 'dispatch', key, structural_epoch: epoch, target_node: nil, expect });
+// The user types, or only moves the caret. The text is ASCII.
+const edit = (key, node_id, edit_rev, text, caret, expect) =>
+  ({ action: 'edit', key, structural_epoch: '1', target_node: node_id, edit_rev, text, caret, expect });
 const close_root = (key, expect) => ({ action: 'close_root', key, close_reason: C.CLOSE_REASON_USER, expect });
 
 const queued = { status: 'queued' };
@@ -360,6 +369,34 @@ export const laneTraces = {
         key_down('2/1', { status: 'delivered', free_events: 0 }),
         read('1/1', accepted('1')),
         read('1/1', closed(C.CLOSE_REASON_USER), { roots: ['2/1'] }),
+      ],
+    },
+    {
+      id: 'a_commit_drops_the_carets_it_replaced',
+      description: 'The user moves the caret in a text that JavaScript knows. A commit puts another text there, and the next one the same text again, with its own caret. JavaScript reads both acceptances first, so the event from before them is dropped. One from after them stays, and so does what the user types.',
+      slots: 2,
+      events: 4,
+      steps: [
+        mount('1/1'),
+        chunk('1/1', '1', input(id(1)), queued),
+        step(applied),
+        edit('1/1', id(1), '1', 'abc', 3, { status: 'delivered', free_events: 3 }),
+        read('1/1', accepted('1')),
+        read('1/1', { event_kind: C.EV_INPUT, event_seq: '1', edit_rev: '1' }, { free_events: 4 }),
+        edit('1/1', id(1), '1', 'abc', 1, { status: 'delivered', free_events: 3 }),
+        chunk('1/1', '2', setText(id(1), '1', '', 0), queued),
+        chunk('1/1', '3', setText(id(1), '1', 'abc', 3), queued),
+        step({ ...applied, free_events: 4 }),
+        step(applied),
+        edit('1/1', id(1), '1', 'abc', 2, { status: 'delivered', free_events: 3 }),
+        chunk('1/1', '4', add(id(2)), queued),
+        step({ ...applied, free_events: 3 }),
+        edit('1/1', id(1), '2', 'abcd', 4, { status: 'delivered', free_events: 2 }),
+        chunk('1/1', '5', setText(id(1), '1', 'ABC', 3), queued),
+        step({ ...applied, free_events: 2 }),
+        read('1/1', accepted('5')),
+        read('1/1', { event_kind: C.EV_INPUT, event_seq: '3', edit_rev: '1' }),
+        read('1/1', { event_kind: C.EV_INPUT, event_seq: '4', edit_rev: '2' }, { free_events: 4 }),
       ],
     },
     {

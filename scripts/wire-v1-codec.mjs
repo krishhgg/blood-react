@@ -3287,6 +3287,16 @@ export class ThreadSim {
 const labelOf = ({ root_id, root_incarnation }) => ({ root_id, root_incarnation });
 const addU32 = (a, b) => Math.min(a + b, 0xffffffff);
 
+const SELECTION_FIELDS = ['sel_start_utf8', 'sel_end_utf8', 'sel_start_utf16', 'sel_end_utf16'];
+
+/** Whether the input has another text or caret now, without a newer edit. A commit put them there, or a later event names them. */
+function isOldCaret(sim, { event_kind, input_kind, target_node, edit_rev, text, ...event }) {
+  if (event_kind !== C.EV_INPUT || input_kind !== C.INPUT_KIND_OPTIMISTIC) return false;
+  const node = sim.liveNode(target_node);
+  return Boolean(node) && edit_rev === node.edit_rev &&
+    (text !== node.text || SELECTION_FIELDS.some((field) => event[field] !== node[field]));
+}
+
 // The host's part of capacity for one JavaScript thread (§9.7). Everything JavaScript sends goes through one
 // ordered lane. All the room it needs is reserved: transfer slots and tree events for the thread, records for each root.
 export class LaneSim {
@@ -3498,8 +3508,16 @@ export class LaneSim {
         released_node_count: addU32(root.acceptance?.released_node_count ?? 0, released_node_count),
         released_image_count: addU32(root.acceptance?.released_image_count ?? 0, released_image_count),
       };
+      this.dropOldCarets(root);
     }
     return result;
+  }
+
+  // JavaScript reads the acceptance first. It must not take a caret from before the commit for one from after it.
+  dropOldCarets(root) {
+    const { length } = root.events;
+    root.events = root.events.filter((event) => !isOldCaret(root.sim, event));
+    this.free_events += length - root.events.length;
   }
 
   deliver(key, event) {

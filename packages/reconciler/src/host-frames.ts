@@ -49,7 +49,7 @@ export function decodeHostFrame(bytes: Uint8Array): HostFrame {
   }
   const label = { root_id: reader.u32(), root_incarnation: reader.u64(), structural_epoch: reader.u64() };
   const commit_seq = reader.u64();
-  if (reader.kind === wire.CTRL_COMMIT_ACCEPTED) return { ...label, kind: 'accepted', acked_delete_seq: reader.u64() };
+  if (reader.kind === wire.CTRL_COMMIT_ACCEPTED) return { ...label, kind: 'accepted', commit_seq, acked_delete_seq: reader.u64() };
   if (reader.kind === wire.CTRL_COMMIT_REJECTED) {
     return { ...label, kind: 'rejected', commit_seq, error_code: reader.u16() };
   }

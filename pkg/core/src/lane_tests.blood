@@ -294,6 +294,31 @@ test "what the user typed is kept on a live node of an open root" {
     assert !lane.record_local_edit(mount_of(1), id, 2, "c", selection)
 }
 
+test "a commit drops the old carets of its own root, and allocates nothing for it" {
+    let lane = lane_with([1, 2])
+    let id = breact.wire.NodeId { index: 2, gen: 1 }
+    let fields: Vec<u8> = []
+    push_create(mut fields, 2, breact.wire.NODE_KIND_INPUT)
+    push_append(mut fields, 1, 2)
+    let old = breact.wire.Selection { start_utf8: 0, end_utf8: 0, start_utf16: 0, end_utf16: 0 }
+    for root_id in 1u32..=2 {
+        assert lane.send_chunk(bound(epoch_of(root_id, 1), 2), commit_frame(lane.thread().roots()[root_id.to_u64() - 1].root, 2, 0, 1, 2, fields)) is .Queued
+        assert lane.step() is .Commit { result: .Accepted(_), .. }
+        let input: breact.wire.TreeInput = .Text { edit_rev: 0, selection: old, kind: breact.wire.INPUT_KIND_OPTIMISTIC, text: "a" }
+        assert lane.dispatch(epoch_of(root_id, 1), 5, id, input) is .Delivered { .. }
+        // As if a commit had replaced the text of both, though only the first root gets another commit.
+        assert lane.record_local_edit(mount_of(root_id), id, 0, "b", old)
+    }
+    assert lane.send_chunk(bound(epoch_of(1, 1), 3), commit_frame(lane.thread().roots()[0].root, 3, 0, 1, 0, [])) is .Queued
+    step_without_allocating(mut lane)
+    assert lane.unread_events().len() == 1 && lane.unread_events()[0].epoch.mount == mount_of(2)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_without_allocating(mut lane: Lane) {
+    assert lane.step() is .Commit { result: .Accepted(_), .. }
+}
+
 test "a late layout answers nothing" {
     let lane = lane_with([1])
     let request = first_measure(1)
