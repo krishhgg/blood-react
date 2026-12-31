@@ -81,7 +81,8 @@ The tree notes each position that a commit or a typed text changed, once, from t
 
 | Kept | Freed |
 | --- | --- |
-| Hover path, focus, capture, scroll offsets, running animations | They are few and kept by ID. After each loan the view drops those that `Tree.position` doesn't find. An animation left behind would keep the clock running |
+| Focus, capture, scroll offsets, running animations | They are few and kept by ID. After each loan the view drops those that `Tree.position` doesn't find. An animation left behind would keep the clock running |
+| Hover path | Not at once. The next frame makes a new one, and until then the lane refuses events to nodes that are gone |
 | Numbers of blocks and inherited sets | By the sweep of the style page, which counts no users. For a position without a live node it must set the numbers to 0 and not mark them. `pkg/core` gets `is_live_at(at)` for this with the step for styles. A node that is only detached is live and keeps its numbers |
 | Layout's cells and the `users` in them | They stay until the position is used again, 100 bytes each. The `users` say which answers of the *parent* rest on a cell, and the noted parent asks again. If the node itself was marked, layout finds no parent and drops the mark |
 | Accessibility nodes | Below a noted parent, the last tree that was sent is compared with the new one |
@@ -155,8 +156,8 @@ A measure is an entry of the lane. When it is its turn, every commit before it i
 
 - **Rejected: the layout of the last frame.** It would be older than the refs that JavaScript asks about.
 - **Pending text.** In a native host text never is: the host shapes it when layout asks. In a browser, the text questions go back to JavaScript inside the same call, and it calls again with the answers, at most 6 rounds. The last round uses an estimate and leaves the text dirty (spec §8). No measure ends as pending.
-- **Waiting.** A measure waits for a frame that is being made. To keep this short, the host handles all entries of the lane before it lowers and draws. A frame's stages 1 to 3 cannot be interrupted.
-- **A frame can be authorized for an older size.** The step that authorizes it may let in a size that was held back. The components have not measured it. So `.Authorized` now carries the size of its frame, and layout uses that one. A held font is safe already: `Runtime.step` reports it before the next entry, and the host switches only then.
+- **Waiting.** A measure waits for a frame that is being made. To keep this short, a turn of the host draws at most one frame, and takes no more entries of the lane after 8 ms. Then it looks for input first. A frame's stages 1 to 3 cannot be interrupted.
+- **A frame can be authorized for an older size.** The step that authorizes it may let in a size that was held back. The components have not measured it. So `.Authorized` now carries the size of its frame, and layout uses that one. That step may let a held font in too. `Runtime.step` reports it before the next entry, and only then the page switches. A frame keeps the font that the page had when it was authorized, also if it waits for the display.
 
 ## 4. The frame clock
 
@@ -172,7 +173,7 @@ One pure function decides, from the state and the time: `decide` in [`clock.bloo
 
 **Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list, so scrolling goes on while a commit waits for its frame.
 
-**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, or room for an event that had none. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
+**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, room for an event that had none, or the end of its thread. If one of these came before `Runtime.rest`, that call says so, and the host does not sleep. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
 
 **Live resize** must never show an old frame stretched.
 
@@ -249,15 +250,20 @@ To see whether the checks of the stand-in work, we broke the code in six ways, w
 
 `run-page-races.mjs` goes further: a random React app and a random user share one page, with its layout, texts, fields and clock. The app adds, moves, removes and changes nodes, styles, texts and fields. It measures, suspends, throws, uses timers and animation frames, and loses some of its commits. The user points, drags, scrolls, types, composes, copies and pastes. The window changes its size and scale, or closes in the middle. Checked are:
 
-- after each turn, the boxes, glyphs, scene, fields, hovered nodes and focus, against those that the same tree gives without a past,
-- what is typed into a field that the app leaves alone, letter by letter, and what is selected there, against a small model,
+- after each turn, the boxes, glyphs, scene, fields, hovered nodes and focus, against those that the same tree gives without a past, for the size and scale that the window has,
+- that the window is told to draw whenever the scene is another one,
+- what is typed, cut and pasted into a field that the app leaves alone, letter by letter, what is selected there, and what the clipboard has, against a small model. A paste can come while the cut before it still waits, and another program can write to the clipboard in between,
 - that the input method hears of each composition that the page ends,
-- when both sides are done, that the tree is the one of React, that each measure is where the scene has the box, and that nothing wakes or draws any more,
+- that a press gives the focus to the right node, and that a field keeps it while the user types,
+- when both sides are done, that React heard of each press, each scroll and each change of the focus, at the right node, if a node there wanted it all the time,
+- then also that the tree is the one of React, that each measure is where the scene has the box, and that nothing wakes or draws any more,
 - after closing, that the lane holds nothing.
 
 3,000 runs passed in a row: 2,695,253 comparisons, 848,918 frames, 1,098,055 inputs. 250 runs with the address sanitizer and 250 with the thread sanitizer gave no report.
 
 We broke the code in 16 ways, with 300 runs each, and 15 were found. In the rarest two, only 2 and 4 of the 300 runs failed. **One was not:** keeping hovered nodes that are gone. The lane refuses an event to a node that is not there, so nothing needed the line that forgot them, and it is gone.
+
+These runs and breaks are from before the comparison knew the window's own size, the read-only fields and the events. For those we broke the code in 13 more ways, with 400 seeds each, and all were found: an old color or an old `readOnly` of a field, a fixed scale, a size that is not drawn, no drawing at all, a frame that nobody hears of, a press, its end, a scroll or a focus that is not sent, a press that goes to the parent, events that get lost when the lane is full, and a focus that only fields get. The rarest, `readOnly`, made 5 of 400 seeds fail once and 6 another time. Now the view keeps no copy of `readOnly`, but asks the tree, so there is nothing to compare. A page that never rests or never finishes closing fails after 40 seconds, and one that hangs after 90.
 
 The app uses the React renderer of the tests, and not `packages/core`. The letters are those of a simple font. After a lost commit, the focus and scroll offsets are gone.
 

@@ -33,7 +33,7 @@ let isClosed = false;
 
 const transport = new NativeThread(globalThis.bloodLane).openRoot({ root_id: 1, root_incarnation: 1n }, {
   receive(message) { note(`message ${message.kind ?? message.type ?? ''}`); bridge.receive(message); },
-  onEvent(event) { note(`event ${event.kind} ${event.phase ?? ''}`); onEvent(event); },
+  onEvent(event) { note(`event ${event.kind} ${event.phase ?? ''}`); hear(event); onEvent(event); },
 });
 const losesCommits = seed % 8 === 3;
 const bridge = new RootBridge({
@@ -149,16 +149,25 @@ const show = children => children.map(item => h(Item, { key: item.id, item }));
 
 function Item({ item }) {
   const { type, styles, children, focusable } = item;
+  tellHidden(styles.display === 'none' || styles.visibility === 'hidden');
   const common = { style: css(styles), events: eventsOf(item) };
   switch (type) {
     case 'text': return h('view', common, item.text, h('span', { style: css(item.spanStyles) }, item.span));
     case 'field': return h(Field, { item, common });
     case 'sized': return h(Sized, { common });
     case 'boundary': return h(Boundary, { common, key: item.throws }, h(Thrower, { throws: item.throws }), ...show(children));
-    case 'lazy': return h(React.Suspense, { fallback: h('view', common, 'waits') }, h(Lazy, { item }), h('view', common, ...show(children)));
+    case 'lazy': return h(React.Suspense, { fallback: h(Waits, { common }) }, h(Lazy, { item }), h('view', common, ...show(children)));
     case 'scroller': return h(item.id % 2 ? 'scroll' : 'view', { ...common, focusable }, ...show(children));
     default: return h('view', { ...common, focusable }, ...show(children));
   }
+}
+
+/** Before the commit leaves, so that the host knows it first. */
+const tellHidden = isHidden => React.useInsertionEffect(() => { if (isHidden) console.log('hidden'); }, [isHidden]);
+
+function Waits({ common }) {
+  tellHidden(true); // React hides what is in the Suspense.
+  return h('view', common, 'waits');
 }
 
 function Field({ item: { id, way, isArea, text, placeholder, readOnly, disabled }, common }) {
@@ -310,6 +319,21 @@ function act() {
   else render();
 }
 
+/** What the host compares with what the user did, see heard.blood. */
+let arrived = [];
+let latest = 0n;
+function hear({ kind, phase, focus_kind, timestamp_us, target_node: { index, gen } }) {
+  must(timestamp_us >= latest, `a ${kind} event of ${timestamp_us} came after one of ${latest}`);
+  latest = timestamp_us;
+  const gained = focus_kind === wire.FOCUS_GAINED || focus_kind === wire.FOCUS_WINDOW_GAINED;
+  const bit = kind === 'scroll' ? wire.EVENT_MASK_SCROLL
+    : kind === 'focus' ? (gained ? wire.EVENT_MASK_FOCUS : wire.EVENT_MASK_BLUR)
+    : kind !== 'pointer' ? 0
+    : phase === wire.POINTER_PHASE_DOWN ? wire.EVENT_MASK_POINTER_DOWN
+    : phase === wire.POINTER_PHASE_UP ? wire.EVENT_MASK_POINTER_UP : 0;
+  if (bit) arrived.push([timestamp_us, bit, index, gen].join(':'));
+}
+
 function onEvent(event) {
   const node = bridge.record.findNode(event.structural_epoch, event.target_node);
   if (event.kind === 'input') {
@@ -335,12 +359,12 @@ function onEvent(event) {
  * React puts back the last value that it committed. That is an old one while a Suspense around the field waits, or if
  * the app has removed the field and a transition still shows it. Then the host must not expect what the user typed.
  */
-function tellRestored(node, { text, target_node: { index, gen } }) {
+function tellRestored(node, { text, structural_epoch, target_node: { index, gen } }) {
   if (node.fields.value === undefined || node.fields.value === text) return;
   const place = placeOf(node, bridge.record.root);
   if (place === 'removed') return;
   must(place === 'hidden' || !itemOf(node.fields.props.get('item').value), `React put '${node.fields.value}' over '${text}'`);
-  console.log(`restored ${index}:${gen}`);
+  console.log(`restored ${index}:${gen}:${structural_epoch}`);
 }
 const heard = new WeakMap(); // The last text that the app heard of each field.
 
@@ -368,6 +392,8 @@ async function rest() {
   const isBusy = () => pending > 0 || countTimers() > 0;
   while (isBusy() && !isClosed) await pause(1);
   await settle();
+  if (arrived.length > 0) console.log(`arrived ${arrived}`);
+  arrived = [];
   console.log(`rest ${isBusy() || bridge.scheduled ? 'busy' : activity}`);
 }
 
@@ -381,6 +407,13 @@ function around(node) {
   return all.join(' in ');
 }
 
+/** In milli px, as in the font of the test. */
+function fontSize(node) {
+  for (let at = node; at; at = at.parent) { const size = at.fields.style?.get(properties.get('font-size').id)?.value; if (size !== undefined) return size; }
+  return 16_000;
+}
+const isAroundText = node => node.kind === wire.NODE_KIND_VIEW && [wire.NODE_KIND_TEXT, wire.NODE_KIND_TEXT_SPAN].includes(node.first?.kind);
+
 /** `places` has the ID and the rectangle in the window of each box that the scene shows. */
 function check(hex, places, rested) {
   must(activity === rested, `after both sides came to rest: ${done.slice(rested - activity)}`);
@@ -391,8 +424,10 @@ function check(hex, places, rested) {
   }
   const sticky = new Set();
   for (const [index, gen, ...place] of places) {
+    const width = place[2];
     const node = bridge.record.findNode(bridge.structural_epoch, { index, gen });
     must(node, `the scene shows ${index}:${gen}, which React does not have`);
+    if (isAroundText(node) && width === fontSize(node) / 2) continue; // An ellipsis, which belongs to the box around the text.
     if (node.kind === wire.NODE_KIND_TEXT || node.kind === wire.NODE_KIND_TEXT_SPAN) continue; // The scene has a box for the whole paragraph.
     for (let at = node; at; at = at.parent) if (at.fields.style?.get(properties.get('position').id)?.value === 5) sticky.add(node);
     if (sticky.has(node)) continue; // A measure does not know how far it is moved.

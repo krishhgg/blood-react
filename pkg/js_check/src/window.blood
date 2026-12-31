@@ -11,7 +11,8 @@ const MOST_TYPED: u64 = 12
 /// Draws the current tree at a size. Returns what is wrong with the scene, or an empty string.
 priv fn draw_view(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.Size, pause: u32) -> str needs { breact.text.Shaper } {
     let mount = screen.mount
-    let .Some((state, frame)) = runtime.call { mut lane => frame_of(lane, mount, .Some(size)) } else { return "" }
+    let font_epoch = screen.font_epoch
+    let .Some((state, frame)) = runtime.call { mut lane => frame_of(lane, mount, .Some(size), font_epoch) } else { return "" }
     screen.structural_epoch = state.structural_epoch
     let before = runtime.call { mut lane => activity(lane) }
     let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return "" }
@@ -34,7 +35,8 @@ priv fn draw_view(mut screen: Screen, runtime: breact.js.Runtime, size: breact.w
 priv fn measure_in_view(mut screen: Screen, runtime: breact.js.Runtime, node_id: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
     let mount = screen.mount
     let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
-    let .Some((_, frame)) = runtime.call { mut lane => frame_of(lane, mount, .None) } else { return nothing }
+    let font_epoch = screen.font_epoch
+    let .Some((_, frame)) = runtime.call { mut lane => frame_of(lane, mount, .None, font_epoch) } else { return nothing }
     let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return nothing }
     let rect = screen.view.measure(mut tree, frame, node_id)
     give_back(runtime, mount, move tree)
@@ -48,11 +50,11 @@ priv fn give_back(runtime: breact.js.Runtime, mount: breact.wire.Mount, move tre
     }
 }
 
-priv fn frame_of(lane: breact.core.Lane, mount: breact.wire.Mount, size: Option<breact.wire.Size>) -> Option<(breact.core.RootState, breact.view.Frame)> {
+priv fn frame_of(lane: breact.core.Lane, mount: breact.wire.Mount, size: Option<breact.wire.Size>, font_epoch: u64) -> Option<(breact.core.RootState, breact.view.Frame)> {
     let .Some(state) = state_of(lane, mount) else { return .None }
     let breact.wire.Size { width_milli, height_milli, dpi_scale_milli } = size ?? state.size
     let frame = breact.view.Frame {
-        structural_epoch: state.structural_epoch, font_epoch: lane.thread().font_epoch(), scale: dpi_scale_milli, width: width_milli, height: height_milli,
+        structural_epoch: state.structural_epoch, font_epoch, scale: dpi_scale_milli, width: width_milli, height: height_milli,
     }
     .Some((state, frame))
 }

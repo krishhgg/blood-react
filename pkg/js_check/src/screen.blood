@@ -24,6 +24,8 @@ priv struct Screen {
     commit_seq: u64 = 0
     /// JavaScript used the lane while the host read a tree.
     raced: u32 = 0
+    /// The view draws and measures with it. The lane can have a newer one before the host hears of that.
+    font_epoch: u64
     view: breact.view.View
 }
 

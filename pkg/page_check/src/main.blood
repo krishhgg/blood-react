@@ -9,6 +9,10 @@ pub shareable extern service Loop {
     /// The time of the random runs, which only `pass` changes.
     fn now_us() -> u64 = "page_check_now_us"
     fn pass(us: u64) = "page_check_pass"
+    /// Forgets the time and a wake that nobody waited for.
+    fn reset() = "page_check_reset"
+    /// The time outside.
+    fn real_ms() -> u64 = "page_check_real_ms"
 }
 
 /// Longer than anything takes on a loaded machine.
@@ -144,12 +148,58 @@ priv fn check_typing(mut session: Session, runtime: breact.js.Runtime) -> str ne
     session.type_letters(runtime, "you")
     if !session.run_until(runtime, "ABCDEXFGH123abcdeyousent:hello,$rest") { return "after Enter it shows '${shown(session)}'" }
     if session.caret() != 3 { return "after Enter the caret went to ${session.caret()}" }
-    // Nothing comes back later. The caret blinks as long as a field has the focus.
+    check_selecting(mut session, runtime, rest)
+}
+
+/// A click and an arrow key only move the caret. The app hears nothing of it, and what React sets meanwhile stays.
+priv fn check_selecting(mut session: Session, runtime: breact.js.Runtime, rest: str) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
+    let typed = session.expect(runtime, 3, "h,he,hel,hell,hello,y,yo,you,", "ABCDEXFGH123abcdeyousent:hello,$rest")
+    if typed != "" { return "after typing $typed" }
+    session.click(runtime, 100, 90)
+    session.press_left(runtime)
+    session.type_letters(runtime, "r")
+    let moved = session.expect(runtime, 3, "yoru,", "ABCDEXFGH123abcdeyorusent:hello,$rest")
+    if moved != "" { return "after a click, an arrow key and a letter $moved" }
+    // React empties this field while the arrow key is on its way with the old text.
+    session.click(runtime, 100, 70)
+    session.page.input(runtime, .KeyDown { key: "Escape", code: "Escape", mods: 0, is_repeat: false })
+    session.press_left(runtime)
+    let emptied = session.expect(runtime, 2, "", "ABCDEXFGH123yorusent:hello,$rest")
+    if emptied != "" { return "after Escape and an arrow key $emptied" }
+    session.click(runtime, 100, 70)
+    session.type_letters(runtime, "q")
+    let again = session.expect(runtime, 2, "q,", "ABCDEXFGH123qyorusent:hello,$rest")
+    if again != "" { return "after a letter in the empty field $again" }
+    ""
+}
+
+/// Waits until nothing more happens. Then `onChange` of this field must have been called with these texts.
+priv fn Session.expect(mut session: Session, runtime: breact.js.Runtime, field: u32, changes: str, text: str) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
+    // The caret blinks as long as a field has the focus.
     session.click(runtime, 100, 10)
+    if !session.run_to(runtime, { now => now.caret() == 99 }) { return "the field keeps the focus" }
     let problem = check_rest(mut session, runtime)
     if problem != "" { return problem }
-    if shown(session) != "ABCDEXFGH123abcdeyousent:hello,$rest" { return "in the end it shows '${shown(session)}'" }
+    for log in runtime.take_logs() { session.logs.push(log.text.clone()) }
+    let found = session.take_changes(field)
+    if found != changes { return "the app heard '$found'" }
+    if shown(session) != text { return "it shows '${shown(session)}'" }
     ""
+}
+
+priv fn Session.press_left(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
+    session.page.input(runtime, .KeyDown { key: "ArrowLeft", code: "ArrowLeft", mods: 0, is_repeat: false })
+    session.page.input(runtime, .Edit(.Move { by: .Left, extends: false }))
+    session.page.input(runtime, .KeyUp { key: "ArrowLeft", code: "ArrowLeft", mods: 0 })
+}
+
+/// The texts that `onChange` of a field was called with since the last time, each with a comma after it.
+priv fn Session.take_changes(mut session: Session, field: u32) -> str {
+    let start = "change $field "
+    let texts = ""
+    for log in session.logs { if log.starts_with(start) { texts.push("${log[start.len()..]},") } }
+    session.logs = [log.clone() for log in session.logs if !log.starts_with("change ")]
+    texts
 }
 
 /// Without a pause, as a program types.

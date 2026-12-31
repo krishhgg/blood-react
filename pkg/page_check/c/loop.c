@@ -33,3 +33,16 @@ uint64_t page_check_sleep(uint32_t most_ms) {
 static uint64_t now_us;
 uint64_t page_check_now_us(void) { return now_us; }
 void page_check_pass(uint64_t us) { now_us += us; }
+
+void page_check_reset(void) {
+    now_us = 0;
+    pthread_mutex_lock(&lock);
+    came = 0;
+    pthread_mutex_unlock(&lock);
+}
+
+uint64_t page_check_real_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+}

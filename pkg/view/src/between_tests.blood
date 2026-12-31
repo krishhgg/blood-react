@@ -332,3 +332,45 @@ test "tab scrolls a box in a box, and the outer one only by what is still missin
         assert on.view.scene.origin(box.group).1 + box.rect.y.to_i64() == 40_000
     }
 }
+
+test "a blur that a frame brings has no later time than the input that waits behind it" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(2)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 20, true)
+        listen(mut ops, 1, FOCUS | DOWN, 0)
+        on.commit(ops)
+        on.draw()
+        on.input(press(5, 5))
+        assert on.read() == "down@1 focus(0)@1"
+        for _ in 0..3 { on.input(press(5, 5)) }
+        let ops = Ops {}
+        op_true(mut ops, 1, "disabled")
+        on.commit(ops)
+        on.time += 100
+        on.draw()
+        let times: Vec<u64> = []
+        while on.lane.read(mount_one()) is .Some(message) {
+            if message is .Event(.Tree(event)) { times.push(event.timestamp_us) }
+            on.go_on()
+        }
+        let sorted = times.view_of().to_vec()
+        sorted.sort()
+        assert times.len() >= 3 && times == sorted
+    }
+}
+
+test "after a rebuild the input method hears that a composition is over that still waited" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(1)
+        on.input(press(1, 5))
+        on.input(key("x"))
+        on.input(preedit("ni"))
+        assert on.view.is_waiting() && !on.view.take_end_preedit()
+        let ops = Ops {}
+        add_field(mut ops, 1, breact.wire.NODE_KIND_INPUT, "one")
+        on.rebuild(ops)
+        on.go_on()
+        assert !on.view.is_waiting() && value_of(on, 1) == "one" && on.view.take_end_preedit()
+    }
+}

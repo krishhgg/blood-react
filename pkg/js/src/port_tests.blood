@@ -121,7 +121,7 @@ test "the host wakes for entries, logs, a new font and the end, but not for its 
     enter(line) { mut port =>
         port.seen_font = 2
         port.host_waits = true
-        port.stopped = true
+        stop(mut port)
     }
     assert has_rung(line.host_bell)
     drop_line(move line)
