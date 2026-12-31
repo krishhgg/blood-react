@@ -1,0 +1,157 @@
+namespace breact.coretext
+
+/// A drawn glyph and its pixels.
+priv struct Drawn {
+    mask: breact.paint.Mask
+    pixels: Vec<u8> = []
+}
+
+priv fn draw(glyph: breact.text.ShapedGlyph, scale: u32, place: u32, shade: u32) -> Drawn needs { breact.paint.GlyphSource } {
+    // The pixels go after what is there.
+    let pixels: Vec<u8> = [9]
+    let mask = breact.paint.GlyphSource.mask(glyph.face, glyph.id, scale, place, shade, mut pixels)
+    assert pixels[0] == 9
+    let drawn = [pixels[i] for i in 1..pixels.len()]
+    assert drawn.len() == mask.width.to_u64() * mask.height.to_u64() * (if mask.is_color { 4 } else { 1 })
+    Drawn { mask, pixels: move drawn }
+}
+
+priv fn glyph_of(families: str, size: i32, text: str) -> breact.text.ShapedGlyph needs { breact.text.Shaper } {
+    shape(breact.text.Shaper.font(request(families, size)), text, false).glyphs[0]
+}
+
+priv fn ink(drawn: Drawn) -> u64 {
+    let ink: u64 = 0
+    for coverage in drawn.pixels { ink += coverage.to_u64() }
+    ink
+}
+
+test "the color of a text decides how it is smoothed" {
+    // Of 240 colors that were compared with Chrome.
+    for (red, green, blue, shade) in [
+        (0u8, 0u8, 0u8, 1u32), (63, 63, 63, 1), (64, 64, 64, 2), (127, 127, 127, 2), (128, 128, 128, 3), (191, 191, 191, 3), (192, 192, 192, 4), (255, 255, 255, 4),
+        (255, 0, 0, 1), (0, 255, 0, 3), (0, 0, 255, 1), (37, 99, 235, 2), (22, 163, 74, 2), (192, 0, 191, 1), (191, 230, 63, 3), (100, 191, 160, 3),
+    ] {
+        assert shade_of(red, green, blue) == shade
+    }
+}
+
+@target(os: "macos")
+test "a mask fits tightly around its glyph" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        // An em dash is a bar.
+        let dash = draw(glyph_of("Helvetica", 100_000, "—"), 1_000, 0, 0)
+        let (width, height) = (dash.mask.width.to_u64(), dash.mask.height.to_u64())
+        assert width >= 77 && width <= 79 && height >= 5 && height <= 9 && !dash.mask.is_color
+        assert dash.mask.top < -20 && dash.mask.top > -40
+        assert dash.pixels[(height / 2) * width + width / 2] == 255
+        let (first, last): (u64, u64) = (0, 0)
+        for x in 0..width {
+            first += dash.pixels[x].to_u64()
+            last += dash.pixels[(height - 1) * width + x].to_u64()
+        }
+        assert first > 0 && last > 0
+        let large = draw(glyph_of("Helvetica", 100_000, "—"), 2_500, 0, 0).mask
+        assert large.width >= 191 && large.width <= 197 && large.top < -60
+        // A part of it is under the line.
+        let letter = draw(glyph_of("Helvetica", 100_000, "g"), 1_000, 0, 0).mask
+        assert letter.top < -50 && letter.top + letter.height.to_i32() > 15
+    }
+}
+
+@target(os: "macos")
+test "a mark is above the dots of its letter" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        let shaped = shape(breact.text.Shaper.font(request("system-ui", 100_000)), "كِتَاب", true)
+        // From the left: ba, alif, the mark and the dots of ta, its tooth, the mark of kaf, kaf.
+        let (mark, dots, low_mark) = (shaped.glyphs[2], shaped.glyphs[3], shaped.glyphs[5])
+        assert mark.from == 4 && dots.from == 4 && low_mark.from == 0
+        let (above, below, lowest) = (draw(mark, 1_000, 0, 0).mask, draw(dots, 1_000, 0, 0).mask, draw(low_mark, 1_000, 0, 0).mask)
+        assert mark.y / 1_000 + above.top + above.height.to_i32() < dots.y / 1_000 + below.top
+        assert low_mark.y > 1_000 && lowest.top + low_mark.y / 1_000 > 0
+    }
+}
+
+@target(os: "macos")
+test "places and shades change a glyph" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        let letter = glyph_of("system-ui", 40_000, "o")
+        let plain = ink(draw(letter, 2_000, 0, 0))
+        // The same ink, further right each time.
+        let last: u64 = 0
+        for place in [0u32, 1, 2, 3] {
+            let drawn = draw(letter, 2_000, place, 0)
+            assert is_near(ink(drawn).to_i32(), plain.to_i32(), (plain / 50).to_i32())
+            let moment: u64 = 0
+            for i in 0..drawn.pixels.len() {
+                let x = (i % drawn.mask.width.to_u64()).to_i32() + drawn.mask.left
+                moment += drawn.pixels[i].to_u64() * (x + 10).to_u64()
+            }
+            let center = moment * 1_000 / ink(drawn)
+            if place > 0 { assert is_near((center - last).to_i32(), 250, 40) }
+            last = center
+        }
+        // Chrome draws all text thicker, and light text most of all.
+        let thickness = [ink(draw(letter, 2_000, 0, shade)) for shade in [0u32, 1, 2, 3, 4]]
+        for i in 1u64..5 { assert thickness[i] > thickness[i - 1] }
+        assert thickness[4] < plain * 2
+    }
+}
+
+@target(os: "macos")
+test "emoji keep their colors" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        let heart = draw(glyph_of("system-ui", 32_000, "❤️"), 2_000, 0, 4)
+        assert heart.mask.is_color && heart.mask.width > 50 && heart.mask.height > 50
+        let middle = ((heart.mask.height / 2) * heart.mask.width + heart.mask.width / 2).to_u64() * 4
+        let (blue, green, red, alpha) = (heart.pixels[middle], heart.pixels[middle + 1], heart.pixels[middle + 2], heart.pixels[middle + 3])
+        assert alpha == 255 && red > 200 && green < 100 && blue < 100
+        // Multiplied by alpha.
+        for i in 0..heart.pixels.len() { assert heart.pixels[i] <= heart.pixels[i / 4 * 4 + 3] }
+        assert draw(glyph_of("system-ui", 32_000, "❤️"), 2_000, 0, 0).pixels == heart.pixels
+    }
+}
+
+@target(os: "macos")
+test "emoji are at whole px, and letters at quarters" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        for scale in [1_000u32, 2_000] {
+            let emoji = glyph_of("system-ui", 16_000, "😀")
+            let first = draw(emoji, scale, 0, 0)
+            for (place, right) in [(1u32, 0i32), (2, 1), (3, 1)] {
+                let moved = draw(emoji, scale, place, 0)
+                assert moved.mask == breact.paint.Mask { left: first.mask.left + right, ..first.mask } && moved.pixels == first.pixels
+            }
+            let pictures: Vec<Vec<u8>> = []
+            for place in 0u32..4 { pictures.push(draw(glyph_of("system-ui", 16_000, "n"), scale, place, 1).pixels.clone()) }
+            for i in 0..4u64 { for j in 0..i { assert pictures[i] != pictures[j] } }
+        }
+    }
+}
+
+@target(os: "macos")
+test "what can not be drawn has no pixels" {
+    provide { CoreText, Fonts.Opened, Shaper, Masks } {
+        let nothing = breact.paint.Mask {}
+        let letter = glyph_of("Helvetica", 16_000, "m")
+        assert draw(glyph_of("Helvetica", 16_000, " "), 1_000, 0, 1).mask == nothing
+        assert draw(letter, 0, 0, 1).mask == nothing && draw(letter, std.u32.MAX, 0, 1).mask == nothing
+        for (face, id) in [(0u32, letter.id), (1_000, letter.id), (std.u32.MAX, letter.id), (letter.face, 65_535), (letter.face, 65_536 + letter.id), (letter.face, 60_000)] {
+            assert draw(breact.text.ShapedGlyph { from: 0, face, id, x: 0, y: 0 }, 1_000, 0, 1).mask == nothing
+        }
+        // One is just narrow enough. The other has the last px only because of its smoothing and its place.
+        assert draw(glyph_of("Helvetica", 2_670_000, "—"), 1_000, 0, 4).mask.width > 2_000
+        assert draw(glyph_of("Helvetica", 2_679_500, "—"), 1_000, 2, 4).mask == nothing
+        for text in ["m", "🎉"] {
+            for size in [1i32, 500, 1_900_000, 3_000_000, std.i32.MAX] {
+                let glyph = glyph_of("Helvetica", size, text)
+                for scale in [1u32, 1_000, 3_333, std.u32.MAX] {
+                    // A place and a shade that nobody has are taken as others.
+                    let mask = draw(glyph, scale, 7, 99).mask
+                    assert mask.width <= 2_048 && mask.height <= 2_048
+                    if size == 1_900_000 && scale == 1_000 { assert mask.width > 1_000 }
+                }
+            }
+        }
+    }
+}
