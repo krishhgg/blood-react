@@ -416,7 +416,8 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     let ends = edges(style, TOP, BOTTOM, width)
     let asked = if fills_height {
         let limits = height_limits(style, .Some(height))
-        let content = if needs_content(limits) { ask_height(mut layout, source, at, across) ?? 0 } else { 0 }
+        let asked_content: Option<i64> = if needs_content(limits) { ask_height(mut layout, source, at, across) } else { .Some(0) }
+        let .Some(content) = asked_content else { return }
         Option.Some(Height.Definite(stored(std.num.max(clamp_height(limits, down_space, content), ends))))
     } else {
         own_height(mut layout, source, at, style, across, ends, .Some(height))

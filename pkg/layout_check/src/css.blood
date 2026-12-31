@@ -43,7 +43,10 @@ priv fn tracks(name: str, value: str) -> u32 fails { Refused } {
     if value == "none" { return 0 }
     let (start, end) = ("repeat(", ",minmax(0,1fr))")
     if !value.starts_with(start) || !value.ends_with(end) { fail refused(name, value) }
-    (std.num.parse_u64(value[start.len()..value.len() - end.len()]) ?? { fail refused(name, value) }).to_u32()
+    let count = std.num.parse_u64(value[start.len()..value.len() - end.len()]) ?? { fail refused(name, value) }
+    if count == 0 { fail refused(name, value) }
+    // Layout has a smaller limit of its own.
+    std.num.min(count, std.u32.MAX.to_u64()).to_u32()
 }
 
 priv fn image_size(text: str) -> (i64, i64) fails { Refused } {
@@ -100,14 +103,17 @@ priv fn has_loose_heights(page: Page) -> bool {
     false
 }
 
-/// An image follows its own width unless it has a height, or its row stretches it. Its row still needs the height that
-/// goes with a width in percent.
+/// An image keeps its height if that is in px. Otherwise only an image whose width comes from the height of its row,
+/// and from nothing else, asks the same height of the row at each width.
 priv fn has_loose_height(style: breact.layout.Style, parent: breact.layout.Style) -> bool {
-    if style.height != .Auto { return false }
+    if style.height is .Px(_) { return false }
+    let has_own_width = style.width == .Auto && style.min_width == .Auto && style.max_width == .Auto
+        && style.basis == .Auto && style.grow == 0 && !style.scrolls_x
     let align = style.align_self ?? parent.align_items
     let is_row = parent.display is .Grid | .InlineGrid || (is_flex(parent) && !is_column(parent))
     let is_stretched = is_row && (align == .Stretch || (align == .Normal && is_flex(parent)))
-    !is_stretched || style.width is .Percent(_) || style.max_width is .Percent(_)
+        && style.height == .Auto && !(style.margin[0] is .Auto) && !(style.margin[2] is .Auto)
+    !has_own_width || !(is_stretched || style.height is .Percent(_))
 }
 
 priv fn read_style(css: str, parent: breact.layout.Style) -> breact.layout.Style fails { Refused } {

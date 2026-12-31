@@ -128,9 +128,9 @@ priv fn settle<S: Source>(mut layout: Layout, mut source: S, at: u32, tries: boo
         return
     }
     if is_box(layout, at) {
+        if layout.cells[i].dirty { make_due(mut layout, source, extra_of(mut layout, at)) }
         layout.cells[i].dirty = false
         layout.cells[i].tells_parent = false
-        make_due(mut layout, source, extra_of(mut layout, at))
         return
     }
     let parent = source.parent(at)

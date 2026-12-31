@@ -182,6 +182,9 @@ priv fn any_widths(cell: Cell) -> Option<(i64, i64)> {
     .Some((cell.widths[0].min.to_i64(), cell.widths[0].max.to_i64()))
 }
 
+/// Whether another height can give a node other widths. Widths that nobody asked for since a change say nothing.
+priv fn follows(cell: Cell) -> bool { cell.follows_height && (cell.widths[0].state == .Fresh || cell.widths[1].state == .Fresh) }
+
 /// The slot for the widths at this height. The parent needs at most two for one answer, so the one that it
 /// asked for last stays.
 priv fn claim_widths(mut cell: Cell, height: i32) -> u64 {

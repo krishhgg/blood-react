@@ -75,15 +75,16 @@ function imageHtml(box) {
 
 export function htmlOf(page, areItems = false) {
   let last = null;
+  let isSeparated = false;
   return page.map((box) => {
     const content = isText(box) ? box[1] : hasBoxes(box) ? htmlOf(box.slice(1), hasItems(box)) : '';
     const hasRows = hasBoxes(box) && !hasItems(box) && box.slice(1).some(isInline);
     const html = imageOf(box) ? imageHtml(box) : `<div style="${hasRows ? ROW : ''}${longhands(box[0])}">${content}</div>`;
     if (isHidden(box)) return html;
-    // A box outside of the flow stays in a row of inline boxes. After a block it comes below its margin.
-    if (isOut(box)) return !areItems && last !== null && !isInline(last) ? SEPARATOR + html : html;
-    const isApart = !areItems && last !== null && !(isInline(last) && isInline(box));
-    last = box;
+    // A box outside of the flow stays in a row of inline boxes, also in the next one. After a block it comes below its margin.
+    const isApart = !areItems && last !== null && !isSeparated && !(isInline(last) && (isInline(box) || isOut(box)));
+    if (isOut(box)) isSeparated ||= isApart;
+    else [last, isSeparated] = [box, false];
     return isApart ? SEPARATOR + html : html;
   }).join('');
 }

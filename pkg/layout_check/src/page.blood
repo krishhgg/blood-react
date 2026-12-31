@@ -13,6 +13,8 @@ priv struct Page {
     height: i32
     /// If set, a question about text is only answered in the run after the one that asked it first.
     delays: bool = false
+    /// With delays, each run gets the answer to one more question. If not set, all answers arrive together.
+    trickles: bool = false
     asked: Vec<Asked> = []
     run: u32 = 0
     /// How many 1/64 px longer than usual a line can be.
@@ -38,7 +40,8 @@ priv struct Node {
 priv struct Asked {
     at: u32
     space: breact.layout.Space
-    run: u32
+    /// The run from which on the answer is there.
+    ready: u32
 }
 
 impl breact.layout.Source for Page {
@@ -73,9 +76,11 @@ priv fn is_displayed(page: Page, at: u32) -> bool {
 /// Whether an earlier run asked the same. Remembers the question if not.
 priv fn was_asked(mut page: Page, at: u32, space: breact.layout.Space) -> bool {
     for asked in page.asked {
-        if asked.at == at && asked.space == space { return asked.run < page.run }
+        if asked.at == at && asked.space == space { return asked.ready <= page.run }
     }
-    page.asked.push(Asked { at, space, run: page.run })
+    let count = page.asked.len()
+    let before = if page.trickles && count > 0 { std.num.max(page.asked[count - 1].ready, page.run) } else { page.run }
+    page.asked.push(Asked { at, space, ready: before + 1 })
     false
 }
 

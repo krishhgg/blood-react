@@ -53,9 +53,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
     let known = definite_content(given.height, ends)
     let baselines = Baselines {}
     let child = source.first_child(at)
-    let first = in_flow(source, child)
-    // Boxes outside of the flow before the first row stand in it.
-    let starts_row = first != NONE && is_inline(source.style(first))
+    let starts_row = is_row_next(source, child)
     while child != NONE {
         let child_style = source.style(child)
         if !starts_row && is_left_out(child_style) {
@@ -91,6 +89,7 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
         }
         y += margin_of(child_style.margin[BOTTOM], width)
         child = source.next(child)
+        starts_row = is_row_next(source, child)
     }
     let height = std.num.max(y + edge(style, BOTTOM, containing), ends)
     if given.height is .Unknown | .Content { return Placed { height, baselines } }
@@ -98,6 +97,12 @@ priv fn block_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: G
     let shift = content_shift(style, given_height - height)
     if shift != 0 { shift_children(mut layout, source, at, shift) }
     Placed { height: given_height, baselines: moved(baselines, shift) }
+}
+
+/// Whether the next child in the flow is an inline box. Boxes outside of the flow before a row stand in it.
+priv fn is_row_next<S: Source>(source: S, child: u32) -> bool {
+    let next = in_flow(source, child)
+    next != NONE && is_inline(source.style(next))
 }
 
 /// The spot at `y`, where nothing stands beside it. An inline box starts where `text-align` puts an empty row.
