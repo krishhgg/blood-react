@@ -320,22 +320,28 @@ priv fn place<P: Drawn + breact.layout.Source>(mut maker: Maker, page: P, scroll
 }
 
 /// If scroll bars show in this box, they come right after all that it cuts off, as in Chromium. So they are under what
-/// covers the box.
+/// covers the box, also if that is in it in the tree.
 priv fn place_bars(mut maker: Maker, scene: breact.scene.Scene, index: u32) {
     if maker.barred.is_empty() || maker.barred[maker.barred.len() - 1].placed != index { return }
     let barred = maker.barred[maker.barred.len() - 1]
     maker.barred.truncate(maker.barred.len() - 1)
     let box = maker.placed[index.to_u64()]
     let top: i64 = -1
+    let last = 0u64
     for i in barred.from..maker.layers.len() {
         let layer = maker.layers[i]
-        let .Atom(atom) = layer.what else { continue }
         // A box can be in this one in the tree, and be fixed to the window.
-        let group = maker.placed[maker.atoms[atom.to_u64()].placed.to_u64()].group
-        if layer.context == box.context && layer.z > top && is_in(scene, group, box.inner) { top = layer.z }
+        let group = match layer.what {
+            .Atom(atom) => maker.placed[maker.atoms[atom.to_u64()].placed.to_u64()].group,
+            .Bars(scroller) => scene.groups[maker.scrollers[scroller.to_u64()].group.to_u64()].parent,
+        }
+        if layer.context == box.context && layer.z >= top && is_in(scene, group, box.inner) {
+            top = layer.z
+            last = i
+        }
     }
     if top >= 0 {
-        maker.layers.push(Layer { context: box.context, z: top, what: .Bars(barred.scroller) })
+        maker.layers.insert(last + 1, Layer { context: box.context, z: top, what: .Bars(barred.scroller) }) catch { NotFound {} => assert false }
         return
     }
     let front = maker.atoms[box.atom.to_u64()].front
