@@ -1,0 +1,24 @@
+/// What layout and drawing read of a tree. So far only what little the checks need.
+namespace breact.core
+
+/// `breact.wire.NULL_NODE_ID` stands for the root itself. `.None` also if the node isn't live.
+pub fn Tree.first_child(tree: Tree, parent: breact.wire.NodeId) -> Option<breact.wire.NodeId> {
+    if tree.slots.is_empty() { return .None }
+    let at = parent_position(tree, parent) catch { Refused { .. } => return .None }
+    id_at(tree, tree.slots[at.to_u64()].first_child)
+}
+
+/// The sibling after this node.
+pub fn Tree.next_sibling(tree: Tree, node_id: breact.wire.NodeId) -> Option<breact.wire.NodeId> {
+    let at = live_position(tree, node_id) catch { Refused { .. } => return .None }
+    id_at(tree, tree.slots[at.to_u64()].next)
+}
+
+pub fn Tree.text(tree: Tree, node_id: breact.wire.NodeId) -> Option<str> {
+    let at = live_position(tree, node_id) catch { Refused { .. } => return .None }
+    .Some(tree.slots[at.to_u64()].content.text.clone())
+}
+
+priv fn id_at(tree: Tree, at: u32) -> Option<breact.wire.NodeId> {
+    if at == NONE { .None } else { .Some(tree.slots[at.to_u64()].id) }
+}

@@ -5,24 +5,22 @@
  *
  *   node adapters/quickjs/run.mjs [--asan | --tsan]
  *
- * With a sanitizer it only runs React 19 in production, in four parts, because each step is much slower.
+ * With a sanitizer it only runs React 19 in production, because each step is much slower. A few scenarios
+ * take most of the time, so four programs take one scenario after another.
  * Build the package and install both adapters first. The `blood` toolchain must be on PATH.
  */
-import { execFile, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { parseArgs, promisify } from 'node:util';
-import { C, REPO_ROOT } from '../../../../scripts/wire-v1-codec.mjs';
+import { parseArgs } from 'node:util';
+import { C } from '../../../../scripts/wire-v1-codec.mjs';
 import { loadReact } from '../react-host.mjs';
 import { bundle } from './bundle.mjs';
+import { outputOf, programInput, withProgram } from './program.mjs';
 import { nativeScenarios, runInStep } from './scenario.mjs';
 
 const { values: options } = parseArgs({
   options: { asan: { type: 'boolean' }, tsan: { type: 'boolean' }, model: { type: 'string' } },
 });
-const run = promisify(execFile);
-const limits = { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28 };
 
 /** The lines that the native program must print, from the model alone. */
 async function printModel(react) {
@@ -31,35 +29,13 @@ async function printModel(react) {
   }
 }
 
-function buildProgram(dir) {
-  const out = join(dir, 'js-check');
-  const sanitizer = ['asan', 'tsan'].filter(name => options[name]).map(name => `--${name}`);
-  const args = ['build', 'breact.js_check.main', '-o', out, '--release', ...sanitizer];
-  const built = spawnSync('blood', args, limits);
-  if (built.status !== 0) throw new Error(`blood ${args.join(' ')} failed:\n${built.error ?? built.stdout + built.stderr}`);
-  return out;
-}
-
-/** What `pkg/js_check` reads. `numbers` are the places of the scenarios in `nativeScenarios`. */
-function programInput(numbers, script) {
+/** The number and the room of each scenario. `numbers` are their places in `nativeScenarios`. */
+function wordsOf(numbers) {
   const largestPartCommit = C.MAX_COMMIT_PAYLOAD_BYTES + C.COMMIT_HEADER_BYTES;
-  const words = numbers.flatMap(number => {
+  return [0, numbers.length, ...numbers.flatMap(number => {
     const { slots = 8, events = 8, buffer_bytes = largestPartCommit } = nativeScenarios[number].room;
     return [number, slots, events, buffer_bytes];
-  });
-  return Buffer.concat([Buffer.from(Uint32Array.of(numbers.length, ...words).buffer), script]);
-}
-
-/** A failure still has the output up to it. */
-async function outputOf(program, args, { input, env }) {
-  const running = run(program, args, { ...limits, env: { ...process.env, ...env } });
-  running.child.stdin.on('error', () => {}); // The program ended without reading it all.
-  running.child.stdin.end(input);
-  try {
-    return (await running).stdout;
-  } catch ({ stdout, stderr, code, signal }) {
-    return `${stdout}\nended with ${signal ?? code}\n${stderr}`;
-  }
+  })];
 }
 
 /** A locale where 1.5 is written "1,5", which must not change what a number in a script means. */
@@ -68,41 +44,48 @@ function commaLocale(dir) {
   return made.status === 0 ? { LOCPATH: dir, LC_ALL: 'de_DE.UTF-8' } : null;
 }
 
-async function compare(program, react, mode, numbers, env) {
+/** Runs all scenarios in `programs` programs at a time, each with the next `size` of them. */
+async function compare(program, react, mode, env, { programs, size }) {
   const [script, model] = await Promise.all([
     bundle(join(import.meta.dirname, 'main.mjs'), react, mode),
     outputOf(process.execPath, [import.meta.filename, '--model', react], { env: { NODE_ENV: mode } }),
   ]);
-  const blood = await outputOf(program, [], { input: programInput(numbers, script), env });
-  const decimalPoint = env.LC_ALL ? ',' : '.';
   const modelLines = model.trimEnd().split('\n');
-  const expected = [`decimal point ${decimalPoint.charCodeAt(0)}`, ...numbers.map(number => modelLines[number])];
-  const found = blood.trimEnd().split('\n');
-  const wrong = expected.findIndex((line, i) => line !== found[i]);
-  const steps = expected.reduce((sum, line) => sum + Number(/: (\d+) steps/.exec(line)?.[1] ?? 0), 0);
-  if (wrong === -1 && found.length === expected.length && modelLines.length === nativeScenarios.length) {
-    console.log(`ok: ${react} ${mode}: ${steps} steps in ${numbers.length} scenarios are the same in Node, in QuickJS and in Blood`);
-    return true;
+  const decimalPoint = env.LC_ALL ? ',' : '.';
+  const waiting = [...nativeScenarios.keys()];
+  let steps = 0;
+  let passed = modelLines.length === nativeScenarios.length;
+  if (!passed) console.error(`FAIL: ${react} ${mode} in Node:\n${model}`);
+  await Promise.all(Array.from({ length: programs }, async () => {
+    while (passed && waiting.length > 0) {
+      const numbers = waiting.splice(0, size);
+      const blood = await outputOf(program, [], { input: programInput(wordsOf(numbers), script), env });
+      const expected = [`decimal point ${decimalPoint.charCodeAt(0)}`, ...numbers.map(number => modelLines[number])];
+      const found = blood.trimEnd().split('\n');
+      const wrong = expected.findIndex((line, i) => line !== found[i]);
+      steps += expected.reduce((sum, line) => sum + Number(/: (\d+) steps/.exec(line)?.[1] ?? 0), 0);
+      if (wrong === -1 && found.length === expected.length) continue;
+      passed = false;
+      const at = wrong === -1 ? expected.length : wrong;
+      console.error(`FAIL: ${react} ${mode}\n  Node: ${expected[at]}\n  QuickJS and Blood: ${found.slice(at, at + 40).join('\n  ')}`);
+    }
+  }));
+  if (passed) {
+    console.log(`ok: ${react} ${mode}: ${steps} steps in ${nativeScenarios.length} scenarios are the same in Node, in QuickJS and in Blood`);
   }
-  const at = wrong === -1 ? expected.length : wrong;
-  console.error(`FAIL: ${react} ${mode}\n  Node: ${expected[at]}\n  QuickJS and Blood: ${found.slice(at, at + 40).join('\n  ')}`);
-  return false;
+  return passed;
 }
 
 if (options.model) await printModel(options.model);
 else {
-  const dir = fs.mkdtempSync(join(os.tmpdir(), 'js-check-'));
-  try {
-    const program = buildProgram(dir);
+  await withProgram(options, async (program, dir) => {
     const comma = commaLocale(dir);
     if (!comma) console.log('note: localedef cannot make a locale with a decimal comma, so that is not checked');
-    const all = [...nativeScenarios.keys()];
-    const runs = options.asan || options.tsan
-      ? [0, 1, 2, 3].map(part => ['react19', 'production', all.filter(number => number % 4 === part)])
-      : ['react18', 'react19'].flatMap(react => ['development', 'production'].map(mode => [react, mode, all]));
-    const passed = await Promise.all(runs.map(run => compare(program, ...run, comma ?? {})));
+    const versions = options.asan || options.tsan
+      ? [['react19', 'production']]
+      : ['react18', 'react19'].flatMap(react => ['development', 'production'].map(mode => [react, mode]));
+    const parts = versions.length === 1 ? { programs: 4, size: 1 } : { programs: 1, size: nativeScenarios.length };
+    const passed = await Promise.all(versions.map(([react, mode]) => compare(program, react, mode, comma ?? {}, parts)));
     if (!passed.every(Boolean)) process.exitCode = 1;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }

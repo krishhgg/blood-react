@@ -1,5 +1,5 @@
 // Packs scripts for QuickJS, with one pinned React and what they use of Node.
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { build } from 'esbuild';
 
 const here = import.meta.dirname;
@@ -21,8 +21,14 @@ const reactSource = `
   export { default as createReconciler } from 'react-reconciler';
 `;
 
-/** Returns the source of `entry` with everything it imports. `react` is `react18` or `react19`. */
-export async function bundle(entry, react, mode) {
+/** Who gets a module with timers instead of the real one. */
+const timedModules = { 'tree-record.js': './node-fields.js', 'root-bridge.js': './commit-frames.js' };
+
+/**
+ * Returns the source of `entry` with everything it imports. `react` is `react18` or `react19`. With
+ * `timed`, the bridge has the timers that measure-split.mjs reads.
+ */
+export async function bundle(entry, react, mode, { timed = false } = {}) {
   const { outputFiles: [{ contents }] } = await build({
     entryPoints: [entry],
     bundle: true,
@@ -36,6 +42,10 @@ export async function bundle(entry, react, mode) {
       setup({ onResolve, onLoad }) {
         onResolve({ filter: /^react-of-this-bundle$/ }, ({ path }) => ({ path, namespace: 'react' }));
         onLoad({ filter: /.*/, namespace: 'react' }, () => ({ contents: reactSource, resolveDir: join(here, '..', react) }));
+        if (timed) {
+          onResolve({ filter: /^\.\// }, ({ path, importer }) => (
+            timedModules[basename(importer)] === path ? { path: join(here, `timed-${basename(path, '.js')}.mjs`) } : undefined));
+        }
         onResolve({ filter: /^node:/ }, ({ path }) => ({ path, namespace: 'node' }));
         onLoad({ filter: /.*/, namespace: 'node' }, ({ path }) => ({ contents: nodeModules[path] ?? 'module.exports = {}', resolveDir: here }));
       },

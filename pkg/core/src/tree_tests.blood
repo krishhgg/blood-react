@@ -555,3 +555,25 @@ test "only a live input or text area takes a local edit" {
         assert tree.slots[kind.to_u64()].content.edit.selection == selection
     }
 }
+
+test "layout reads the nodes of a tree in order" {
+    let payload: Vec<u8> = []
+    for index in 1u32..=3 { push_create(mut payload, index, breact.wire.NODE_KIND_TEXT) }
+    push_append(mut payload, 0, 2)
+    push_append(mut payload, 0, 1)
+    push_op(mut payload, breact.wire.OP_SET_TEXT, 1)
+    payload.push_u32_le(0)
+    payload.push_u64_le(0)
+    push_long_text(mut payload)
+    let tree = Tree.new()
+    assert tree.first_child(breact.wire.NULL_NODE_ID).is_none()
+    assert run(mut tree, payload, 6, 1) is .Applied(_)
+
+    let id: fn(u32) -> breact.wire.NodeId = { index => breact.wire.NodeId { index, gen: 1 } }
+    assert tree.first_child(breact.wire.NULL_NODE_ID) == .Some(id(2))
+    assert tree.next_sibling(id(2)) == .Some(id(1))
+    assert tree.next_sibling(id(1)).is_none() && tree.first_child(id(1)).is_none()
+    assert tree.text(id(1)) == .Some(LONG_TEXT) && tree.text(id(2)) == .Some("")
+    let gone = breact.wire.NodeId { index: 2, gen: 2 }
+    assert tree.first_child(gone).is_none() && tree.next_sibling(gone).is_none() && tree.text(gone).is_none()
+}
