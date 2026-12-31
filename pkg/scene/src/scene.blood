@@ -30,7 +30,7 @@ pub struct Group {
 @derive(Copy, Eq, Show)
 pub struct Clip {
     pub rect: Rect
-    /// Top left, top right, bottom right, bottom left. Already small enough for the rect.
+    /// Top left, top right, bottom right, bottom left. See `fitted`.
     pub radius: [i32; 4] = [0, 0, 0, 0]
 }
 
@@ -40,7 +40,7 @@ pub struct Box {
     pub group: u32 = 0
     /// With its border.
     pub rect: Rect
-    /// Top left, top right, bottom right, bottom left. Already small enough for the box.
+    /// Top left, top right, bottom right, bottom left. See `fitted`.
     pub radius: [i32; 4] = [0, 0, 0, 0]
     pub fill: u32 = 0
     /// Top, right, bottom, left.
@@ -87,6 +87,19 @@ pub struct Scene {
     pub glyphs: Vec<Glyph> = []
 }
 
+/// The radii of a rect, in any unit. As in CSS, all shrink by the same factor until each side has room for its two
+/// corners. A rect without a size has none.
+pub fn fitted(radius: [f64; 4], width: f64, height: f64) -> [f64; 4] {
+    if width <= 0.0 || height <= 0.0 { return [0.0, 0.0, 0.0, 0.0] }
+    let r = [std.num.max(radius[0], 0.0), std.num.max(radius[1], 0.0), std.num.max(radius[2], 0.0), std.num.max(radius[3], 0.0)]
+    let fit = 1.0f64
+    for sides in [(width, r[0] + r[1]), (width, r[2] + r[3]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
+        let (room, sum) = sides
+        if sum > room { fit = std.num.min(fit, room / sum) }
+    }
+    [r[0] * fit, r[1] * fit, r[2] * fit, r[3] * fit]
+}
+
 /// An empty scene with the group of the window.
 pub fn Scene.new(width: i32, height: i32) -> Scene {
     Scene { width, height, groups: [Group {}] }
@@ -98,6 +111,8 @@ pub fn Scene.origin(scene: Scene, group: u32) -> (i64, i64) {
     let at = group
     while at != 0 {
         let each = scene.groups[at.to_u64()]
+        // Otherwise this may never end.
+        assert each.parent < at
         x += each.x.to_i64()
         y += each.y.to_i64()
         at = each.parent
