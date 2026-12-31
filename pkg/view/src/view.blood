@@ -123,6 +123,7 @@ priv fn View.offsets_around(view: View, at: u32) -> Vec<(u32, (i32, i32))> {
 /// Lets go of the nodes that are gone.
 priv fn View.keep(mut view: View, tree: breact.core.Tree, epoch: u64) {
     if epoch != view.known_epoch {
+        if view.user.has_preedit() { view.shown.fields.ends_preedit = true }
         view.user.forget()
         view.shown.fields.forget()
         view.known_epoch = epoch
