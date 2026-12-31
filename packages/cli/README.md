@@ -34,26 +34,27 @@ The host knows no CSS. So the build reads the source, finds every list of classe
 - a `const` of the app, also from another file, and `styles.big` or `styles[size]` of an object that is one,
 - `clsx`, from `@blood-react/core` or the package of that name, and `[...].filter(Boolean).join(' ')`.
 
-A component can pass its own `className` on as it is, but not add to it, because the build does not follow lists through components.
+A component can pass its own `className` on as it is, from `props.className` or `({ className })`, but not add to it or give it another name, because the build does not follow lists through components. As in React DOM, `false`, `null` and `undefined` give no class.
 
 These stop the build, each with its file, line and column:
 
 - an expression that only running the app would tell, or one that can give more than 4,096 lists,
 - a name that Tailwind does not know,
+- an entity such as `&amp;` in `className="..."`. Write the character itself,
 - two classes that change each other's values, such as `leading-6 md:text-lg`. `text-sm/6 md:text-lg/6` says the same and works.
 
 A class that the host cannot show, or only in part, is a warning with the reason, such as `shadow-md`: V1 has no box-shadow. A list that comes to an element in some other way, such as `{...props}` from a file, throws when the element is made. So no class is ever dropped without a word.
 
-An imported CSS file is for Tailwind: `@theme` and `@utility` count, and all else is ignored. `@import "tailwindcss"` can stand there and is not needed.
+A CSS file that the app imports, its own or that of a package, is for Tailwind: `@theme` and `@utility` count, and all else is ignored. `@import "tailwindcss"` can stand there and is not needed. Any other `@import` in it stops the build. CSS that a package imports by itself is ignored.
 
 ## Conditions
 
-`hover:`, `active:`, `focus:`, `focus-visible:` and `disabled:` follow the element's own state, and `sm:` to `2xl:` the width of the window. They change the style of the node, and no component renders again. `dark:` follows `render(<App />, { isDark })` and `root.setDark(isDark)`, because the host does not say yet whether the system is dark. `group-*`, `data-*`, `aria-*` and `checked:` are not built yet, and the build says so.
+`hover:`, `active:`, `focus:`, `focus-visible:` and `disabled:` follow the element's own state. As in Chrome, a disabled button still takes `hover:` and `active:`, and `disabled:active:` can undo that. `sm:` to `2xl:` follow the width of the window. All of them change the style of the node, and no component renders again. `dark:` follows `render(<App />, { isDark })` and `root.setDark(isDark)`, because the host does not say yet whether the system is dark. `group-*`, `data-*`, `aria-*` and `checked:` are not built yet, and the build says so.
 
 ## Elements and events
 
-- `View` is a box, `Text` a paragraph, `Button` a button, `TextInput` a field for one line, and `ScrollView` a box that scrolls. A `Text` inside of a `Text` is a part of that text, with its own font and color only.
-- `onClick`, `onKeyDown`, `onFocus` and `onBlur` go up from the target as in the DOM, and `stopPropagation()` ends that. Enter and Space click a button that has the focus.
+- `View` is a box, `Text` a paragraph, `Button` a button, `TextInput` a field for one line, and `ScrollView` a box that scrolls. A `Text` inside of a `Text` is a part of that text, with its own font and color only, and without an `aria-label`.
+- `onClick`, `onKeyDown`, `onFocus` and `onBlur` go up from the target as in the DOM, and `stopPropagation()` ends that. Enter and Space click a button that has the focus. A `Text` has only `onClick`, because nothing in it can have the focus.
 - A `TextInput` with `value` shows what React says, and one with `defaultValue` or neither keeps its own text. `onChange` runs after each edit, and `event.target.value` or `ref.current.value` has the text.
 - `preventDefault()` in `onKeyDown` stops what the key does to a `TextInput`, if the input itself had an `onKeyDown` when it was made: the host waits for an answer only from such inputs.
 - A handler that throws does not stop the others. The error goes to the log of the host, with its place in the source of the app.
