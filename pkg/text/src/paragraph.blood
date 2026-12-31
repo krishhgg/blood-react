@@ -299,13 +299,15 @@ priv fn cut_long_words(mut paragraph: Paragraph, wanted: i64) {
         let from = segment.from.to_u64()
         let x: i64 = 0
         for stop in from..segment.spaces.to_u64() {
-            let end = x + advance_at(paragraph, stop, x)
-            if stop > from && !fits(end, width) {
-                cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, stop, .Soft) })
-                from = stop
-                end = advance_at(paragraph, stop, 0)
-            }
-            x = end
+            x += advance_at(paragraph, stop, x)
+            if fits(x, width) { continue }
+            // The letters of a ligature stay together.
+            let start = stop
+            while start > from && paragraph.stops[start].is_joined { start -= 1 }
+            if start == from { continue }
+            cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, start, .Soft) })
+            from = start
+            x = width_between(paragraph, start, stop + 1, 0)
         }
         cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, segment.to.to_u64(), segment.end) })
     }
