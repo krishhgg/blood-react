@@ -254,7 +254,7 @@ To see whether the checks of the stand-in work, we broke the code in six ways, w
 
 - after each turn, the boxes, glyphs, scene, fields, hovered nodes and focus, against those that the same tree gives without a past, for the size and scale that the window has,
 - that the window is told to draw whenever the scene is another one,
-- what is typed into a field that the app leaves alone, letter by letter, and what is selected there, against a small model,
+- what is typed, cut and pasted into a field that the app leaves alone, letter by letter, what is selected there, and what the clipboard has, against a small model. A paste can come while the cut before it still waits, and another program can write to the clipboard in between,
 - that the input method hears of each composition that the page ends,
 - that a press gives the focus to the right node, and that a field keeps it while the user types,
 - when both sides are done, that React heard of each press, each scroll and each change of the focus, at the right node, if a node there wanted it all the time,
@@ -265,7 +265,7 @@ To see whether the checks of the stand-in work, we broke the code in six ways, w
 
 We broke the code in 16 ways, with 300 runs each, and 15 were found. In the rarest two, only 2 and 4 of the 300 runs failed. **One was not:** keeping hovered nodes that are gone. The lane refuses an event to a node that is not there, so nothing needed the line that forgot them, and it is gone.
 
-These runs and breaks are from before the comparison knew the window's own size, the read-only fields and the events. For those we broke the code in 13 more ways, with 400 seeds each, and all were found: an old color or an old `readOnly` of a field, a fixed scale, a size that is not drawn, no drawing at all, a frame that nobody hears of, a press, its end, a scroll or a focus that is not sent, a press that goes to the parent, events that get lost when the lane is full, and a focus that only fields get. The rarest, `readOnly`, made 5 of 400 seeds fail once and 6 another time. A page that never rests or never finishes closing fails after 40 seconds, and one that hangs after 90.
+These runs and breaks are from before the comparison knew the window's own size, the read-only fields and the events. For those we broke the code in 13 more ways, with 400 seeds each, and all were found: an old color or an old `readOnly` of a field, a fixed scale, a size that is not drawn, no drawing at all, a frame that nobody hears of, a press, its end, a scroll or a focus that is not sent, a press that goes to the parent, events that get lost when the lane is full, and a focus that only fields get. The rarest, `readOnly`, made 5 of 400 seeds fail once and 6 another time. Now the view keeps no copy of `readOnly`, but asks the tree, so there is nothing to compare. A page that never rests or never finishes closing fails after 40 seconds, and one that hangs after 90.
 
 The app uses the React renderer of the tests, and not `packages/core`. The letters are those of a simple font. After a lost commit, the focus and scroll offsets are gone.
 

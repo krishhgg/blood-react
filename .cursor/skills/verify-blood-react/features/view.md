@@ -18,7 +18,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
 - `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
-- `view-page-races` lets a random React app and a random user work on one page, and compares the page after each turn with one that is made from the same tree without a past, for the size that the window has. React must also hear of each press, scroll and change of the focus, at the right node.
+- `view-page-races` lets a random React app and a random user work on one page, and compares the page after each turn with one that is made from the same tree without a past, for the size that the window has. React must also hear of each press, scroll and change of the focus, at the right node. What the user types, cuts and pastes is compared with a small model.
 
 ## How to get to it (user POV)
 
