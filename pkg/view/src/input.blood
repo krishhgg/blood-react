@@ -36,6 +36,10 @@ pub enum Input {
     EndPreedit
     /// The text of the clipboard, for a shortcut or the menu.
     Paste { text: str }
+    /// Somebody else wrote to the clipboard since the last `Copy`, `Cut` or `Paste`, also if it was the same text. The
+    /// window looks at the count of the clipboard before each of those and sends this first. What it writes for
+    /// `take_copied` itself does not count.
+    ClipboardChanged
     Edit(Edit)
     /// The window became the one that gets the keys, or no longer is.
     WindowFocus(bool)
