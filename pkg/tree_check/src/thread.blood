@@ -78,6 +78,6 @@ priv fn describe_sizes(each: breact.core.ThreadRoot) -> str {
     let mount = each.root.state().mount
     let unread: Vec<u8> = []
     if each.sizes.unread is .Some(event) { breact.wire.push_resize_event(mut unread, event) }
-    let held = if each.sizes.held is .Some(new) { "${new.size.width_milli}x${new.size.height_milli}@${new.size.dpi_scale_milli}@${new.timestamp_us}" } else { "" }
+    let held = if each.sizes.held is .Some(new) { "${describe_size(new.size)}@${new.timestamp_us}" } else { "" }
     "${mount.root_id}/${mount.root_incarnation}:${each.sizes.last_event_seq}:${std.enc.hex_str(unread)}:$held:${each.sizes.font_ready}"
 }

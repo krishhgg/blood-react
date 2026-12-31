@@ -7,12 +7,13 @@ import { openReact } from '../react-host.mjs';
 
 /**
  * `packages` are those of `loadReact`. `fieldsOf` gives what the record keeps of an element's props.
- * All elements are views, and all strings are texts. The host must have mounted root 1.
+ * An `input` is a text field, all other elements are views, and all strings are texts. The host must have mounted root 1. An element with the prop
+ * `focusable` can have the focus.
  */
-export function openBridgeRoot(packages, { fieldsOf, onAccepted = () => {} }) {
+export function openBridgeRoot(packages, { fieldsOf, onAccepted = () => {}, onEvent = () => {}, onResize = () => {}, onClose = failOnClose }) {
   const place = (parent, node, before) => record.insertBefore(parent, node, before);
   const { React, createRoot, flushSync } = openReact(packages, major => ({
-    createInstance: (_type, props) => record.createNode(wire.NODE_KIND_VIEW, fieldsOf(props)),
+    createInstance: (type, props) => record.createNode(type === 'input' ? wire.NODE_KIND_INPUT : wire.NODE_KIND_VIEW, fieldsOf(props), props.focusable === true),
     createTextInstance: text => record.createNode(wire.NODE_KIND_TEXT, { text }),
     appendInitialChild: (parent, node) => place(parent, node),
     prepareForCommit() { bridge.beginCommit(); return null; },
@@ -35,13 +36,14 @@ export function openBridgeRoot(packages, { fieldsOf, onAccepted = () => {} }) {
       bridge.receive(message);
       if (message.kind === 'accepted') onAccepted();
     },
-    onEvent() {},
+    onEvent,
   });
   const bridge = new RootBridge({
-    ...root, transport, flushSync, schedule: queueMicrotask, onResize() {},
-    onClose({ close_reason, rejection }) { throw new Error(`the root closed: ${close_reason} ${rejection?.error_code}`); },
+    ...root, transport, flushSync, schedule: queueMicrotask, onResize, onClose,
   });
   const { record } = bridge;
   const { renderSync } = createRoot(record.root, () => error => { throw error; });
   return { React, bridge, record, flushSync, renderSync };
 }
+
+function failOnClose({ close_reason, rejection }) { throw new Error(`the root closed: ${close_reason} ${rejection?.error_code}`); }

@@ -209,7 +209,9 @@ NATIVE(request_animation_frame) {
     if (needs_function(ctx, argv[0])) return JS_EXCEPTION;
     Task *task = new_task(ctx, argv[0], 0, NULL);
     if (!task) return JS_EXCEPTION;
-    append(&engine_of(ctx)->frames, task);
+    Engine *js = engine_of(ctx);
+    if (!js->frames.first) breact_port_want_frame(js->port); /* Once for all callbacks of a frame. */
+    append(&js->frames, task);
     return JS_NewInt64(ctx, task->id);
 }
 
@@ -533,6 +535,7 @@ void breact_js_frame(uint64_t handle) {
     JSValue now = JS_Eval(js->ctx, "performance.now()", 17, "<breact>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(now)) { /* Such as without memory. The callbacks stay for the next frame. */
         finish(js, now);
+        breact_port_want_frame(js->port);
         return;
     }
     js->frame = js->frames; /* A callback that asks for another gets the next frame. */
@@ -544,6 +547,8 @@ void breact_js_frame(uint64_t handle) {
     }
     JS_FreeValue(js->ctx, now); /* A script can replace `performance`, so this can be an object. */
 }
+
+void breact_js_wake(uint64_t function, uint64_t arg) { ((void (*)(uint64_t))(uintptr_t)function)(arg); }
 
 /* ---------- Scripts and bytecode ---------- */
 

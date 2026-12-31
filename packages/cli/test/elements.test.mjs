@@ -162,6 +162,8 @@ test('an uncontrolled input keeps what is typed', async () => {
   assert.equal(input.text, 'ab');
   await window.click(input);
   window.edit(({ edit_rev }) => ({ edit_rev, text: 'ab', ...selectionIn('ab', 2) }));
+  window.edit(({ edit_rev }) => ({ edit_rev: edit_rev + 1n, text: 'ab', ...selectionIn('ab', 0) }));
+  window.edit(({ edit_rev }) => ({ edit_rev: edit_rev + 1n, text: 'ab', ...selectionIn('ab', 2) }));
   await window.type('cd');
   assert.deepEqual(window.log.splice(0), ['abc', 'abcd'], 'a new selection is no change');
   await window.click(window.find('clear'));

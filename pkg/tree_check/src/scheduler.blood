@@ -169,7 +169,7 @@ priv fn from_frame(mut root: breact.core.Root, command: u8, mut input: Input) ->
         return match breact.wire.read_request(bytes)? {
             .Measure(request) => measure_node(mut root, request, laid_out_later),
             .Present(request) => match root.present(request) {
-                .Authorized => Reply { outcome: "authorized" },
+                .Authorized(size) => Reply { outcome: "authorized ${describe_size(size)}" },
                 .Refused(code) => refused(code),
             },
         }
@@ -312,6 +312,8 @@ priv fn close_frame(root: breact.core.Root) -> Vec<u8> {
     frame
 }
 
+priv fn describe_size(size: breact.wire.Size) -> str { "${size.width_milli}x${size.height_milli}@${size.dpi_scale_milli}" }
+
 priv fn describe_root(root: breact.core.Root) -> str {
     let state = root.state()
     let phase = match state.phase {
@@ -320,7 +322,7 @@ priv fn describe_root(root: breact.core.Root) -> str {
         .Rebuilding => "rebuilding",
         .Closed => "closed",
     }
-    let size = "${state.size.width_milli}x${state.size.height_milli}@${state.size.dpi_scale_milli}"
+    let size = describe_size(state.size)
     let presented = "${state.presented.structural_epoch}/${state.presented.resize_epoch}/${state.presented.commit_seq}"
     let measures = std.text.join([
         "${open.request_id}:${open.epoch.structural_epoch}:${open.resize_epoch}:${open.commit_seq}:${open.node_id.index}:${open.node_id.gen}"

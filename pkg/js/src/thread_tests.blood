@@ -129,10 +129,14 @@ test "animation callbacks run once per frame of the host" {
             console.log('ready');
         "#)
         assert log_until(runtime, "ready") == "ready"
+        assert runtime.wants_frame()
         runtime.frame()
         assert log_until(runtime, "frame") == "frame"
+        assert runtime.wants_frame()
         runtime.frame()
+        assert !runtime.wants_frame()
         assert log_until(runtime, "first,true second") == "first,true second"
+        assert !runtime.wants_frame()
         // The time is whatever the script makes of it, and closing still frees everything.
         run(runtime, "globalThis.performance = { now: () => ({}) }; requestAnimationFrame(time => console.log(typeof time)); console.log('ready');")
         assert log_until(runtime, "ready") == "ready"
@@ -282,6 +286,18 @@ test "a chunk waits for a slot, and nothing else ends the wait" {
         assert runtime.take_logs().is_empty()
         assert runtime.step() is .Lane(.Commit { .. })
         assert log_until(runtime, "script") == "sent|timer|script"
+        runtime.close()
+    }
+}
+
+test "a host that rests is told of what is there to step already" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        assert !runtime.rest { mut _lane => false }
+        runtime.call { mut lane => lane.change_font(2_000, 0) }
+        assert runtime.rest { mut _lane => false }
+        assert runtime.step() is .Font(_)
+        assert !runtime.rest { mut _lane => false }
         runtime.close()
     }
 }
@@ -527,6 +543,29 @@ test "the host hears of a font before the next entry" {
         while (runtime.call { mut lane => lane.thread().font_epoch() }) == 2 {}
         assert runtime.step() is .Font(3)
         assert runtime.step() is .Lane(.Commit { .. })
+        runtime.close()
+    }
+}
+
+test "a host that rests is told once of what came before" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, "console.log('hi'); requestAnimationFrame(() => {});")
+        // JavaScript's thread sleeps now, so nothing else will wake the host.
+        assert until(runtime) { wait => wait is .Work }
+        assert runtime.wants_frame()
+        assert runtime.rest { mut _lane => false }
+        assert !runtime.rest { mut _lane => false }
+        assert runtime.take_logs().len() == 1
+        assert !runtime.rest { mut _lane => false }
+        runtime.close()
+    }
+    // It has no memory, so its thread ends at once.
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start_with(Config { memory_limit: 1000 })?
+        while !runtime.is_stopped() {}
+        assert runtime.rest { mut _lane => false }
+        assert !runtime.rest { mut _lane => false }
         runtime.close()
     }
 }

@@ -1,0 +1,133 @@
+/// The real view in the races, instead of the stand-ins for layout: styles, texts, fields, the scene, and a user
+/// who points, types and scrolls while React renders.
+namespace breact.js_check
+
+/// The caret would blink, and scroll bars fade.
+const STANDING_TIME: u64 = 1_000_000
+
+/// Longer texts scroll in their field, and how far depends on what the user did before.
+const MOST_TYPED: u64 = 12
+
+/// Draws the current tree at a size. Returns what is wrong with the scene, or an empty string.
+priv fn draw_view(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.Size, pause: u32) -> str needs { breact.text.Shaper } {
+    let mount = screen.mount
+    let font_epoch = screen.font_epoch
+    let .Some((state, frame)) = runtime.call { mut lane => frame_of(lane, mount, .Some(size), font_epoch) } else { return "" }
+    screen.structural_epoch = state.structural_epoch
+    let before = runtime.call { mut lane => activity(lane) }
+    let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return "" }
+    screen.view.draw(mut tree, frame, STANDING_TIME)
+    stand_still(pause)
+    let other = screen.view.anew()
+    other.draw(mut tree, frame, STANDING_TIME)
+    let is_same = other.scene == screen.view.scene
+    give_back(runtime, mount, move tree)
+    if (runtime.call { mut lane => activity(lane) }) != before { screen.raced += 1 }
+    screen.commit_seq = state.applied_commit
+    if !is_same { return "root ${mount.root_id} drew another scene than its tree gives anew" }
+    for (_, letters) in letters_of(screen.view.scene) {
+        let knows_width = state.measured && letters.starts_with("width")
+        if knows_width && letters != "width${size.width_milli}" { return "a frame of the width ${size.width_milli} shows '$letters'" }
+    }
+    ""
+}
+
+priv fn measure_in_view(mut screen: Screen, runtime: breact.js.Runtime, node_id: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
+    let mount = screen.mount
+    let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
+    let font_epoch = screen.font_epoch
+    let .Some((_, frame)) = runtime.call { mut lane => frame_of(lane, mount, .None, font_epoch) } else { return nothing }
+    let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return nothing }
+    let rect = screen.view.measure(mut tree, frame, node_id)
+    give_back(runtime, mount, move tree)
+    rect
+}
+
+priv fn give_back(runtime: breact.js.Runtime, mount: breact.wire.Mount, move tree: breact.core.Tree) {
+    let waiting = Option<breact.core.Tree>.Some(move tree)
+    let _ = runtime.call { mut lane =>
+        if waiting.take() is .Some(lent) { lane.return_tree(mount, move lent) } else { Option<breact.core.Tree>.None }
+    }
+}
+
+priv fn frame_of(lane: breact.core.Lane, mount: breact.wire.Mount, size: Option<breact.wire.Size>, font_epoch: u64) -> Option<(breact.core.RootState, breact.view.Frame)> {
+    let .Some(state) = state_of(lane, mount) else { return .None }
+    let breact.wire.Size { width_milli, height_milli, dpi_scale_milli } = size ?? state.size
+    let frame = breact.view.Frame {
+        structural_epoch: state.structural_epoch, font_epoch, scale: dpi_scale_milli, width: width_milli, height: height_milli,
+    }
+    .Some((state, frame))
+}
+
+/// Something that a user does. Returns whether the window was there.
+priv fn use_view(mut race: Race, runtime: breact.js.Runtime, i: u64) needs { breact.text.Shaper } {
+    // Most of it is at the top, where the field is.
+    let (x, y) = (below(mut race, 400_000).to_i32(), below(mut race, 80_000).to_i32())
+    let button = breact.wire.POINTER_BUTTON_LEFT
+    let length = typed_length(race.screens[i], runtime)
+    let inputs: Vec<breact.view.Input> = match below(mut race, 8) {
+        0 => [.PointerMove { x, y, mods: 0 }],
+        1 => [.PointerDown { x, y, button, clicks: 1 + below(mut race, 3), mods: breact.wire.MOD_BUTTON_LEFT }],
+        2 => [.PointerMove { x, y, mods: breact.wire.MOD_BUTTON_LEFT }],
+        3 => [.PointerUp { x, y, button, mods: 0 }],
+        4 => [.Wheel { x, y, delta_x: 0, delta_y: 50_000 - below(mut race, 100_000).to_i32(), phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 }],
+        5 => [.KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false }],
+        6 => [.Edit(.Move { by: .WordLeft, extends: below(mut race, 2) == 0 }), .Edit(.Delete(.Back))],
+        _ => {
+            let some: Vec<breact.view.Input> = [.KeyDown { key: "a", code: "KeyA", mods: 0, is_repeat: false }]
+            if length >= MOST_TYPED { some.push(.Edit(.SelectAll)) }
+            some.push(.Insert { text: "ab", replaces: .None })
+            some
+        }
+    }
+    for input in inputs { put_in(mut race.screens[i], runtime, input.clone()) }
+    race.seen.inputs += 1
+}
+
+/// The field is the first node.
+priv fn typed_length(screen: Screen, runtime: breact.js.Runtime) -> u64 {
+    let mount = screen.mount
+    runtime.call { mut lane =>
+        let .Some(at) = find_open(lane, mount) else { return 0 }
+        let .Some(id) = first_child(lane, mount) else { return 0 }
+        (lane.thread().roots()[at].root.tree().text(id) ?? "").len()
+    }
+}
+
+priv fn put_in(mut screen: Screen, runtime: breact.js.Runtime, move input: breact.view.Input) needs { breact.text.Shaper } {
+    let waiting = Option.Some(move input)
+    runtime.call { mut lane => if waiting.take() is .Some(taken) { screen.view.take(lane, move taken, STANDING_TIME) } }
+    send_waiting(mut screen, runtime)
+}
+
+/// Events that had no room before, and edits that waited for them.
+priv fn send_waiting(mut screen: Screen, runtime: breact.js.Runtime) needs { breact.text.Shaper } {
+    loop {
+        runtime.call { mut lane => screen.view.go_on(mut lane) }
+        if !screen.view.has_stale_fields() { return }
+        screen.view.lay_out_fields(STANDING_TIME)
+    }
+}
+
+/// The letters of each node in a scene, from the back to the front. Spaces have none.
+priv fn letters_of(scene: breact.scene.Scene) -> Vec<(breact.wire.NodeId, str)> {
+    let found: Vec<(breact.wire.NodeId, str)> = []
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        let codes = [glyph.id for glyph in scene.glyphs.view_of()[text.from.to_u64()..text.to.to_u64()]]
+        let letters = std.text.from_utf8_lossy([code.to_u8() for code in codes])
+        if found.len() > 0 && found[found.len() - 1].0 == text.node {
+            let last = found.len() - 1
+            found[last] = (text.node, "${found[last].1}$letters")
+        } else {
+            found.push((text.node, letters))
+        }
+    }
+    found
+}
+
+/// For JavaScript, which compares it with what React rendered.
+priv fn letters_json(scene: breact.scene.Scene) -> str {
+    let texts = ["['${node.index}:${node.gen}','${std.enc.hex_str(std.bytes.of_str(letters))}']" for (node, letters) in letters_of(scene)]
+    "[${std.text.join(texts, ",")}]"
+}

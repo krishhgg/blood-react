@@ -1,0 +1,143 @@
+/// What the host's thread keeps for one root: its layout and the list of its last frame. JavaScript's
+/// thread never sees any of it.
+namespace breact.js_check
+
+@derive(Copy, Eq, Show)
+priv enum Way {
+    /// The host takes the tree and reads it without the lock.
+    Lend
+    /// It copies what changed under the lock, and reads the copy.
+    Copy
+    /// It lends the tree to the real view (window.blood) instead of the stand-ins.
+    View
+}
+
+priv struct Screen {
+    mount: breact.wire.Mount
+    way: Way
+    /// Positions mean something else after a resync, so everything kept is for one epoch.
+    structural_epoch: u64 = 0
+    rows: Rows = Rows {}
+    copy: Copy = Copy {}
+    list: List = List {}
+    /// The commit that `list` shows.
+    commit_seq: u64 = 0
+    /// JavaScript used the lane while the host read a tree.
+    raced: u32 = 0
+    /// The view draws and measures with it. The lane can have a newer one before the host hears of that.
+    font_epoch: u64
+    view: breact.view.View
+}
+
+/// The host makes no other call between looking at the state and laying out, so both are of one commit.
+priv fn prepare(mut screen: Screen, state: breact.core.RootState) {
+    if screen.structural_epoch == state.structural_epoch { return }
+    screen.structural_epoch = state.structural_epoch
+    screen.rows = Rows {}
+    screen.copy = Copy {}
+}
+
+/// Makes the list of the current tree at a size. Returns what is wrong with it, or an empty string.
+priv fn draw(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.Size, pause: u32) -> str needs { breact.text.Shaper } {
+    if screen.way is .View { return draw_view(mut screen, runtime, size, pause) }
+    let mount = screen.mount
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return "" }
+    prepare(mut screen, state)
+    let before = runtime.call { mut lane => activity(lane) }
+    let expected = match screen.way {
+        .Lend => runtime.with_tree(mount) { mut tree =>
+            mark_changes(mut screen.rows, tree)
+            tree.clear_changes()
+            stand_still(pause)
+            lay_out(mut screen.rows, tree, size.width_milli)
+            draw_list(mut screen.list, screen.rows, tree, size.height_milli)
+            expected_list(tree, size.width_milli, size.height_milli)
+        } ?? List {},
+        _ => {
+            let expected = copy_tree(mut screen, runtime, size)
+            stand_still(pause)
+            lay_out(mut screen.rows, screen.copy, size.width_milli)
+            draw_list(mut screen.list, screen.rows, screen.copy, size.height_milli)
+            expected
+        }
+    }
+    if (runtime.call { mut lane => activity(lane) }) != before { screen.raced += 1 }
+    screen.commit_seq = state.applied_commit
+    if screen.list == expected { "" } else { "root ${mount.root_id} drew another frame than its tree by ${screen.way}" }
+}
+
+/// The rectangle of a node in the current tree, or an empty one if it is gone.
+priv fn measure_node(mut screen: Screen, runtime: breact.js.Runtime, node_id: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
+    if screen.way is .View { return measure_in_view(mut screen, runtime, node_id) }
+    let mount = screen.mount
+    let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return nothing }
+    prepare(mut screen, state)
+    let .Some(at) = runtime.with_tree(mount) { mut tree => tree.position(node_id) } ?? .None else { return nothing }
+    if screen.way is .Copy {
+        let _ = copy_tree(mut screen, runtime, state.size)
+        lay_out(mut screen.rows, screen.copy, state.size.width_milli)
+        return rect_of(screen.rows, screen.copy, at)
+    }
+    runtime.with_tree(mount) { mut tree =>
+        mark_changes(mut screen.rows, tree)
+        tree.clear_changes()
+        lay_out(mut screen.rows, tree, state.size.width_milli)
+        rect_of(screen.rows, tree, at)
+    } ?? nothing
+}
+
+/// Everything in one call, so under the lock. Returns the list to expect, which only the check needs.
+priv fn copy_tree(mut screen: Screen, runtime: breact.js.Runtime, size: breact.wire.Size) -> List {
+    let mount = screen.mount
+    runtime.call { mut lane =>
+        let .Some(tree) = lane.lend_tree(mount) else { return List {} }
+        copy_changes(mut screen.copy, tree)
+        mark_changes(mut screen.rows, tree)
+        tree.clear_changes()
+        let expected = expected_list(tree, size.width_milli, size.height_milli)
+        let _ = lane.return_tree(mount, move tree)
+        expected
+    }
+}
+
+priv fn mark_changes(mut rows: Rows, tree: breact.core.Tree) {
+    for at in tree.changed_positions() { mark(mut rows, at) }
+}
+
+/// What JavaScript adds to a lane while the host does nothing with it.
+priv fn activity(lane: breact.core.Lane) -> u64 {
+    lane.entries().len() * 1000 + lane.free_slots()
+}
+
+/// Work that takes a while and that the compiler can't leave out. Then more happens in the meantime.
+priv fn stand_still(rounds: u32) {
+    let mixed: u64 = 1
+    for i in 0..rounds { mixed = (mixed ^ i.to_u64()) & 0xFFFF_FFFF | 1 }
+    assert mixed != 0
+}
+
+priv fn state_of(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<breact.core.RootState> {
+    let .Some(at) = find_open(lane, mount) else { return .None }
+    .Some(lane.thread().roots()[at].root.state().to_owned())
+}
+
+/// Whether the host may draw the tree again without asking JavaScript: for hover, scrolling, typing, or
+/// a new size of a root that never measured. Nothing in the tree may be newer than the last frame that
+/// JavaScript asked for, and no component may have to measure first.
+priv fn can_redraw(state: breact.core.RootState) -> bool {
+    let shown = state.presented
+    state.phase is .Running && !state.settle_required
+        && shown.structural_epoch == state.structural_epoch && shown.commit_seq == state.applied_commit
+}
+
+/// For JavaScript, which compares it with what React rendered. The texts are in hex.
+priv fn frame_json(list: List) -> str {
+    let texts = std.enc.hex_str(list.texts)
+    let boxes = [box_json(each) for each in list.boxes]
+    "{texts:'$texts',boxes:[${std.text.join(boxes, ",")}]}"
+}
+
+priv fn box_json(each: Box) -> str {
+    "['${each.node_id.index}:${each.node_id.gen}',${each.y},${each.height},${each.text_start},${each.text_len}]"
+}

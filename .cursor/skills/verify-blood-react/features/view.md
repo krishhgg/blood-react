@@ -17,6 +17,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-between` gives input after a commit and before its frame: into new, hidden, disabled and read-only fields, to nodes that are gone, and after a rebuild.
 - `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
+- `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
 
 ## How to get to it (user POV)
 
@@ -27,6 +28,9 @@ Run the tests from the checkout root. The [style contract](../../../../docs/arch
 Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 
 - **All of it:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/view/`. Expect all tests to pass, with zero skips and refusals.
+- **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It checks the table of the clock, and a page whose JavaScript is played by the test: new sizes, a held font, a hidden page, a rejected commit, and a frame that takes long.
+- **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. It also clicks into a field, presses an arrow key and types a letter, and `onChange` must run once. A text that React sets meanwhile must stay. Add `--asan` or `--tsan` for a sanitizer.
+- **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
 
 ## Gotchas
 
@@ -35,3 +39,5 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - The place of a `sticky` box is the one without scrolling, also in a measure.
 - Style tables, `hover` and other conditions are not there yet. A node has only the values that `OP_SET_STYLE` gives it.
 - The names of font families are not checked.
+- [Native bridge](../../../../docs/architecture/native-bridge.md#limits) lists what works differently from a browser.
+- `pkg/page_check` fails if nothing wakes its loop within 20 seconds, although the right picture comes then. So a failure can take that long.

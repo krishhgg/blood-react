@@ -1,0 +1,14 @@
+Package {
+    name: "breact.page"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Clock, .Scheduler]
+    deps: [
+        Dep { name: "breact.core" }
+        Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
+        Dep { name: "breact.scene" }
+        Dep { name: "breact.text" }
+        Dep { name: "breact.view" }
+        Dep { name: "breact.wire" }
+    ]
+}

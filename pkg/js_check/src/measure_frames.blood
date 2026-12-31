@@ -1,0 +1,219 @@
+/// The host for adapters/quickjs/measure-frames.mjs: what a frame costs from the commit to the display
+/// list, and how long each way to read the tree keeps JavaScript from the lane. Layout is a stand-in
+/// (rows.blood), so its times only say what the threads and the change list allow.
+namespace breact.js_check
+
+/// 120 frames per second.
+const FRAME_NS: u64 = 8_333_333
+
+/// A window, and one in which every node is visible.
+const WINDOW: i32 = 600_000
+const ENDLESS: i32 = 2_000_000_000
+
+@derive(Copy, Eq)
+priv enum Hold {
+    /// Layout and drawing hold the lock, to compare with.
+    Locked
+    Lent
+    Copied
+}
+
+priv struct FrameTimes {
+    /// All of a step that applied a commit.
+    apply: Vec<u64> = []
+    /// Everything the host does under the lock to make a frame.
+    hold: Vec<u64> = []
+    layout: Vec<u64> = []
+    list: Vec<u64> = []
+    endless_list: Vec<u64> = []
+    /// From the authorization to the list of the window.
+    frame: Vec<u64> = []
+}
+
+/// What happens to the frames that JavaScript asks for.
+@derive(Copy)
+priv struct Counted {
+    authorized: u64 = 0
+    /// Of a commit that was drawn already. If the host waited for the next entry that changes the tree, or
+    /// for the next refresh, it could leave out only these.
+    repeated: u64 = 0
+    last_commit: u64 = 0
+    /// Refreshes at 120 Hz in which at least one frame was made.
+    refreshes: u64 = 0
+    last_refresh: u64 = 0
+}
+
+priv struct Bench {
+    mount: breact.wire.Mount
+    way: Hold = .Lent
+    /// Draws at 120 Hz and everything from nothing, instead of what each commit changed.
+    loops: bool = false
+    next_frame: u64 = 0
+    /// Counts frames instead, each of which takes this much longer.
+    storm: Option<u64> = .None
+    counted: Counted = Counted {}
+    rows: Rows = Rows {}
+    copy: Copy = Copy {}
+    list: List = List {}
+    times: FrameTimes = FrameTimes {}
+}
+
+priv fn run_measure_frames(options: str, script: Vec<u8>)
+needs { std.sys.Stdio, std.sys.Threads, std.sys.Clock, breact.js.Engine } fails { std.sys.IoError, breact.js.StartError } {
+    let runtime = breact.js.Runtime.start(breact.js.Config {})?
+    defer runtime.close()
+    let bench = Bench { mount: breact.wire.Mount { root_id: 1, root_incarnation: 1 } }
+    let size = breact.wire.Size { width_milli: 800_000, height_milli: WINDOW, dpi_scale_milli: 1000 }
+    assert runtime.call { mut lane => lane.mount(breact.core.Root.new(bench.mount, size)) }
+    runtime.run_source("options.js", std.bytes.of_str("globalThis.measureOptions = $options"))
+    runtime.run_bytecode(script.clone())
+    while true {
+        if bench.loops && std.sys.Clock.now() >= bench.next_frame {
+            bench.next_frame = std.num.max(bench.next_frame + FRAME_NS, std.sys.Clock.now())
+            bench.rows.width = 0
+            make_frame(mut bench, runtime)
+        }
+        if !take_step(mut bench, runtime) {
+            runtime.wait(if bench.loops { bench.next_frame - std.num.min(bench.next_frame, std.sys.Clock.now()) } else { 1_000_000_000 })
+        }
+        for log in runtime.take_logs() {
+            if log.text == "done" { return }
+            let words = std.text.split(log.text, " ")
+            // Its commits are applied, but two requests for a frame can still be in the lane.
+            if words[0] == "host" { for _ in 0..2 { let _ = take_step(mut bench, runtime) } }
+            if words[0] != "host" {
+                std.sys.Stdio.write_out("${log.text}\n")?
+                if !(log.level is .Info) { return }
+            } else if words[1] == "report" {
+                if bench.storm.is_some() { report_storm(bench)? } else { report(mut bench)? }
+                check_list(bench, runtime)
+                bench.loops = false
+            } else {
+                bench.loops = words[1] == "loop"
+                bench.next_frame = 0
+                bench.storm = if words[1] == "storm" { (try std.num.parse_u64(words[3])).ok() } else { .None }
+                bench.counted = Counted {}
+                bench.way = if words[2] == "locked" { .Locked } else if words[2] == "lent" { .Lent } else { .Copied }
+                bench.times = FrameTimes {}
+                if bench.way is .Copied { start_copy(mut bench, runtime) }
+            }
+        }
+    }
+}
+
+/// Handles one entry of the lane, and says whether there was one.
+priv fn take_step(mut bench: Bench, runtime: breact.js.Runtime) -> bool needs { std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let step = runtime.step()
+    let held = std.sys.Clock.now() - began
+    match step {
+        .Lane(.Idle) => return false,
+        .Lane(.Commit { result: .Accepted(_), .. }) => bench.times.apply.push(held),
+        .Lane(.Present { result: .Authorized(_), .. }) => if !bench.loops {
+            make_frame(mut bench, runtime)
+            if bench.storm is .Some(longer) { count_frame(mut bench, runtime, longer) }
+        },
+        _ => {}
+    }
+    true
+}
+
+priv fn count_frame(mut bench: Bench, runtime: breact.js.Runtime, longer: u64) needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + longer * 1000
+    while std.sys.Clock.now() < until {}
+    let mount = bench.mount
+    let commit = runtime.call { mut lane => if state_of(lane, mount) is .Some(state) { state.applied_commit } else { 0u64 } }
+    let refresh = std.sys.Clock.now() / FRAME_NS
+    bench.counted.authorized += 1
+    if commit == bench.counted.last_commit { bench.counted.repeated += 1 }
+    if refresh != bench.counted.last_refresh { bench.counted.refreshes += 1 }
+    bench.counted.last_commit = commit
+    bench.counted.last_refresh = refresh
+}
+
+priv fn report_storm(bench: Bench) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let (made, repeated) = (bench.counted.authorized, bench.counted.repeated)
+    std.sys.Stdio.write_out("  made at once $made, made later ${made - repeated}, refreshes with a frame ${bench.counted.refreshes}\n")?
+}
+
+/// Frames made another way have not kept the copy up to date.
+priv fn start_copy(mut bench: Bench, runtime: breact.js.Runtime) {
+    let mount = bench.mount
+    let _ = runtime.with_tree(mount) { mut tree => copy_all(mut bench.copy, tree) }
+}
+
+/// The times only count if the last frame shows what is in the tree.
+priv fn check_list(bench: Bench, runtime: breact.js.Runtime) {
+    let height = if bench.loops { WINDOW } else { ENDLESS }
+    let expected = runtime.with_tree(bench.mount) { mut tree => expected_list(tree, 800_000, height) } ?? List {}
+    assert bench.list == expected
+}
+
+priv fn make_frame(mut bench: Bench, runtime: breact.js.Runtime) needs { std.sys.Clock } {
+    let mount = bench.mount
+    let began = std.sys.Clock.now()
+    match bench.way {
+        .Locked => {
+            runtime.call { mut lane =>
+                let .Some(tree) = lane.lend_tree(mount) else { return }
+                mark_changes(mut bench.rows, tree)
+                tree.clear_changes()
+                lay_out_and_list(mut bench, tree)
+                let _ = lane.return_tree(mount, move tree)
+            }
+            bench.times.hold.push(std.sys.Clock.now() - began)
+        }
+        .Lent => {
+            let inside: u64 = 0
+            let _ = runtime.with_tree(mount) { mut tree =>
+                let entered = std.sys.Clock.now()
+                mark_changes(mut bench.rows, tree)
+                tree.clear_changes()
+                lay_out_and_list(mut bench, tree)
+                inside = std.sys.Clock.now() - entered
+            }
+            bench.times.hold.push(std.sys.Clock.now() - began - inside)
+        }
+        .Copied => {
+            runtime.call { mut lane =>
+                let .Some(tree) = lane.lend_tree(mount) else { return }
+                if bench.loops { copy_all(mut bench.copy, tree) } else { copy_changes(mut bench.copy, tree) }
+                mark_changes(mut bench.rows, tree)
+                tree.clear_changes()
+                let _ = lane.return_tree(mount, move tree)
+            }
+            bench.times.hold.push(std.sys.Clock.now() - began)
+            let copy = std.mem.replace(mut bench.copy, Copy {})
+            lay_out_and_list(mut bench, copy)
+            bench.copy = move copy
+        }
+    }
+    let endless = if bench.loops { 0 } else { bench.times.endless_list[bench.times.endless_list.len() - 1] }
+    bench.times.frame.push(std.sys.Clock.now() - began - endless)
+}
+
+priv fn lay_out_and_list<N: Nodes>(mut bench: Bench, nodes: N) needs { std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    lay_out(mut bench.rows, nodes, 800_000)
+    let laid_out = std.sys.Clock.now()
+    draw_list(mut bench.list, bench.rows, nodes, WINDOW)
+    let listed = std.sys.Clock.now()
+    bench.times.layout.push(laid_out - began)
+    bench.times.list.push(listed - laid_out)
+    if bench.loops { return }
+    draw_list(mut bench.list, bench.rows, nodes, ENDLESS)
+    bench.times.endless_list.push(std.sys.Clock.now() - listed)
+}
+
+priv fn report(mut bench: Bench) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !bench.loops { write_times("  the step that applies the commit", mut bench.times.apply)? }
+    write_times("  the lock for making the frame", mut bench.times.hold)?
+    write_times("  layout (stand-in)", mut bench.times.layout)?
+    write_times("  list of a window of 600 px", mut bench.times.list)?
+    if !bench.loops { write_times("  list of all nodes", mut bench.times.endless_list)? }
+    write_times("  the frame with the list of the window", mut bench.times.frame)?
+    if bench.way is .Copied {
+        // A text of more than 15 bytes has memory of its own.
+        std.sys.Stdio.write_out("  the copy: ${bench.copy.nodes.cap() * std.mem.size_of<CopiedNode>()} bytes without long texts\n")?
+    }
+}

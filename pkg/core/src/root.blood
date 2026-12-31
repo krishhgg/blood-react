@@ -65,7 +65,8 @@ pub enum ResizeResult {
 
 @derive(Copy, Eq, Show)
 pub enum PresentResult {
-    Authorized
+    /// `size` is the one that the frame is drawn at.
+    Authorized { size: breact.wire.Size }
     Refused { code: u16 }
 }
 
@@ -134,7 +135,7 @@ pub fn Root.present(mut root: Root, request: breact.wire.PresentRequest) -> Pres
     root.state.presented = frame_of(request)
     root.state.settle_required = false
     root.state.phase = .Running
-    .Authorized
+    .Authorized { size: root.state.size }
 }
 
 priv fn check_present(root: Root, request: breact.wire.PresentRequest) fails { Refused } {

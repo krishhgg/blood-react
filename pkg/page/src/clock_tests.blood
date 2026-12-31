@@ -1,0 +1,30 @@
+namespace breact.page
+
+test "a frame goes out at once, or at the next frame of the display if one went out just before" {
+    let early = Option.Some(SHORTEST_REFRESH - 1)
+    let late = Option.Some(SHORTEST_REFRESH)
+    let hover = Moment { needs_draw: true, can_redraw: true }
+    let cases = [
+        // Nothing to show, whatever the time is.
+        (Moment {}, When.Later),
+        (Moment { is_tick: true, since_last: late }, .Later),
+        // JavaScript asked, or the user did something.
+        (Moment { is_authorized: true }, .Draw),
+        (Moment { is_authorized: true, since_last: early }, .NextTick),
+        (Moment { is_authorized: true, since_last: late }, .Draw),
+        (Moment { is_authorized: true, since_last: early, is_tick: true }, .Draw),
+        (hover, .Draw),
+        (Moment { since_last: early, ..hover }, .NextTick),
+        (Moment { since_last: early, is_tick: true, ..hover }, .Draw),
+        // A live resize does not wait for the display.
+        (Moment { since_last: early, is_resize: true, ..hover }, .Draw),
+        // React has something newer that is not ready. Only what was there before can move.
+        (Moment { can_redraw: false, ..hover }, .Later),
+        (Moment { can_redraw: false, has_moved: true, ..hover }, .Show),
+        (Moment { can_redraw: false, has_moved: true, since_last: early, ..hover }, .NextTick),
+        (Moment { has_moved: true, ..hover }, .Draw),
+        // Nobody sees it.
+        (Moment { is_authorized: true, is_hidden: true, is_tick: true }, .Later),
+    ]
+    for (moment, expected) in cases { assert decide(moment) == expected }
+}

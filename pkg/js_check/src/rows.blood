@@ -1,0 +1,127 @@
+/// A stand-in for `pkg/layout`, as simple as possible. Every node is a row as wide as the window. It has
+/// as many lines of 20 px as its text needs at 8 px for each byte, and its children are below them. A
+/// hidden node has no height. There are no styles, no fonts, and nothing that scrolls.
+///
+/// It shares with the real engine what the proof is about: it reads the nodes by position, keeps its
+/// answers, and does again only what changed and what is above that.
+namespace breact.js_check
+
+const LINE: i32 = 20_000
+const CHAR: i64 = 8000
+
+/// What layout and drawing read. The lent tree has it, and so has a copy.
+priv trait Nodes {
+    fn count(nodes: Self) -> u64
+    fn parent(nodes: Self, at: u32) -> u32
+    fn first_child(nodes: Self, at: u32) -> u32
+    fn next(nodes: Self, at: u32) -> u32
+    fn id(nodes: Self, at: u32) -> breact.wire.NodeId
+    fn is_hidden(nodes: Self, at: u32) -> bool
+    fn text(nodes: Self, at: u32) -> view str
+}
+
+impl Nodes for breact.core.Tree {
+    fn count(nodes: Self) -> u64 { nodes.position_count() }
+    fn parent(nodes: Self, at: u32) -> u32 { nodes.parent_at(at) }
+    fn first_child(nodes: Self, at: u32) -> u32 { nodes.first_child_at(at) }
+    fn next(nodes: Self, at: u32) -> u32 { nodes.next_at(at) }
+    fn id(nodes: Self, at: u32) -> breact.wire.NodeId { nodes.id_at(at) }
+    fn is_hidden(nodes: Self, at: u32) -> bool { nodes.is_hidden_at(at) }
+    fn text(nodes: Self, at: u32) -> view str { nodes.text_at(at) }
+}
+
+priv struct Rows {
+    width: i32 = 0
+    heights: Vec<i32> = []
+    /// Positions to do again, each at most once.
+    stale: Vec<u32> = []
+    is_stale: Vec<bool> = []
+}
+
+priv fn mark(mut rows: Rows, at: u32) {
+    while rows.heights.len() <= at.to_u64() {
+        rows.heights.push(0)
+        rows.is_stale.push(false)
+    }
+    if rows.is_stale[at.to_u64()] { return }
+    rows.is_stale[at.to_u64()] = true
+    rows.stale.push(at)
+}
+
+/// Lays out what is marked, or all nodes at a new width.
+priv fn lay_out<N: Nodes>(mut rows: Rows, nodes: N, width: i32) {
+    if nodes.count() == 0 { return }
+    if width != rows.width {
+        rows.width = width
+        mark_all(mut rows, nodes)
+    }
+    let next: u64 = 0
+    while next < rows.stale.len() {
+        let at = rows.stale[next]
+        next += 1
+        rows.is_stale[at.to_u64()] = false
+        let height = height_of(rows, nodes, at)
+        if height == rows.heights[at.to_u64()] { continue }
+        rows.heights[at.to_u64()] = height
+        let parent = nodes.parent(at)
+        if parent != breact.core.NONE { mark(mut rows, parent) }
+    }
+    rows.stale.clear()
+}
+
+/// Children come before their parents, so that each node is done once. Last are nodes outside of the tree,
+/// which can come back.
+priv fn mark_all<N: Nodes>(mut rows: Rows, nodes: N) {
+    let at = lowest_first(nodes, breact.core.ROOT)
+    loop {
+        mark(mut rows, at)
+        if at == breact.core.ROOT { break }
+        let next = nodes.next(at)
+        at = if next == breact.core.NONE { nodes.parent(at) } else { lowest_first(nodes, next) }
+    }
+    for at in 0..nodes.count() { mark(mut rows, at.to_u32()) }
+}
+
+priv fn lowest_first<N: Nodes>(nodes: N, top: u32) -> u32 {
+    let at = top
+    while nodes.first_child(at) != breact.core.NONE { at = nodes.first_child(at) }
+    at
+}
+
+priv fn height_of<N: Nodes>(rows: Rows, nodes: N, at: u32) -> i32 {
+    if nodes.is_hidden(at) { return 0 }
+    let height = lines_height(nodes.text(at).len(), rows.width)
+    let child = nodes.first_child(at)
+    while child != breact.core.NONE {
+        height += kept_height(rows, child)
+        child = nodes.next(child)
+    }
+    height
+}
+
+/// A new child may not have its height yet. It marks its parent when it has.
+priv fn kept_height(rows: Rows, at: u32) -> i32 {
+    if at.to_u64() < rows.heights.len() { rows.heights[at.to_u64()] } else { 0 }
+}
+
+priv fn lines_height(text_len: u64, width: i32) -> i32 {
+    let in_a_line = std.num.max(width.to_i64() / CHAR, 1)
+    ((text_len.to_i64() + in_a_line - 1) / in_a_line).to_i32() * LINE
+}
+
+/// Where a node is in the window.
+priv fn rect_of<N: Nodes>(rows: Rows, nodes: N, at: u32) -> breact.wire.Rect {
+    let y_milli: i32 = 0
+    let below = at
+    while nodes.parent(below) != breact.core.NONE {
+        let parent = nodes.parent(below)
+        y_milli += lines_height(nodes.text(parent).len(), rows.width)
+        let before = nodes.first_child(parent)
+        while before != below {
+            y_milli += rows.heights[before.to_u64()]
+            before = nodes.next(before)
+        }
+        below = parent
+    }
+    breact.wire.Rect { x_milli: 0, y_milli, width_milli: rows.width, height_milli: rows.heights[at.to_u64()] }
+}

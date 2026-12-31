@@ -14,6 +14,7 @@ pub enum LaneStep {
     /// `take_measure_reply` already has the answer.
     Answered
     Commit { mount: breact.wire.Mount, result: CommitResult }
+    /// The root may have taken a newer size in this step than the one that an authorized frame is for.
     Present { mount: breact.wire.Mount, result: PresentResult }
     Resync { mount: breact.wire.Mount, result: ResyncResult }
     Closed { mount: breact.wire.Mount }

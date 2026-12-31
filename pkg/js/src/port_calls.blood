@@ -11,7 +11,7 @@ pub fn breact_port_now() -> u64 {
 
 @export("breact_port_is_closing")
 pub fn breact_port_is_closing(port: u64) -> i32 {
-    with_line(port, 0) { line => if is_closing(line) { 1 } else { 0 } }
+    provide { Engine } { with_line(port, 0) { line => if is_closing(line) { 1 } else { 0 } } }
 }
 
 @export("breact_port_log")
@@ -22,37 +22,42 @@ pub fn breact_port_log(port: u64, raw_level: u32, text: [u8]) {
         2 => .Error,
         _ => .Exception,
     }
-    with_line(port, ()) { line => enter(line) { mut port => add_log(mut port, Log { level, text: std.text.from_utf8_lossy(text) }) } }
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => add_log(mut port, Log { level, text: std.text.from_utf8_lossy(text) }) } } }
+}
+
+@export("breact_port_want_frame")
+pub fn breact_port_want_frame(port: u64) {
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => want_frame(mut port) } } }
 }
 
 @export("breact_port_listen")
 pub fn breact_port_listen(port: u64, root_id: u32, root_incarnation: u64) {
     let mount = breact.wire.Mount { root_id, root_incarnation }
-    with_line(port, ()) { line => enter(line) { mut port => if !port.listening.contains(mount) { port.listening.push(mount) } } }
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => if !port.listening.contains(mount) { port.listening.push(mount) } } } }
 }
 
 @export("breact_port_send_chunk")
 pub fn breact_port_send_chunk(port: u64, root_id: u32, root_incarnation: u64, structural_epoch: u64, commit_seq: u64, frame: [u8]) {
     let binding = binding_of(epoch_of(root_id, root_incarnation, structural_epoch), commit_seq)
-    with_line(port, ()) { line => send_chunk(line, binding, frame) }
+    provide { Engine } { with_line(port, ()) { line => send_chunk(line, binding, frame) } }
 }
 
 @export("breact_port_abort")
 pub fn breact_port_abort(port: u64, root_id: u32, root_incarnation: u64, structural_epoch: u64, commit_seq: u64) {
     let binding = binding_of(epoch_of(root_id, root_incarnation, structural_epoch), commit_seq)
-    with_line(port, ()) { line => enter(line) { mut port => { let _ = port.lane.abort(binding) } } }
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => { let _ = port.lane.abort(binding) } } } }
 }
 
 @export("breact_port_resync")
 pub fn breact_port_resync(port: u64, root_id: u32, root_incarnation: u64, structural_epoch: u64) {
     let epoch = epoch_of(root_id, root_incarnation, structural_epoch)
-    with_line(port, ()) { line => enter(line) { mut port => resync(mut port.lane, epoch) } }
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => resync(mut port.lane, epoch) } } }
 }
 
 @export("breact_port_present")
 pub fn breact_port_present(port: u64, frame: [u8]) -> i32 {
     let .Some(.Present(request)) = read_request(frame) else { return 0 }
-    with_line(port, ()) { line => enter(line) { mut port => { let _ = port.lane.present(request) } } }
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => { let _ = port.lane.present(request) } } } }
     1
 }
 
@@ -60,7 +65,7 @@ pub fn breact_port_present(port: u64, frame: [u8]) -> i32 {
 pub fn breact_port_measure(port: u64, frame: [u8], mut reply: [u8]) -> u32 {
     let .Some(.Measure(request)) = read_request(frame) else { return 0 }
     let bytes: Vec<u8> = Vec.with_capacity(MESSAGE_BYTES)
-    let answer = with_line(port, breact.wire.MeasureAnswer.Closed) { line => measure(line, request) }
+    let answer = provide { Engine } { with_line(port, breact.wire.MeasureAnswer.Closed) { line => measure(line, request) } }
     breact.wire.push_measure_reply(mut bytes, request, answer)
     if bytes.len() > reply.len() { return 0 }
     for i in 0..bytes.len() { reply[i] = bytes[i] }
@@ -70,22 +75,27 @@ pub fn breact_port_measure(port: u64, frame: [u8], mut reply: [u8]) -> u32 {
 @export("breact_port_close")
 pub fn breact_port_close(port: u64, root_id: u32, root_incarnation: u64) {
     let mount = breact.wire.Mount { root_id, root_incarnation }
-    with_line(port, ()) { line => enter(line) { mut port => close_mount(mut port, mount) } }
+    provide { Engine } { with_line(port, ()) { line => enter_js(line) { mut port => close_mount(mut port, mount) } } }
 }
 
 @export("breact_port_read")
 pub fn breact_port_read(port: u64, mut inbox: [u8]) -> u32 {
-    with_line(port, 0u64) { line => enter(line) { mut port => read_message(mut port, mut inbox) } }.to_u32()
+    provide { Engine } { with_line(port, 0u64) { line => enter_js(line) { mut port => read_message(mut port, mut inbox) } }.to_u32() }
+}
+
+priv fn want_frame(mut port: Port) {
+    port.frame_wanted = true
+    port.has_news = true
 }
 
 /// `compile` has no port, so there is `no_line`.
-priv fn with_line<R: std.Storable>(port: u64, move no_line: R, work: Line -> R) -> R {
+priv fn with_line<R: std.Storable>(port: u64, move no_line: R, work: Line -> R) -> R needs { Engine } {
     std.hot.try_with_box<Line, R>(port) { line => work(line) } ?? no_line
 }
 
-priv fn send_chunk(line: Line, binding: breact.core.Binding, frame: [u8]) {
+priv fn send_chunk(line: Line, binding: breact.core.Binding, frame: [u8]) needs { Engine } {
     while !is_closing(line) {
-        let waits = enter(line) { mut port =>
+        let waits = enter_js(line) { mut port =>
             let waits = port.lane.send_chunk(binding, frame) is .Wait
             if waits { port.js_wait = .Slot(binding.epoch.mount) }
             waits
@@ -95,10 +105,10 @@ priv fn send_chunk(line: Line, binding: breact.core.Binding, frame: [u8]) {
     }
 }
 
-priv fn measure(line: Line, request: breact.wire.MeasureRequest) -> breact.wire.MeasureAnswer {
-    let _ = enter(line) { mut port => port.lane.measure(request) }
+priv fn measure(line: Line, request: breact.wire.MeasureRequest) -> breact.wire.MeasureAnswer needs { Engine } {
+    let _ = enter_js(line) { mut port => port.lane.measure(request) }
     while !is_closing(line) {
-        let reply = enter(line) { mut port =>
+        let reply = enter_js(line) { mut port =>
             let reply = port.lane.take_measure_reply()
             if reply.is_none() { port.js_wait = .MeasureReply }
             reply

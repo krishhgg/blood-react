@@ -1,0 +1,58 @@
+/// The other way to read a tree without the lock: a copy of what layout and drawing need, brought up to
+/// date while the host holds the lock.
+namespace breact.js_check
+
+priv struct CopiedNode {
+    id: breact.wire.NodeId = breact.wire.NULL_NODE_ID
+    parent: u32 = breact.core.NONE
+    first_child: u32 = breact.core.NONE
+    next: u32 = breact.core.NONE
+    is_hidden: bool = false
+    text: str = ""
+}
+
+priv struct Copy {
+    nodes: Vec<CopiedNode> = []
+}
+
+impl Nodes for Copy {
+    fn count(nodes: Self) -> u64 { nodes.nodes.len() }
+    fn parent(nodes: Self, at: u32) -> u32 { nodes.nodes[at.to_u64()].parent }
+    fn first_child(nodes: Self, at: u32) -> u32 { nodes.nodes[at.to_u64()].first_child }
+    fn next(nodes: Self, at: u32) -> u32 { nodes.nodes[at.to_u64()].next }
+    fn id(nodes: Self, at: u32) -> breact.wire.NodeId { nodes.nodes[at.to_u64()].id }
+    fn is_hidden(nodes: Self, at: u32) -> bool { nodes.nodes[at.to_u64()].is_hidden }
+    fn text(nodes: Self, at: u32) -> view str { nodes.nodes[at.to_u64()].text }
+}
+
+priv fn copy_all(mut copy: Copy, tree: breact.core.Tree) {
+    copy.nodes.clear()
+    copy.nodes.reserve(tree.position_count())
+    for at in 0..tree.position_count() { copy.nodes.push(copied(tree, at.to_u32())) }
+}
+
+/// A change of children also changes the links of children that the tree did not note.
+priv fn copy_changes(mut copy: Copy, tree: breact.core.Tree) {
+    while copy.nodes.len() < tree.position_count() { copy.nodes.push(CopiedNode {}) }
+    for at in tree.changed_positions() {
+        copy.nodes[at.to_u64()] = copied(tree, at)
+        if (tree.change_at(at) & breact.core.CHANGED_CHILDREN) == 0 { continue }
+        let child = tree.first_child_at(at)
+        while child != breact.core.NONE {
+            copy.nodes[child.to_u64()].parent = at
+            copy.nodes[child.to_u64()].next = tree.next_at(child)
+            child = tree.next_at(child)
+        }
+    }
+}
+
+priv fn copied(tree: breact.core.Tree, at: u32) -> CopiedNode {
+    CopiedNode {
+        id: tree.id_at(at),
+        parent: tree.parent_at(at),
+        first_child: tree.first_child_at(at),
+        next: tree.next_at(at),
+        is_hidden: tree.is_hidden_at(at),
+        text: tree.text_at(at).to_owned(),
+    }
+}
