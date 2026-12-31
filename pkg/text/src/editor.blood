@@ -102,6 +102,9 @@ pub fn Editor.cut(mut editor: Editor) -> str {
 
 /// Puts a text in place of the selection, or of `replaces`, or of what is composed, and ends the composition. For
 /// the keyboard, the input method and the clipboard. In an `Input` a line end becomes a space, but not at the end.
+///
+/// `replaces` is taken as it is, also inside of a character, as the Mac does: an input method can change a part of one.
+/// A caret or a selection at another place stays with its text, so a word that is corrected does not take the caret.
 pub fn Editor.insert(mut editor: Editor, text: str, replaces: Option<(u64, u64)>) {
     let (from, to) = editor.replaced(replaces)
     let new = editor.pasted(text)
@@ -109,7 +112,17 @@ pub fn Editor.insert(mut editor: Editor, text: str, replaces: Option<(u64, u64)>
     editor.marked = .None
     // What takes the place of a selection starts a step.
     if from != to && !composes { editor.is_open = false }
-    editor.change(from, to, new, composes || (new.len() > 0 && first_end(new) == new.len()))
+    let (first, last) = editor.selection()
+    let (anchor, caret, length) = (editor.anchor, editor.caret, new.len())
+    editor.change(from, to, new, composes || (length > 0 && first_end(new) == length))
+    if replaces is .None { return }
+    let is_caret = first == last
+    if last < from || (last == from && !is_caret) {
+        editor.select_whole(anchor, caret.at)
+    } else if first > to || (first == to && !is_caret) {
+        editor.select_whole(anchor - to + from + length, caret.at - to + from + length)
+    } else { return }
+    editor.caret.side = caret.side
 }
 
 /// Enter. Returns false in an `Input`, where the app decides what happens.
@@ -120,10 +133,10 @@ pub fn Editor.new_line(mut editor: Editor) -> bool {
 }
 
 /// The input method shows a text that is not final, in place of what it showed before. `from` and `to` are the caret
-/// or the chosen part in it.
+/// or the chosen part in it. `replaces` is taken as it is, as `insert` does.
 pub fn Editor.compose(mut editor: Editor, text: str, from: u64, to: u64, replaces: Option<(u64, u64)>) {
     let new = editor.pasted(text)
-    if new.is_empty() && editor.marked is .None { return }
+    if new.is_empty() && editor.marked is .None && replaces is .None { return }
     let (start, end) = editor.replaced(replaces)
     if start != end && !editor.replaces_marked(start, end) { editor.is_open = false }
     editor.change(start, end, new, true)

@@ -561,6 +561,33 @@ test "what is composed before a mark joins it, and the caret goes before both" {
     assert own.shown() == "ak|x"
 }
 
+priv fn replaced(shown: str, text: str, from: u64, to: u64) -> str {
+    let desk = desk_of(shown, false)
+    desk.editor.insert(text, .Some((from, to)))
+    desk.shown()
+}
+
+test "the system can replace any part of the text, and a caret at another place stays with its text" {
+    // A part of a character, as an input method names it. The caret is never inside of what is there then.
+    assert replaced("a|e\u{301}x", "Z", 2, 2) == "a|eZ\u{301}x" && replaced("ab|\u{301}x", "Z", 1, 2) == "a|Z\u{301}x"
+    assert replaced("ae\u{301}x|", "", 2, 4) == "aex|" && replaced("z|\u{1100}x\u{1161}y", "", 4, 5) == "z|\u{1100}\u{1161}y"
+    let desk = desk_of("ae\u{301}x|", false)
+    desk.editor.compose("k", 1, 1, .Some((2, 2)))
+    assert desk.shown() == "ae|k\u{301}x" && desk.editor.marked == .Some((2, 3))
+    desk.editor.insert("c", .None)
+    assert desk.shown() == "ae|c\u{301}x"
+    // A word that is corrected, before and after the caret, and with a selection in both directions.
+    assert replaced("teh cat|", "the", 0, 3) == "the cat|" && replaced("a| teh", "their", 2, 5) == "a| their"
+    assert replaced("teh c[a|t", "their", 0, 3) == "their c[a|t" && replaced("teh c|a[t", "x", 0, 3) == "x c|a[t"
+    assert replaced("[ab|cd", "X", 2, 2) == "[ab|Xcd" && replaced("ab[cd|", "X", 2, 2) == "abX[cd|"
+    // Where it meets the caret or a part of the selection, the caret goes after it.
+    for shown in ["ab|cdef", "abc|def", "abcd|ef", "a[bc|def", "a|bcde[f"] { assert replaced(shown, "XYZ", 2, 4) == "abXYZ|ef" }
+    // An input method can delete too.
+    let other = desk_of("abcdef|", false)
+    other.editor.compose("", 0, 0, .Some((2, 4)))
+    assert other.shown() == "ab|ef" && other.editor.undo() && other.shown() == "abcdef|"
+}
+
 test "words end between characters, also where UAX 29 ends one inside" {
     provide { Shaper.Fixed } {
         // An Arabic number sign and what comes after it are one character.
@@ -900,6 +927,12 @@ test "whatever is done, a caret and a selection never end inside of a character,
 test "whatever is done, a caret and a selection never end inside of a character, part 2" { check_edges(40_009) }
 test "whatever is done, a caret and a selection never end inside of a character, part 3" { check_edges(8_000_003) }
 
+/// It can start and end inside of a character.
+priv fn some_range(text: str, a: u64, b: u64) -> (u64, u64) {
+    let from = a % (text.len() + 1)
+    (from, from + b % 9)
+}
+
 /// Texts of parts that join with what stands beside them: marks, halves of flags, Korean letters, emoji and a joiner.
 priv fn check_edges(seed: u64) needs { std.test.Asserts } {
     let parts = ["a", " ", "\n", "\u{301}", "\u{301}", "\u{1F1FA}", "\u{1100}", "\u{1161}", "\u{1F469}", "\u{200D}", "\u{600}", "\u{5D0}"]
@@ -919,11 +952,12 @@ priv fn check_edges(seed: u64) needs { std.test.Asserts } {
                 let part = parts[a % 12]
                 let (x, y) = ((b % 6).to_i64() * 8, (a % 5).to_i64() * 20)
                 match kind {
-                    0 | 1 | 2 => desk.editor.insert(part, .None)
+                    0 | 1 => desk.editor.insert(part, .None)
+                    2 => desk.editor.insert(if b % 3 == 0 { "" } else { part }, .Some(some_range(desk.editor.text, a, b)))
                     3 | 4 => desk.delete(motions[a % 20])
                     5 | 6 => desk.go(motions[a % 20], b % 2 == 0)
                     7 => desk.editor.select(a % (desk.editor.text.len() + 1), b % (desk.editor.text.len() + 1))
-                    8 => desk.editor.compose("$part${parts[b % 12]}", a % 5, b % 5, .None)
+                    8 => desk.editor.compose("$part${parts[b % 12]}", a % 5, b % 5, if b % 2 == 0 { .None } else { .Some(some_range(desk.editor.text, b, a)) })
                     9 => if a % 2 == 0 { desk.editor.stop_composing() } else { let _ = desk.editor.undo() }
                     10 => { let _ = desk.editor.redo() }
                     _ => {
