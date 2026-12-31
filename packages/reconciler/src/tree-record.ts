@@ -17,6 +17,8 @@ interface Sealed {
   fields: NodeFields;
   /** What an input holds once every commit has applied, unless the user types again. */
   input_text: string;
+  /** The last commit that brings the host a text and a selection for the current revision, or 0. */
+  input_seq: bigint;
   hidden: boolean;
   a11y: ResolvedA11y | null;
 }
@@ -116,6 +118,8 @@ function splitOps(ops: readonly CommitOp[]): CommitOp[][] {
 export class TreeRecord {
   readonly root: HostNode;
   private commit_seq = 0n;
+  /** The newest commit of this epoch that JavaScript knows was accepted. */
+  private accepted_seq = 0n;
   private readonly slots = new NodeSlots();
   /** The nodes that have an ID, by its index. */
   private readonly nodes: (HostNode | undefined)[] = [];
@@ -202,8 +206,9 @@ export class TreeRecord {
 
   /**
    * Records an edit the host has already made, or a selection it moved. Call this for each
-   * such input event, before React handles it. Returns whether React should hear of it: only
-   * of a text that it does not know, and not if the event is out of date or its node was removed.
+   * such input event as soon as it is read, before React handles it and before the next message
+   * is read. Returns whether React should hear of it: only of a text that it does not know, and
+   * not if the event is out of date or its node was removed.
    */
   recordEdit(node: HostNode, edit: InputEdit): boolean {
     this.checkOwn(node);
@@ -215,12 +220,16 @@ export class TreeRecord {
     if (!sealed) return false;
     const edit_rev = this.editRevision(input);
     if (edit.edit_rev < edit_rev) return false;
-    // At the same revision the text may be from before a commit that is on its way, and that
-    // commit will still apply, with its own selection. A new selection can have a new revision too.
+    // A new selection can have a new revision too.
     const isNewer = edit.edit_rev > edit_rev;
     const isChanged = isNewer && edit.text !== input.text;
-    if (isNewer) input.text = sealed.input_text = edit.text;
-    if (isNewer || edit.text === sealed.input_text) {
+    if (isNewer) {
+      input.text = sealed.input_text = edit.text;
+      sealed.input_seq = 0n; // The host leaves out what a commit says of an older revision.
+    }
+    // At the same revision, a commit on its way will still replace this selection with its own. Once it
+    // is accepted, the host has dropped the selections from before it (Wire V1 §9.7).
+    if (sealed.input_seq <= this.accepted_seq) {
       input.selection = moveSelection([edit.sel_start_utf16, edit.sel_end_utf16], edit.text, input.text);
     }
     input.structural_epoch = edit.structural_epoch;
@@ -254,9 +263,11 @@ export class TreeRecord {
     this.acknowledgments.push({ node, ack });
   }
 
-  /** Call for each accepted commit. Its deleted slots can then be used again. */
-  acknowledgeDeletes(structural_epoch: bigint, acked_delete_seq: bigint): void {
-    if (structural_epoch === this.structural_epoch) this.slots.acknowledge(acked_delete_seq);
+  /** Call for each acceptance, in the order in which messages are read. Slots that were deleted can then be used again. */
+  acknowledgeCommit(structural_epoch: bigint, commit_seq: bigint, acked_delete_seq: bigint): void {
+    if (structural_epoch !== this.structural_epoch) return;
+    this.accepted_seq = commit_seq;
+    this.slots.acknowledge(acked_delete_seq);
   }
 
   /** Null until a commit that contains the node is sealed, and again once its delete is. */
@@ -279,6 +290,9 @@ export class TreeRecord {
     const { structural_epoch } = this;
     const commits = splitOps(this.takeChanges()).map(ops => ({ structural_epoch, commit_seq: ++this.commit_seq, ops }));
     this.slots.holdUntil(this.commit_seq);
+    for (const { commit_seq, ops } of commits) {
+      for (const op of ops) if (op.kind === 'SetEditState') this.nodes[op.node_id.index]!.sealed!.input_seq = commit_seq;
+    }
     return commits;
   }
 
@@ -287,7 +301,7 @@ export class TreeRecord {
     checkU64('structural_epoch', structural_epoch);
     if (structural_epoch <= this.structural_epoch) throw new RangeError('structural_epoch must increase');
     this.structural_epoch = structural_epoch;
-    this.commit_seq = 0n;
+    this.commit_seq = this.accepted_seq = 0n;
     this.slots.reset();
     this.nodes.length = 0;
     this.restructured.clear();
@@ -305,7 +319,7 @@ export class TreeRecord {
     this.root.sealed = {
       structural_epoch: this.structural_epoch,
       id: { index: wire.NULL_NODE_INDEX, gen: wire.NULL_NODE_GEN },
-      index: 0, children: [], fields: noFields, input_text: '', hidden: false, a11y: null,
+      index: 0, children: [], fields: noFields, input_text: '', input_seq: 0n, hidden: false, a11y: null,
     };
   }
 
@@ -412,7 +426,7 @@ export class TreeRecord {
     const { hidden } = node;
     this.nodes[id.index] = node;
     node.sealed = {
-      structural_epoch, id, index: -1, children: [], fields: noFields, input_text: '', hidden, a11y: null,
+      structural_epoch, id, index: -1, children: [], fields: noFields, input_text: '', input_seq: 0n, hidden, a11y: null,
     };
     return {
       kind: 'CreateNode', node_id: id, node_kind: node.kind,

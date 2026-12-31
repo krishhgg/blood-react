@@ -948,7 +948,7 @@ test('the reason for a close is settled when the root closes', () => {
   assert.equal(app.bridge.measuring.size, 0);
   assert.deepEqual(app.closes, []);
   const { root_id, root_incarnation, structural_epoch } = app.bridge.identity();
-  app.bridge.receive({ kind: 'accepted', root_id, root_incarnation, structural_epoch, acked_delete_seq: 0n });
+  app.bridge.receive({ kind: 'accepted', root_id, root_incarnation, structural_epoch, commit_seq: 1n, acked_delete_seq: 0n });
   assert.equal(app.bridge.rejection.error_code, C.ERR_TRUNCATED);
   finish(app);
   assert.equal(app.closes[0].rejection.error_code, C.ERR_TRUNCATED);

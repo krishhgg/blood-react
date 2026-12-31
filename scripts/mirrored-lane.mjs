@@ -105,8 +105,8 @@ const look = ({ lane, roots, thread }) => ({
   entries: [...lane],
   font_epoch: thread.font_epoch,
   staged: Math.max(0, ...Array.from(roots.values(), ({ sim }) => sim.staged_chunks?.total_bytes ?? 0)),
-  roots: new Map(Array.from(roots, ([key, { sim, acceptance }]) =>
-    [key, { sim, acceptance, alive: sim.alive, part: sim.staged_chunks?.bound_seq, held: Boolean(thread.roots.get(key)?.held_size) }])),
+  roots: new Map(Array.from(roots, ([key, { sim, acceptance, events }]) =>
+    [key, { sim, acceptance, events: events.length, alive: sim.alive, part: sim.staged_chunks?.bound_seq, held: Boolean(thread.roots.get(key)?.held_size) }])),
 });
 
 /** What a call did besides its result. */
@@ -129,6 +129,7 @@ function* effects(before, lane, kind, word) {
     }
     if (was.alive && !root.sim.alive && !['host_close', 'close'].includes(kind) && entry?.kind !== 'close') yield 'a root closes on its own';
     if (was.acceptance && root.acceptance && was.acceptance !== root.acceptance) yield 'acceptances merge';
+    if (kind === 'step' && entry?.kind === 'chunk' && root.sim.alive && root.events.length < was.events) yield 'a commit drops an old caret';
     if (was.held && root.sim.alive && !lane.thread.roots.get(key).held_size) yield newFont ? 'a font takes a held size' : 'a held size is admitted';
     if (was.part && kind === 'step' && entry) {
       if (entry.key !== key) yield 'an entry for another root ends a commit in parts';

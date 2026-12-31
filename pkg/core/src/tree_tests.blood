@@ -21,6 +21,8 @@ priv enum Step {
     Root(CanonicalHeader)
     Preset { id: breact.wire.NodeId, state: u8 }
     Pending { event_seq: u64, node_id: breact.wire.NodeId, event_bit: u32 }
+    /// The text is ASCII, and the selection is a caret.
+    Typed { node_id: breact.wire.NodeId, edit_rev: u64, text: str, caret: u32 }
     Resync { hash: u64, slots: str }
     Commit { seq: u64, op_count: u32, payload: Vec<u8>, expected: Expected }
 }
@@ -35,6 +37,10 @@ priv fn preset(index: u32, gen: u32, state: u8) -> Step {
 
 priv fn pending(event_seq: u64, index: u32, gen: u32, event_bit: u32) -> Step {
     .Pending { event_seq, node_id: breact.wire.NodeId { index, gen }, event_bit }
+}
+
+priv fn typed(index: u32, gen: u32, edit_rev: u64, text: str, caret: u32) -> Step {
+    .Typed { node_id: breact.wire.NodeId { index, gen }, edit_rev, text: text.clone(), caret }
 }
 
 priv fn resync(hash: u64, slots: str) -> Step {
@@ -152,6 +158,10 @@ test "every golden commit and every commit in the traces matches the reference m
             }
             .Preset { id, state } => tree.preset_slot(id, state),
             .Pending { event_seq, node_id, event_bit } => { assert tree.add_pending_ack(event_seq, node_id, event_bit) }
+            .Typed { node_id, edit_rev, text, caret } => {
+                let selection = breact.wire.Selection { start_utf8: caret, end_utf8: caret, start_utf16: caret, end_utf16: caret }
+                assert tree.record_local_edit(node_id, edit_rev, text, selection)
+            }
             .Resync { hash, slots } => {
                 tree.clear_for_resync()
                 header.structural_epoch += 1

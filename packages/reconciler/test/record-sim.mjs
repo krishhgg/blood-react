@@ -134,7 +134,7 @@ export function connect(record, root_id = 1) {
     const { text, sel_start_utf16, sel_end_utf16 } = input(node);
     return [text, sel_start_utf16, sel_end_utf16];
   }
-  const acknowledge = () => record.acknowledgeDeletes(sim.structural_epoch, sim.acked_delete_seq);
+  const acknowledge = () => record.acknowledgeCommit(sim.structural_epoch, sim.latest_applied_commit, sim.acked_delete_seq);
   // Whatever commit comes next does not arrive.
   function fail() {
     assert.equal(sim.abortCommit(sim.nextAttempt()).error_code, C.ERR_TRUNCATED);
