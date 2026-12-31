@@ -20,6 +20,7 @@ export function borderSides(property: string): readonly BorderWidth[] {
 }
 
 export const hidesBorder = (style: string): boolean => ['none', 'hidden'].includes(keywordOf(style));
+export const showsBorder = (style: string): boolean => /^(?:solid|dashed|dotted|double|groove|ridge|inset|outset)$/.test(keywordOf(style));
 
 /** Throws `Unsupported` when V1 has no place for the property, whatever the value is. */
 export function checkProperty(property: string): void {

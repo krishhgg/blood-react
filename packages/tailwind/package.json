@@ -7,7 +7,8 @@
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs",
+    "test:breaks": "tsc -p tsconfig.json && node test/breaks.mjs"
   },
   "dependencies": {
     "@csstools/css-calc": "3.4.4",
