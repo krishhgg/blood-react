@@ -91,8 +91,8 @@ function isBeyondGroups({ boxes }) {
       if (above.across !== 0 || above.down !== 0) cuts = true;
       if (above.opacity < 100) fades = true;
     }
-    // Only a `fixed` box that nothing on the way to the window cuts off stands there in both.
-    return fades && (box.position === 2 || cuts);
+    // Without anything on the way that cuts it off, the box stands there in both.
+    return fades && cuts;
   });
 }
 

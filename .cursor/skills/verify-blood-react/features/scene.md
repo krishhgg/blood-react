@@ -25,6 +25,7 @@ Preconditions: Use Blood 0.0.23 and Node 22. Only the live comparison needs a `c
 
 ## Gotchas
 
+- A box with lines in it is only checked for being under a point, not for its place in the order, because Chromium names it where one of its lines is.
 - Points on a round edge and in the border of a clipping box are not compared. Chromium looks at a whole pixel there, and it finds what such a border hides.
 - Pages where an opacity is between a box and its containing block, and something between them clips, are left out. A scene cuts such a box off, and CSS does not.
 - Random pages have no box that scrolls on one axis and clips on the other with a sticky box in it or in a row, and no empty `relative` box. The [view page](../../../../docs/architecture/view.md) names what differs there.
