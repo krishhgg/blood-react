@@ -4,11 +4,18 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
-export function openReact(directory, callbacks) {
+/** The packages of one version. */
+export function loadReact(directory) {
   const adapter = createRequire(join(import.meta.dirname, directory, 'package.json'));
-  const React = adapter('react');
-  const Scheduler = adapter('scheduler');
-  const constants = adapter('react-reconciler/constants');
+  return {
+    React: adapter('react'),
+    Scheduler: adapter('scheduler'),
+    constants: adapter('react-reconciler/constants'),
+    createReconciler: adapter('react-reconciler'),
+  };
+}
+
+export function openReact({ React, Scheduler, constants, createReconciler }, callbacks) {
   const major = Number(React.version.split('.')[0]);
   const timers = new Set();
   const hostContext = {};
@@ -58,7 +65,7 @@ export function openReact(directory, callbacks) {
     waitForCommitToBeReady: () => null,
   };
 
-  const reconciler = adapter('react-reconciler')({
+  const reconciler = createReconciler({
     ...shared, ...(major === 18 ? react18 : react19), ...callbacks(major),
   });
 
@@ -89,7 +96,7 @@ export function openReact(directory, callbacks) {
   async function settle(progress) {
     for (let quiet = 0; quiet < 2;) {
       const seen = progress();
-      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => (globalThis.setImmediate ?? setTimeout)(resolve)); // QuickJS has no setImmediate.
       await new Promise(resolve => {
         Scheduler.unstable_scheduleCallback(Scheduler.unstable_IdlePriority, () => { resolve(); });
       });

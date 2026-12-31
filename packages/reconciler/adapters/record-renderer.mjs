@@ -147,7 +147,8 @@ export const deliveries = {
   },
 };
 
-export function openRecordRenderer(directory) {
+/** `packages` are those of `loadReact`. */
+export function openRecordRenderer(packages) {
   let callbacks = 0;
   let committing = null; // The record whose commit React is in.
   const handlers = new WeakMap(); // The `onChange` of each input.
@@ -161,7 +162,7 @@ export function openRecordRenderer(directory) {
   const place = (parent, node, before) => committing.insertBefore(parent, node, before);
   const hide = hidden => node => committing.setHidden(node, hidden);
 
-  const { React, major, createPortal, ...react } = openReact(directory, version => ({
+  const { React, major, createPortal, ...react } = openReact(packages, version => ({
     createInstance(type, props, container) {
       callbacks++;
       const node = container.record.createNode(kinds[type], toFields(props), props.focusable);

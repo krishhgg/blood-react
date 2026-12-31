@@ -7,6 +7,7 @@ import test from 'node:test';
 
 import { C } from '../../../scripts/wire-v1-codec.mjs';
 import { ageSlots } from '../test/record-sim.mjs';
+import { loadReact } from './react-host.mjs';
 import { deliveries, openRecordRenderer } from './record-renderer.mjs';
 
 const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
@@ -25,7 +26,7 @@ for (const directory of ['react18', 'react19']) {
     for (const way of ways) {
       test(`${directory} ${mode}: ${name} (commits ${way})`, async t => {
         t.mock.method(console, 'error', () => {});
-        const renderer = openRecordRenderer(directory);
+        const renderer = openRecordRenderer(loadReact(directory));
         assert.equal(`react${renderer.major}`, directory);
         const { React } = renderer;
         class Boundary extends React.Component {

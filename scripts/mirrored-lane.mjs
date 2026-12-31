@@ -21,6 +21,7 @@ import { describeThread, fontWord, messageFrame, sizeWord, writeFont, writeTimed
 
 const [NEW_LANE, MOUNT, SEND_CHUNK, ABORT, RESYNC, SEND_REQUEST, CLOSE, READ, TAKE_REPLY, STEP, RESIZE, FONT, DISPATCH, RETRY, CLOSE_ROOT] =
   Array.from({ length: 15 }, (_, i) => 32 + i);
+const RECORD_EDIT = 48; // 47 is DESCRIBE.
 const LAST = C.U64_MAX_SENTINEL;
 const LARGEST_PART_COMMIT = C.MAX_COMMIT_PAYLOAD_BYTES + C.COMMIT_HEADER_BYTES;
 
@@ -266,6 +267,16 @@ export class MirroredLane extends LaneSim {
 
   retry(key) {
     return this.mirror(`retry ${key}`, RETRY, () => super.retry(key), (w) => writeMount(w, key), eventWord);
+  }
+
+  recordLocalEdit(key, node_id, edit) {
+    return this.mirror(`edit ${key}`, RECORD_EDIT, () => super.recordLocalEdit(key, node_id, edit), (w) => {
+      writeMount(w, key);
+      w.nodeId(node_id);
+      w.u64(edit.edit_rev);
+      for (const field of ['sel_start_utf8', 'sel_end_utf8', 'sel_start_utf16', 'sel_end_utf16']) w.u32(edit[field]);
+      writeBytes(w, new TextEncoder().encode(edit.text));
+    }, ({ status }) => status);
   }
 
   closeRoot(key, close_reason) {

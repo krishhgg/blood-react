@@ -7,6 +7,7 @@ Workspace {
         "pkg/host",
         "pkg/web_text_probe",
         "pkg/js",
+        "pkg/js_check",
         "pkg/js/spike",
     ]
     toolchain: "0.0.23"

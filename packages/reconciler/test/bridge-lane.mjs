@@ -4,31 +4,16 @@ import assert from 'node:assert/strict';
 import {
   C, LaneSim, RootSim, decodeFrame, encodeControlFrame, encodeEventFrame,
 } from '../../../scripts/wire-v1-codec.mjs';
-import { applyEdit, isInput, moveCaret, readEdit, typeOver } from './record-sim.mjs';
+import { decodeHostFrame } from '../dist/packages/reconciler/src/host-frames.js';
+import { isInput, moveCaret, typeOver } from './record-sim.mjs';
 
 const sizeOf = width_milli => ({ width_milli, height_milli: 600_000, dpi_scale_milli: 2000 });
 const closeReasons = [C.CLOSE_REASON_USER, C.CLOSE_REASON_PROGRAMMATIC, C.CLOSE_REASON_SYSTEM_SHUTDOWN];
 const noRoom = new Error('no room for the commit');
 const name = ({ structural_epoch, commit_seq }) => `${structural_epoch}/${commit_seq}`;
 
-/** The host's bytes as the bridge takes them. */
-function readMessage(bytes) {
-  const kind = new DataView(bytes.buffer, bytes.byteOffset).getUint16(C.ENV_OFF_FLAGS, true);
-  const frame = decodeFrame(bytes, kind);
-  const root = { root_id: frame.root_id, root_incarnation: BigInt(frame.root_incarnation) };
-  if (frame.event_kind === C.EV_CLOSE) return { ...root, kind: 'closed', close_reason: frame.close_reason };
-  if (frame.event_kind === C.EV_RESIZE) {
-    const { new_resize_epoch, width_milli, height_milli, dpi_scale_milli } = frame;
-    return { ...root, kind: 'resized', resize_epoch: BigInt(new_resize_epoch), size: { width_milli, height_milli, dpi_scale_milli } };
-  }
-  const structural_epoch = BigInt(frame.structural_epoch);
-  return frame.ctrl_kind === C.CTRL_COMMIT_ACCEPTED
-    ? { ...root, kind: 'accepted', structural_epoch, acked_delete_seq: BigInt(frame.acked_delete_seq) }
-    : { ...root, kind: 'rejected', structural_epoch, commit_seq: BigInt(frame.commit_seq), error_code: frame.error_code };
-}
-
 /** The model of the host. A failure that no test asked for is a mistake of the bridge. */
-class Host extends LaneSim {
+export const hostOn = Model => class extends Model {
   lanes = new Map(); // key -> BridgeLane
   retrying = false;
 
@@ -72,12 +57,16 @@ class Host extends LaneSim {
   /** An event that waits for an acknowledgment is offered again whenever something has moved. */
   settle() {
     super.settle();
+    this.retryBlocked();
+  }
+
+  retryBlocked() {
     if (this.retrying) return;
     this.retrying = true;
     for (const [key, { sim }] of this.roots) if (sim.blocked_tree_event) this.retry(key);
     this.retrying = false;
   }
-}
+};
 
 /**
  * One JavaScript thread and its host.
@@ -93,8 +82,10 @@ export class BridgeThread {
   waits = 0; // How often a chunk had to wait for a slot.
   pending = 0; // Microtasks of the tests with React, which can't look into the real queue.
   failed = []; // Checks that failed where the bridge, React or a test could take the error for one of its own.
+  listening = []; // The lanes that JavaScript still reads from.
+  turn = 0; // Which of them is next. The native host takes turns in the same way.
 
-  constructor({ pump = 'queued', slots = 8, events = 8, buffer_bytes } = {}) {
+  constructor({ pump = 'queued', slots = 8, events = 8, buffer_bytes } = {}, Host = hostOn(LaneSim)) {
     Object.assign(this, { pump, slots, events });
     this.host = new Host({ slots, events, buffer_bytes, direct: pump === 'direct' });
   }
@@ -114,10 +105,22 @@ export class BridgeThread {
   }
 
   deliverAll() {
-    // One root's message can bring another root a new one, as with a font.
-    while (this.lanes.some(lane => lane.hasMessage)) {
-      for (const lane of this.lanes) while (lane.hasMessage) lane.deliver();
+    for (let lane; (lane = this.nextLane());) lane.deliver();
+    this.host.readNothing?.();
+  }
+
+  nextLane() {
+    const { listening } = this;
+    for (let i = 0; i < listening.length; i++) {
+      if (this.turn >= listening.length) this.turn = 0;
+      if (listening[this.turn].hasMessage) return listening[this.turn];
+      this.turn++;
     }
+    return null;
+  }
+
+  stopListening(lane) {
+    this.listening = this.listening.filter(each => each !== lane);
   }
 
   checkFailed() {
@@ -186,6 +189,7 @@ export class BridgeLane {
         }
       };
     }
+    this.thread.listening.push(this);
   }
 
   get pump() { return this.thread.pump; }
@@ -246,6 +250,7 @@ export class BridgeLane {
     assert.deepEqual([root_id, root_incarnation], [this.sim.root_id, this.sim.root_incarnation]);
     assert.ok(closeReasons.includes(close_reason));
     this.ended = this.closedByOwner = true;
+    this.thread.stopListening(this);
     this.host.close(this.key);
     this.sent('close');
   }
@@ -269,8 +274,7 @@ export class BridgeLane {
     const { host, thread } = this;
     host.measure(this.key, request);
     while (!host.measure_reply) thread.wait();
-    const { measure_status, rect } = host.measure_reply;
-    host.measure_reply = null;
+    const { measure_status, rect } = host.takeMeasureReply();
     if (measure_status === C.MEASURE_STATUS_OK && !this.sim.requires_resync) this.checkMeasured();
     if (this.pump !== 'queued') thread.deliverAll();
     const reply = decodeFrame(encodeControlFrame({
@@ -301,15 +305,17 @@ export class BridgeLane {
 
   /** Reads one message. Returns it if it is for the bridge, and otherwise keeps it. */
   read() {
-    const message = this.host.read(this.key);
-    if (message.ctrl_kind === C.CTRL_FONT_EPOCH) return null; // The sizes that follow say all there is to do.
-    const bytes = message.event_kind ? encodeEventFrame({ timestamp_us: 0n, ...message }) : encodeControlFrame(message);
-    if (message.event_kind === C.EV_INPUT) this.edits.push(readEdit(bytes));
-    else if (message.event_kind === C.EV_KEY) {
+    const frame = this.host.read(this.key);
+    const message = decodeHostFrame(frame.event_kind ? encodeEventFrame({ timestamp_us: 0n, ...frame }) : encodeControlFrame(frame));
+    if (message.kind === 'closed') this.thread.stopListening(this);
+    else this.thread.turn++;
+    if (message.kind === 'font') return null; // The sizes that follow say all there is to do.
+    if (message.kind === 'input') this.edits.push(message);
+    else if (message.kind === 'key') {
       const { event_seq, structural_epoch, target_node } = message;
       if (!this.unanswered.delete(event_seq)) return null;
       this.keys.push({ target_node, ack: { structural_epoch, node_id: target_node, event_seq, event_bit: C.EVENT_MASK_KEY_DOWN, prevented: false } });
-    } else return readMessage(bytes);
+    } else return message;
     return null;
   }
 
@@ -365,7 +371,7 @@ export class BridgeLane {
     const { status } = this.host.dispatch(this.key, {
       event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC, structural_epoch: sim.structural_epoch, target_node: { ...input.id }, ...edit,
     });
-    if (status === 'delivered') applyEdit(sim, input, edit);
+    if (status === 'delivered') assert.equal(this.host.recordLocalEdit(this.key, input.id, edit).status, 'recorded');
     return status === 'delivered';
   }
 

@@ -233,6 +233,24 @@ jobs:
           blood test --asan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
           blood test --tsan pkg/js/src/thread_tests.blood pkg/js/src/port_tests.blood
 
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '22'
+
+      - name: Bridge recovery with React in QuickJS on the native lane
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: packages/reconciler
+        run: |
+          set -euo pipefail
+          command -v localedef >/dev/null && [ -e /usr/share/i18n/locales/de_DE ] || { sudo apt-get update; sudo apt-get install -y --no-install-recommends locales; }
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          (cd adapters/react18 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+          (cd adapters/react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
+          corepack pnpm test:native
+          node adapters/quickjs/run.mjs --tsan
+
       - name: No-webview audit self-test
         shell: bash
         run: bash scripts/audit-no-webview.sh --self-test

@@ -3413,6 +3413,11 @@ export class LaneSim {
     return event ? this.deliver(key, event) : { status: 'ignored' };
   }
 
+  // Stores what the user typed, right after `dispatch` delivered it as an optimistic input event.
+  recordLocalEdit(key, node_id, edit) {
+    return { status: this.isOpen(key) && this.roots.get(key).sim.recordLocalEdit(node_id, edit) ? 'recorded' : 'ignored' };
+  }
+
   closeRoot(key, close_reason) {
     if (!this.isOpen(key)) return { status: 'ignored' };
     const root = this.roots.get(key);
