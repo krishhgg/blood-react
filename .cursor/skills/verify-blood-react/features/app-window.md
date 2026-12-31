@@ -10,7 +10,7 @@ The program `breact.app.main` runs the file of an app in a window of macOS. The 
 - `app-window-output` writes what the app gives to `console`, and errors that come later, without ending.
 - `app-window-size` gives the root the size of the window, also after it changed.
 - `app-window-rest` wakes for timers, animation frames and the user, and for nothing else.
-- `app-window-memory` opens and closes an app 40 times without leaving memory.
+- `app-window-memory` opens and closes an app 500 times, and it leaves no more memory than empty windows do.
 - `app-window-close` ends with 0 when the user closes the window, also while JavaScript runs in a loop.
 
 ## How to get to it (user POV)
@@ -27,6 +27,7 @@ Preconditions:
 
 - **The program without the first app.** Run `mkdir -p "$EVIDENCE_DIR/app" && BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/app > "$EVIDENCE_DIR/app/tests.txt"`. The last line has `failed=0` and `refused=0`.
 - **The first app.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js" BREACT_PICTURES="$EVIDENCE_DIR/app" blood test --timeout 60 -k "the first app" pkg/app > "$EVIDENCE_DIR/app/first-app.txt"`. The last line has `passed=2`. `list-added.png` has three entries, `list-end.png` ends with entry 20, and in `list-removed.png` "Milk" is gone. The clipboard of the user stays as it is. The window stays hidden. With `BREACT_RUN_VISIBLE_TESTS=1` it is on the screen for some seconds.
+- **Memory.** Run `BLOOD_NO_VERDICT_CACHE=1 BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" blood test --timeout 60 "breact.app.opening and closing an app many times takes no more memory" > "$EVIDENCE_DIR/app/memory.txt"`. The last line has `passed=1`. Without `BREACT_FIRST_APP` the app draws nothing, so what stays of glyphs and pictures doesn't show.
 - **The same as Chromium.** After that, run `node scripts/compare-window.mjs CHROMIUM "$EVIDENCE_DIR"/app/[1-5]-*.png` with the path of Chrome or Chromium. It compares ten pictures, at 1x and 2x: the start, a pressed button, a typed text, a scrolled list and a narrow window. The last line starts with `ok: 10 pictures`. The px under texts don't count.
 - **The command.** Run `node packages/cli/test/start-on-mac.mjs`. It shows a window for a moment, so CI runs it. The last line starts with `ok`.
 - **Exit codes.** Run the program without an argument, with a file that is not there, and with a file that has only `throw new Error('no')`. Each ends with 1 and a message on standard error. The last message has the name of the file and the line.
