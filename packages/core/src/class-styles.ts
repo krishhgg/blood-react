@@ -70,8 +70,9 @@ export class ClassStyles {
     this.needsWidth = Object.values(table.lists).some(rules => rules.some(([bits]) => bits & widthBits));
   }
 
-  /** Throws if the list is not in the table, because its classes would do nothing. */
-  find(element: ElementStyle, className = ''): ClassStyle {
+  /** Throws if the list is not in the table, because its classes would do nothing. As in React DOM, only text can name classes. */
+  find(element: ElementStyle, given?: unknown): ClassStyle {
+    const className = given && given !== true ? String(given) : '';
     const name = `${element} ${className}`;
     let style = this.found.get(name);
     if (style) return style;

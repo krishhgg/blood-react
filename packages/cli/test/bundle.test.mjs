@@ -41,6 +41,50 @@ test('the places in errors are right for an app behind a link', async () => {
   assert.throws(() => runInThisContext(code, { filename: 'app.js' }), ({ stack }) => /\(app\.tsx:1:7\)|at app\.tsx:1:7/.test(stack));
 });
 
+test('an app and its files can have any name', async () => {
+  const code = await withFiles({
+    'start.js': `import { text } from './app.js'; globalThis.appLog.push(text);`, 'app.js': `export const text = 'from app.js';`,
+    'package.json': '{ "sideEffects": false }',
+  }, async dir => (await bundle(join(dir, 'start.js'))).code);
+  globalThis.appLog = [];
+  runInThisContext(code);
+  assert.deepEqual(globalThis.appLog, ['from app.js']);
+  const window = await open(`import { text } from './start.js'; render(<Text>{text}</Text>);`, {}, { 'start.js': `export const text = 'from start.js';` });
+  window.find('from start.js');
+});
+
+test('code of a package has no place in the source of the app', async () => {
+  const files = {
+    'a.tsx': `export const tag = 'hello';`,
+    'node_modules/pkg/index.js': `export function boom() { throw new Error('inside'); }`,
+    'app.tsx': `import { tag } from './a';\nimport { boom } from 'pkg';\nglobalThis.appTag = tag;\nboom();`,
+  };
+  for (const minify of [false, true]) {
+    const { code } = await withFiles(files, dir => bundle(join(dir, 'app.tsx'), { minify }));
+    assert.throws(() => runInThisContext(code, { filename: 'app.js' }), ({ stack }) => {
+      const [boom, app] = stack.split('\n').filter(line => line.startsWith('    at '));
+      assert.match(boom, /app\.js:\d+:\d+/);
+      assert.match(app, /app\.tsx:4:1\b/);
+      return true;
+    });
+  }
+});
+
+test('the CSS of the app and of packages is for Tailwind, and what is not read is an error', async () => {
+  const app = css => ({
+    'app.tsx': `import './app.css';\nimport 'theme/theme.css';\nimport { View, render } from '@blood-react/core';\nrender(<View className="bg-mine text-theirs" />);`,
+    'app.css': css, 'node_modules/theme/theme.css': '@theme { --color-theirs: #123456; }', 'node_modules/theme/package.json': '{ "name": "theme" }',
+  });
+  const run = css => withFiles(app(css), dir => bundle(join(dir, 'app.tsx')));
+  const { problems, gaps } = await run(`/* The theme */ @import "tailwindcss";\n@source "./**/*.tsx"; /* ' */\n@theme { --color-mine: #abcdef; }`);
+  assert.deepEqual([problems, gaps], [[], []]);
+  const bad = await run(`/* a\n */ @import "./more.css";\n@theme { --color-mine: #abcdef; }`);
+  assert.equal(bad.code, undefined);
+  assert.deepEqual(bad.problems.map(({ line, column, text }) => [line, column, text]), [[2, 5, '`@import "./more.css"` is not built yet. Import the file from the app itself']]);
+  const missing = await withFiles({ 'app.tsx': `import 'no-theme/theme.css';` }, dir => bundle(join(dir, 'app.tsx')));
+  assert.match(missing.problems[0].text, /cannot find the CSS file "no-theme\/theme.css"/);
+});
+
 test('the file is minified on demand, and does the same', async () => {
   const body = `function App() { const [count, setCount] = useState(0); return <Button onClick={() => setCount(count + 1)}>{'n' + count}</Button>; } render(<App />);`;
   const [plain, small] = [await open(body), await open(body, { minify: true })];

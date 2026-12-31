@@ -4,11 +4,11 @@ App developers write React 19 components with Tailwind classes and build them in
 
 ## Sub-features
 
-- `app-classes` finds every class list in the source and stops with file, line and column where it cannot.
+- `app-classes` finds every class list in the source and stops with file, line and column where it cannot. It reads `@theme` from the CSS that the app imports, also from a package.
 - `app-gaps` warns about each class that the host cannot show, with the reason.
 - `app-states` changes the style for `hover:`, `active:`, `focus:`, `focus-visible:`, `disabled:`, `sm:` to `2xl:` and `dark:` without rendering a component.
 - `app-events` runs `onClick`, `onKeyDown`, `onFocus`, `onBlur` and `onChange`, for controlled and uncontrolled fields: `TextInput` for one line and `TextArea` for many.
-- `app-errors` gives an error in the host's log its file, line and column in the source.
+- `app-errors` gives an error in the host's log its file, line and column in the source. Code of packages keeps its place in the built file.
 
 ## How to get to it (user POV)
 
@@ -26,6 +26,7 @@ Preconditions: Use Node 22.18 or newer with Corepack. Install and build `package
 - **Fields against Chromium:** The same command runs `demos/first-app/test/fields.tsx`, whose fields change what is typed: to upper case, to five letters, to digits only, to nothing after Enter. A user types, selects, cuts, pastes, undoes and composes. After each step the text, the selection, the focus and the events of the handlers are compared, in their order. Two steps type faster than React answers. Expect seven lines with `different on purpose after`, each with its reason, and `ok:` with 60 steps.
 - **The real window against Chrome:** On a Mac, after the test of `pkg/app` has saved its pictures, run `node scripts/compare-window.mjs CHROME PICTURE...`. Chrome does the same steps with the same system font. Expect one line for each picture with how many px were compared, and `ok: N pictures are as in ...`.
 - **A mistake in an app:** Build a file with `<View className={'p-' + Math.random()} />`. Expect exit code 1, no output file, and one line `FILE:LINE:COLUMN: error: the build cannot know the classes of ...`.
+- **A wrong call:** Run `blood-react build APP.tsx --wrong`. Expect exit code 2, the reason, and the line `usage: ...`, without a stack.
 - **A class that the host cannot show:** Build one with `className="shadow-md"`. Expect exit code 0 and the warning ``FILE:LINE:COLUMN: warning: `shadow-md` does not all work: V1 has no box-shadow``.
 
 ## Gotchas

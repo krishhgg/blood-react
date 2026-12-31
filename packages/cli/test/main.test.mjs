@@ -35,5 +35,10 @@ test('the command makes the file, or says what stops it', async () => {
   const syntax = await run('render(<View>);', ...out);
   assert.deepEqual([syntax.status, syntax.code], [1, null]);
   assert.match(syntax.stderr, /app\.tsx/);
-  assert.equal((await run(app('"p-1"'))).status, 2);
+  for (const [args, message] of [[[], ''], [['--out', ''], ''], [[...out, 'more'], ''], [[...out, '--wrong'], `Unknown option '--wrong'`]]) {
+    const { status, stderr, code } = await run(app('"p-1"'), ...args);
+    assert.deepEqual([status, code], [2, null], args.join(' '));
+    assert.ok(stderr.startsWith(message) && /^usage: blood-react build /m.test(stderr), stderr);
+    assert.doesNotMatch(stderr, /^ +at /m);
+  }
 });

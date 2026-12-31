@@ -91,6 +91,48 @@ test('a press that ends elsewhere ends, also outside of the window', async () =>
   assert.equal(padding(window, button), 1);
 });
 
+test('a press is over when the pointer comes back without the button', async () => {
+  const window = await open(`render(<Button className="p-1 hover:p-2 active:p-3">in</Button>);`);
+  const button = window.find('in');
+  await window.point(button);
+  await window.press();
+  await window.point(null);
+  window.isDown = false; // The host never heard of the end.
+  await window.point(button);
+  assert.equal(padding(window, button), 2);
+});
+
+test('a press on a field shows its focus, as in a browser', async () => {
+  const window = await open(`render(<><TextInput aria-label="field" className="p-1 focus-visible:p-2" /><Button className="p-1 focus-visible:p-2">b</Button></>);`);
+  const [field, button] = [window.labelled('field'), window.find('b')];
+  await window.click(field);
+  assert.equal(padding(window, field), 2);
+  await window.click(button);
+  assert.deepEqual([padding(window, field), padding(window, button)], [1, 1]);
+});
+
+test('a disabled button takes the press without a click, as in Chrome', async () => {
+  const window = await open(`render(<View className="p-1 active:p-3"><Button disabled className="p-1 active:p-3 disabled:active:p-4" onClick={() => log.push('off')}>off</Button><Button disabled className="p-1 active:p-3">plain</Button></View>);`);
+  const [off, plain] = [window.find('off'), window.find('plain')];
+  const view = window.pathOf(off)[1];
+  await window.point(off);
+  await window.press();
+  assert.deepEqual([padding(window, view), padding(window, off)], [3, 4]);
+  await window.release();
+  assert.deepEqual([padding(window, view), padding(window, off)], [1, 1]);
+  await window.point(plain);
+  await window.press();
+  assert.equal(padding(window, plain), 3);
+  await window.release();
+  assert.deepEqual(window.log, []);
+});
+
+test('className can be nothing', async () => {
+  const window = await open(`render(<View><Text className={false && 'p-1'}>a</Text><Text className={null}>b</Text><Text className>c</Text><Text className={log.length && 'p-1'}>d</Text></View>);`);
+  assert.equal(window.textOf(window.nodes[0]), 'abcd');
+  for (const text of 'abcd') assert.equal(window.styleOf(window.find(text))['padding-top'], undefined);
+});
+
 test('disabled comes from the prop', async () => {
   const window = await open(`
     function App() {

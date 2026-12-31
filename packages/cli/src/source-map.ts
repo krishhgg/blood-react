@@ -20,7 +20,7 @@ function numbersOf(segment: string): number[] {
   return numbers;
 }
 
-/** Only what comes from the files that `isWanted` names. Lines and columns count from 1. `skipped` lines come before the bundle. */
+/** Only what comes from the files that `isWanted` names, and a source of -1 where something else begins after it. Lines and columns count from 1. `skipped` lines come before the bundle. */
 export function tableOf(map: string, isWanted: (source: string) => boolean, skipped: number): SourceMapTable {
   const { sources, mappings } = JSON.parse(map) as { sources: string[]; mappings: string };
   const wanted = sources.filter(isWanted);
@@ -30,20 +30,26 @@ export function tableOf(map: string, isWanted: (source: string) => boolean, skip
   mappings.split(';').forEach((segments, i) => {
     let from = 0;
     const parts: number[] = [];
-    let hasWanted = false;
     for (const segment of segments.split(',')) {
       const [toColumn = 0, toSource, toLine = 0, toSourceColumn = 0] = numbersOf(segment);
       from += toColumn;
-      if (toSource === undefined) continue;
+      if (toSource === undefined) {
+        end(parts, from + 1);
+        continue;
+      }
       source += toSource;
       line += toLine;
       column += toSourceColumn;
       const place = places[source]!;
-      if (place === -1) continue;
-      hasWanted = true;
-      parts.push(from + 1, place, line + 1, column + 1);
+      if (place === -1) end(parts, from + 1);
+      else parts.push(from + 1, place, line + 1, column + 1);
     }
-    if (hasWanted) lines[i + 1 + skipped] = parts;
+    if (parts.length > 0) lines[i + 1 + skipped] = parts;
   });
   return { sources: wanted, lines };
+}
+
+/** From this column on, the line comes from no wanted file. */
+function end(parts: number[], column: number): void {
+  if (parts.length > 0 && parts.at(-3) !== -1) parts.push(column, -1, 0, 0);
 }
