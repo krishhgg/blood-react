@@ -344,3 +344,36 @@ test "a resize event has the time its size or font came" {
     assert lane.read(first) is .Some(.Event(.Resize(event))) && event.timestamp_us == 12 && event.size == test_size(3)
     assert lane.read(second) is .Some(.Event(.Resize(event))) && event.timestamp_us == 13 && event.size == test_size(4)
 }
+
+/// JavaScript goes on while the host has the tree: it sends, reads, and hears of the size that the host holds.
+@budget(max_heap_allocs: 0)
+priv fn lend_without_allocating(mut lane: Lane, frame: [u8]) {
+    let .Some(tree) = lane.lend_tree(mount_of(1)) else { assert false; return }
+    assert tree.position_count() == 2 && lane.thread().roots()[0].root.tree().position_count() == 0
+    assert lane.send_chunk(bound(epoch_of(1, 1), 2), frame) is .Queued
+    assert lane.read(mount_of(1)) is .Some(.CommitAccepted(_))
+    assert lane.return_tree(mount_of(1), move tree).is_none()
+    assert lane.step() is .Commit { result: .Rejected(_), .. }
+    assert lane.thread().roots()[0].root.tree().position_count() == 2
+}
+
+test "lending a tree allocates nothing, and JavaScript goes on meanwhile" {
+    let lane = lane_with([1])
+    lend_without_allocating(mut lane, [0, 0, 0, 0])
+}
+
+test "a root can close while its tree is lent" {
+    let lane = Lane.new(ROOM)
+    let mount = mount_of(1)
+    // Reading the event lets the size in that waits, and it has no epoch left.
+    assert lane.mount(Root.restore(RootState { mount, size: test_size(1), resize_epoch: LAST - 1 }))
+    assert lane.resize(mount, test_size(2), 0) is .Resized { .. }
+    lane.thread.roots[0].sizes.held = .Some(HeldSize { size: test_size(3), timestamp_us: 0 })
+    let .Some(tree) = lane.lend_tree(mount) else { assert false; return }
+    assert lane.read(mount) is .Some(.Event(.Resize(_)))
+    assert lane.thread().roots()[0].root.state().phase is .Closed
+    assert lane.return_tree(mount, move tree).is_some()
+    assert lane.lend_tree(mount).is_none()
+    assert lane.read(mount) is .Some(.Event(.Close(_)))
+    assert lane.lend_tree(mount).is_none()
+}

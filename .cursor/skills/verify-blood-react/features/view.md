@@ -1,6 +1,6 @@
 # View
 
-Contributors can check what the host makes of a tree before it draws: the resolved style and the box of each node, and the answers to measures. No window shows it yet.
+Contributors can check what the host makes of a tree before it draws: the resolved style and the box of each node, the answers to measures, and what pointing, typing and scrolling do. No window shows it yet.
 
 ## Sub-features
 
@@ -10,6 +10,13 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-layout` checks boxes, texts and text fields of small trees in px, also after another size, font or scale and after a resync.
 - `view-texts` finds the texts among strings, spans and boxes, also after a text changed while it was out of the tree.
 - `view-layout-changes` applies random commits and sizes, also to spans in spans, and compares every measure and the scene with those of a layout from nothing.
+- `view-pointer` sends moves, enter and leave, down and up to the node under the pointer, keeps moves with the pressed node or what is left around it while a button is down, and sets the cursor.
+- `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away, is disabled or is hidden. Tab goes on from there, and scrolls to what gets the focus.
+- `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one. A paste that waits behind a cut gets what was cut, unless somebody else wrote to the clipboard in between.
+- `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
+- `view-between` gives input after a commit and before its frame: into new, hidden, disabled and read-only fields, to nodes that are gone, and after a rebuild.
+- `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
+- `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
 
 ## How to get to it (user POV)
 
@@ -23,7 +30,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 
 ## Gotchas
 
-- With `--engine vm`, leave out the tests with random commits (`--skip-tag native`), because they need more memory than the VM allows.
+- With `--engine vm`, leave out the tests that are tagged `native` (`--skip-tag native`), because they need more memory than the VM allows.
 - The text comes from a simple font of the tests, in which each letter is 8 px wide at 16 px. Real fonts need a Mac.
 - The place of a `sticky` box is the one without scrolling, also in a measure.
 - Style tables, `hover` and other conditions are not there yet. A node has only the values that `OP_SET_STYLE` gives it.

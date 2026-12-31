@@ -1,0 +1,301 @@
+/// One root in a window: what it shows, and what the user does with it. The host calls this and nothing below it.
+///
+/// `draw` and `measure` need the tree on loan. `take` and `go_on` need the lane, and are quick enough for its lock.
+/// After `go_on`, a field whose text changed needs `lay_out_fields`, and more edits may wait for it.
+/// Nothing here waits. Times are microseconds of one clock.
+namespace breact.view
+
+pub struct View {
+    priv mount: breact.wire.Mount
+    priv boxes: Boxes
+    priv maker: Maker
+    priv user: Interaction
+    priv shown: Contents
+    /// What the window shows, or is about to.
+    pub scene: breact.scene.Scene
+    /// The structural epoch of the scene, or 0 before the first one.
+    priv shown_epoch: u64 = 0
+    /// The structural epoch of the nodes that `user` and the fields name.
+    priv known_epoch: u64 = 0
+    /// Positions of nodes that `measure` laid out and that are not in the scene.
+    priv newer: Vec<u32> = []
+    /// The scene is no longer what it should be, although JavaScript changed nothing.
+    pub needs_draw: bool = false
+    /// A box was scrolled in the scene that is there, so it can be shown without a new one.
+    pub has_moved: bool = false
+    /// One of `breact.style.CURSOR_*`.
+    pub cursor: u32 = breact.style.CURSOR_DEFAULT
+}
+
+pub fn View.new(mount: breact.wire.Mount) -> View {
+    View { mount, boxes: Boxes.new(), maker: Maker.new(), user: Interaction.new(mount), shown: Contents.new(), scene: breact.scene.Scene.new(0, 0) }
+}
+
+/// Another view with what the user did to this one and nothing else. With the same tree it has to make the same
+/// scene, so a check can find what a view kept for too long. The history of a field is not in it.
+pub fn View.anew(view: View) -> View {
+    let other = View.new(view.mount)
+    other.user = view.user.clone()
+    other.known_epoch = view.known_epoch
+    other.shown.fields.is_window_focused = view.shown.fields.is_window_focused
+    other
+}
+
+/// Makes the scene of the tree. Afterwards other things can be under the pointer, so call `go_on` too.
+pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time: u64) needs { breact.text.Shaper } {
+    view.keep(tree, frame.structural_epoch)
+    let epoch = breact.wire.Epoch { mount: view.mount, structural_epoch: frame.structural_epoch }
+    view.user.check_focus(tree, epoch, mut view.shown.fields, time)
+    fade_bars(mut view.user, time)
+    view.boxes.swap_tree(mut tree)
+    view.shown.fields.note(view.boxes)
+    let _ = view.boxes.update(frame)
+    view.shown.fields.update(mut view.boxes, view.user.focus, time)
+    view.reveal(epoch, time)
+    view.shown.time = time
+    std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
+    view.scene = view.maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
+    std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
+    view.boxes.swap_tree(mut tree)
+    view.shown_epoch = frame.structural_epoch
+    view.newer.clear()
+    view.needs_draw = false
+    view.has_moved = false
+    view.user.has_changed = false
+    view.look_under_pointer(tree, time)
+}
+
+/// Other things can be under a pointer that rests.
+priv fn View.look_under_pointer(mut view: View, tree: breact.core.Tree, time: u64) {
+    let .Some((x, y)) = view.user.pointer() else { return }
+    let target = view.target_at(tree, x, y)
+    view.user.hover(tree, view.epoch(), target, time)
+    view.set_cursor(tree, target)
+}
+
+/// Scrolls to what got the focus by Tab.
+priv fn View.reveal(mut view: View, epoch: breact.wire.Epoch, time: u64) {
+    let .Some(node) = view.user.reveals.take() else { return }
+    let .Some(at) = view.boxes.nodes.tree.position(node) else { return }
+    for Reveal { at: box, old, new, window } in find_reveals(mut view.boxes, at, view.user.scrolls) {
+        has_scrolled(mut view.user, epoch, view.boxes.nodes.tree.id_at(box), old, new, window, breact.wire.SCROLL_PHASE_NONE, time)
+    }
+}
+
+/// The border box of a node in the window, or an empty one if it has none.
+pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
+    let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    // `update` forgets what changed.
+    view.keep(tree, frame.structural_epoch)
+    for at in tree.changed_positions() { if (tree.change_at(at) & breact.core.CHANGED_NODE) != 0 { view.newer.push(at) } }
+    view.boxes.swap_tree(mut tree)
+    view.shown.fields.note(view.boxes)
+    let _ = view.boxes.update(frame)
+    // The next frame has other boxes than the last scene, even if the tree is the same then.
+    view.needs_draw = true
+    let offsets = view.offsets_around(at)
+    let rect = view.boxes.rect_of(at, { box =>
+        for (holder, offset) in offsets { if holder == box { return offset } }
+        (0i32, 0i32)
+    })
+    view.boxes.swap_tree(mut tree)
+    rect
+}
+
+/// How far each box around a node is scrolled, as far as it can be now.
+priv fn View.offsets_around(view: View, at: u32) -> Vec<(u32, (i32, i32))> {
+    let nodes: view Nodes = view.boxes.nodes
+    let found: Vec<(u32, (i32, i32))> = []
+    let above = at
+    while above != breact.core.ROOT && above != breact.core.NONE {
+        above = nodes.tree.parent_at(above)
+        if above == breact.core.NONE { return found }
+        // A box that scrolled once keeps its offset, but only counts it while it scrolls.
+        if above != breact.core.ROOT && !is_scrolling(nodes.styles.layout(above)) { continue }
+        let asked = view.user.scrolls.get(nodes.tree.id_at(above))
+        if asked.x == 0 && asked.y == 0 { continue }
+        let (least, most) = scroll_limits(nodes, view.boxes.layout, above)
+        found.push((above, (std.num.clamp(asked.x, least.0, most.0), std.num.clamp(asked.y, least.1, most.1))))
+    }
+    found
+}
+
+/// Lets go of the nodes that are gone.
+priv fn View.keep(mut view: View, tree: breact.core.Tree, epoch: u64) {
+    if epoch != view.known_epoch {
+        view.user.forget()
+        view.shown.fields.forget()
+        view.known_epoch = epoch
+    }
+    let focus = view.user.focus
+    view.user.keep(tree)
+    // A field that is only for reading now would not take the end of a composition either.
+    let is_read_only = if tree.position(focus) is .Some(at) { tree.has_prop_at(at, "readOnly") } else { false }
+    if view.user.focus != focus || is_read_only { view.shown.fields.leave(focus) }
+}
+
+priv fn View.epoch(view: View) -> breact.wire.Epoch { breact.wire.Epoch { mount: view.mount, structural_epoch: view.shown_epoch } }
+
+priv fn tree_of(lane: breact.core.Lane, at: u64) -> view breact.core.Tree { lane.thread().roots()[at].root.tree() }
+
+/// Takes what happened to the window. Call `go_on` after it.
+pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time: u64) {
+    let .Some(at) = find_open(lane, view.mount) else { return }
+    let tree = tree_of(lane, at)
+    view.keep(tree, lane.thread().roots()[at].root.state().structural_epoch)
+    let target = breact.wire.NULL_NODE_ID
+    match input {
+        .PointerMove { x, y, .. } | .PointerDown { x, y, .. } | .PointerUp { x, y, .. } => {
+            target = view.target_at(tree, x, y)
+            view.set_cursor(tree, target)
+        }
+        .Wheel { x, y, delta_x, delta_y, phase, .. } => {
+            if view.shown_epoch != view.known_epoch { return }
+            let item = view.scene.hit(x, y)
+            if view.scroll_field(item, (delta_x, delta_y), phase) { return }
+            let epoch = view.epoch()
+            if scroll_by(mut view.user, epoch, mut view.maker.scrollers, mut view.scene, item, (delta_x, delta_y), phase, time) {
+                view.needs_draw = true
+                view.has_moved = true
+                view.look_under_pointer(tree, time)
+            }
+            return
+        }
+        .WindowFocus(is_gained) => {
+            view.shown.fields.is_window_focused = is_gained
+            view.needs_draw = true
+        }
+        _ => {}
+    }
+    let epoch = view.epoch()
+    let typed: Option<(breact.wire.NodeId, Typed)> = .None
+    match input {
+        .PointerDown { x, y, button: breact.wire.POINTER_BUTTON_LEFT, clicks, mods } => {
+            if view.point_in(target, x, y) is .Some((in_x, in_y, rect)) {
+                typed = .Some((target, .Press { x: in_x, y: in_y, rect, clicks, extends: (mods & breact.wire.MOD_SHIFT) != 0 }))
+            }
+        }
+        .PointerMove { x, y, .. } => {
+            if view.user.selecting is .Some(field) && view.point_in(field, x, y) is .Some((in_x, in_y, rect)) {
+                typed = .Some((field, .Drag { x: in_x, y: in_y, rect }))
+            }
+        }
+        _ => {}
+    }
+    view.user.take(tree, epoch, target, move input, time)
+    if move typed is .Some((field, what)) { view.user.select_in(field, move what, time) }
+}
+
+/// A point of the window in the group of a field, and the content box of the field there. `.None` if it is no field
+/// of the last scene.
+priv fn View.point_in(view: View, node: breact.wire.NodeId, x: i32, y: i32) -> Option<(i64, i64, breact.scene.Rect)> {
+    let .Some(i) = view.shown.fields.find(node) else { return .None }
+    let .Some(place) = view.shown.fields.all[i].place else { return .None }
+    let origin = view.scene.origin(place.group)
+    .Some((x.to_i64() - origin.0, y.to_i64() - origin.1, place.rect))
+}
+
+/// The text of a field scrolls first. A gesture that began there stays there.
+priv fn View.scroll_field(mut view: View, item: Option<u64>, by: (i32, i32), phase: u8) -> bool {
+    let begins = phase == breact.wire.SCROLL_PHASE_NONE || phase == breact.wire.SCROLL_PHASE_BEGAN
+    let node = breact.wire.NULL_NODE_ID
+    if begins {
+        if item is .Some(i) && view.scene.items[i] is .Box(box) { node = box.node }
+    } else if view.user.scrolling is .Some(latched) { node = latched }
+    let .Some(i) = view.shown.fields.find(node) else { return false }
+    let has_moved = view.shown.fields.all[i].field.scroll_by(by.0.to_i64(), by.1.to_i64())
+    if has_moved { view.needs_draw = true }
+    if begins && has_moved { view.user.scrolling = .Some(node) }
+    has_moved
+}
+
+/// The answers to events that came with an accepted commit. Call `go_on` after it.
+pub fn View.take_answers(mut view: View, answers: [breact.core.EventDisposition]) { view.user.take_answers(answers) }
+
+/// Sends what waits to JavaScript, as far as there is room.
+pub fn View.go_on(mut view: View, mut lane: breact.core.Lane) {
+    let root = find_open(lane, view.mount)
+    if root is .Some(at) { view.keep(tree_of(lane, at), lane.thread().roots()[at].root.state().structural_epoch) }
+    view.user.go_on(mut lane, mut view.shown.fields)
+    view.shown.fields.is_open = false
+    if root is .Some(at) {
+        let tree = tree_of(lane, at)
+        if tree.position(view.user.focus) is .Some(focus) { view.shown.fields.is_open = can_edit(tree, focus) }
+    }
+    if std.mem.replace(mut view.user.has_changed, false) { view.needs_draw = true }
+}
+
+/// Whether the next edit waits until `lay_out_fields` was called, without the lock of the lane.
+pub fn View.has_stale_fields(view: View) -> bool { view.shown.fields.is_stale() }
+
+pub fn View.lay_out_fields(mut view: View, time: u64) needs { breact.text.Shaper } {
+    view.shown.fields.lay_out(mut view.boxes.nodes.texts.words, time)
+}
+
+/// The field that gets what the user types. Call `lay_out_fields` before, if there are stale ones.
+pub fn View.text_target(view: View) -> Option<TextTarget> { view.shown.fields.target(view.scene, view.user.focus) }
+
+/// Whether the view ended a composition that the input method does not know to be over.
+pub fn View.take_end_preedit(mut view: View) -> bool { std.mem.replace(mut view.shown.fields.ends_preedit, false) }
+
+/// What the user copied since the last call. If somebody else wrote to the clipboard since the last input that was about it,
+/// the window must not write this there, because that is newer.
+pub fn View.take_copied(mut view: View) -> Option<str> { view.shown.fields.copied.take() }
+
+/// The colors of the system for selected text, in a window with the focus and in another one.
+pub fn View.set_selection_colors(mut view: View, focused: u32, other: u32) {
+    view.shown.fields.selection = focused
+    view.shown.fields.pale_selection = other
+    view.needs_draw = true
+}
+
+/// How many positions the styles know.
+priv fn View.known(view: View) -> u64 { view.boxes.told.len() }
+
+/// Whether events wait for room in the lane, or for JavaScript to read the last one. Then call `go_on` again after
+/// JavaScript did something.
+pub fn View.is_waiting(view: View) -> bool { view.user.is_waiting() }
+
+/// When something on the screen changes by itself next, such as scroll bars that fade. `.None` if nothing does.
+pub fn View.next_change(view: View) -> Option<u64> {
+    let (bars, caret) = (next_change(view.user), view.shown.fields.blinks)
+    let .Some(first) = bars else { return caret }
+    let .Some(second) = caret else { return bars }
+    .Some(std.num.min(first, second))
+}
+
+/// The time came that `next_change` gave.
+pub fn View.tick(mut view: View, time: u64) {
+    if fade_bars(mut view.user, time) { view.needs_draw = true }
+    if view.shown.fields.tick(time) { view.needs_draw = true }
+}
+
+/// The node with the focus, or the null node.
+pub fn View.focus(view: View) -> breact.wire.NodeId { view.user.focus }
+
+/// The node that the window shows at a point, or the null node. A string or an inline span is found by its letters.
+pub fn View.target_at(view: View, tree: breact.core.Tree, x: i32, y: i32) -> breact.wire.NodeId {
+    // After a rebuild, the IDs in the last scene name other nodes.
+    if view.shown_epoch != view.known_epoch { return breact.wire.NULL_NODE_ID }
+    let .Some(item) = view.scene.hit(x, y) else { return breact.wire.NULL_NODE_ID }
+    let .Box(box) = view.scene.items[item] else { return breact.wire.NULL_NODE_ID }
+    let .Some(at) = tree.position(box.node) else { return box.node }
+    if at.to_u64() >= view.known() || !is_textual(tree, at) || !view.boxes.nodes.texts.is_text(at) { return box.node }
+    for (text, place) in view.maker.contents {
+        if text != at { continue }
+        let origin = view.scene.origin(place.group)
+        let (in_x, in_y) = (x.to_i64() - origin.0 - place.rect.x.to_i64(), y.to_i64() - origin.1 - place.rect.y.to_i64())
+        let found = view.boxes.nodes.texts.node_at(at, in_x, in_y) ?? tree.parent_at(at)
+        // The position can belong to a node that is newer than the frame.
+        if found != breact.core.NONE && (tree.change_at(found) & breact.core.CHANGED_NODE) == 0 && !view.newer.contains(found) { return tree.id_at(found) }
+    }
+    box.node
+}
+
+priv fn View.set_cursor(mut view: View, tree: breact.core.Tree, target: breact.wire.NodeId) {
+    view.cursor = breact.style.CURSOR_DEFAULT
+    let .Some(at) = tree.position(target) else { return }
+    if at.to_u64() >= view.known() { return }
+    let cursor = view.boxes.nodes.styles.paint(at).cursor
+    view.cursor = if cursor != breact.style.CURSOR_AUTO { cursor } else if is_field(tree, at) { breact.style.CURSOR_TEXT } else { breact.style.CURSOR_DEFAULT }
+}

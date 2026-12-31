@@ -1,0 +1,339 @@
+/// How the text of an `Input` or a `TextArea` looks: its letters, the caret, the selection, what an input method
+/// composes, and the placeholder. Sizes and places are the ones of Chrome on the Mac.
+///
+/// What the text is and what is selected is in the `Editor`. A `Field` keeps the lines of the text, how far it is
+/// scrolled and when the caret blinks. The view has one for each field, and calls `update` after layout and after each
+/// change of the editor.
+namespace breact.view
+
+/// What a field needs of its style and of the window.
+@derive(Eq, Show)
+pub struct FieldLook {
+    pub span: breact.text.Span
+    pub align: breact.text.Align = .Left
+    pub color: u32
+    pub placeholder: str = ""
+    /// Between the content box and the border: top, right, bottom, left.
+    pub padding: [i32; 4] = [0, 0, 0, 0]
+    pub is_focused: bool = false
+    /// Whether the keys of the user go to this window.
+    pub is_window_focused: bool = true
+    pub is_visible: bool = true
+    /// The colors of the system for selected text, in a window with the focus and in another one.
+    pub selection: u32 = 0xB3D7_FFFF
+    pub pale_selection: u32 = 0xDCDC_DCFF
+}
+
+pub struct Field {
+    /// Where the text is, for the `Editor`. It is of the text at the last `update`.
+    pub layout: breact.text.FieldLayout
+    /// How far the text is moved to the left and up.
+    pub scroll: (i64, i64)
+    /// Only there while the field is empty.
+    priv placeholder: Option<breact.text.FieldLayout> = .None
+    /// What the two are made of.
+    priv made: Made
+    /// The size of the content box.
+    priv width: i64
+    priv height: i64
+    /// What the caret was at the last `update`, and since when.
+    priv seen: Seen
+    priv since: i64
+}
+
+@derive(Eq)
+priv struct Made {
+    text: str
+    placeholder: str
+    span: breact.text.Span
+    align: breact.text.Align
+    is_multiline: bool
+    width: i64
+}
+
+@derive(Copy, Eq)
+priv struct Seen {
+    anchor: u64
+    caret: breact.text.Caret
+    is_active: bool
+}
+
+/// How long the caret is there, and then how long it is not. In ms.
+pub const BLINK: i64 = 500
+
+const PX: i64 = 1_000
+
+/// `width` and `height` are of the content box. `now` is in ms, and only differences count.
+pub fn Field.new(mut words: breact.text.Words, editor: breact.text.Editor, look: FieldLook, width: i64, height: i64, now: i64) -> Field needs { breact.text.Shaper } {
+    let made = made_of(editor, look, width, height)
+    let (layout, placeholder) = lay_out(mut words, made)
+    let field = Field { layout, scroll: (0, 0), placeholder, made, width, height, seen: seen_of(editor, look), since: now }
+    if look.is_focused { field.reveal(editor, true) }
+    field
+}
+
+/// Follows the editor, the style and the size. If the caret moved, it is visible again.
+pub fn Field.update(mut field: Field, mut words: breact.text.Words, editor: breact.text.Editor, look: FieldLook, width: i64, height: i64, now: i64) needs { breact.text.Shaper } {
+    let made = made_of(editor, look, width, height)
+    let is_other = made != field.made
+    let is_edited = made.text != field.made.text
+    if is_other {
+        let (layout, placeholder) = lay_out(mut words, made)
+        field.layout = layout
+        field.placeholder = placeholder
+        field.made = made
+    }
+    let seen = seen_of(editor, look)
+    let has_moved = is_other || seen != field.seen || width != field.width || height != field.height
+    field.width = width
+    field.height = height
+    if !has_moved { return }
+    field.seen = seen
+    field.since = now
+    // Without the focus, a line shows its start.
+    if !look.is_focused && !editor.is_multiline { field.scroll = (0, 0) }
+    let _ = field.scroll_by(0, 0)
+    if look.is_focused { field.reveal(editor, !is_edited) }
+}
+
+priv fn made_of(editor: breact.text.Editor, look: FieldLook, width: i64, height: i64) -> Made {
+    let span = look.span
+    // As in Chrome, the `line-height` of an `Input` counts only if the box has no more room than that. The text is in
+    // the middle in both cases, but the selection is not as high.
+    if !editor.is_multiline && span.line_height is .Px(px) && height > px.to_i64() { span.line_height = .Normal }
+    Made { text: editor.text.clone(), placeholder: look.placeholder.clone(), span, align: look.align, is_multiline: editor.is_multiline, width }
+}
+
+priv fn lay_out(mut words: breact.text.Words, made: Made) -> (breact.text.FieldLayout, Option<breact.text.FieldLayout>) needs { breact.text.Shaper } {
+    let layout = breact.text.FieldLayout.new(mut words, made.text, made.span, made.align, made.is_multiline, made.width)
+    if !made.text.is_empty() || made.placeholder.is_empty() { return (layout, .None) }
+    (layout, .Some(breact.text.FieldLayout.new(mut words, made.placeholder, made.span, made.align, made.is_multiline, made.width)))
+}
+
+priv fn seen_of(editor: breact.text.Editor, look: FieldLook) -> Seen {
+    Seen { anchor: editor.anchor, caret: editor.caret, is_active: look.is_focused && look.is_window_focused }
+}
+
+priv fn Field.device_px(field: Field) -> i64 { field.made.span.device_px.to_i64() }
+
+priv fn Field.text_width(field: Field) -> i64 {
+    let widest: i64 = 0
+    for line in field.layout.lines.lines { widest = std.num.max(widest, line.width) }
+    widest
+}
+
+/// How far the text can be scrolled. Browsers round its width.
+priv fn Field.most(field: Field) -> (i64, i64) {
+    let down = if field.made.is_multiline { field.layout.lines.height - field.height } else { 0 }
+    let px = field.device_px()
+    (std.num.max((field.text_width() + px / 2) / px * px - field.width, 0), std.num.max(down, 0))
+}
+
+/// Scrolls the text as far as it goes. Returns whether it moved.
+pub fn Field.scroll_by(mut field: Field, x: i64, y: i64) -> bool {
+    let most = field.most()
+    let moved = (std.num.clamp(field.scroll.0 + x, 0, most.0), std.num.clamp(field.scroll.1 + y, 0, most.1))
+    if moved == field.scroll { return false }
+    field.scroll = moved
+    true
+}
+
+/// Scrolls to where the end of the selection is that moves. All of the text can be selected from where one is.
+/// As in Chrome, a caret that was moved out of the box goes to its middle, and one that typing or a selection took
+/// there only as far as it has to.
+priv fn Field.reveal(mut field: Field, editor: breact.text.Editor, is_moved: bool) {
+    let (first, last) = editor.selection()
+    let has_range = first != last
+    if has_range && first == 0 && last == editor.text.len() { return }
+    let caret = field.caret_in_text(editor)
+    let (x, y) = (caret.x.to_i64(), caret.y.to_i64())
+    let (left, top) = (seen_from(field.scroll.0, x, caret.width.to_i64(), field.width, is_moved && !has_range), seen_from(field.scroll.1, y, caret.height.to_i64(), field.height, is_moved && !has_range))
+    let _ = field.scroll_by(left - field.scroll.0, top - field.scroll.1)
+}
+
+/// Where the visible part starts so that something is in it.
+priv fn seen_from(start: i64, from: i64, length: i64, size: i64, to_middle: bool) -> i64 {
+    if to_middle && (from + length <= start || from >= start + size) { return (from + length / 2 - size / 2) / PX * PX }
+    if from < start || length > size { from } else if from + length > start + size { from + length - size } else { start }
+}
+
+/// The caret, as high as the font. Its middle is before a letter, as near as device px allow, but all of it stays in
+/// the box. Without a text it starts where the text would.
+priv fn Field.caret_in_text(field: Field, editor: breact.text.Editor) -> breact.scene.Rect {
+    let place = field.layout.paragraph.place(field.layout.lines, field.layout.align, editor.caret)
+    let px = field.device_px()
+    let x = if field.made.text.is_empty() { place.x } else { (place.x - PX / 2 + px / 2) / px * px }
+    let last = std.num.max(std.num.max(field.width, field.text_width()) - PX, 0)
+    let span = field.made.span
+    breact.scene.Rect {
+        x: short(std.num.clamp(x, 0, last) / px * px),
+        y: short(place.baseline - span.ascent.to_i64()),
+        width: PX.to_i32(),
+        height: span.ascent + span.descent,
+    }
+}
+
+/// Where the text starts, if `rect` is the content box. The line of an `Input` is in the middle.
+priv fn Field.origin(field: Field, rect: breact.scene.Rect) -> (i64, i64) {
+    let down = if field.made.is_multiline { 0 } else { (field.height - field.layout.lines.height) / 2 }
+    (rect.x.to_i64() - field.scroll.0, rect.y.to_i64() + down - field.scroll.1)
+}
+
+/// A point beside or in the content box `rect`, as `Editor.press` and `Editor.drag` take it.
+pub fn Field.to_text(field: Field, rect: breact.scene.Rect, x: i64, y: i64) -> (i64, i64) {
+    let origin = field.origin(rect)
+    (x - origin.0, y - origin.1)
+}
+
+/// Where the caret is, for the window of the input method. `rect` is the content box.
+pub fn Field.caret_rect(field: Field, editor: breact.text.Editor, rect: breact.scene.Rect) -> breact.scene.Rect {
+    let (origin, caret) = (field.origin(rect), field.caret_in_text(editor))
+    breact.scene.Rect { x: short(origin.0 + caret.x.to_i64()), y: short(origin.1 + caret.y.to_i64()), ..caret }
+}
+
+priv fn has_caret(editor: breact.text.Editor, look: FieldLook) -> bool {
+    look.is_focused && look.is_window_focused && look.is_visible && editor.anchor == editor.caret.at
+}
+
+/// When the caret comes or goes the next time. `.None` if nothing changes by itself.
+pub fn Field.next_change(field: Field, editor: breact.text.Editor, look: FieldLook, now: i64) -> Option<i64> {
+    if has_caret(editor, look) { .Some(now + BLINK - std.num.max(now - field.since, 0) % BLINK) } else { .None }
+}
+
+/// Adds all that is in the field to a scene. `place.rect` is the content box that `update` had the size of.
+pub fn Field.draw(field: Field, node: breact.wire.NodeId, editor: breact.text.Editor, look: FieldLook, place: ContentPlace, now: i64, mut scene: breact.scene.Scene) {
+    if !look.is_visible { return }
+    let origin = field.origin(place.rect)
+    let clip = clip_of(place.rect, look.padding, editor.is_multiline)
+    let group = scene.groups.len().to_u32()
+    scene.groups.push(breact.scene.Group { parent: place.group, x: short(origin.0), y: short(origin.1), clip: .Some(breact.scene.Clip { rect: clip }) })
+    let pen = Pen { node, group }
+    let (from, to) = editor.selection()
+    if look.is_focused && from != to {
+        let fill = translucent(if look.is_window_focused { look.selection } else { look.pale_selection })
+        for part in field.selected(from, to) {
+            let line = field.layout.lines.lines[part.line.to_u64()]
+            pen.fill(mut scene, part.x, line.top, part.width, line.height, fill)
+        }
+    }
+    // What of the text is visible, and some more, because letters can be higher than their font says.
+    let spare = 4 * field.layout.lines.lines[0].height
+    let top = clip.y.to_i64() - origin.1
+    let reach = (top - spare, top + clip.height.to_i64() + spare)
+    if field.placeholder is .Some(placeholder) {
+        pen.write(mut scene, placeholder, faded(look.color), reach)
+    } else {
+        pen.write(mut scene, field.layout, look.color, reach)
+    }
+    if editor.marked is .Some((start, end)) {
+        // Of the parts that the input method made, only the chosen one is known.
+        let (first, last) = (std.num.clamp(from, start, end), std.num.clamp(to, start, end))
+        for (a, b, is_chosen) in [(start, first, false), (first, last, true), (last, end, false)] { field.underline(mut scene, pen, a, b, is_chosen, look.color) }
+    }
+    if has_caret(editor, look) && std.num.max(now - field.since, 0) / BLINK % 2 == 0 {
+        let caret = field.caret_in_text(editor)
+        pen.fill(mut scene, caret.x.to_i64(), caret.y.to_i64(), caret.width.to_i64(), caret.height.to_i64(), look.color)
+    }
+}
+
+/// The text of an `Input` is cut off at the sides of the content box, and that of a `TextArea` moves below the padding.
+priv fn clip_of(rect: breact.scene.Rect, padding: [i32; 4], is_multiline: bool) -> breact.scene.Rect {
+    let (right, left) = if is_multiline { (padding[1], padding[3]) } else { (0i32, 0i32) }
+    breact.scene.Rect { x: rect.x - left, y: rect.y - padding[0], width: rect.width + left + right, height: rect.height + padding[0] + padding[2] }
+}
+
+/// A selection with a line end in it has the width of a space there. Where a line wraps, it has that only if it goes on
+/// in the next one, and as in Chromium not after a letter that runs to the left.
+priv fn Field.selected(field: Field, from: u64, to: u64) -> Vec<breact.text.Selected> {
+    let found = field.layout.parts(from, to)
+    let lines = field.layout.lines.lines
+    for number in 0..lines.len() {
+        let (start, end) = field.layout.paragraph.line_range(lines[number])
+        if from >= end || to < end || end > field.made.text.len() || number + 1 == lines.len() || start == end { continue }
+        let wraps = field.made.text.byte(end - 1) != 10
+        if wraps && (to == end || runs_left(field.layout.paragraph.content.runs, end - 1)) { continue }
+        // Its last letter is the one before the line end, and an empty line has none.
+        let x = field.layout.paragraph.place(field.layout.lines, field.layout.align, breact.text.Caret { at: end, side: .Before }).x
+        // Chrome takes a little more than a space. All of the last device px is nearest to that.
+        let px = field.device_px()
+        let right = (x + field.made.span.space.to_i64() + px - 1) / px * px
+        found.push(breact.text.Selected { line: number.to_u32(), x, width: right - x })
+    }
+    found
+}
+
+/// Whether the letter with this byte runs from right to left.
+priv fn runs_left(runs: [breact.text.Run], at: u64) -> bool {
+    let level = 0u8
+    for run in runs {
+        if run.from.to_u64() > at { break }
+        level = run.level
+    }
+    level % 2 == 1
+}
+
+/// A line at the lower end of the font. It is shorter than its letters, so that two parts beside each other can be
+/// told apart, and thicker if there is room below the letters.
+priv fn Field.underline(field: Field, mut scene: breact.scene.Scene, pen: Pen, from: u64, to: u64, is_thick: bool, color: u32) {
+    if from == to { return }
+    let descent = field.made.span.descent.to_i64()
+    let (px, height) = (field.device_px(), if is_thick && descent >= 2 * PX { 2 * PX } else { PX })
+    for part in field.layout.parts(from, to) {
+        let baseline = field.layout.lines.lines[part.line.to_u64()].baseline
+        pen.fill(mut scene, part.x + px, baseline + descent - height, part.width - 2 * px, height, color)
+    }
+}
+
+/// Adds items of one node to one group.
+@derive(Copy)
+priv struct Pen {
+    node: breact.wire.NodeId
+    group: u32
+}
+
+priv fn Pen.fill(pen: Pen, mut scene: breact.scene.Scene, x: i64, y: i64, width: i64, height: i64, fill: u32) {
+    if width <= 0 || height <= 0 { return }
+    let rect = breact.scene.Rect { x: short(x), y: short(y), width: short(width), height: short(height) }
+    scene.items.push(.Box(breact.scene.Box { node: pen.node, group: pen.group, rect, fill, is_hit: false }))
+}
+
+/// Writes the glyphs whose baseline is in `reach`. Each item has one font.
+priv fn Pen.write(pen: Pen, mut scene: breact.scene.Scene, layout: breact.text.FieldLayout, color: u32, reach: (i64, i64)) {
+    let (font, from) = (0u32, scene.glyphs.len().to_u32())
+    for glyph in layout.glyphs() {
+        if glyph.y < reach.0 || glyph.y > reach.1 { continue }
+        if glyph.face != font {
+            pen.end_text(mut scene, font, color, from)
+            font = glyph.face
+            from = scene.glyphs.len().to_u32()
+        }
+        scene.glyphs.push(breact.scene.Glyph { id: glyph.id, x: short(glyph.x), y: short(glyph.y) })
+    }
+    pen.end_text(mut scene, font, color, from)
+}
+
+priv fn Pen.end_text(pen: Pen, mut scene: breact.scene.Scene, font: u32, color: u32, from: u32) {
+    let to = scene.glyphs.len().to_u32()
+    if from < to { scene.items.push(.Text(breact.scene.Text { node: pen.node, group: pen.group, font, color, from, to })) }
+}
+
+/// Tailwind gives a placeholder the color of the text at half its alpha.
+priv fn faded(color: u32) -> u32 { (color & 0xFFFF_FF00) | (color & 255) / 2 }
+
+/// Browsers make the opaque color of the system see-through, so that it looks the same on white and what is behind the
+/// selection still shows. The alpha is the first of these that can give the color.
+priv fn translucent(color: u32) -> u32 {
+    if (color & 255) != 255 { return color }
+    for step in 0i64..4 {
+        let alpha = 153 + 17 * step
+        let made: i64 = 0
+        let least: i64 = 255
+        for shift in [24u32, 16, 8] {
+            let channel = (((color >> shift) & 255).to_i64() - (255 - alpha)) * 255 / alpha
+            least = std.num.min(least, channel)
+            made = made * 256 + std.num.max(channel, 0)
+        }
+        if least >= 0 || step == 3 { return (made * 256 + alpha).to_u32() }
+    }
+    color
+}

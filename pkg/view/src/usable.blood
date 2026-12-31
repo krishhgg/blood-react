@@ -1,0 +1,37 @@
+/// What a node may do now. The tree says it, with all commits so far. The last frame only says where things are.
+namespace breact.view
+
+/// Whether a node can have the focus: it is in the window, nothing hides it, and it is not disabled. As in Chromium,
+/// something without a size or below the window can have it too.
+priv fn can_focus(tree: breact.core.Tree, at: u32) -> bool {
+    if !tree.is_focusable_at(at) { return false }
+    // The nearest one that says it decides about `visibility`, and any one about `display`.
+    let visibility = 0u32
+    let above = at
+    while above != breact.core.ROOT {
+        if above == breact.core.NONE || tree.is_hidden_at(above) { return false }
+        for item in tree.style_at(above).view_of() {
+            let given = given_by(item.prop_id, item.value)
+            if item.prop_id == breact.wire.STYLE_PROP_DISPLAY {
+                if given is .Keyword(display) && DISPLAYS[display.to_u64() - 1] == .None { return false }
+            } else if item.prop_id == breact.wire.STYLE_PROP_VISIBILITY && visibility == 0 {
+                visibility = if given is .Keyword(keyword) { keyword } else if given is .Initial { breact.style.VISIBILITY_VISIBLE } else { 0 }
+            }
+        }
+        above = tree.parent_at(above)
+    }
+    visibility == 0 || visibility == breact.style.VISIBILITY_VISIBLE
+}
+
+/// Whether the user can change what is in a field.
+priv fn can_edit(tree: breact.core.Tree, at: u32) -> bool { is_field(tree, at) && can_focus(tree, at) && !tree.has_prop_at(at, "readOnly") }
+
+/// The node itself or the next one around it that can have the focus, or the null node.
+priv fn focusable_around(tree: breact.core.Tree, node: breact.wire.NodeId) -> breact.wire.NodeId {
+    let at = tree.position(node) ?? breact.core.NONE
+    while at != breact.core.NONE && at != breact.core.ROOT {
+        if can_focus(tree, at) { return tree.id_at(at) }
+        at = tree.parent_at(at)
+    }
+    breact.wire.NULL_NODE_ID
+}

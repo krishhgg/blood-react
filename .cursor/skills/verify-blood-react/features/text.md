@@ -10,7 +10,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-refused` expects the comparison to leave out Thai, Lao, Khmer and Burmese by name, because their lines need a dictionary. An app would show them, but with fewer places to break.
 - `text-blood` checks exact lines at any width, white space and heights across spans, directions, fragments, ellipses, carets, also on empty lines, selections, offsets, words, kept words and the places of glyphs on native and VM targets.
 - `text-editing` drives the state of a text field without a window: motions, also with shift through text of both directions, long words that are cut, selections, clicks, deleting, clipboard, undo, input methods and scrolling, and compares 3,600 random edits with a list of letters.
-- `text-field-mac` compares text and selection after 3,924 commands in 912 cases with what a text view of macOS 26.2.0 did.
+- `text-field-mac` compares text and selection after 3,849 commands in 912 cases with what a text view of macOS 26.2.0 did. The record has 3,924, but the 19 cases that differ on purpose stop at their first difference.
 
 ## How to get to it (user POV)
 

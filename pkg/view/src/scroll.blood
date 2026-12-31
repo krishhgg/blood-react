@@ -1,0 +1,85 @@
+/// Which box the wheel scrolls, and how long its scroll bars show.
+namespace breact.view
+
+/// Scrolls the box under the pointer, or if that is at its end already, the next one around it that can go on. A
+/// gesture stays with the box that it began in. `item` is what the scene has under the pointer. Returns whether
+/// anything moved.
+priv fn scroll_by(mut user: Interaction, epoch: breact.wire.Epoch, mut scrollers: Vec<Scroller>, mut scene: breact.scene.Scene, item: Option<u64>, by: (i32, i32), phase: u8, time: u64) -> bool {
+    let begins = phase == breact.wire.SCROLL_PHASE_NONE || phase == breact.wire.SCROLL_PHASE_BEGAN
+    if begins { user.scrolling = .None }
+    let found: Option<u64> = if user.scrolling is .Some(node) { scrollers.find_index { scroller => scroller.node == node } } else { find_scroller(scrollers, scene, item, by) }
+    let .Some(i) = found else { return false }
+    let node = scrollers[i].node
+    user.scrolling = .Some(node)
+    let old = scrollers[i].offset
+    let (x, y) = (stored(old.0.to_i64() + by.0.to_i64()), stored(old.1.to_i64() + by.1.to_i64()))
+    scrollers[i].move_to(mut scene, x, y)
+    let new = scrollers[i].offset
+    if new == old { return false }
+    let window = scrollers[i].window
+    has_scrolled(mut user, epoch, node, old, new, (window.width, window.height), phase, time)
+    true
+}
+
+/// Keeps the new offset, shows the scroll bars, and tells JavaScript.
+priv fn has_scrolled(mut user: Interaction, epoch: breact.wire.Epoch, node: breact.wire.NodeId, old: (i32, i32), new: (i32, i32), window: (i32, i32), phase: u8, time: u64) {
+    if user.bars is .Some((other, _)) { if other != node { user.scrolls.set(other, Scroll { bars: 0, ..user.scrolls.get(other) }) } }
+    user.bars = .Some((node, time))
+    user.scrolls.set(node, Scroll { x: new.0, y: new.1, bars: BAR_ALPHA })
+    let input = breact.wire.TreeInput.Scroll(breact.wire.Scroll {
+        x_milli: new.0.to_i64(),
+        y_milli: new.1.to_i64(),
+        delta_x_milli: new.0 - old.0,
+        delta_y_milli: new.1 - old.1,
+        phase,
+        viewport_w_milli: window.0,
+        viewport_h_milli: window.1,
+    })
+    send(mut user, epoch, node, node, move input, time)
+}
+
+const BAR_ALPHA: u8 = 128
+
+/// How long scroll bars stay after the last move, and how long they fade.
+const BARS_STAY: u64 = 800_000
+const BARS_FADE: u64 = 200_000
+
+/// The scrollers around an item, from the inside out, and last the page.
+priv fn find_scroller(scrollers: [Scroller], scene: breact.scene.Scene, item: Option<u64>, by: (i32, i32)) -> Option<u64> {
+    let group = 0u32
+    if item is .Some(i) {
+        if scene.items[i] is .Box(box) {
+            for i in 0..scrollers.len() { if scrollers[i].node == box.node && can_go(scrollers[i], by) { return .Some(i) } }
+            group = box.group
+        }
+    }
+    while group != 0 {
+        for i in 0..scrollers.len() { if scrollers[i].group == group && can_go(scrollers[i], by) { return .Some(i) } }
+        group = scene.groups[group.to_u64()].parent
+    }
+    scrollers.find_index { scroller => scroller.at == breact.layout.ROOT && can_go(scroller, by) }
+}
+
+priv fn can_go(scroller: Scroller, by: (i32, i32)) -> bool {
+    let (x, y) = scroller.offset
+    (by.0 < 0 && x > scroller.least.0) || (by.0 > 0 && x < scroller.most.0) || (by.1 < 0 && y > scroller.least.1) || (by.1 > 0 && y < scroller.most.1)
+}
+
+/// Sets how dark the scroll bars are at this time. Returns whether that is new.
+priv fn fade_bars(mut user: Interaction, time: u64) -> bool {
+    let .Some((node, moved)) = user.bars else { return false }
+    let old = user.scrolls.get(node)
+    let past = time.saturating_sub(moved)
+    let bars = if past < BARS_STAY { BAR_ALPHA } else { (BAR_ALPHA.to_u64() * (BARS_STAY + BARS_FADE).saturating_sub(past + 1) / BARS_FADE).to_u8() }
+    if bars == 0 { user.bars = .None }
+    if bars == old.bars { return false }
+    user.scrolls.set(node, Scroll { bars, ..old })
+    true
+}
+
+/// When the scroll bars are the next bit lighter, so that `fade_bars` finds something new at this time.
+priv fn next_change(user: Interaction) -> Option<u64> {
+    let .Some((node, moved)) = user.bars else { return .None }
+    let left = user.scrolls.get(node).bars.to_u64() * BARS_FADE
+    .Some(moved + BARS_STAY + BARS_FADE - 1 - left.saturating_sub(1) / BAR_ALPHA.to_u64())
+}
