@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { withFiles } from './open-app.mjs';
 
@@ -11,6 +11,7 @@ const main = join(import.meta.dirname, '../dist/packages/cli/src/main.js');
 const app = `import { View, render } from '@blood-react/core';\nrender(<View className="p-1" />);\n`;
 const blood = `#!/bin/sh
 echo "$@" > "$SEEN/build"
+[ -z "$BUILD_WAITS" ] || exec sleep 60
 [ -z "$BUILD_FAILS" ] || exit 3
 cp "$SEEN/program.sh" "$4"; chmod +x "$4"`;
 const program = `#!/bin/sh
@@ -50,16 +51,43 @@ test('nothing starts when a build fails or the toolchain is missing', async () =
   });
 });
 
-test('ending the command ends the program, and removes its file', async () => {
-  await inFolder(async (dir, args, options) => {
-    const running = spawn(process.execPath, args, { ...options({ WAITS: '1' }), stdio: 'inherit' });
-    const ended = once(running, 'close');
-    while (!existsSync(join(dir, 'started')) && running.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20));
-    const [, file] = read(dir, 'started').split(' ');
-    assert.ok(existsSync(file));
-    running.kill('SIGTERM');
-    assert.deepEqual(await ended, [128 + 15, null]);
-    assert.ok(!existsSync(file));
+/** Runs the command until it has written `name`, and ends it. Only its own process gets the signal. */
+const endWith = (signal, name, env) => inFolder(async (dir, args, options) => {
+  const running = spawn(process.execPath, args, { ...options(env), stdio: 'inherit' });
+  const ended = once(running, 'close');
+  try {
+    while (!existsSync(join(dir, name)) && running.exitCode === null) await new Promise(resolve => setTimeout(resolve, 20));
+    const words = read(dir, name).split(' ');
+    running.kill(signal);
+    // The program would run for a minute.
+    const result = await Promise.race([ended, new Promise(resolve => setTimeout(resolve, 10_000, 'it goes on').unref())]);
+    return { result, words, hasStarted: existsSync(join(dir, 'started')) };
+  } finally {
+    running.kill('SIGKILL');
+  }
+});
+
+for (const [signal, number] of [['SIGTERM', 15], ['SIGINT', 2], ['SIGHUP', 1]]) {
+  test(`${signal} to the command ends the program, and removes its file`, async () => {
+    const { result, words: [, file] } = await endWith(signal, 'started', { WAITS: '1' });
+    assert.deepEqual(result, [128 + number, null]);
+    assert.ok(!existsSync(dirname(file)));
+  });
+
+  test(`${signal} to the command ends the build, and nothing starts`, async () => {
+    const { result, words, hasStarted } = await endWith(signal, 'build', { BUILD_WAITS: '1' });
+    assert.deepEqual([result, hasStarted], [[128 + number, null], false]);
+    assert.ok(!existsSync(dirname(words[3])));
+  });
+}
+
+test('a wrong call says so, with the usage', async () => {
+  await inFolder((dir, args, options) => {
+    const { status, stderr } = spawnSync(process.execPath, [...args, '--wrong'], options({}));
+    assert.equal(status, 2);
+    assert.match(stderr, /^Unknown option '--wrong'[^]*\nusage: [^]*start APP\.tsx/);
+    assert.doesNotMatch(stderr, /^ +at /m);
+    assert.ok(!existsSync(join(dir, 'build')));
   });
 });
 
