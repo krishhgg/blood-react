@@ -101,3 +101,62 @@ test "after the window changed, text is not measured for the old one" {
         assert page.nodes[title].measured - before == 3
     }
 }
+
+test "widths that no longer depend on the height are found once" {
+    // 1 column, 2 grown item, 3 image with 50%
+    let page = read_page("1 display:flex;flex-direction:column;width:300px;height:100px;align-items:flex-start\n2 flex-grow:1\n3 height:50%\t\t80 40\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[1].style.direction = .Row
+    page.nodes[1].style.align_items = .Stretch
+    layout.mark_style(1)
+    page.nodes[3].style.height = .Px(20_000)
+    layout.mark_style(3)
+    page.width = 250_000
+    let widths = layout.counts().widths
+    let _ = lay_out(mut page, mut layout)
+    // The image and the item.
+    assert layout.counts().widths - widths == 2
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "widths that are only asked early do not depend on the height" {
+    // 1 looks for its width, 2 text, 3 row of a known width, 4 image with 50%, 5 is answered before 1, 6 waits for lines, 7 text
+    let page = read_page("1 width:max-content\n2 \ta\n2 display:flex;width:50px;height:100%\n3 height:50%\t\t80 40\n1 \n2 width:fit-content\n3 \ta b\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.delays = false
+    layout.mark_content(1)
+    // Its widths and its place are the same, so its parent is not asked.
+    assert answers_of(mut page, mut layout) == 2
+}
+
+test "a node that is laid out twice ends in its place when the text for the other way comes later" {
+    // 1 row, 2 tall, 3 baseline row, 4 item with 100%, 5 text, 6 image as wide as the height lets it, 7 always higher
+    let page = read_page("1 display:flex\n2 width:10px;height:100px\n2 display:flex;align-items:baseline;width:200px;overflow:hidden\n3 display:flex;width:200px;height:100%;overflow:hidden\n4 flex-grow:1;flex-basis:0px\ta b c d e f g h\n4 height:100%\t\t40 40\n4 width:10px;height:80px\n")?
+    page.delays = true
+    let _ = lay_out(mut page, mut breact.layout.Layout.new())
+    // All text is there, so this one only asks what it needs.
+    let layout = breact.layout.Layout.new()
+    assert lay_out(mut page, mut layout) == 1
+    assert layout.rect(6).x == 90_000
+    // At its final height the image is as wide as before, so the text is only pending for the other way.
+    page.nodes[6].image = .Some((60_000, 60_000))
+    layout.mark_content(6)
+    assert lay_out(mut page, mut layout) == 2
+    assert layout.rect(6).x == 90_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "the height of the window changes alone" {
+    let page = read_page("1 display:flex;height:100%\n2 height:50%\t\t80 40\n2 align-self:flex-end\ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    for height in [200_000i32, 400_000] {
+        page.height = height
+        let _ = lay_out(mut page, mut layout)
+        assert layout.rect(1).height == height && layout.rect(3).y == height - 20_000
+        assert is_as_from_nothing(mut page, layout)
+    }
+}

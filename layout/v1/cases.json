@@ -426,5 +426,10 @@
   {"name":"pending: beside an item with a height","page":[["display:flex",["","Title"],["height:32px","Save"]]]},
   {"name":"pending: below a header","page":[["display:flex;flex-direction:column;height:100%",["display:flex",["","Header"]],["display:flex;flex:1 1 0%;min-height:0px",["","Body"]]]]},
   {"name":"pending: nested columns that scroll","page":[["display:flex;flex-direction:column;height:100%",["display:flex",["","Header"]],["display:flex;flex:1 1 0%;min-height:0px",["","Side"],["display:flex;flex-direction:column;flex:1 1 0%;min-width:0px",["display:flex",["","Tabs"]],["flex:1 1 0%;min-height:0px",["display:flex",["","Body"]]]]]]]},
-  {"name":"pending: an item that is stretched beside one that is not","page":[["display:flex;height:100px",["align-self:flex-start","Title"],["","Body"]]]}
+  {"name":"pending: an item that is stretched beside one that is not","page":[["display:flex;height:100px",["align-self:flex-start","Title"],["","Body"]]]},
+  {"name":"images: min-height content with a height","page":[["width:200px",["height:10px;min-height:min-content",{"image":[80,40]}]]]},
+  {"name":"images: max-height content with a height","page":[["width:200px",["height:100px;max-height:max-content",{"image":[80,40]}]]]},
+  {"name":"images: max-height content stretched","page":[["display:flex;width:300px;height:100px",["max-height:max-content",{"image":[80,40]}]]]},
+  {"name":"images: min-height content stretched","page":[["display:flex;width:300px;height:10px",["min-height:min-content",{"image":[80,40]}]]]},
+  {"name":"images: max-height content with a height and padding","page":[["width:200px",["height:100px;max-height:max-content;padding:5px",{"image":[80,40]}]]]}
 ]

@@ -175,10 +175,17 @@ priv fn answer_widths<S: Source>(mut layout: Layout, mut source: S, at: u32, hei
     layout.counts.widths += 1
     let i = at.to_u64()
     let told = layout.cells[i].tells_parent
-    let slot = claim_widths(mut layout.cells[i], height)
+    let kept = KeptWidths { state: .Fresh, height, min: stored(min), max: stored(max) }
+    if layout.follows_height {
+        let slot = claim_widths(mut layout.cells[i], height)
+        layout.cells[i].widths[slot] = kept
+        layout.cells[i].last_widths = slot.to_u8()
+    } else {
+        // They are good for each height.
+        layout.cells[i].widths = [kept, KeptWidths {}]
+        layout.cells[i].last_widths = 0
+    }
     if layout.cells[i].tells_parent && !told { layout.counts.evicted += 1 }
-    layout.cells[i].widths[slot] = KeptWidths { state: .Fresh, height, min: stored(min), max: stored(max) }
-    layout.cells[i].last_widths = slot.to_u8()
     layout.cells[i].follows_height = layout.follows_height
 }
 

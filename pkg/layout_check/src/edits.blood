@@ -28,6 +28,8 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
         for _ in 0..1 + random.below(4) { edits.push(edit(mut page, mut layout, mut random, kinds)) }
         if random.below(4) == 0 {
             page.width = (random.below(3) * 100_000 + 200_000).to_i32()
+            // Without another draw, so that a seed keeps its edits.
+            page.height = (random.state / 1_000 % 3 * 100_000 + 200_000).to_i32()
             edits.push(" window")
         }
         if delays && random.below(3) == 0 {

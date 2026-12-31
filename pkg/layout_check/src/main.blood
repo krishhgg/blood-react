@@ -32,7 +32,8 @@ priv fn check_page(text: str) -> str fails { Refused } {
     let slow = read_page(text)?
     slow.delays = true
     let slow_layout = breact.layout.Layout.new()
-    assert lay_out(mut slow, mut slow_layout) <= MOST_RUNS
+    let runs = lay_out(mut slow, mut slow_layout)
+    if runs > MOST_RUNS { return "$runs runs with delays" }
     assert boxes_of(slow, slow_layout) == boxes
     let slow_too_much = check_counts(slow, slow_layout)
     if !slow_too_much.is_empty() { return "too much work with delays: $slow_too_much" }
@@ -41,6 +42,14 @@ priv fn check_page(text: str) -> str fails { Refused } {
     if !wrong.is_empty() { return "wrong $wrong" }
     let slow_wrong = check_edits(mut slow, mut slow_layout, true, slow.nodes.len(), KINDS)
     if !slow_wrong.is_empty() { return "wrong with delays $slow_wrong" }
+
+    let trickling = read_page(text)?
+    trickling.delays = true
+    trickling.trickles = true
+    let last_layout = breact.layout.Layout.new()
+    let _ = lay_out(mut trickling, mut last_layout)
+    let last_wrong = check_edits(mut trickling, mut last_layout, true, trickling.nodes.len(), KINDS)
+    if !last_wrong.is_empty() { return "wrong with one answer at a time $last_wrong" }
     boxes
 }
 
