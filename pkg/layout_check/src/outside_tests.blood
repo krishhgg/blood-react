@@ -317,6 +317,39 @@ test "an `align-self` moves a box that is too high into its containing block, al
         == "0,0,400000,50000 0,0,10000,90000"
 }
 
+/// 1 waits for its text. 3 has just left the flow, and gets its containing block after that. 6 stands in both, at its spot.
+test "a box waits for all boxes that it stands in" {
+    let page = read_page("1 position:absolute;translate:0px\n2 \ta\n2 \n3 position:relative\n4 position:absolute\n5 position:fixed;width:10px;height:10px\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(6) == 1
+    text_changed(mut page, mut layout, 2, "some words")
+    page.nodes[3].style.position = .Absolute
+    layout.mark_style(3)
+    page.nodes[6].style.width = .Px(20_000)
+    layout.mark_style(6)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(6) == breact.layout.Rect { x: 0, y: 20_000, width: 20_000, height: 10_000 }
+    assert is_as_from_nothing(mut page, layout)
+}
+
+/// The same, but nothing in 3 stands in a box above it. So layout has no data for 3 at all.
+test "a box in a node that has just left the flow waits until that node has a place" {
+    let page = read_page("1 position:absolute\n2 \ta\n2 \n3 position:relative\n4 position:absolute;width:10px;height:10px\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    text_changed(mut page, mut layout, 2, "some words")
+    page.nodes[3].style.position = .Absolute
+    layout.mark_style(3)
+    page.nodes[5].style.width = .Px(20_000)
+    layout.mark_style(5)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(5) == 4 && layout.rect(5).width == 20_000 && layout.rect(3).y == 20_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
 /// Boxes in boxes and in all kinds of containers, some at their spot.
 const BOXES: str = "1 position:relative;height:120px\n2 display:inline-block;width:30px;height:10px\n2 position:absolute;display:inline-block\ta\n2 position:absolute\n3 \tsome words\n3 position:fixed\tb\n3 position:absolute;right:10%;bottom:0px\tc\n1 display:flex;translate:0px;justify-content:center;align-items:center;height:80px\n2 position:absolute\n3 position:relative;left:10%\ta few\n2 position:fixed;left:0px;right:0px;top:50%\td\n2 \n3 display:grid\n4 position:absolute;height:50%\te\n4 \tf\n"
 
