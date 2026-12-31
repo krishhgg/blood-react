@@ -139,5 +139,14 @@
   {"name":"wide spaces to the right","style":"text-align:right","content":["aa\u2003bb\u2009cc\u2003"],"widths":[47.1,100.1]},
   {"name":"wide spaces with break-spaces","style":"white-space:break-spaces","content":["aa\u2003\u2003bb \u2009cc"],"widths":[24.1,60.1]},
   {"name":"ideographic spaces with room","style":"text-align:center","content":["\u65e5\u672c\u3000\u6f22\u5b57\u3000"],"widths":[50.1,300.1]},
-  {"name":"ideographic spaces with break-spaces","style":"white-space:break-spaces","content":["aa\u3000\u3000bb \u3000 cc"],"widths":[20.1,38.1,60.1]}
+  {"name":"ideographic spaces with break-spaces","style":"white-space:break-spaces","content":["aa\u3000\u3000bb \u3000 cc"],"widths":[20.1,38.1,60.1]},
+  {"name":"a carriage return and a newline after white space","style":"white-space:pre-wrap","content":["ab \r\ncd\t\r\nef \rgh"],"widths":[20.1,100.1]},
+  {"name":"a separator before a line end","style":"white-space:pre-wrap","content":["ab\u2028\r\ncd\u0085\r\nef"],"widths":[10.1,100.1]},
+  {"name":"a separator before a vertical tab","style":"","content":["ab\u2028\u000bcd \u000bef"],"widths":[10.1,60.1]},
+  {"name":"quotation marks before what starts no line","style":"","content":["日本”々日本”・日’々日”本"],"widths":[10.1,40.1]},
+  {"name":"empty lines","style":"white-space:pre-line","content":["ab\n\ncd \n\n\nef"],"widths":[100.1]},
+  {"name":"a newline before a span with a zero width space","style":"","content":["ab\n",["","\u200bcd"]," ",["","\n\u200bef"]],"widths":[20.1,100.1]},
+  {"name":"pre-line: a newline in the span after a space","style":"white-space:pre-line;text-align:right","content":["ab ",["","\ncd"]],"widths":[100.1]},
+  {"name":"a mark in a larger span","style":"","content":["ab e",["font-size:29.5px","\u0301"]," cd ef"],"widths":[30.1,100.1]},
+  {"name":"a newline in a larger span after a carriage return","style":"white-space:pre","content":["ab\r",["font-size:29.5px","\n"],"cd"],"widths":[100.1]}
 ]

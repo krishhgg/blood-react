@@ -95,37 +95,46 @@ priv fn FieldLayout.in_text(layout: FieldLayout, caret: Caret) -> Caret {
     Caret { at, side: if is_after_line { .After } else { caret.side } }
 }
 
-/// The offset of the character under a point, or of the nearest one.
+/// The offset of the character under a point, or of the nearest one in its line. Right of a line that is its line end.
 pub fn FieldLayout.char_at(layout: FieldLayout, x: i64, y: i64) -> u64 {
-    let caret = layout.caret_at(x, y)
+    if layout.lines.lines.is_empty() { return 0 }
+    let line = layout.lines.lines[line_at(layout.lines, y)]
+    let found = line.from.to_u64()
+    let nearest: Option<i64> = .None
+    for piece in pieces_of(layout.paragraph, layout.lines, line, layout.align) {
+        let passed: i64 = 0
+        for stop in piece.from..piece.to {
+            let (left, advance) = letter_at(layout.paragraph, piece, stop, passed)
+            passed += advance
+            if advance == 0 && layout.paragraph.stops[stop].kind != .Newline { continue }
+            // The last one that starts at the left of the point, or else the first one.
+            let is_nearer = if nearest is .Some(other) { if left <= x { left > other || other > x } else { left < other } } else { true }
+            if !is_nearer { continue }
+            nearest = .Some(left)
+            found = stop
+        }
+    }
     // An empty last line has no character.
-    if caret.at == layout.length && layout.paragraph.content.text.ends_with("\n\u{200B}") { return caret.at }
-    let place = place_of(layout, caret)
-    let is_left = place.x > x
-    let stop = stop_at(layout.paragraph, caret.at)
-    let is_before = if is_from_right(layout.paragraph, stop) { !is_left } else { is_left }
-    if stop > 0 && (is_before || caret.at >= layout.length) { offset_of(layout.paragraph, stop - 1) } else { caret.at }
+    std.num.min(offset_of(layout.paragraph, found), layout.length)
 }
 
-/// Whether the characters on both sides of a stop run from the right.
-priv fn is_from_right(paragraph: Paragraph, stop: u64) -> bool {
-    let count = paragraph.stops.len()
-    if count == 0 { return false }
-    let (before, after) = (if stop > 0 { stop - 1 } else { stop }, std.num.min(stop, count - 1))
-    is_odd(paragraph.stops[before].level) && is_odd(paragraph.stops[after].level)
+/// The left end and the width of a letter, after others of its piece that are as wide as `passed`.
+priv fn letter_at(paragraph: Paragraph, piece: Piece, stop: u64, passed: i64) -> (i64, i64) {
+    let advance = advance_at(paragraph, stop, piece.start + passed)
+    (if is_odd(piece.level) { piece.x + piece.hyphen + piece.width - passed - advance } else { piece.x + passed }, advance)
 }
 
-/// Where a motion leads. `goal` is the x that `Up` and `Down` aim at. Where the direction of the text changes, one
-/// place on the screen has two offsets, and `extends` takes the one beside the letter that is passed.
-priv fn target_of(layout: FieldLayout, text: str, caret: Caret, motion: Motion, goal: i64, extends: bool) -> Caret {
+/// Where a motion leads. `goal` is the x that `Up` and `Down` aim at.
+priv fn target_of(layout: FieldLayout, text: str, caret: Caret, motion: Motion, goal: i64) -> Caret {
     let place = place_of(layout, caret)
     match motion {
-        .Left => layout.beside(caret, place, true, extends),
-        .Right => layout.beside(caret, place, false, extends),
+        .Left => layout.beside(caret, place, true),
+        .Right => layout.beside(caret, place, false),
         .Back => caret_after(neighbor_of(layout, caret.at, true)),
         .Forward => caret_after(neighbor_of(layout, caret.at, false)),
-        .WordLeft | .WordBack => caret_after(previous_word_start(text, caret.at)),
-        .WordRight | .WordForward => caret_after(next_word_end(text, caret.at)),
+        // A word can end between two that are one character, such as an Arabic number sign and a space.
+        .WordLeft | .WordBack => caret_after(cluster_around(text, previous_word_start(text, caret.at)).0),
+        .WordRight | .WordForward => caret_after(cluster_around(text, next_word_end(text, caret.at)).1),
         .Up => if place.line == 0 { caret_after(0) } else { layout.on_line(place.line - 1, goal) },
         .Down => if place.line + 1 >= layout.lines.lines.len() { caret_after(text.len()) } else { layout.on_line(place.line + 1, goal) },
         .LineLeft | .LineStart => caret_after(layout.line_ends(place.line).0),
@@ -147,10 +156,10 @@ priv fn target_of(layout: FieldLayout, text: str, caret: Caret, motion: Motion, 
 
 priv fn caret_after(at: u64) -> Caret { Caret { at, side: .After } }
 
-/// The start of the character before `at`, or the end of the one after it.
+/// The start of the character before `at`, or the end of the one after it. Inside of a character, its own.
 priv fn neighbor_of(layout: FieldLayout, at: u64, goes_back: bool) -> u64 {
     let stop = stop_at(layout.paragraph, at)
-    if goes_back { return if stop == 0 { 0 } else { offset_of(layout.paragraph, stop - 1) } }
+    if goes_back { return if stop == 0 || offset_of(layout.paragraph, stop) < at { offset_of(layout.paragraph, stop) } else { offset_of(layout.paragraph, stop - 1) } }
     std.num.min(offset_of(layout.paragraph, std.num.min(stop + 1, layout.paragraph.stops.len())), layout.length)
 }
 
@@ -167,33 +176,82 @@ priv fn FieldLayout.line_ends(layout: FieldLayout, line: u64) -> (u64, u64) {
     (from, if end > from && layout.paragraph.content.text.byte(end - 1) == 10 { end - 1 } else { end })
 }
 
-/// The next place to the left or the right on the screen. Only a line with parts in both directions needs a look at
-/// where its letters are.
-priv fn FieldLayout.beside(layout: FieldLayout, caret: Caret, place: Place, goes_left: bool, extends: bool) -> Caret {
-    let logical = Caret { at: neighbor_of(layout, caret.at, goes_left), side: .After }
-    if layout.lines.lines.is_empty() { return logical }
-    let line = layout.lines.lines[place.line]
-    let pieces = pieces_of(layout.paragraph, layout.lines, line, layout.align)
-    let has_right_to_left = pieces.any { piece => is_odd(piece.level) }
-    if !has_right_to_left { return logical }
-    for piece in pieces {
-        let passed: i64 = 0
-        for stop in piece.from..piece.to {
-            let advance = advance_at(layout.paragraph, stop, piece.start + passed)
-            let left = if is_odd(piece.level) { piece.x + piece.hyphen + piece.width - passed - advance } else { piece.x + passed }
-            passed += advance
-            if advance == 0 { continue }
-            let is_passed = if goes_left { left < place.x && place.x <= left + advance } else { left <= place.x && place.x < left + advance }
-            if !is_passed { continue }
-            if extends { return caret_after(offset_of(layout.paragraph, if is_odd(piece.level) == goes_left { stop + 1 } else { stop })) }
-            return layout.caret_at(if goes_left { left } else { left + advance }, line.top)
-        }
+/// The next place to the left or the right on the screen.
+priv fn FieldLayout.beside(layout: FieldLayout, caret: Caret, place: Place, goes_left: bool) -> Caret {
+    if !layout.has_right_to_left(place.line) { return caret_after(neighbor_of(layout, caret.at, goes_left)) }
+    if layout.letter_beside(place, goes_left) is .Some(letter) {
+        return layout.caret_at(if goes_left { letter.left } else { letter.left + letter.width }, layout.lines.lines[place.line].top)
     }
     // At the edge, on to the line before or after.
     if goes_left {
         return if place.line == 0 { caret } else { Caret { at: layout.line_ends(place.line - 1).1, side: .Before } }
     }
     if place.line + 1 == layout.lines.lines.len() { caret } else { Caret { at: layout.line_ends(place.line + 1).0, side: .After } }
+}
+
+/// Only such a line needs a look at where its letters are.
+priv fn FieldLayout.has_right_to_left(layout: FieldLayout, line: u64) -> bool {
+    if layout.lines.lines.is_empty() { return false }
+    let found = layout.lines.lines[line]
+    for stop in found.from.to_u64()..found.to.to_u64() { if is_odd(layout.paragraph.stops[stop].level) { return true } }
+    false
+}
+
+@derive(Copy)
+priv struct Letter {
+    stop: u64
+    left: i64
+    width: i64
+    is_right_to_left: bool
+}
+
+/// The letter that a caret passes on the screen.
+priv fn FieldLayout.letter_beside(layout: FieldLayout, place: Place, goes_left: bool) -> Option<Letter> {
+    for piece in pieces_of(layout.paragraph, layout.lines, layout.lines.lines[place.line], layout.align) {
+        let passed: i64 = 0
+        for stop in piece.from..piece.to {
+            let (left, width) = letter_at(layout.paragraph, piece, stop, passed)
+            passed += width
+            let is_passed = if goes_left { left < place.x && place.x <= left + width } else { left <= place.x && place.x < left + width }
+            if is_passed { return .Some(Letter { stop, left, width, is_right_to_left: is_odd(piece.level) }) }
+        }
+    }
+    .None
+}
+
+/// The anchor and the end of a selection that goes on to the left or the right. The first step takes the letter that is
+/// passed on the screen. In text of one direction the next ones do too. Where a selection leaves such a part, it takes
+/// the whole part and goes on in the text around it, so it never comes back to where it was.
+fn FieldLayout.extended(layout: FieldLayout, anchor: u64, caret: Caret, goes_left: bool) -> (u64, u64) {
+    let paragraph = layout.paragraph
+    if anchor == caret.at {
+        let place = place_of(layout, caret)
+        if layout.has_right_to_left(place.line) && layout.letter_beside(place, goes_left) is .Some(letter) {
+            let (from, to) = (offset_of(paragraph, letter.stop), offset_of(paragraph, letter.stop + 1))
+            return if letter.is_right_to_left == goes_left { (from, to) } else { (to, from) }
+        }
+        return (anchor, neighbor_of(layout, caret.at, goes_left))
+    }
+    let (from, to) = (std.num.min(anchor, caret.at), std.num.max(anchor, caret.at))
+    let (first, last) = (stop_at(paragraph, from), stop_at(paragraph, to))
+    let level = paragraph.stops[first].level
+    for stop in first..last { level = std.num.min(level, paragraph.stops[stop].level) }
+    let (start, at) = (anchor, caret.at)
+    let (low, high) = (first, last)
+    while level > 0 {
+        while low > 0 && paragraph.stops[low - 1].level >= level { low -= 1 }
+        while high < paragraph.stops.len() && paragraph.stops[high].level >= level { high += 1 }
+        let next = neighbor_of(layout, at, goes_left != is_odd(level))
+        if next >= offset_of(paragraph, low) && next <= offset_of(paragraph, high) && next != at { return (start, next) }
+        // Out of this part, in the direction of the one around it.
+        level -= 1
+        let goes_back = goes_left != is_odd(level)
+        start = if goes_back { to } else { from }
+        at = offset_of(paragraph, if goes_back { low } else { high })
+    }
+    let next = neighbor_of(layout, at, goes_left)
+    // At the edge of the text it stays.
+    if next == at { (anchor, caret.at) } else { (start, next) }
 }
 
 /// The part between two line ends in the text.

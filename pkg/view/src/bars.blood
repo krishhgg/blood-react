@@ -6,7 +6,8 @@ const BAR_WIDTH: i32 = 7_000
 const BAR_GAP: i32 = 2_000
 const LEAST_BAR: i32 = 24_000
 
-/// Scrolls to an offset without a new scene. `sticky` boxes move along until there is one.
+/// Scrolls to an offset without a new scene. `sticky` boxes move along until there is one, and
+/// so do `fixed` ones in a group with an opacity.
 pub fn Scroller.move_to(mut scroller: Scroller, mut scene: breact.scene.Scene, x: i32, y: i32) {
     let offset = (std.num.clamp(x, scroller.least.0, scroller.most.0), std.num.clamp(y, scroller.least.1, scroller.most.1))
     scroller.offset = offset

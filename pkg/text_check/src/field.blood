@@ -42,10 +42,13 @@ priv fn run_command(mut editor: breact.text.Editor, layout: breact.text.FieldLay
     if name == "move" { editor.move_by(layout, motion_of(fields[1])?, false) }
     else if name == "extend" { editor.move_by(layout, motion_of(fields[1])?, true) }
     else if name == "delete" { editor.delete(layout, motion_of(fields[1])?) }
-    else if name == "insertText" { editor.insert(unescaped(fields[1]), .None) }
+    else if name == "insertText" { editor.insert(unescaped(fields[1]), range_at(editor, fields, 2)?) }
     else if name == "setMarkedText" {
         let text = unescaped(fields[1])
-        editor.compose(text, breact.text.utf8_offset(text, number(fields[2])?.to_u64()), breact.text.utf8_offset(text, number(fields[3])?.to_u64()), .None)
+        editor.compose(text, breact.text.utf8_offset(text, number(fields[2])?.to_u64()), breact.text.utf8_offset(text, number(fields[3])?.to_u64()), range_at(editor, fields, 4)?)
+    }
+    else if name == "select" {
+        editor.select(breact.text.utf8_offset(editor.text, number(fields[1])?.to_u64()), breact.text.utf8_offset(editor.text, number(fields[2])?.to_u64()))
     }
     else if name == "unmarkText" { editor.stop_composing() }
     else if name == "selectAll" { editor.select_all() }
@@ -57,6 +60,12 @@ priv fn run_command(mut editor: breact.text.Editor, layout: breact.text.FieldLay
         editor.press(layout, place.x + 1_000, place.y + place.height / 2, if name == "word" { 2 } else { 3 }, false)
     }
     else { fail Wrong { what: name } }
+}
+
+/// The start and the end that stand at `i` in a command, if there are any.
+priv fn range_at(editor: breact.text.Editor, fields: Vec<str>, i: u64) -> Option<(u64, u64)> fails { Wrong } {
+    if fields.len() <= i { return .None }
+    .Some((breact.text.utf8_offset(editor.text, number(fields[i])?.to_u64()), breact.text.utf8_offset(editor.text, number(fields[i + 1])?.to_u64())))
 }
 
 priv fn motion_of(name: str) -> breact.text.Motion fails { Wrong } {

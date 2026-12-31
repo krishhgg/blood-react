@@ -38,14 +38,14 @@ pub fn covers(rect: Rect, radius: [i32; 4], x: i64, y: i64) -> bool {
     let (left, top) = (x - rect.x.to_i64(), y - rect.y.to_i64())
     let (right, bottom) = (rect.width.to_i64() - left, rect.height.to_i64() - top)
     if left < 0 || top < 0 || right <= 0 || bottom <= 0 { return false }
-    is_in_corner(radius[0], left, top) && is_in_corner(radius[1], right, top)
-        && is_in_corner(radius[2], right, bottom) && is_in_corner(radius[3], left, bottom)
+    if radius[0] <= 0 && radius[1] <= 0 && radius[2] <= 0 && radius[3] <= 0 { return true }
+    let r = fitted([radius[0].to_f64(), radius[1].to_f64(), radius[2].to_f64(), radius[3].to_f64()], rect.width.to_f64(), rect.height.to_f64())
+    is_in_corner(r[0], left, top) && is_in_corner(r[1], right, top) && is_in_corner(r[2], right, bottom) && is_in_corner(r[3], left, bottom)
 }
 
 /// The distances are from the two edges that meet in the corner.
-priv fn is_in_corner(radius: i32, across: i64, down: i64) -> bool {
-    let r = radius.to_i64()
-    if across >= r || down >= r { return true }
-    let (dx, dy) = (r - across, r - down)
+priv fn is_in_corner(r: f64, across: i64, down: i64) -> bool {
+    let (dx, dy) = (r - across.to_f64(), r - down.to_f64())
+    if dx <= 0.0 || dy <= 0.0 { return true }
     dx * dx + dy * dy <= r * r
 }

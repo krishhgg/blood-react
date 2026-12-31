@@ -129,13 +129,16 @@ pub fn draw_slowly(scene: breact.scene.Scene, scale: u32, width: i64, height: i6
     for item in scene.items {
         match item {
             .Box(box) => {
-                picture.go_to(scene, box.group)
                 let (x, y) = scene.origin(box.group)
                 let all = shape_of(box.rect, box.radius, x, y, scale)
                 let inner = all.without(box.border, scale)
                 let clips = clips_of(scene, box.group, scale)
                 let fill = color(box.fill)
-                let ring = color(box.border_color).over(fill)
+                let edge = color(box.border_color)
+                let ring = edge.over(fill)
+                let has_border = edge.a > 0.0 && (box.border[0] > 0 || box.border[1] > 0 || box.border[2] > 0 || box.border[3] > 0)
+                if (fill.a == 0.0 && !has_border) || !picture.shows(scene, box.group, clips, all) { continue }
+                picture.go_to(scene, box.group)
                 for py in std.num.max(all.top.to_i64(), 0)..std.num.min(all.bottom.to_i64(), height) {
                     for px in std.num.max(all.left.to_i64(), 0)..std.num.min(all.right.to_i64(), width) {
                         let part = all.part(px, py)
@@ -146,7 +149,6 @@ pub fn draw_slowly(scene: breact.scene.Scene, scale: u32, width: i64, height: i6
                 }
             }
             .Text(text) => {
-                picture.go_to(scene, text.group)
                 let (x, y) = scene.origin(text.group)
                 let clips = clips_of(scene, text.group, scale)
                 let ink = color(text.color)
@@ -158,6 +160,10 @@ pub fn draw_slowly(scene: breact.scene.Scene, scale: u32, width: i64, height: i6
                     let row = nearest(y + glyph.y.to_i64(), scale, 1.0).to_i64()
                     let pixels: Vec<u8> = []
                     let mask = breact.paint.GlyphSource.mask(text.font, glyph.id, scale, (quarters - whole * 4.0).to_u32(), shade, mut pixels)
+                    let (left, top) = (whole + mask.left.to_f64(), (row + mask.top.to_i64()).to_f64())
+                    let all = Shape { left, top, right: left + mask.width.to_f64(), bottom: top + mask.height.to_f64(), rx: [0.0, 0.0, 0.0, 0.0], ry: [0.0, 0.0, 0.0, 0.0] }
+                    if ink.a == 0.0 || !picture.shows(scene, text.group, clips, all) { continue }
+                    picture.go_to(scene, text.group)
                     for i in 0u32..mask.width * mask.height {
                         let px = whole.to_i64() + mask.left.to_i64() + (i % mask.width).to_i64()
                         let py = row + mask.top.to_i64() + (i / mask.width).to_i64()
@@ -181,6 +187,25 @@ pub fn draw_slowly(scene: breact.scene.Scene, scale: u32, width: i64, height: i6
     }
     picture.go_to(scene, 0)
     picture
+}
+
+/// Whether any px is inside of the rectangle of a shape and those of all clips, in a group that is not faded to nothing.
+/// What does not show belongs to no layer, so it does not separate the items of one.
+priv fn Picture.shows(picture: Picture, scene: breact.scene.Scene, group: u32, clips: Vec<Shape>, shape: Shape) -> bool {
+    let at = group
+    while at != 0 {
+        if scene.groups[at.to_u64()].opacity <= 0.0 { return false }
+        at = scene.groups[at.to_u64()].parent
+    }
+    let (left, top) = (std.num.max(shape.left, 0.0), std.num.max(shape.top, 0.0))
+    let (right, bottom) = (std.num.min(shape.right, picture.width.to_f64()), std.num.min(shape.bottom, picture.height.to_f64()))
+    for clip in clips {
+        left = std.num.max(left, clip.left)
+        top = std.num.max(top, clip.top)
+        right = std.num.min(right, clip.right)
+        bottom = std.num.min(bottom, clip.bottom)
+    }
+    left < right && top < bottom
 }
 
 /// All that cuts off a group. A clip is relative to the parent of its group.

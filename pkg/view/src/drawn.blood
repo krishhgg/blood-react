@@ -4,11 +4,11 @@ namespace breact.view
 impl Drawn for Nodes {
     fn id(page: Nodes, at: u32) -> breact.wire.NodeId { page.tree.id_at(at) }
 
-    /// The first node of a text stands for all of it, but only its letters have its colors. Each letter knows
-    /// whether it is visible.
+    /// The first node of a text stands for all of it, but nothing of its own shows in the box around. The letters
+    /// know their colors, and whether they are visible and can be hit.
     fn paint(page: Nodes, at: u32) -> Paint {
         let own = page.styles.paint(at)
-        if is_run(page, at) { Paint { is_hit: own.is_hit && own.is_visible, ..Paint {} } } else { own }
+        if is_run(page, at) { Paint { is_hit: false, ..Paint {} } } else { own }
     }
 
     fn draw(mut page: Nodes, at: u32, place: ContentPlace, mut scene: breact.scene.Scene) {
