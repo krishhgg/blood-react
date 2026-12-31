@@ -71,6 +71,26 @@ jobs:
       - name: Check that broken code is noticed
         run: corepack pnpm test:breaks
 
+  react-app:
+    name: React apps with Tailwind classes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install from the lockfiles
+        run: for each in tailwind reconciler core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+      - name: Build what the apps are built with
+        run: for each in tailwind reconciler core; do (cd "packages/$each" && corepack pnpm build); done
+      - name: Build apps and run them on the reference model of the host
+        run: cd packages/cli && corepack pnpm test
+      - name: Build the first app with its own script, and run its tests
+        run: demos/first-app/build.sh && cd demos/first-app && corepack pnpm test
+
   reconciler-isolation:
     name: React 18 and 19 dependency isolation
     runs-on: ubuntu-latest
@@ -183,7 +203,7 @@ jobs:
         run: blood test
 
       - name: Blood VM tests (pure packages)
-        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/
+        run: blood test --engine vm pkg/core/ pkg/wire/ pkg/tree_check/ pkg/style/ pkg/layout/ pkg/layout_check/ pkg/text/ pkg/text_check/ pkg/scene/
 
       - name: Wire V1 constants drift check
         shell: bash
@@ -204,11 +224,29 @@ jobs:
       - name: Retained tree against the reference model
         run: node scripts/compare-tree.mjs
 
+      - name: Lines of text against the recorded ones of Chromium
+        run: node scripts/compare-text.mjs
+
+      - name: Text fields against the recorded ones of a Mac
+        run: node scripts/compare-field.mjs
+
       - name: Scheduler of one root against the reference model
         run: node scripts/compare-scheduler.mjs
 
       - name: Lane of several roots against the reference model
         run: node scripts/compare-lane.mjs
+
+      - name: Layout against the recorded boxes of Chromium
+        run: node scripts/compare-layout.mjs
+
+      - name: What the random pages of layout have
+        run: node --test scripts/layout-pages.test.mjs
+
+      - name: Layout with 100,000 levels
+        run: node scripts/compare-layout.mjs --measure
+
+      - name: Painted boxes, clips and groups against the recorded pictures of Chromium
+        run: node scripts/compare-paint.mjs
 
       - name: Scheduler and lane in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood
@@ -328,10 +366,21 @@ jobs:
           (cd adapters/react18 && corepack pnpm install --frozen-lockfile --ignore-scripts)
           (cd adapters/react19 && corepack pnpm install --frozen-lockfile --ignore-scripts)
           corepack pnpm test:native
+
           node adapters/quickjs/run.mjs --tsan
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
           node adapters/quickjs/run-first-frame.mjs
+
+      - name: React apps with Tailwind classes in QuickJS on the native lane
+        shell: bash
+        run: |
+          set -euo pipefail
+          for each in tailwind core cli; do (cd "packages/$each" && corepack pnpm install --frozen-lockfile --ignore-scripts); done
+          (cd packages/tailwind && corepack pnpm build)
+          (cd packages/cli && corepack pnpm test:native)
+          demos/first-app/build.sh
+          (cd demos/first-app && corepack pnpm test:native)
 
   wasm-check:
     name: Wasm toolchain check
@@ -394,6 +443,9 @@ jobs:
           node scripts/compare-tree.mjs --wasm
           node scripts/compare-scheduler.mjs --wasm --seeds 200
           node scripts/compare-lane.mjs --wasm --seeds 420
+
+      - name: Lines of text on Wasm against the native ones
+        run: node scripts/compare-text.mjs --wasm
 
       - name: Scheduler and lane on Wasm in every state of the verifier's searches
         run: node scripts/verify-wire-vectors.mjs --blood --wasm

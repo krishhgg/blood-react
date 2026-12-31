@@ -1,0 +1,161 @@
+/// Where words start and end: UAX 29. For double clicks, and for moving and deleting by word.
+///
+/// Languages that need a dictionary are not cut into words here. In Chinese each character is one, in Thai all
+/// letters up to the next space.
+namespace breact.text
+
+/// A character with the marks after it, which the rules skip (WB4).
+@derive(Copy)
+priv struct WordUnit {
+    class: u16
+    from: u64
+    to: u64
+}
+
+const NO_WORD_CLASS: u16 = 31
+
+/// The word, the run of spaces or the single character around `at`. At the end of the text, the last one.
+pub fn word_around(text: str, at: u64) -> (u64, u64) {
+    let from = line_start(text, std.num.min(at, text.len()))
+    // After the last line end.
+    if from == text.len() && from > 0 { from = line_start(text, from - 1) }
+    while from < text.len() {
+        let end = segment_end(text, from)
+        if at < end || end == text.len() { return (from, end) }
+        from = end
+    }
+    (from, from)
+}
+
+/// The start of the text after the last `\n` before `at`. No word goes on across a line end, so a long text is only
+/// looked at from there.
+priv fn line_start(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0 && text.byte(from - 1) != 10 { from -= 1 }
+    from
+}
+
+/// The end of the first word that ends after `at`. Without one, the end of the text.
+pub fn next_word_end(text: str, at: u64) -> u64 { word_end_after(text, at, false) }
+
+/// For deleting, a symbol such as `=` can count as a word.
+priv fn word_end_after(text: str, at: u64, counts_symbols: bool) -> u64 {
+    if at >= text.len() { return text.len() }
+    let from = word_around(text, at).0
+    while from < text.len() {
+        let end = segment_end(text, from)
+        if end > at && (is_word(text, from, end) || (counts_symbols && is_symbol(text, from))) { return end }
+        from = end
+    }
+    text.len()
+}
+
+/// The start of the last word that starts before `at`. Without one, the start of the text.
+pub fn previous_word_start(text: str, at: u64) -> u64 { word_start_before(text, at, false) }
+
+priv fn word_start_before(text: str, at: u64, counts_symbols: bool) -> u64 {
+    let before = at
+    while before > 0 {
+        // The words of a line are only known from its start on.
+        let start = line_start(text, before - 1)
+        let found: Option<u64> = .None
+        let from = start
+        while from < before {
+            let end = segment_end(text, from)
+            if is_word(text, from, end) || (counts_symbols && is_symbol(text, from)) { found = .Some(from) }
+            from = end
+        }
+        if found is .Some(word) { return word }
+        before = start
+    }
+    0
+}
+
+/// Symbols such as the ones for money, arrows and mathematics, and emoji, as first and last. Punctuation is none.
+const SYMBOLS: [(u32, u32); 17] = [
+    (0x24, 0x24), (0x2B, 0x2B), (0x3C, 0x3E), (0x5E, 0x60), (0x7C, 0x7C), (0x7E, 0x7E), (0xA2, 0xA6), (0xA8, 0xA9), (0xAC, 0xAC), (0xAE, 0xB1),
+    (0xB4, 0xB4), (0xB8, 0xB8), (0xD7, 0xD7), (0xF7, 0xF7), (0x20A0, 0x20CF), (0x2100, 0x2BFF), (0x1F000, 0x1FAFF),
+]
+
+priv fn is_symbol(text: str, at: u64) -> bool {
+    let code: u32 = std.text.decode_char(text, at).c
+    for (first, last) in SYMBOLS { if code >= first && code <= last { return true } }
+    false
+}
+
+/// Whether there is a letter, a digit or an ideograph in a segment, and not only spaces or punctuation.
+priv fn is_word(text: str, from: u64, to: u64) -> bool {
+    let at = from
+    while at < to {
+        let char = std.text.decode_char(text, at)
+        let found = properties(char.c)
+        let class = word_class(found)
+        let line = line_class(found)
+        if is_ah_letter(class) || class == WORD_NUMERIC || class == WORD_KATAKANA || line == LINE_SA || (line == LINE_ID && !is_pictographic(found)) { return true }
+        at += char.len
+    }
+    false
+}
+
+/// Where the segment that starts at `from` ends, by the rules WB3 to WB16.
+priv fn segment_end(text: str, from: u64) -> u64 {
+    let before = WordUnit { class: NO_WORD_CLASS, from, to: from }
+    let last = word_unit(text, from)
+    let flags: u64 = if last.class == WORD_REGIONAL_INDICATOR { 1 } else { 0 }
+    while last.to < text.len() {
+        let next = word_unit(text, last.to)
+        if !joins_word(text, before, last, next, flags) { break }
+        flags = if next.class == WORD_REGIONAL_INDICATOR { flags + 1 } else { 0 }
+        before = last
+        last = next
+    }
+    last.to
+}
+
+/// The character at `from` and the marks after it. Line ends have none.
+priv fn word_unit(text: str, from: u64) -> WordUnit {
+    let char = std.text.decode_char(text, from)
+    let class = word_class(properties(char.c))
+    let to = from + char.len
+    while !is_word_line_end(class) && to < text.len() {
+        let mark = std.text.decode_char(text, to)
+        let mark_class = word_class(properties(mark.c))
+        if mark_class != WORD_EXTEND && mark_class != WORD_FORMAT && mark_class != WORD_ZWJ { break }
+        to += mark.len
+    }
+    WordUnit { class, from, to }
+}
+
+priv fn is_word_line_end(class: u16) -> bool { class == WORD_CR || class == WORD_LF || class == WORD_NEWLINE }
+priv fn is_ah_letter(class: u16) -> bool { class == WORD_ALETTER || class == WORD_HEBREW_LETTER }
+priv fn is_mid_quote(class: u16) -> bool { class == WORD_MIDNUMLET || class == WORD_SINGLE_QUOTE }
+
+/// Whether there is no break between `last` and `next`.
+priv fn joins_word(text: str, before: WordUnit, last: WordUnit, next: WordUnit, flags: u64) -> bool {
+    let (a, b) = (last.class, next.class)
+    if a == WORD_CR && b == WORD_LF { return true }
+    if is_word_line_end(a) || is_word_line_end(b) { return false }
+    // An emoji after a joiner, and spaces that follow each other without a mark between them.
+    if is_pictographic(properties(std.text.decode_char(text, next.from).c)) && text[last.from..last.to].ends_with("\u{200D}") { return true }
+    if a == WORD_WSEGSPACE && b == WORD_WSEGSPACE && last.to == last.from + std.text.decode_char(text, last.from).len { return true }
+    if is_ah_letter(a) && is_ah_letter(b) { return true }
+    if is_ah_letter(a) && (b == WORD_MIDLETTER || is_mid_quote(b)) && is_ah_letter(class_after(text, next)) { return true }
+    if is_ah_letter(before.class) && (a == WORD_MIDLETTER || is_mid_quote(a)) && is_ah_letter(b) { return true }
+    if a == WORD_HEBREW_LETTER && b == WORD_SINGLE_QUOTE { return true }
+    if a == WORD_HEBREW_LETTER && b == WORD_DOUBLE_QUOTE && class_after(text, next) == WORD_HEBREW_LETTER { return true }
+    if before.class == WORD_HEBREW_LETTER && a == WORD_DOUBLE_QUOTE && b == WORD_HEBREW_LETTER { return true }
+    if b == WORD_NUMERIC && (a == WORD_NUMERIC || is_ah_letter(a)) { return true }
+    if a == WORD_NUMERIC && is_ah_letter(b) { return true }
+    if before.class == WORD_NUMERIC && (a == WORD_MIDNUM || is_mid_quote(a)) && b == WORD_NUMERIC { return true }
+    if a == WORD_NUMERIC && (b == WORD_MIDNUM || is_mid_quote(b)) && class_after(text, next) == WORD_NUMERIC { return true }
+    if a == WORD_KATAKANA && b == WORD_KATAKANA { return true }
+    if b == WORD_EXTENDNUMLET && (is_ah_letter(a) || a == WORD_NUMERIC || a == WORD_KATAKANA || a == WORD_EXTENDNUMLET) { return true }
+    if a == WORD_EXTENDNUMLET && (is_ah_letter(b) || b == WORD_NUMERIC || b == WORD_KATAKANA) { return true }
+    // Thai and its neighbors, whose words only a dictionary knows.
+    if needs_words(text, last) && needs_words(text, next) { return true }
+    a == WORD_REGIONAL_INDICATOR && b == WORD_REGIONAL_INDICATOR && flags % 2 == 1
+}
+
+priv fn needs_words(text: str, unit: WordUnit) -> bool { line_class(properties(std.text.decode_char(text, unit.from).c)) == LINE_SA }
+
+priv fn class_after(text: str, unit: WordUnit) -> u16 { if unit.to < text.len() { word_unit(text, unit.to).class } else { NO_WORD_CLASS } }

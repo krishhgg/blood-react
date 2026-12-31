@@ -1,0 +1,391 @@
+/// Boxes with `relative`, `absolute` and `fixed`. Where they stand is in the recorded pages.
+namespace breact.layout_check
+
+test "a box that is moved by its insets changes nothing for its neighbors" {
+    let page = read_page("1 display:flex;align-items:baseline\n2 position:relative\ta\n2 \tb\n1 \tc\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[2].style.inset = [.Px(30_000), .Auto, .Auto, .Percent(10_000)]
+    layout.mark_style(2)
+    // The box, and its container, which reads its style.
+    assert answers_of(mut page, mut layout) <= 5
+    assert boxes_of(page, layout) == "0,0,400000,20000,0,0,0,30000 40000,30000,10000,20000 10000,0,10000,20000 0,20000,400000,20000"
+}
+
+/// Counts the answers and the boxes that got a place in one layout.
+priv fn work_of(mut page: Page, mut layout: breact.layout.Layout) -> (u64, u64) {
+    let (answers, boxes) = (computed(layout), layout.counts().boxes)
+    let _ = lay_out(mut page, mut layout)
+    (computed(layout) - answers, layout.counts().boxes - boxes)
+}
+
+test "a change in one box does nothing for the others or for the flow" {
+    let page = canvas_page(200)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let box = 3 + 2 * 77
+    page.nodes[box].style.inset[breact.layout.TOP] = .Px(5_000)
+    layout.mark_style(box.to_u32())
+    // The box places its text again, and that is measured again.
+    assert work_of(mut page, mut layout) == (2, 1)
+    assert layout.rect(box.to_u32()).y == 5_000
+    text_changed(mut page, mut layout, box.to_u32() + 1, "a longer title")
+    let (answers, boxes) = work_of(mut page, mut layout)
+    assert answers <= 4 && boxes == 1
+    assert layout.rect(box.to_u32()).width == 140_000
+    // Neither to disappear nor to come back needs the parent.
+    page.nodes[box].style.display = .None
+    layout.mark_style(box.to_u32())
+    assert work_of(mut page, mut layout) == (0, 0)
+    page.nodes[box].style.display = .Block
+    layout.mark_style(box.to_u32())
+    let (shown, again) = work_of(mut page, mut layout)
+    assert shown <= 4 && again == 1
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "boxes follow the size of their containing block, and not its place" {
+    let page = canvas_page(20)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[1].style.height = .Px(50_000)
+    layout.mark_style(1)
+    let (_, moved) = work_of(mut page, mut layout)
+    assert moved == 0 && layout.rect(2).y == 50_000
+    page.nodes[2].style.height = .Px(100_000)
+    layout.mark_style(2)
+    let (_, resized) = work_of(mut page, mut layout)
+    assert resized == 20
+    assert layout.container(3) == 2
+}
+
+test "a box at its spot moves with what is above it, and only this one" {
+    // Two rows that hold a box below a text.
+    let row = "1 position:relative;height:60px\n2 \n3 \ta\n3 position:absolute\tb\n3 position:absolute;top:0px;left:0px\tc\n"
+    let page = read_page("$row$row")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).y == 20_000
+    page.nodes[3].style.height = .Px(35_000)
+    layout.mark_style(3)
+    let (_, boxes) = work_of(mut page, mut layout)
+    assert boxes == 1 && layout.rect(4).y == 35_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "pending text in a box does not hold up the flow" {
+    let page = read_page("1 display:flex\n2 \ta few\n1 position:absolute;top:0px;left:0px;width:30px\tso so\n1 position:absolute;top:0px;left:0px\n2 position:absolute;top:0px;left:0px\tlong words\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    page.run += 1
+    assert run(mut page, mut layout) == .Pending
+    page.run += 1
+    assert run(mut page, mut layout) == .Pending
+    page.run += 1
+    // The flow has its lines and is done, but the first box still waits for its own.
+    assert run(mut page, mut layout) == .Pending
+    assert layout.rect(2) == breact.layout.Rect { x: 0, y: 0, width: 50_000, height: 20_000 }
+    page.delays = false
+    let answers = computed(layout)
+    assert run(mut page, mut layout) == .Done
+    assert computed(layout) - answers <= 4
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "the flow goes on while a changed text in a box is pending" {
+    let page = read_page("1 height:10px\n1 height:20px\n1 position:absolute\n2 \ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.delays = true
+    text_changed(mut page, mut layout, 4, "some words")
+    page.run += 1
+    assert run(mut page, mut layout) == .Pending
+    // The text is not there yet. The spot of the box moves.
+    page.nodes[1].style.height = .Px(30_000)
+    layout.mark_style(1)
+    let boxes = layout.counts().boxes
+    assert run(mut page, mut layout) == .Pending
+    assert layout.rect(2).y == 30_000
+    // The box is not placed with old answers.
+    assert layout.counts().boxes == boxes && layout.rect(3).y == 30_000
+    let _ = lay_out(mut page, mut layout)
+    assert layout.counts().boxes - boxes == 1
+    assert is_as_from_nothing(mut page, layout)
+}
+
+/// Changes two texts and the style above them, and returns the number of runs until both are laid out again.
+priv fn runs_after_two_texts(text: str) -> u32 fails { Refused } {
+    let page = read_page(text)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.delays = true
+    text_changed(mut page, mut layout, 2, "a few words")
+    text_changed(mut page, mut layout, 3, "so many words")
+    layout.mark_style(1)
+    lay_out(mut page, mut layout)
+}
+
+test "a box asks for its widths while something around it waits for text" {
+    // One run more than for the text around it alone.
+    assert runs_after_two_texts("1 display:flex\n2 \ta few\n1 position:absolute;top:0px;left:0px\tso so\n")? == 4
+    assert runs_after_two_texts("1 position:absolute;top:0px;left:0px\n2 \ta few\n2 position:absolute;top:0px;left:0px\tso so\n")? == 4
+}
+
+test "a box that goes away while it is pending leaves its place once" {
+    let page = read_page("1 position:absolute;top:0px;left:0px\tsome words\n1 \n1 \n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    page.run += 1
+    assert run(mut page, mut layout) == .Pending
+    page.nodes[1].style.position = .Static
+    layout.forget(1)
+    layout.mark_content(0)
+    let _ = lay_out(mut page, mut layout)
+    for at in [2u64, 3] {
+        page.nodes[at].style.position = .Absolute
+        page.nodes[at].style.inset[breact.layout.LEFT] = .Px(at.to_i32() * 1_000)
+        layout.mark_style(at.to_u32())
+        let _ = lay_out(mut page, mut layout)
+    }
+    assert layout.rect(2).x == 2_000 && layout.rect(3).x == 3_000
+    resize(mut page, mut layout, 300_000, page.window.height())
+    let (_, boxes) = work_of(mut page, mut layout)
+    assert boxes == 2
+}
+
+test "a change in a hidden box is seen when it appears" {
+    let page = read_page("1 \n2 position:relative\n3 position:absolute;left:0px;top:0px\ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[1].style.display = .None
+    layout.mark_style(1)
+    text_changed(mut page, mut layout, 3, "wide")
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[1].style.display = .Block
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(3).width == 40_000
+}
+
+test "a containing block that gets another parent keeps its boxes" {
+    let page = read_page("1 position:relative;height:50px\n2 position:absolute;left:0px;bottom:0px;height:10px\n1 \n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    take_out(mut page, 1)
+    put_first(mut page, 3, 1)
+    layout.forget(1)
+    layout.mark_content(0)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(2) == 1
+    page.nodes[1].style.height = .Px(80_000)
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(2).y == 70_000
+}
+
+test "a box is placed only after the one around it" {
+    let page = read_page("1 position:absolute;top:0px;left:0px\n2 \ta\n2 position:absolute;top:0px;right:0px;width:10px\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.delays = true
+    text_changed(mut page, mut layout, 2, "some words")
+    for at in [1u32, 3] {
+        page.nodes[at.to_u64()].style.inset[breact.layout.TOP] = .Px(5_000)
+        layout.mark_style(at)
+    }
+    let before = layout.counts().boxes
+    let _ = lay_out(mut page, mut layout)
+    assert layout.counts().boxes - before == 2
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "a node that starts to hold boxes takes the ones below it" {
+    let page = read_page("1 position:relative;padding-left:10px\n2 margin-left:20px;width:50px;height:50px\n3 position:fixed;right:0px;top:0px\ta\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(3) == breact.layout.ROOT && layout.rect(3).x == 390_000
+    page.nodes[2].style.holds_placed = true
+    layout.mark_style(2)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(3) == 2 && layout.rect(3).x == 40_000
+    page.nodes[2].style.holds_placed = false
+    layout.mark_style(2)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(3) == breact.layout.ROOT && layout.rect(3).x == 390_000
+    page.nodes[2].style.holds_placed = true
+    layout.mark_style(2)
+    // The one above it moves, which alone would only concern boxes at their spot.
+    page.nodes[1].style.margin[breact.layout.TOP] = .Px(30_000)
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(3) == 2 && layout.rect(3).x == 40_000
+}
+
+test "a hidden box that changed is placed when it appears in another place" {
+    let page = read_page("1 position:relative\n2 display:none\n3 \n4 position:absolute;top:0px;left:0px\ta\n1 height:10px\n")?
+    page.nodes[2].style.display = .Block
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[2].style.display = .None
+    layout.mark_style(2)
+    text_changed(mut page, mut layout, 4, "wide")
+    let _ = lay_out(mut page, mut layout)
+    assert !page.asked_hidden
+    // Its parent moves out of the hidden part.
+    take_out(mut page, 3)
+    put_first(mut page, 5, 3)
+    layout.forget(3)
+    layout.mark_content(2)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).width == 40_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "boxes in the window follow its size" {
+    let page = read_page("1 position:fixed;right:0px;bottom:0px;width:10px;height:10px\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    resize(mut page, mut layout, 500_000, 200_000)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(1) == breact.layout.Rect { x: 490_000, y: 190_000, width: 10_000, height: 10_000 }
+}
+
+test "the parent of a box gets another containing block" {
+    let page = read_page("1 position:relative;width:100px\n2 \n3 position:absolute;top:0px;right:0px;width:10px\n1 position:relative;width:50px\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(3).x == 90_000
+    take_out(mut page, 2)
+    put_first(mut page, 4, 2)
+    layout.forget(2)
+    layout.mark_content(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(3).x == 40_000 && layout.container(3) == 4
+}
+
+test "a part with a box and its containing block appears in another place" {
+    let page = read_page("1 \n2 \n3 position:relative;width:100px\n4 position:absolute;top:0px;right:0px;width:10px\n1 \n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[1].style.display = .None
+    layout.mark_style(1)
+    page.nodes[4].style.inset[breact.layout.RIGHT] = .Px(20_000)
+    layout.mark_style(4)
+    let _ = lay_out(mut page, mut layout)
+    take_out(mut page, 2)
+    put_first(mut page, 5, 2)
+    layout.forget(2)
+    layout.mark_content(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(4).x == 70_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+test "boxes that go away leave the list of their containing block in order" {
+    let text = "1 position:relative;height:50px\n"
+    for _ in 0..4 { text = "${text}2 position:absolute;left:0px;bottom:0px;height:10px;width:10px\n" }
+    let page = read_page(text)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    for at in [3u32, 2, 4] {
+        take_out(mut page, at)
+        page.nodes[at.to_u64()].parent = breact.layout.NONE
+        layout.forget(at)
+        layout.mark_content(1)
+        let _ = lay_out(mut page, mut layout)
+    }
+    page.nodes[1].style.height = .Px(80_000)
+    layout.mark_style(1)
+    let (_, boxes) = work_of(mut page, mut layout)
+    assert boxes == 1
+    assert layout.rect(5).y == 70_000
+}
+
+/// Chromium lets the box stand in the middle.
+test "with `safe`, a box that is too large for its spot stands at the start" {
+    assert boxes_in("1 position:relative;display:flex;align-items:safe center;height:20px\n2 position:absolute;height:50px;width:10px\n")?
+        == "0,0,400000,20000,0,0,0,30000 0,0,10000,50000"
+}
+
+/// The boxes of Firefox. Chromium lets them stand outside where one can scroll to them.
+test "an `align-self` moves a box that is too high into its containing block, also if that scrolls" {
+    let above = "2 position:absolute;top:20px;bottom:20px;left:0px;width:10px;height:90px;align-self:"
+    assert boxes_in("1 position:relative;height:50px;overflow:hidden\n${above}center\n2 position:absolute;top:10px;bottom:20px;left:40px;width:10px;height:45px;align-self:start\n")?
+        == "0,0,400000,50000,0,0,0,40000 0,0,10000,90000 40000,5000,10000,45000"
+    assert boxes_in("1 position:relative;height:50px;overflow:hidden;display:flex;flex-direction:column-reverse\n${above}end\n")?
+        == "0,0,400000,50000 0,0,10000,90000"
+}
+
+/// 2 is removed with 4 in it. Then 3 comes back without 2, so nothing tells layout about 4.
+test "a box finds its containing block when a part of a removed tree comes back" {
+    let page = read_page("1 position:relative;width:100px;height:50px\n2 \n3 width:40px;height:20px\n4 position:absolute;bottom:0px;right:0px;width:10px;height:10px\n1 position:relative;overflow:hidden;width:200px;height:5px\n")?
+    let layout = layout_of(mut page)
+    assert layout.container(4) == 1
+    take_out(mut page, 2)
+    layout.mark_content(1)
+    let _ = lay_out(mut page, mut layout)
+    take_out(mut page, 3)
+    put_first(mut page, 5, 3)
+    layout.forget(3)
+    layout.mark_content(2)
+    layout.mark_content(5)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(4) == 5
+    assert layout.rect(4) == breact.layout.Rect { x: 190_000, y: -5_000, width: 10_000, height: 10_000 }
+    assert layout.reach(page, 3) is .None
+    assert is_as_from_nothing(mut page, layout) && compare_reach(page, layout, layout_of(mut page)) == ""
+}
+
+/// 1 waits for its text. 3 has just left the flow, and gets its containing block after that. 6 stands in both, at its spot.
+test "a box waits for all boxes that it stands in" {
+    let page = read_page("1 position:absolute;translate:0px\n2 \ta\n2 \n3 position:relative\n4 position:absolute\n5 position:fixed;width:10px;height:10px\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(6) == 1
+    text_changed(mut page, mut layout, 2, "some words")
+    page.nodes[3].style.position = .Absolute
+    layout.mark_style(3)
+    page.nodes[6].style.width = .Px(20_000)
+    layout.mark_style(6)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.rect(6) == breact.layout.Rect { x: 0, y: 20_000, width: 20_000, height: 10_000 }
+    assert is_as_from_nothing(mut page, layout)
+}
+
+/// The same, but nothing in 3 stands in a box above it. So layout has no data for 3 at all.
+test "a box in a node that has just left the flow waits until that node has a place" {
+    let page = read_page("1 position:absolute\n2 \ta\n2 \n3 position:relative\n4 position:absolute;width:10px;height:10px\n")?
+    page.delays = true
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    text_changed(mut page, mut layout, 2, "some words")
+    page.nodes[3].style.position = .Absolute
+    layout.mark_style(3)
+    page.nodes[5].style.width = .Px(20_000)
+    layout.mark_style(5)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(5) == 4 && layout.rect(5).width == 20_000 && layout.rect(3).y == 20_000
+    assert is_as_from_nothing(mut page, layout)
+}
+
+/// Boxes in boxes and in all kinds of containers, some at their spot.
+const BOXES: str = "1 position:relative;height:120px\n2 display:inline-block;width:30px;height:10px\n2 position:absolute;display:inline-block\ta\n2 position:absolute\n3 \tsome words\n3 position:fixed\tb\n3 position:absolute;right:10%;bottom:0px\tc\n1 display:flex;translate:0px;justify-content:center;align-items:center;height:80px\n2 position:absolute\n3 position:relative;left:10%\ta few\n2 position:fixed;left:0px;right:0px;top:50%\td\n2 \n3 display:grid\n4 position:absolute;height:50%\te\n4 \tf\n"
+
+test "random changes of boxes outside of the flow, part 1" { assert changes(BOXES, [0, 1, 2, 3], 26)? == "" }
+test "random changes of boxes outside of the flow, part 2" { assert changes(BOXES, [4, 5, 6, 7], 26)? == "" }
+test "random changes of boxes outside of the flow, part 3" { assert changes(BOXES, [8, 9, 10, 11], 26)? == "" }
+
+/// A box outside of the flow with more than one text, beside texts in the flow.
+const TEXTS: str = "1 min-width:max-content\n2 \ta longer some some some longer\n2 width:120%;position:absolute;display:inline-flex\n3 \tcontent content on words\n3 flex-shrink:0\ta a words longer longer longer\n3 \tthe content the the the\n3 \ton content content words words\n2 \ta content the\n1 \n2 \twords some content longer words\n"
+
+test "text in a box outside of the flow arrives one answer at a time" {
+    for seed in [840u64, 1822] {
+        let page = read_page(TEXTS)?
+        page.delays = true
+        page.trickles = true
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        assert check_edits(mut page, mut layout, true, seed, 26) == ""
+    }
+}

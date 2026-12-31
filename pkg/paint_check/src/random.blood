@@ -1,0 +1,145 @@
+/// Random scenes, and random glyphs for them. The same seed always gives the same ones.
+namespace breact.paint_check
+
+@derive(Copy)
+priv struct Random {
+    state: u64
+}
+
+priv fn Random.new(seed: u64) -> Random {
+    let random = Random { state: 1 + seed % 2_147_483_646 }
+    // Neighbours start alike.
+    for _ in 0..4 { let _ = random.below(1) }
+    random
+}
+
+/// From 0 up to `limit`, but without it.
+priv fn Random.below(mut random: Random, limit: u64) -> u64 {
+    random.state = random.state * 48_271 % 2_147_483_647
+    random.state % limit
+}
+
+/// In thousandths of a px. Half of them are whole px.
+priv fn Random.length(mut random: Random, from: i32, to: i32) -> i32 {
+    let length = from * 1000 + random.below(((to - from) * 1000).to_u64()).to_i32()
+    if random.below(2) == 0 { length / 1000 * 1000 } else { length }
+}
+
+priv fn Random.color(mut random: Random) -> u32 {
+    let color = (random.below(65_536) * 65_536 + random.below(65_536)).to_u32()
+    match random.below(5) {
+        0 => color
+        1 => color & 0xFFFF_FF00
+        _ => color | 0xFF
+    }
+}
+
+priv fn Random.rect(mut random: Random) -> breact.scene.Rect {
+    breact.scene.Rect { x: random.length(0 - 20, 80), y: random.length(0 - 20, 80), width: random.length(0, 90), height: random.length(0, 90) }
+}
+
+priv fn Random.radii(mut random: Random) -> [i32; 4] {
+    match random.below(4) {
+        0 => [0, 0, 0, 0]
+        1 => {
+            let each = random.length(0, 40)
+            [each, each, each, each]
+        }
+        _ => [random.length(0, 30), random.length(0, 30), random.length(0, 30), random.length(0, 30)]
+    }
+}
+
+priv fn Random.borders(mut random: Random) -> [i32; 4] {
+    match random.below(3) {
+        0 => [0, 0, 0, 0]
+        1 => {
+            let each = random.length(0, 6)
+            [each, each, each, each]
+        }
+        _ => [random.length(0, 12), random.length(0, 12), random.length(0, 12), random.length(0, 12)]
+    }
+}
+
+priv const NODE: breact.wire.NodeId = breact.wire.NodeId { index: 1, gen: 1 }
+
+/// A scene of 96 by 96 px. The items of a group with an opacity follow each other, as in a tree.
+pub fn random_scene(seed: u64) -> breact.scene.Scene {
+    let random = Random.new(seed)
+    let scene = breact.scene.Scene.new(96_000, 96_000)
+    scene.background = random.color()
+    let open: Vec<u32> = [0]
+    for _ in 0u64..5 + random.below(30) {
+        let group = open[open.len() - 1]
+        match random.below(8) {
+            0 | 1 => {
+                if open.len() < 8 {
+                    let clip: Option<breact.scene.Clip> = if random.below(2) == 0 { .None } else { .Some(breact.scene.Clip { rect: random.rect(), radius: random.radii() }) }
+                    let opacity = match random.below(8) {
+                        0 => 0.0f32
+                        1 | 2 | 3 => random.below(1000).to_f32() / 1000.0
+                        _ => 1.0
+                    }
+                    open.push(scene.groups.len().to_u32())
+                    scene.groups.push(breact.scene.Group { parent: group, x: random.length(0 - 20, 20), y: random.length(0 - 20, 20), clip, opacity })
+                }
+            }
+            2 => if open.len() > 1 { open.truncate(open.len() - 1) }
+            3 | 4 => {
+                let from = scene.glyphs.len().to_u32()
+                for _ in 0u64..random.below(6) {
+                    scene.glyphs.push(breact.scene.Glyph { id: random.below(40).to_u32(), x: random.length(0 - 10, 90), y: random.length(0 - 10, 100) })
+                }
+                scene.items.push(.Text(breact.scene.Text { node: NODE, group, font: random.below(3).to_u32(), color: random.color(), from, to: scene.glyphs.len().to_u32() }))
+            }
+            _ => {
+                scene.items.push(.Box(breact.scene.Box {
+                    node: NODE
+                    group
+                    rect: random.rect()
+                    radius: random.radii()
+                    fill: random.color()
+                    border: random.borders()
+                    border_color: random.color()
+                }))
+            }
+        }
+    }
+    scene
+}
+
+/// Keeps four groups, makes them fade, and gives each item one of them. Then the items of a group do not follow each
+/// other, so some layers have several parts.
+fn mix(mut scene: breact.scene.Scene, seed: u64) {
+    let random = Random.new(seed)
+    scene.groups.truncate(std.num.min(scene.groups.len(), 4))
+    for i in 1..scene.groups.len() { scene.groups[i].opacity = (1 + random.below(999)).to_f32() / 1000.0 }
+    for item in mut scene.items {
+        let group = random.below(scene.groups.len()).to_u32()
+        item = match item {
+            .Box(box) => .Box(breact.scene.Box { group, ..box })
+            .Text(text) => .Text(breact.scene.Text { group, ..text })
+        }
+    }
+}
+
+/// Glyphs of random px. Every fifth has colors.
+pub layer RandomGlyphs: breact.paint.GlyphSource {
+    fn shade(red: u8, green: u8, _blue: u8) -> u32 { (red.to_u32() + green.to_u32()) / 128 }
+
+    fn mask(face: u32, id: u32, scale: u32, place: u32, shade: u32, mut pixels: Vec<u8>) -> breact.paint.Mask {
+        let random = Random.new(((face.to_u64() * 1000 + id.to_u64()) * 10_000 + scale.to_u64()) * 4 + place.to_u64() + shade.to_u64() * 1_000_000_007)
+        let is_color = id % 5 == 0
+        let (width, height) = (random.below(24).to_u32(), random.below(24).to_u32())
+        for _ in 0..width * height {
+            if is_color {
+                // Multiplied by alpha, so no part is more than that.
+                let a = random.below(256)
+                for _ in 0..3 { pixels.push(random.below(a + 1).to_u8()) }
+                pixels.push(a.to_u8())
+            } else {
+                pixels.push(random.below(256).to_u8())
+            }
+        }
+        breact.paint.Mask { left: random.below(8).to_i32() - 4, top: random.below(8).to_i32() - 20, width, height, is_color }
+    }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "breact.paint"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "breact.scene" },
+    ]
+}

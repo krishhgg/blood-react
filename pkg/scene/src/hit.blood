@@ -1,0 +1,50 @@
+/// What is under a point.
+namespace breact.scene
+
+/// The place in `items` of the top box under a point of the window. `.None` if only the background is there.
+/// Texts are not hit, because the box of their node is.
+pub fn Scene.hit(scene: Scene, x: i32, y: i32) -> Option<u64> {
+    let points = seen_by_groups(scene, x, y)
+    let i = scene.items.len()
+    while i > 0 {
+        i -= 1
+        let .Box(box) = scene.items[i] else { continue }
+        if !box.is_hit { continue }
+        let .Some((in_x, in_y)) = points[box.group.to_u64()] else { continue }
+        if covers(box.rect, box.radius, in_x, in_y) { return .Some(i) }
+    }
+    .None
+}
+
+/// A group is after its parent, so one pass is enough.
+priv fn seen_by_groups(scene: Scene, x: i32, y: i32) -> Vec<Option<(i64, i64)>> {
+    let points: Vec<Option<(i64, i64)>> = Vec.with_capacity(scene.groups.len())
+    points.push(if x >= 0 && y >= 0 && x < scene.width && y < scene.height { .Some((x.to_i64(), y.to_i64())) } else { .None })
+    for i in 1..scene.groups.len() {
+        let group = scene.groups[i]
+        points.push(point_in(group, points[group.parent.to_u64()]))
+    }
+    points
+}
+
+priv fn point_in(group: Group, around: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    let .Some((x, y)) = around else { return .None }
+    if group.clip is .Some(clip) && !covers(clip.rect, clip.radius, x, y) { return .None }
+    .Some((x - group.x.to_i64(), y - group.y.to_i64()))
+}
+
+/// Whether a point is in a rect with round corners. The right and the lower edge are outside.
+pub fn covers(rect: Rect, radius: [i32; 4], x: i64, y: i64) -> bool {
+    let (left, top) = (x - rect.x.to_i64(), y - rect.y.to_i64())
+    let (right, bottom) = (rect.width.to_i64() - left, rect.height.to_i64() - top)
+    if left < 0 || top < 0 || right <= 0 || bottom <= 0 { return false }
+    let r = fitted([radius[0].to_f64(), radius[1].to_f64(), radius[2].to_f64(), radius[3].to_f64()], rect.width.to_f64(), rect.height.to_f64())
+    is_in_corner(r[0], left, top) && is_in_corner(r[1], right, top) && is_in_corner(r[2], right, bottom) && is_in_corner(r[3], left, bottom)
+}
+
+/// The distances are from the two edges that meet in the corner.
+priv fn is_in_corner(r: f64, across: i64, down: i64) -> bool {
+    let (dx, dy) = (r - across.to_f64(), r - down.to_f64())
+    if dx <= 0.0 || dy <= 0.0 { return true }
+    dx * dx + dy * dy <= r * r
+}

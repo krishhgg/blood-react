@@ -1,0 +1,9 @@
+Package {
+    name: "breact.scene"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "breact.wire" },
+    ]
+}

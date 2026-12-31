@@ -1,0 +1,246 @@
+/// Measures layout of lists of two sizes, from nothing and after one change.
+/// `scripts/compare-layout.mjs --measure` runs it. The times include the simple text measurement of
+/// this package.
+namespace breact.layout_check
+
+const DEEPEST: u32 = 100_000
+
+@derive(Copy)
+priv enum Step { FromNothing, SameHeight, OtherHeight, OtherWidth }
+
+priv fn name_of(step: Step) -> str {
+    match step {
+        .FromNothing => "from nothing",
+        .SameHeight => "text of one row, same height",
+        .OtherHeight => "text of one row, other height",
+        .OtherWidth => "width of the window",
+    }
+}
+
+/// Prints one line per list and step, in nanoseconds per `Layout.run`.
+priv fn measure() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("nodes\tstep\tsamples\tmin\tmedian\tp99\tmax\tanswers\n")?
+    for nodes in [1_000u64, 10_000] {
+        for step in [Step.FromNothing, .SameHeight, .OtherHeight, .OtherWidth] {
+            let samples: u32 = if step is .SameHeight | .OtherHeight { 5_000 } else { 500 }
+            let (times, answers) = sample(nodes, step, samples)
+            report("$nodes", name_of(step), mut times, answers)?
+        }
+    }
+    for step in [CanvasStep.FromNothing, .MoveOne, .TextInOne, .MoveCanvas, .PanCanvas, .ResizeCanvas] {
+        let (times, answers) = sample_canvas(step)
+        report("2000 boxes", canvas_name(step), mut times, answers)?
+    }
+    let (first, second) = time_chain(DEEPEST)
+    std.sys.Stdio.write_out("$DEEPEST levels\tfrom nothing\t1\t$first\n$DEEPEST levels\ttext at the bottom\t1\t$second\n")?
+}
+
+priv fn report(what: str, step: str, mut times: Vec<u64>, answers: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    times.sort()
+    let last = times.len() - 1
+    let line = "$what\t$step\t${times.len()}\t${times[0]}\t${times[last / 2]}\t${times[last * 99 / 100]}\t${times[last]}\t$answers"
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+/// The times, and the average number of answers that a step computes.
+priv fn sample(nodes: u64, step: Step, samples: u32) -> (Vec<u64>, u64) {
+    let times: Vec<u64> = Vec.with_capacity(samples.to_u64())
+    let page = list_page(nodes)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let before = computed(layout)
+    let answers: u64 = 0
+    let spread: u64 = 1
+    for i in 0..samples {
+        spread = spread * 48_271 % 2_147_483_647
+        match step {
+            .FromNothing => { layout = breact.layout.Layout.new() }
+            .OtherWidth => { resize(mut page, mut layout, if i % 2 == 0 { 390_000 } else { 400_000 }, page.window.height()) }
+            _ => { change_text(mut page, mut layout, spread, step is .OtherHeight) }
+        }
+        let start = std.perf.now_ns()
+        let progress = run(mut page, mut layout)
+        times.push(std.perf.now_ns() - start)
+        assert progress == .Done
+        if step is .FromNothing { answers += computed(layout) }
+    }
+    if !(step is .FromNothing) { answers = computed(layout) - before }
+    (times, answers / samples.to_u64())
+}
+
+priv fn computed(layout: breact.layout.Layout) -> u64 {
+    let counts = layout.counts()
+    counts.widths + counts.heights + counts.places
+}
+
+/// A list in a column that scrolls. Each row has a picture, two texts in a column, and a button.
+priv fn list_page(nodes: u64) -> Page {
+    let page = new_page(400_000, 300_000)
+    let list = flex_style(.Column)
+    list.height = .Px(300_000)
+    list.scrolls_y = true
+    let list_at = add_node(mut page, 0, breact.layout.NONE, move list, .None)
+    let row = breact.layout.NONE
+    while page.nodes.len() + ROW_NODES <= nodes {
+        let style = flex_style(.Row)
+        style.align_items = .Center
+        style.column_gap = .Px(10_000)
+        style.padding = [.Px(8_000), .Px(8_000), .Px(8_000), .Px(8_000)]
+        style.shrink = 0
+        row = add_node(mut page, list_at, row, move style, .None)
+        add_row_content(mut page, row)
+    }
+    page
+}
+
+/// The nodes of a row. The text at `TEXT_IN_ROW` changes.
+const ROW_NODES: u64 = 7
+const TEXT_IN_ROW: u64 = 4
+
+priv fn add_row_content(mut page: Page, row: u32) {
+    let picture = breact.layout.Style {}
+    picture.width = .Px(40_000)
+    picture.height = .Px(40_000)
+    picture.shrink = 0
+    let picture_at = add_node(mut page, row, breact.layout.NONE, move picture, .None)
+    let body = flex_style(.Column)
+    body.grow = breact.layout.FACTOR_ONE
+    body.basis = .Px(0)
+    let body_at = add_node(mut page, row, picture_at, move body, .None)
+    let title = add_node(mut page, body_at, breact.layout.NONE, breact.layout.Style {}, .Some("some title"))
+    let _ = add_node(mut page, body_at, title, breact.layout.Style {}, .Some("a longer text that says more about it"))
+    let button = breact.layout.Style {}
+    button.padding = [.Px(4_000), .Px(12_000), .Px(4_000), .Px(12_000)]
+    let button_at = add_node(mut page, row, body_at, move button, .None)
+    let _ = add_node(mut page, button_at, breact.layout.NONE, breact.layout.Style {}, .Some("open"))
+}
+
+priv fn flex_style(direction: breact.layout.Direction) -> breact.layout.Style {
+    let style = breact.layout.Style {}
+    style.display = .Flex
+    style.direction = direction
+    style
+}
+
+/// Gives the title of one row another text with one line, or in turn with two lines and one.
+priv fn change_text(mut page: Page, mut layout: breact.layout.Layout, spread: u64, other_height: bool) {
+    let rows = (page.nodes.len() - 2) / ROW_NODES
+    let at = 2 + spread % rows * ROW_NODES + TEXT_IN_ROW - 1
+    let is_changed = page.nodes[at].text == .Some("some title")
+    page.nodes[at].text = .Some(if !is_changed { "some title" } else if other_height { "a title that takes more than one line" } else { "one title" })
+    layout.mark_content(at.to_u32())
+}
+
+/// One flex container in the other, with text at the bottom.
+priv fn chain_page(depth: u32) -> Page {
+    let page = new_page(400_000, 300_000)
+    for i in 0..depth {
+        let style = flex_style(if i % 2 == 0 { .Row } else { .Column })
+        let _ = add_node(mut page, i, breact.layout.NONE, move style, .None)
+    }
+    let _ = add_node(mut page, depth, breact.layout.NONE, breact.layout.Style {}, .Some("a text"))
+    page
+}
+
+priv fn time_chain(depth: u32) -> (u64, u64) {
+    let page = chain_page(depth)
+    let layout = breact.layout.Layout.new()
+    let start = std.perf.now_ns()
+    let _ = lay_out(mut page, mut layout)
+    let first = std.perf.now_ns() - start
+    let text = page.nodes.len() - 1
+    page.nodes[text].text = .Some("another text that is wider and has more lines")
+    layout.mark_content(text.to_u32())
+    let again = std.perf.now_ns()
+    let _ = lay_out(mut page, mut layout)
+    (first, std.perf.now_ns() - again)
+}
+
+/// A canvas with boxes at places of their own, each with a title, as in the infinite node canvas.
+const CANVAS_BOXES: u64 = 2_000
+
+@derive(Copy)
+priv enum CanvasStep { FromNothing, MoveOne, TextInOne, MoveCanvas, PanCanvas, ResizeCanvas }
+
+priv fn canvas_name(step: CanvasStep) -> str {
+    match step {
+        .FromNothing => "from nothing",
+        .MoveOne => "one box moves",
+        .TextInOne => "text of one box, other width",
+        .MoveCanvas => "the canvas moves",
+        .PanCanvas => "`top` of the canvas",
+        .ResizeCanvas => "the canvas gets another size",
+    }
+}
+
+/// The canvas is node 2, below a bar. Box `n` is node 3 + 2n, and its title comes after it.
+priv fn canvas_page(boxes: u64) -> Page {
+    let page = new_page(400_000, 300_000)
+    let bar = breact.layout.Style {}
+    bar.height = .Px(20_000)
+    let bar_at = add_node(mut page, 0, breact.layout.NONE, move bar, .None)
+    let canvas = breact.layout.Style {}
+    canvas.position = .Relative
+    canvas.width = .Px(6_000_000)
+    canvas.height = .Px(200_000)
+    let canvas_at = add_node(mut page, 0, bar_at, move canvas, .None)
+    let last = breact.layout.NONE
+    for i in 0..boxes {
+        let style = breact.layout.Style {}
+        style.position = .Absolute
+        style.inset[breact.layout.LEFT] = .Px((i % 50).to_i32() * 100_000)
+        style.inset[breact.layout.TOP] = .Px((i / 50).to_i32() * 40_000)
+        last = add_node(mut page, canvas_at, last, move style, .None)
+        let _ = add_node(mut page, last, breact.layout.NONE, breact.layout.Style {}, .Some("a title"))
+    }
+    page
+}
+
+priv fn change_canvas(mut page: Page, mut layout: breact.layout.Layout, step: CanvasStep, spread: u64, n: u32) {
+    let box = 3 + spread % CANVAS_BOXES * 2
+    let amount = (10 + n % 2).to_i32() * 1_000
+    match step {
+        .FromNothing => { layout = breact.layout.Layout.new() }
+        .MoveOne => {
+            page.nodes[box].style.inset[breact.layout.TOP] = .Px(amount)
+            layout.mark_style(box.to_u32())
+        }
+        .TextInOne => {
+            page.nodes[box + 1].text = .Some(if page.nodes[box + 1].text == .Some("a title") { "another" } else { "a title" })
+            layout.mark_content(box.to_u32() + 1)
+        }
+        .MoveCanvas => {
+            page.nodes[1].style.height = .Px(amount)
+            layout.mark_style(1)
+        }
+        .PanCanvas => {
+            page.nodes[2].style.inset[breact.layout.TOP] = .Px(amount)
+            layout.mark_style(2)
+        }
+        .ResizeCanvas => {
+            page.nodes[2].style.height = .Px(amount)
+            layout.mark_style(2)
+        }
+    }
+}
+
+priv fn sample_canvas(step: CanvasStep) -> (Vec<u64>, u64) {
+    let samples: u32 = if step is .MoveOne | .TextInOne { 5_000 } else { 500 }
+    let times: Vec<u64> = Vec.with_capacity(samples.to_u64())
+    let page = canvas_page(CANVAS_BOXES)
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let answers: u64 = 0
+    let spread: u64 = 1
+    for i in 0..samples {
+        spread = spread * 48_271 % 2_147_483_647
+        change_canvas(mut page, mut layout, step, spread, i)
+        let before = if step is .FromNothing { 0 } else { computed(layout) }
+        let start = std.perf.now_ns()
+        let progress = run(mut page, mut layout)
+        times.push(std.perf.now_ns() - start)
+        assert progress == .Done
+        answers += computed(layout) - before
+    }
+    (times, answers / samples.to_u64())
+}

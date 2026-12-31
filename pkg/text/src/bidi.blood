@@ -1,0 +1,375 @@
+/// Which way each part of a text runs: UAX 9 for a text whose base runs from left to right.
+///
+/// An even level runs from left to right, an odd one from right to left. The names W1 to L1 are the rules.
+namespace breact.text
+
+const DEEPEST_LEVEL: u8 = 125
+const NO_MATCH: u32 = 0xFFFF_FFFF
+
+/// The text from `from` to the next one has this level.
+@derive(Copy, Eq, Show)
+priv struct Level {
+    from: u32
+    level: u8
+}
+
+/// A character that takes part in the rules. Marks of embeddings, which X9 removes, don't.
+@derive(Copy)
+priv struct Bidi {
+    from: u32
+    char: u32
+    /// As the data says, and as the rules change it.
+    original: u16
+    class: u16
+    level: u8
+    /// The other end of an isolate.
+    pair: u32 = NO_MATCH
+}
+
+/// An embedding, override or isolate that is open.
+@derive(Copy)
+priv struct Opened {
+    level: u8
+    /// `BIDI_L` or `BIDI_R` for all in an override, or `BIDI_ON`.
+    forced: u16 = BIDI_ON
+    /// The place of its isolate initiator.
+    isolate: u32 = NO_MATCH
+}
+
+priv fn levels_of(text: str) -> Vec<Level> {
+    let levels: Vec<Level> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let (chars, end) = read_paragraph(text, at)
+        resolve(mut chars)
+        for char in chars {
+            if levels.is_empty() || char.level != levels[levels.len() - 1].level { levels.push(Level { from: char.from, level: char.level }) }
+        }
+        at = end
+    }
+    // Only marks of embeddings.
+    if levels.is_empty() { levels.push(Level { from: 0, level: 0 }) }
+    levels
+}
+
+priv fn has_right_to_left(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) < 0x80 {
+            at += 1
+            continue
+        }
+        let char = std.text.decode_char(text, at)
+        if is_right_to_left(properties(char.c)) { return true }
+        at += char.len
+    }
+    false
+}
+
+/// X1 to X8: the characters up to the end of a paragraph, with the levels that embeddings and isolates give.
+priv fn read_paragraph(text: str, from: u64) -> (Vec<Bidi>, u64) {
+    let chars: Vec<Bidi> = []
+    let opened: Vec<Opened> = [Opened { level: 0 }]
+    // What was opened too deep, and isolates that are open.
+    let (embeddings, isolates) = (0u32, 0u32)
+    let at = from
+    while at < text.len() {
+        let char = std.text.decode_char(text, at)
+        let class = bidi_class(properties(char.c))
+        let top = opened[opened.len() - 1]
+        let here = Bidi { from: at.to_u32(), char: char.c, original: class, class: if top.forced == BIDI_ON { class } else { top.forced }, level: top.level }
+        at += char.len
+        if class == BIDI_B {
+            chars.push(Bidi { class, level: 0, ..here })
+            break
+        } else if is_isolate_start(class) {
+            chars.push(here)
+            let level = if starts_right(text, at, class, isolates > 0) { next_odd(top.level) } else { next_even(top.level) }
+            if level <= DEEPEST_LEVEL && embeddings == 0 && isolates == 0 {
+                opened.push(Opened { level, isolate: (chars.len() - 1).to_u32() })
+            } else {
+                isolates += 1
+            }
+        } else if class == BIDI_PDI {
+            if isolates > 0 { isolates -= 1 } else if close_isolate(mut opened, mut chars) { embeddings = 0 }
+            let outer = opened[opened.len() - 1]
+            chars.push(Bidi { class: if outer.forced == BIDI_ON { class } else { outer.forced }, level: outer.level, pair: here.pair, ..here })
+        } else if class == BIDI_RLE || class == BIDI_LRE || class == BIDI_RLO || class == BIDI_LRO {
+            let level = if class == BIDI_RLE || class == BIDI_RLO { next_odd(top.level) } else { next_even(top.level) }
+            let forced: u16 = if class == BIDI_RLO { BIDI_R } else if class == BIDI_LRO { BIDI_L } else { BIDI_ON }
+            if level <= DEEPEST_LEVEL && embeddings == 0 && isolates == 0 { opened.push(Opened { level, forced }) } else if isolates == 0 { embeddings += 1 }
+        } else if class == BIDI_PDF {
+            if isolates > 0 { continue }
+            if embeddings > 0 { embeddings -= 1 } else if opened.len() > 1 && top.isolate == NO_MATCH { let _ = opened.pop() ?? top }
+        } else if !is_ignored(class) {
+            chars.push(here)
+        }
+    }
+    (move chars, at)
+}
+
+priv fn next_odd(level: u8) -> u8 { (level + 1) | 1 }
+priv fn next_even(level: u8) -> u8 { (level + 2) & 0xFE }
+priv fn is_isolate_start(class: u16) -> bool { class == BIDI_LRI || class == BIDI_RLI || class == BIDI_FSI }
+priv fn is_odd(level: u8) -> bool { level & 1 == 1 }
+
+/// X6a: closes the last isolate and all in it. The PDI comes next. Returns whether there was one.
+priv fn close_isolate(mut opened: Vec<Opened>, mut chars: Vec<Bidi>) -> bool {
+    let last = opened.len()
+    while last > 0 && opened[last - 1].isolate == NO_MATCH { last -= 1 }
+    if last == 0 { return false }
+    let start = opened[last - 1].isolate
+    chars[start.to_u64()].pair = chars.len().to_u32()
+    while opened.len() >= last { let _ = opened.pop() ?? Opened { level: 0 } }
+    true
+}
+
+/// Whether the isolate before `at` runs from right to left. `is_too_deep` means that it will not matter.
+priv fn starts_right(text: str, from: u64, class: u16, is_too_deep: bool) -> bool {
+    if class != BIDI_FSI || is_too_deep { return class == BIDI_RLI }
+    // P2 and P3: the first letter up to its end, but not in isolates inside.
+    let depth: u32 = 0
+    let at = from
+    while at < text.len() {
+        let char = std.text.decode_char(text, at)
+        let found = bidi_class(properties(char.c))
+        at += char.len
+        if is_isolate_start(found) {
+            depth += 1
+        } else if found == BIDI_PDI {
+            if depth == 0 { return false }
+            depth -= 1
+        } else if found == BIDI_B {
+            return false
+        } else if depth == 0 && (found == BIDI_L || found == BIDI_R || found == BIDI_AL) {
+            return found != BIDI_L
+        }
+    }
+    false
+}
+
+/// All rules for the characters of one paragraph.
+priv fn resolve(mut chars: Vec<Bidi>) {
+    let is_continued: Vec<bool> = Vec.filled(chars.len(), false)
+    // The levels as they are before the rules raise them.
+    let before: Vec<u8> = []
+    for char in chars {
+        before.push(char.level)
+        if char.pair != NO_MATCH { is_continued[char.pair.to_u64()] = true }
+    }
+    for i in 0..chars.len() {
+        let is_start = i == 0 || before[i] != before[i - 1]
+        if is_start && !is_continued[i] { resolve_sequence(mut chars, before, i) }
+    }
+    reset_spaces(mut chars)
+}
+
+/// An isolating run sequence of X10: parts of one level that go on after each isolate in them.
+priv struct Sequence {
+    /// Places in the paragraph.
+    items: Vec<u64> = []
+    level: u8
+    /// What stands before and after it, as a class.
+    start: u16
+    end: u16
+}
+
+priv fn resolve_sequence(mut chars: Vec<Bidi>, before: [u8], first: u64) {
+    let sequence = sequence_from(chars, before, first)
+    resolve_weak(mut chars, sequence)
+    resolve_brackets(mut chars, sequence)
+    resolve_neutral(mut chars, sequence)
+    for i in sequence.items { chars[i].level += raise(sequence.level, chars[i].class) }
+}
+
+priv fn sequence_from(chars: [Bidi], before: [u8], first: u64) -> Sequence {
+    let level = before[first]
+    let outside = if first == 0 { 0 } else { before[first - 1] }
+    let sequence = Sequence { level, start: direction_of(std.num.max(level, outside)), end: BIDI_L }
+    let at = first
+    loop {
+        while at < before.len() && before[at] == level {
+            sequence.items.push(at)
+            at += 1
+        }
+        let last = chars[sequence.items[sequence.items.len() - 1]]
+        if is_isolate_start(last.original) {
+            if last.pair != NO_MATCH {
+                at = last.pair.to_u64()
+                continue
+            }
+            sequence.end = direction_of(level)
+        } else {
+            sequence.end = direction_of(std.num.max(level, if at < before.len() { before[at] } else { 0 }))
+        }
+        break
+    }
+    sequence
+}
+
+priv fn direction_of(level: u8) -> u16 { if is_odd(level) { BIDI_R } else { BIDI_L } }
+
+/// I1 and I2.
+priv fn raise(level: u8, class: u16) -> u8 {
+    if is_odd(level) { if class == BIDI_R { 0 } else { 1 } } else if class == BIDI_R { 1 } else if class == BIDI_AN || class == BIDI_EN { 2 } else { 0 }
+}
+
+/// W1 to W7: marks, numbers and what stands with them.
+priv fn resolve_weak(mut chars: Vec<Bidi>, sequence: Sequence) {
+    let last = sequence.start
+    let letter = sequence.start
+    for i in sequence.items {
+        let class = chars[i].class
+        if class == BIDI_NSM { class = if is_isolate_start(last) || last == BIDI_PDI { BIDI_ON } else { last } }
+        last = class
+        if class == BIDI_L || class == BIDI_R || class == BIDI_AL { letter = class }
+        if class == BIDI_EN && letter == BIDI_AL { class = BIDI_AN }
+        if class == BIDI_AL { class = BIDI_R }
+        chars[i].class = class
+    }
+    let items = sequence.items
+    for k in 1..items.len() {
+        if k + 1 == items.len() { break }
+        let (before, class, after) = (chars[items[k - 1]].class, chars[items[k]].class, chars[items[k + 1]].class)
+        let joins = before == after && ((before == BIDI_EN && (class == BIDI_ES || class == BIDI_CS)) || (before == BIDI_AN && class == BIDI_CS))
+        if joins { chars[items[k]].class = before }
+    }
+    resolve_terminators(mut chars, sequence)
+}
+
+/// W5 to W7. A sign beside a number belongs to it, and a number after Latin letters counts as one.
+priv fn resolve_terminators(mut chars: Vec<Bidi>, sequence: Sequence) {
+    let items = sequence.items
+    let letter = sequence.start
+    let after_number = false
+    let k: u64 = 0
+    while k < items.len() {
+        let class = chars[items[k]].class
+        let end = k + 1
+        if class == BIDI_ET {
+            while end < items.len() && chars[items[end]].class == BIDI_ET { end += 1 }
+            if after_number || (end < items.len() && chars[items[end]].class == BIDI_EN) { class = BIDI_EN }
+        }
+        after_number = class == BIDI_EN
+        if class == BIDI_L || class == BIDI_R { letter = class }
+        if class == BIDI_EN && letter == BIDI_L { class = BIDI_L }
+        if class == BIDI_ES || class == BIDI_ET || class == BIDI_CS { class = BIDI_ON }
+        for i in k..end { chars[items[i]].class = class }
+        k = end
+    }
+}
+
+/// Numbers count as letters from right to left. Anything else is `BIDI_ON`.
+priv fn strong_of(class: u16) -> u16 {
+    if class == BIDI_L { BIDI_L } else if class == BIDI_R || class == BIDI_EN || class == BIDI_AN { BIDI_R } else { BIDI_ON }
+}
+
+const MOST_BRACKETS: u64 = 63
+
+/// N0: a pair of brackets runs as what is in it.
+priv fn resolve_brackets(mut chars: Vec<Bidi>, sequence: Sequence) {
+    let pairs = bracket_pairs(chars, sequence)
+    pairs.sort()
+    let own = direction_of(sequence.level)
+    for (opening, closing) in pairs {
+        let (has_own, has_other) = (false, false)
+        for k in opening + 1..closing {
+            let strong = strong_of(chars[sequence.items[k]].class)
+            if strong == own { has_own = true } else if strong != BIDI_ON { has_other = true }
+        }
+        if !has_own && !has_other { continue }
+        let direction = own
+        if !has_own {
+            let k = opening
+            let context = sequence.start
+            while k > 0 {
+                k -= 1
+                let strong = strong_of(chars[sequence.items[k]].class)
+                if strong != BIDI_ON {
+                    context = strong
+                    break
+                }
+            }
+            direction = context
+        }
+        set_bracket(mut chars, sequence, opening, direction)
+        set_bracket(mut chars, sequence, closing, direction)
+    }
+}
+
+/// Marks on a bracket follow it.
+priv fn set_bracket(mut chars: Vec<Bidi>, sequence: Sequence, at: u64, direction: u16) {
+    chars[sequence.items[at]].class = direction
+    for k in at + 1..sequence.items.len() {
+        if chars[sequence.items[k]].original != BIDI_NSM { return }
+        chars[sequence.items[k]].class = direction
+    }
+}
+
+/// BD16: the pairs, as places in the sequence.
+priv fn bracket_pairs(chars: [Bidi], sequence: Sequence) -> Vec<(u64, u64)> {
+    let pairs: Vec<(u64, u64)> = []
+    let open: Vec<(u32, u64)> = []
+    for k in 0..sequence.items.len() {
+        let char = chars[sequence.items[k]]
+        if char.class != BIDI_ON { continue }
+        if closing_of(char.char) is .Some(closing) {
+            if open.len() == MOST_BRACKETS { return [] }
+            open.push((closing, k))
+            continue
+        }
+        let i = open.len()
+        while i > 0 && open[i - 1].0 != same_bracket(char.char) { i -= 1 }
+        if i == 0 { continue }
+        pairs.push((open[i - 1].1, k))
+        while open.len() >= i { let _ = open.pop() ?? (0, 0) }
+    }
+    pairs
+}
+
+priv fn closing_of(char: u32) -> Option<u32> {
+    for i in 0..OPENING_BRACKETS.len() {
+        if OPENING_BRACKETS[i].to_u32() == char { return .Some(same_bracket(CLOSING_BRACKETS[i].to_u32())) }
+    }
+    .None
+}
+
+/// Two angle brackets are the same as the ones for CJK.
+priv fn same_bracket(char: u32) -> u32 { if char == 0x232A { 0x3009 } else { char } }
+
+/// N1 and N2: what is no letter runs as both of its sides do, or as the level.
+priv fn resolve_neutral(mut chars: Vec<Bidi>, sequence: Sequence) {
+    let items = sequence.items
+    let before = sequence.start
+    let k: u64 = 0
+    while k < items.len() {
+        let strong = strong_of(chars[items[k]].class)
+        if strong != BIDI_ON {
+            before = strong
+            k += 1
+            continue
+        }
+        let end = k
+        while end < items.len() && strong_of(chars[items[end]].class) == BIDI_ON { end += 1 }
+        let after = if end < items.len() { strong_of(chars[items[end]].class) } else { sequence.end }
+        for i in k..end { chars[items[i]].class = if before == after { before } else { direction_of(sequence.level) } }
+        k = end
+    }
+}
+
+/// What X9 removes.
+priv fn is_ignored(class: u16) -> bool { class == BIDI_BN || class == BIDI_LRE || class == BIDI_LRO || class == BIDI_PDF || class == BIDI_RLE || class == BIDI_RLO }
+
+/// White space that L1 puts at the base level, at the end of a line and before tabs. Marks count with it.
+priv fn is_bidi_space(class: u16) -> bool { (class >= BIDI_BN && class <= BIDI_PDI && class != BIDI_ON) || class >= BIDI_RLE }
+
+/// L1, but for the ends of wrapped lines. The end of the text is one of a paragraph.
+priv fn reset_spaces(mut chars: Vec<Bidi>) {
+    let is_reset = true
+    for back in 0..chars.len() {
+        let i = chars.len() - 1 - back
+        let class = chars[i].original
+        is_reset = class == BIDI_S || class == BIDI_B || (is_reset && is_bidi_space(class))
+        if is_reset { chars[i].level = 0 }
+    }
+}

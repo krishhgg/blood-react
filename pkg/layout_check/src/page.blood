@@ -1,0 +1,237 @@
+/// A tree of boxes and text for tests. Text uses a font in which every character is 10px wide and a
+/// line 20px high, with the baseline at 16px. It wraps at spaces.
+namespace breact.layout_check
+
+const ADVANCE: i64 = 10_000
+const LINE_HEIGHT: i64 = 20_000
+const ASCENT: i64 = 16_000
+
+/// Position 0 is the container of the page.
+priv struct Page {
+    nodes: Vec<Node>
+    /// Has the size, and the lengths in `vw` and `vh`. The styles have px for them.
+    window: breact.layout.Window
+    /// If set, a question about text is only answered in the run after the one that asked it first.
+    delays: bool = false
+    /// With delays, each run gets the answer to one more question. If not set, all answers arrive together.
+    trickles: bool = false
+    asked: Vec<Asked> = []
+    run: u32 = 0
+    /// How many 1/64 px longer than usual a line can be.
+    more_room: i64 = 0
+    /// The scroll offsets at which `shifts_of` asks where `sticky` boxes are.
+    scrolled: Vec<str> = []
+    /// Whether layout asked for text that is not displayed.
+    asked_hidden: bool = false
+}
+
+priv struct Node {
+    style: breact.layout.Style
+    /// Text has no children.
+    text: Option<str> = .None
+    /// The width and the height of an image. It has no children either.
+    image: Option<(i64, i64)> = .None
+    parent: u32 = 0xFFFF_FFFF
+    first_child: u32 = 0xFFFF_FFFF
+    next: u32 = 0xFFFF_FFFF
+    /// How often the text was measured, without the questions that stayed open.
+    measured: u32 = 0
+}
+
+@derive(Copy)
+priv struct Asked {
+    at: u32
+    space: breact.layout.Space
+    /// The run from which on the answer is there.
+    ready: u32
+}
+
+impl breact.layout.Source for Page {
+    fn count(source: Page) -> u64 { source.nodes.len() }
+    fn parent(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].parent }
+    fn first_child(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].first_child }
+    fn next(source: Page, at: u32) -> u32 { source.nodes[at.to_u64()].next }
+    fn style(source: Page, at: u32) -> view breact.layout.Style { source.nodes[at.to_u64()].style }
+    fn kind(source: Page, at: u32) -> breact.layout.Kind {
+        let node = source.nodes[at.to_u64()]
+        if node.text is .Some(_) { .Text } else if node.image is .Some(_) { .Image } else { .Box }
+    }
+    fn measure(mut source: Page, at: u32, space: breact.layout.Space) -> breact.layout.Measured {
+        if !is_displayed(source, at) { source.asked_hidden = true }
+        if source.delays && !was_asked(mut source, at, space) { return .Pending }
+        source.nodes[at.to_u64()].measured += 1
+        if source.nodes[at.to_u64()].image is .Some((width, height)) { return .Ready { width, height, baseline: 0, last_baseline: 0 } }
+        let text = source.nodes[at.to_u64()].text ?? ""
+        measure_text(text, if source.nodes[at.to_u64()].style.rows_wrap { space } else { .MaxContent }, source.more_room)
+    }
+}
+
+priv fn is_displayed(page: Page, at: u32) -> bool {
+    let above = at
+    while above != breact.layout.ROOT {
+        if above == breact.layout.NONE || page.nodes[above.to_u64()].style.display == .None { return false }
+        above = page.nodes[above.to_u64()].parent
+    }
+    true
+}
+
+/// Whether an earlier run asked the same. Remembers the question if not.
+priv fn was_asked(mut page: Page, at: u32, space: breact.layout.Space) -> bool {
+    for asked in page.asked {
+        if asked.at == at && asked.space == space { return asked.ready <= page.run }
+    }
+    let count = page.asked.len()
+    let before = if page.trickles && count > 0 { std.num.max(page.asked[count - 1].ready, page.run) } else { page.run }
+    page.asked.push(Asked { at, space, ready: before + 1 })
+    false
+}
+
+priv fn measure_text(text: [u8], space: breact.layout.Space, more_room: i64) -> breact.layout.Measured {
+    let limit = match space {
+        .MinContent => 0,
+        .MaxContent => breact.layout.LARGEST,
+        // Chromium cuts the width to 1/64 px and lets a line be 1/64 px longer than that.
+        .Width(width) => (width * 64 / 1_000 + 1 + more_room) * 1_000 / 64,
+    }
+    let lines: i64 = 1
+    let widest: i64 = 0
+    let line: i64 = 0
+    let start: u64 = 0
+    while start < text.len() {
+        let end = start
+        while end < text.len() && text[end] != 32 { end += 1 }
+        let word = (end - start).to_i64() * ADVANCE
+        if line > 0 && line + ADVANCE + word > limit {
+            lines += 1
+            line = word
+        } else {
+            line += if line > 0 { ADVANCE + word } else { word }
+        }
+        widest = std.num.max(widest, line)
+        start = end + 1
+    }
+    .Ready { width: widest, height: lines * LINE_HEIGHT, baseline: ASCENT, last_baseline: (lines - 1) * LINE_HEIGHT + ASCENT }
+}
+
+priv fn new_page(width: i32, height: i32) -> Page {
+    Page { nodes: [Node { style: breact.layout.Style {} }], window: breact.layout.Window.new(width, height) }
+}
+
+/// Gives the window another size, as an app does before the next run.
+priv fn resize(mut page: Page, mut layout: breact.layout.Layout, width: i32, height: i32) {
+    page.window.resize(width, height)
+    for i in 0..page.window.len() {
+        let at = page.window.node(i)
+        if page.window.fit(i, mut page.nodes[at.to_u64()].style) { layout.mark_style(at) }
+    }
+}
+
+/// Adds the last child of `parent`. `last` is the child before it, or `NONE`.
+priv fn add_node(mut page: Page, parent: u32, last: u32, move style: breact.layout.Style, move text: Option<str>) -> u32 {
+    let at = page.nodes.len().to_u32()
+    page.nodes.push(Node { style, text, parent })
+    if last == breact.layout.NONE {
+        page.nodes[parent.to_u64()].first_child = at
+    } else {
+        page.nodes[last.to_u64()].next = at
+    }
+    at
+}
+
+/// The only place that calls `Layout.run`, as in an app. The compiler divides the engine in other ways if there are more.
+/// The size comes from `Page.window`, so it is always the one that the styles were made for.
+priv fn run(mut page: Page, mut layout: breact.layout.Layout) -> breact.layout.Progress {
+    let (width, height) = (page.window.width(), page.window.height())
+    layout.run(mut page, width, height)
+}
+
+/// Runs layout until no text is pending. Returns the number of runs.
+priv fn lay_out(mut page: Page, mut layout: breact.layout.Layout) -> u32 {
+    let runs: u32 = 0
+    while true {
+        runs += 1
+        page.run += 1
+        if run(mut page, mut layout) == .Done { return runs }
+        assert page.delays && runs < 1_000
+    }
+    runs
+}
+
+/// The boxes of all nodes but the root in the order of the page. A node without a box is a dash. If one can scroll out of
+/// the padding box, four numbers more say how far: to the left, up, to the right and down.
+priv fn boxes_of(page: Page, layout: breact.layout.Layout) -> str {
+    let out = ""
+    let at = node_after(page, 0, true)
+    while at != breact.layout.NONE {
+        if !out.is_empty() { out.push(" ") }
+        let is_hidden = page.nodes[at.to_u64()].style.display == .None
+        if is_hidden {
+            for i in 0..count_below(page, at) + 1 { out.push(if i == 0 { "-" } else { " -" }) }
+        } else {
+            let rect = layout.rect(at)
+            out.push("${rect.x},${rect.y},${rect.width},${rect.height}")
+            let area = layout.scroll_area(page, at)
+            let border = page.nodes[at.to_u64()].style.border
+            let right = area.x + area.width - std.num.max(rect.width - border[breact.layout.LEFT] - border[breact.layout.RIGHT], 0)
+            let bottom = area.y + area.height - std.num.max(rect.height - border[breact.layout.TOP] - border[breact.layout.BOTTOM], 0)
+            if area.x != 0 || area.y != 0 || right != 0 || bottom != 0 { out.push(",${-area.x},${-area.y},$right,$bottom") }
+        }
+        at = node_after(page, at, !is_hidden)
+    }
+    out
+}
+
+/// How far each `sticky` box is from its place in the flow, for each step in `scrolled`. A step has the offsets of some
+/// nodes in px, each as `node,x,y`. A box that the window scrolls is a dash, because the pages stand in a larger one.
+priv fn shifts_of(page: Page, layout: breact.layout.Layout) -> str {
+    let out = ""
+    for step in page.scrolled {
+        let offsets: Vec<(i64, i64)> = []
+        for _ in page.nodes { offsets.push((0i64, 0i64)) }
+        for entry in step.split(" ") {
+            if entry.is_empty() { continue }
+            let numbers: Vec<i64> = []
+            for number in entry.split(",") { numbers.push(std.num.parse_i64(number) ?? 0) }
+            offsets[numbers[0].to_u64()] = (numbers[1] * 1_000, numbers[2] * 1_000)
+        }
+        out.push(" |")
+        // Of each sticky box, with the ones around it.
+        let moved: Vec<(i64, i64)> = []
+        for _ in page.nodes { moved.push((0i64, 0i64)) }
+        let at = node_after(page, 0, true)
+        while at != breact.layout.NONE {
+            if !is_displayed(page, at) {
+                if page.nodes[at.to_u64()].style.position is .Sticky { out.push(" -") }
+            } else if layout.sticky(page, at) is .Some(sticky) {
+                let (around_x, around_y) = if sticky.above == breact.layout.NONE { (0i64, 0i64) } else { moved[sticky.above.to_u64()] }
+                let (x, y) = offsets[sticky.scroller.to_u64()]
+                let shift = (sticky.x.shift(x - around_x), sticky.y.shift(y - around_y))
+                moved[at.to_u64()] = (around_x + shift.0, around_y + shift.1)
+                out.push(if sticky.scroller == breact.layout.ROOT { " -" } else { " ${shift.0},${shift.1}" })
+            }
+            at = node_after(page, at, true)
+        }
+    }
+    out
+}
+
+priv fn count_below(page: Page, top: u32) -> u32 {
+    let count: u32 = 0
+    let end = node_after(page, top, false)
+    let at = node_after(page, top, true)
+    while at != end {
+        count += 1
+        at = node_after(page, at, true)
+    }
+    count
+}
+
+/// The next node in the order of the page, or the next one that is not below `at`.
+priv fn node_after(page: Page, at: u32, enters: bool) -> u32 {
+    if enters && page.nodes[at.to_u64()].first_child != breact.layout.NONE { return page.nodes[at.to_u64()].first_child }
+    let above = at
+    while above != breact.layout.NONE && page.nodes[above.to_u64()].next == breact.layout.NONE {
+        above = page.nodes[above.to_u64()].parent
+    }
+    if above == breact.layout.NONE { above } else { page.nodes[above.to_u64()].next }
+}

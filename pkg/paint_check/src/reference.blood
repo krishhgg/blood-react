@@ -1,0 +1,269 @@
+/// Draws a scene on the CPU, straight from its definition. It shares no code with the painter or the renderer.
+/// It is slow: how much of a px a shape covers is counted at 1024 points.
+namespace breact.paint_check
+
+/// Colors are multiplied by alpha, from 0 to 1.
+@derive(Copy)
+struct Color {
+    r: f64 = 0.0
+    g: f64 = 0.0
+    b: f64 = 0.0
+    a: f64 = 0.0
+}
+
+priv fn channel(rgba: u32, shift: u32) -> f64 { ((rgba >> shift) & 255).to_f64() / 255.0 }
+
+priv fn color(rgba: u32) -> Color {
+    let a = channel(rgba, 0)
+    Color { r: channel(rgba, 24) * a, g: channel(rgba, 16) * a, b: channel(rgba, 8) * a, a }
+}
+
+fn Color.times(c: Color, by: f64) -> Color { Color { r: c.r * by, g: c.g * by, b: c.b * by, a: c.a * by } }
+fn Color.plus(c: Color, d: Color) -> Color { Color { r: c.r + d.r, g: c.g + d.g, b: c.b + d.b, a: c.a + d.a } }
+fn Color.over(c: Color, below: Color) -> Color { c.plus(below.times(1.0 - c.a)) }
+
+/// A rectangle whose corners are quarters of ellipses.
+struct Shape {
+    left: f64
+    top: f64
+    right: f64
+    bottom: f64
+    /// Top left, top right, bottom right, bottom left.
+    rx: [f64; 4]
+    ry: [f64; 4]
+}
+
+priv fn Shape.has(shape: Shape, x: f64, y: f64) -> bool {
+    if x < shape.left || x > shape.right || y < shape.top || y > shape.bottom { return false }
+    for i in 0u64..4 {
+        let (rx, ry) = (shape.rx[i], shape.ry[i])
+        if rx <= 0.0 || ry <= 0.0 { continue }
+        let far_x = if i == 0 || i == 3 { shape.left + rx - x } else { x - (shape.right - rx) }
+        let far_y = if i < 2 { shape.top + ry - y } else { y - (shape.bottom - ry) }
+        if far_x > 0.0 && far_y > 0.0 && (far_x / rx) * (far_x / rx) + (far_y / ry) * (far_y / ry) > 1.0 { return false }
+    }
+    true
+}
+
+/// How much of the px at `x`, `y` is in the shape.
+fn Shape.part(shape: Shape, x: i64, y: i64) -> f64 {
+    let (left, top) = (x.to_f64(), y.to_f64())
+    if left >= shape.right || left + 1.0 <= shape.left || top >= shape.bottom || top + 1.0 <= shape.top { return 0.0 }
+    if shape.has_all(x, y) { return 1.0 }
+    let inside = 0u32
+    for i in 0u32..1024 {
+        if shape.has(left + ((i % 32).to_f64() + 0.5) / 32.0, top + ((i / 32).to_f64() + 0.5) / 32.0) { inside += 1 }
+    }
+    inside.to_f64() / 1024.0
+}
+
+/// Shapes are convex, so it is enough to look at the corners of the px.
+priv fn Shape.has_all(shape: Shape, x: i64, y: i64) -> bool {
+    let (left, top) = (x.to_f64(), y.to_f64())
+    shape.has(left, top) && shape.has(left + 1.0, top) && shape.has(left, top + 1.0) && shape.has(left + 1.0, top + 1.0)
+}
+
+/// Whether an edge that is not on whole px goes through a px.
+priv fn Shape.cuts(shape: Shape, x: i64, y: i64, part: f64) -> bool { part > 0.0 && !shape.has_all(x, y) }
+
+priv fn nearest(length: i64, scale: u32, parts: f64) -> f64 { (length.to_f64() * scale.to_f64() / 1_000_000.0 * parts + 0.5).floor() }
+
+priv fn shape_of(rect: breact.scene.Rect, radius: [i32; 4], x: i64, y: i64, scale: u32) -> Shape {
+    let (left, top) = (x + rect.x.to_i64(), y + rect.y.to_i64())
+    let shape = Shape {
+        left: nearest(left, scale, 1.0)
+        top: nearest(top, scale, 1.0)
+        right: nearest(left + rect.width.to_i64(), scale, 1.0)
+        bottom: nearest(top + rect.height.to_i64(), scale, 1.0)
+        rx: [0.0, 0.0, 0.0, 0.0]
+        ry: [0.0, 0.0, 0.0, 0.0]
+    }
+    // As in CSS: all radii shrink by the same factor until no side has too much.
+    let factor = 1.0f64
+    for i in 0u64..4 {
+        let side = if i % 2 == 0 { shape.right - shape.left } else { shape.bottom - shape.top }
+        let sum = (radius[i].to_f64() + radius[(i + 1) % 4].to_f64()) * scale.to_f64() / 1_000_000.0
+        if sum > side { factor = std.num.min(factor, side / sum) }
+    }
+    for i in 0u64..4 {
+        shape.rx[i] = radius[i].to_f64() * scale.to_f64() / 1_000_000.0 * factor
+        shape.ry[i] = shape.rx[i]
+    }
+    shape
+}
+
+/// What is left inside of a border.
+priv fn Shape.without(shape: Shape, border: [i32; 4], scale: u32) -> Shape {
+    let wide = [0.0f64, 0.0, 0.0, 0.0]
+    for i in 0u64..4 {
+        if border[i] > 0 { wide[i] = std.num.max((border[i].to_f64() * scale.to_f64() / 1_000_000.0).floor(), 1.0) }
+    }
+    let (top, right, bottom, left) = (wide[0], wide[1], wide[2], wide[3])
+    Shape {
+        left: shape.left + left
+        top: shape.top + top
+        right: shape.right - right
+        bottom: shape.bottom - bottom
+        rx: [shape.rx[0] - left, shape.rx[1] - right, shape.rx[2] - right, shape.rx[3] - left]
+        ry: [shape.ry[0] - top, shape.ry[1] - top, shape.ry[2] - bottom, shape.ry[3] - bottom]
+    }
+}
+
+struct Layer {
+    group: u32
+    px: Vec<Color>
+}
+
+pub struct Picture {
+    pub width: i64
+    pub height: i64
+    priv layers: Vec<Layer>
+    /// Px where something covers a part, so a renderer may round otherwise.
+    pub curved: Vec<bool>
+}
+
+pub fn draw_slowly(scene: breact.scene.Scene, scale: u32, width: i64, height: i64) -> Picture needs { breact.paint.GlyphSource } {
+    let count = (width * height).to_u64()
+    let background = color(scene.background).over(color(0xFFFF_FFFF))
+    let picture = Picture { width, height, layers: [Layer { group: 0, px: Vec.filled(count, background) }], curved: Vec.filled(count, false) }
+    for item in scene.items {
+        match item {
+            .Box(box) => {
+                let (x, y) = scene.origin(box.group)
+                let all = shape_of(box.rect, box.radius, x, y, scale)
+                let inner = all.without(box.border, scale)
+                let clips = clips_of(scene, box.group, scale)
+                let fill = color(box.fill)
+                let edge = color(box.border_color)
+                let ring = edge.over(fill)
+                let has_border = edge.a > 0.0 && (box.border[0] > 0 || box.border[1] > 0 || box.border[2] > 0 || box.border[3] > 0)
+                if (fill.a == 0.0 && !has_border) || !picture.shows(scene, box.group, clips, all) { continue }
+                picture.go_to(scene, box.group)
+                for py in std.num.max(all.top.to_i64(), 0)..std.num.min(all.bottom.to_i64(), height) {
+                    for px in std.num.max(all.left.to_i64(), 0)..std.num.min(all.right.to_i64(), width) {
+                        let part = all.part(px, py)
+                        if part == 0.0 { continue }
+                        let within = std.num.min(inner.part(px, py), part)
+                        picture.put(px, py, fill.times(within).plus(ring.times(part - within)), clips, all.cuts(px, py, part) || inner.cuts(px, py, within))
+                    }
+                }
+            }
+            .Text(text) => {
+                let (x, y) = scene.origin(text.group)
+                let clips = clips_of(scene, text.group, scale)
+                let ink = color(text.color)
+                let shade = breact.paint.GlyphSource.shade((text.color >> 24).to_u8(), ((text.color >> 16) & 255).to_u8(), ((text.color >> 8) & 255).to_u8())
+                for at in text.from..text.to {
+                    let glyph = scene.glyphs[at.to_u64()]
+                    let quarters = nearest(x + glyph.x.to_i64(), scale, 4.0)
+                    let whole = (quarters / 4.0).floor()
+                    let row = nearest(y + glyph.y.to_i64(), scale, 1.0).to_i64()
+                    let pixels: Vec<u8> = []
+                    let mask = breact.paint.GlyphSource.mask(text.font, glyph.id, scale, (quarters - whole * 4.0).to_u32(), shade, mut pixels)
+                    let (left, top) = (whole + mask.left.to_f64(), (row + mask.top.to_i64()).to_f64())
+                    let all = Shape { left, top, right: left + mask.width.to_f64(), bottom: top + mask.height.to_f64(), rx: [0.0, 0.0, 0.0, 0.0], ry: [0.0, 0.0, 0.0, 0.0] }
+                    if ink.a == 0.0 || !picture.shows(scene, text.group, clips, all) { continue }
+                    picture.go_to(scene, text.group)
+                    for i in 0u32..mask.width * mask.height {
+                        let px = whole.to_i64() + mask.left.to_i64() + (i % mask.width).to_i64()
+                        let py = row + mask.top.to_i64() + (i / mask.width).to_i64()
+                        if px < 0 || py < 0 || px >= width || py >= height { continue }
+                        let i = i.to_u64()
+                        let each = if mask.is_color {
+                            Color {
+                                b: pixels[i * 4].to_f64() / 255.0
+                                g: pixels[i * 4 + 1].to_f64() / 255.0
+                                r: pixels[i * 4 + 2].to_f64() / 255.0
+                                a: pixels[i * 4 + 3].to_f64() / 255.0
+                            }.times(ink.a)
+                        } else {
+                            ink.times(pixels[i].to_f64() / 255.0)
+                        }
+                        picture.put(px, py, each, clips, false)
+                    }
+                }
+            }
+        }
+    }
+    picture.go_to(scene, 0)
+    picture
+}
+
+/// Whether any px is inside of the rectangle of a shape and those of all clips, in a group that is not faded to nothing.
+/// What does not show belongs to no layer, so it does not separate the items of one.
+priv fn Picture.shows(picture: Picture, scene: breact.scene.Scene, group: u32, clips: Vec<Shape>, shape: Shape) -> bool {
+    let at = group
+    while at != 0 {
+        if scene.groups[at.to_u64()].opacity <= 0.0 { return false }
+        at = scene.groups[at.to_u64()].parent
+    }
+    let (left, top) = (std.num.max(shape.left, 0.0), std.num.max(shape.top, 0.0))
+    let (right, bottom) = (std.num.min(shape.right, picture.width.to_f64()), std.num.min(shape.bottom, picture.height.to_f64()))
+    for clip in clips {
+        left = std.num.max(left, clip.left)
+        top = std.num.max(top, clip.top)
+        right = std.num.min(right, clip.right)
+        bottom = std.num.min(bottom, clip.bottom)
+    }
+    left < right && top < bottom
+}
+
+/// All that cuts off a group. A clip is relative to the parent of its group.
+priv fn clips_of(scene: breact.scene.Scene, group: u32, scale: u32) -> Vec<Shape> {
+    let list: Vec<Shape> = []
+    let at = group
+    while at != 0 {
+        let each = scene.groups[at.to_u64()]
+        if each.clip is .Some(clip) {
+            let (x, y) = scene.origin(each.parent)
+            list.push(shape_of(clip.rect, clip.radius, x, y, scale))
+        }
+        at = each.parent
+    }
+    list
+}
+
+fn Picture.put(mut picture: Picture, x: i64, y: i64, color: Color, clips: Vec<Shape>, touches_edge: bool) {
+    let at = (y * picture.width + x).to_u64()
+    let part = 1.0f64
+    let is_curved = touches_edge
+    for clip in clips {
+        let each = clip.part(x, y)
+        if each == 0.0 { return }
+        if clip.cuts(x, y, each) { is_curved = true }
+        part *= each
+    }
+    if is_curved { picture.curved[at] = true }
+    let top = picture.layers.len() - 1
+    picture.layers[top].px[at] = color.times(part).over(picture.layers[top].px[at])
+}
+
+/// Makes the layers those of the groups around `group` that have an opacity.
+priv fn Picture.go_to(mut picture: Picture, scene: breact.scene.Scene, group: u32) {
+    let path: Vec<u32> = []
+    let at = group
+    while at != 0 {
+        if scene.groups[at.to_u64()].opacity < 1.0 { path.push(at) }
+        at = scene.groups[at.to_u64()].parent
+    }
+    path.reverse()
+    let same = 0u64
+    while same < path.len() && same + 1 < picture.layers.len() && picture.layers[same + 1].group == path[same] { same += 1 }
+    while picture.layers.len() > same + 1 {
+        let top = picture.layers.len() - 1
+        let opacity = scene.groups[picture.layers[top].group.to_u64()].opacity.to_f64()
+        for i in 0..picture.layers[top].px.len() {
+            picture.layers[top - 1].px[i] = picture.layers[top].px[i].times(opacity).over(picture.layers[top - 1].px[i])
+        }
+        picture.layers.truncate(top)
+    }
+    for i in same..path.len() {
+        picture.layers.push(Layer { group: path[i], px: Vec.filled((picture.width * picture.height).to_u64(), Color {}) })
+    }
+}
+
+/// Blue, green, red, alpha, from 0 to 255.
+pub fn Picture.at(picture: Picture, i: u64) -> [f64; 4] {
+    let c = picture.layers[0].px[i]
+    [c.b * 255.0, c.g * 255.0, c.r * 255.0, c.a * 255.0]
+}

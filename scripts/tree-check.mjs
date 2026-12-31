@@ -1,4 +1,5 @@
-// Builds and runs `pkg/tree_check`, the Blood side of the comparisons with the reference model.
+// Builds and runs `pkg/tree_check`, the Blood side of the comparisons with the reference model, and
+// `pkg/text_check`, the one of the comparisons with Chromium.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,10 +8,10 @@ import { WasmProgram } from './wasm-program.mjs';
 import { REPO_ROOT } from './wire-v1-codec.mjs';
 
 /** `options` are those of a script. Returns the path of a native program, or of a WebAssembly module. */
-export function buildProgram(dir, { asan, wasm }) {
+export function buildProgram(dir, { asan, wasm }, name = 'tree_check') {
   if (asan && wasm) throw new Error('the address sanitizer runs only on native');
-  const out = path.join(dir, wasm ? 'tree-check.wasm' : 'tree-check');
-  const what = wasm ? ['pkg/tree_check', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib'] : ['breact.tree_check.main'];
+  const out = path.join(dir, wasm ? `${name}.wasm` : name);
+  const what = wasm ? [`pkg/${name}`, '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib'] : [`breact.${name}.main`];
   const args = ['build', ...what, '-o', out, ...(asan ? ['--dev', '--asan'] : ['--release'])];
   const built = spawnSync('blood', args, { cwd: REPO_ROOT, encoding: 'utf8' });
   if (built.status !== 0) throw new Error(`blood ${args.join(' ')} failed:\n${built.error ?? built.stdout + built.stderr}`);

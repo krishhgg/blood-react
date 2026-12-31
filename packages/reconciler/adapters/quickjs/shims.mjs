@@ -36,6 +36,7 @@ export const assert = {
   equal: (actual, expected, message) => check(Object.is(actual, expected), message, actual, expected),
   notEqual: (actual, expected, message) => check(!Object.is(actual, expected), message, actual),
   deepEqual: (actual, expected, message) => check(isDeepStrictEqual(actual, expected), message, actual, expected),
+  match: (text, pattern, message) => check(typeof text === 'string' && pattern.test(text), message, text, String(pattern)),
   throws(run, pattern) {
     try { run(); } catch (error) {
       check(!pattern || pattern.test(String(error)), 'another error was thrown', String(error));

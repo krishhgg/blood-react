@@ -1,0 +1,241 @@
+/// Reads the texts that `scripts/text-cases.mjs` writes, with the advances that a browser measured.
+namespace breact.text_check
+
+@derive(Eq, Show)
+priv struct Wrong {
+    what: str
+}
+
+/// A text with all that is asked about it.
+priv struct Case {
+    white_space: breact.text.WhiteSpace
+    align: breact.text.Align
+    max_lines: Option<u32>
+    overflow: breact.text.Overflow
+    spans: Vec<breact.text.Span> = []
+    /// Of each character that is one for a reader, by its offset in the original.
+    advances: Vec<Advance> = []
+    metrics: Vec<breact.text.Metrics> = []
+    /// Of each span.
+    texts: Vec<(u32, str)> = []
+    length: u64 = 0
+    questions: Vec<Question> = []
+}
+
+/// What the shaper would say of a character.
+@derive(Copy)
+priv struct Advance {
+    at: u64
+    advance: i32
+    metrics: u32
+}
+
+@derive(Copy)
+priv enum Question {
+    Width(i64)
+    /// At the last width.
+    Point(i64, i64)
+    Range(i64, i64)
+}
+
+/// The answers, or why there are none.
+priv fn check(text: str) -> str {
+    try {
+        let case = read_case(text)?
+        answer(case)
+    } catch {
+        Wrong { what } => "wrong $what",
+    }
+}
+
+priv fn read_case(text: str) -> Case fails { Wrong } {
+    let lines = text.lines()
+    let first = lines[0].split("\t")
+    if first.len() != 4 { fail Wrong { what: lines[0].clone() } }
+    let most = number(first[2])?
+    let case = Case {
+        white_space: white_space(first[0])?,
+        align: align(first[1])?,
+        max_lines: if most == 0 { .None } else { .Some(most.to_u32()) },
+        overflow: if first[3] == "ellipsis" { .Ellipsis } else { .Clip },
+    }
+    for i in 1..lines.len() {
+        let fields = lines[i].split("\t")
+        if fields[0] == "span" {
+            case.spans.push(read_span(fields)?)
+        } else if fields[0] == "metrics" {
+            case.metrics.push(breact.text.Metrics { ascent: number(fields[1])?.to_i32(), descent: number(fields[2])?.to_i32(), line_gap: number(fields[3])?.to_i32() })
+        } else if fields[0] == "text" {
+            read_text(mut case, fields)?
+        } else if fields[0] == "width" {
+            case.questions.push(.Width(number(fields[1])?))
+        } else if fields[0] == "point" {
+            case.questions.push(.Point(number(fields[1])?, number(fields[2])?))
+        } else if fields[0] == "range" {
+            case.questions.push(.Range(number(fields[1])?, number(fields[2])?))
+        } else {
+            fail Wrong { what: lines[i].clone() }
+        }
+    }
+    case
+}
+
+priv fn number(text: str) -> i64 fails { Wrong } { std.num.parse_i64(text) ?? { fail Wrong { what: text.clone() } } }
+
+priv fn white_space(name: str) -> breact.text.WhiteSpace fails { Wrong } {
+    if name == "normal" { .Normal } else if name == "nowrap" { .Nowrap } else if name == "pre" { .Pre } else if name == "pre-wrap" { .PreWrap } else if name == "pre-line" { .PreLine } else if name == "break-spaces" { .BreakSpaces } else { fail Wrong { what: name.clone() } }
+}
+
+priv fn align(name: str) -> breact.text.Align fails { Wrong } {
+    if name == "left" { .Left } else if name == "center" { .Center } else if name == "right" { .Right } else { fail Wrong { what: name.clone() } }
+}
+
+/// A line height of -1 is `normal`.
+priv fn read_span(fields: Vec<str>) -> breact.text.Span fails { Wrong } {
+    let values: Vec<i32> = []
+    for i in 1..fields.len() { values.push(number(fields[i])?.to_i32()) }
+    if values.len() != 9 { fail Wrong { what: "a span" } }
+    breact.text.Span {
+        parent: values[0].to_u32(),
+        ascent: values[1],
+        descent: values[2],
+        line_gap: values[3],
+        line_height: if values[4] < 0 { .Normal } else { .Px(values[4]) },
+        space: values[5],
+        least_tab: values[6],
+        hyphen: values[7],
+        ellipsis: values[8],
+    }
+}
+
+/// The span, the text and the advances with the length of each in UTF-16.
+priv fn read_text(mut case: Case, fields: Vec<str>) fails { Wrong } {
+    let text = fields[2].replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\s", "\\")
+    let start = case.length
+    let units: u64 = 0
+    for pair in fields[3].split(" ") {
+        if pair.is_empty() { continue }
+        // The length, the advance, and the metrics if they are not the ones of the span.
+        let parts = pair.split(",")
+        if parts.len() < 2 { fail Wrong { what: pair.clone() } }
+        let metrics = if parts.len() > 2 { number(parts[2])?.to_u32() } else { 0 }
+        case.advances.push(Advance { at: start + breact.text.utf8_offset(text, units), advance: number(parts[1])?.to_i32(), metrics })
+        units += number(parts[0])?.to_u64()
+    }
+    case.length += text.len()
+    case.texts.push((number(fields[1])?.to_u32(), text))
+}
+
+/// The advances of what is left after the white-space rules.
+priv fn clusters_of(case: Case, content: breact.text.Content) -> Vec<breact.text.Cluster> {
+    let clusters: Vec<breact.text.Cluster> = []
+    let last: i64 = -1
+    let run: u64 = 0
+    for Advance { at: source, advance, metrics } in case.advances {
+        let from = content.text_offset(source)
+        if from.to_i64() == last || from >= content.text.len() || content.source_offset(from) != source { continue }
+        while run + 1 < content.runs.len() && content.runs[run + 1].from.to_u64() <= from { run += 1 }
+        // A line end or a tab can have become a space.
+        let is_space = content.text.byte(from) == 32
+        clusters.push(breact.text.Cluster { from: from.to_u32(), advance: if is_space { case.spans[content.runs[run].span.to_u64()].space } else { advance }, metrics: if is_space { 0 } else { metrics } })
+        last = from.to_i64()
+    }
+    clusters
+}
+
+priv fn answer(case: Case) -> str {
+    let align = case.align
+    let original = ""
+    for (_, text) in case.texts { original.push(text) }
+    let content = breact.text.Content.new(case.white_space, case.texts)
+    let clusters = clusters_of(case, content)
+    let paragraph = breact.text.Paragraph.new(move content, case.spans.clone(), case.metrics.clone(), clusters)
+    if paragraph.needs_dictionary { return "refused words without spaces" }
+    let (min, max) = paragraph.widths()
+    let out = "$min $max"
+    let lines = paragraph.lines(0, .None)
+    for question in case.questions {
+        match question {
+            .Width(width) => {
+                lines = paragraph.lines(width, case.max_lines)
+                out.push("|${lines.height}${lines_of(paragraph, lines, align, original)}")
+                out.push(cuts_of(paragraph, lines, align, case.overflow, original))
+            }
+            .Point(x, y) => {
+                let caret = paragraph.caret_at(lines, align, x, y)
+                out.push(" @${breact.text.utf16_offset(original, paragraph.content.source_offset(caret.at))}")
+            }
+            .Range(from, to) => {
+                let (start, end) = (text_offset(paragraph, original, from), text_offset(paragraph, original, to))
+                out.push(" =${selected(paragraph.selection(lines, align, start, end))}")
+            }
+        }
+    }
+    out
+}
+
+priv fn text_offset(paragraph: breact.text.Paragraph, original: str, units: i64) -> u64 {
+    paragraph.content.text_offset(breact.text.utf8_offset(original, units.to_u64()))
+}
+
+/// The line, the left and the width of each part. Parts that touch are one.
+priv fn selected(parts: Vec<breact.text.Selected>) -> str {
+    let shown: Vec<str> = []
+    let i: u64 = 0
+    while i < parts.len() {
+        let end = i + 1
+        while end < parts.len() && parts[end].line == parts[i].line && parts[end].x == parts[end - 1].x + parts[end - 1].width { end += 1 }
+        shown.push("${parts[i].line},${parts[i].x},${parts[end - 1].x + parts[end - 1].width - parts[i].x}")
+        i = end
+    }
+    std.text.join(shown, "/")
+}
+
+/// What would be drawn without an ellipsis.
+priv fn whole_fragments(paragraph: breact.text.Paragraph, lines: breact.text.Lines, align: breact.text.Align) -> Vec<breact.text.Fragment> {
+    paragraph.fragments(breact.text.Lines { is_cut: false, ..lines.clone() }, align, .Clip)
+}
+
+/// For each ellipsis its line, its left, and where a fragment is cut from left to right. Or -1.
+priv fn cuts_of(paragraph: breact.text.Paragraph, lines: breact.text.Lines, align: breact.text.Align, overflow: breact.text.Overflow, original: str) -> str {
+    let out = ""
+    let whole = whole_fragments(paragraph, lines, align)
+    if whole.is_empty() { return out }
+    let last = whole[0]
+    for part in paragraph.fragments(lines, align, overflow) {
+        if !part.is_ellipsis {
+            last = part
+            continue
+        }
+        let cut: i64 = -1
+        for each in whole {
+            if each.line == part.line && each.x < part.x && part.x < each.x + each.width && !each.is_right_to_left { cut = last.to.to_i64() }
+        }
+        out.push(" …${part.line},${part.x},${if cut < 0 { cut } else { breact.text.utf16_offset(original, paragraph.content.source_offset(cut.to_u64())).to_i64() }}")
+    }
+    out
+}
+
+/// For each line its first offset in UTF-16, its left, its width without an ellipsis, and its baseline.
+priv fn lines_of(paragraph: breact.text.Paragraph, lines: breact.text.Lines, align: breact.text.Align, original: str) -> str {
+    let out = ""
+    let fragments = whole_fragments(paragraph, lines, align)
+    let next: u64 = 0
+    for i in 0..lines.lines.len() {
+        let line = lines.lines[i]
+        let (from, _) = paragraph.line_range(line)
+        let start = breact.text.utf16_offset(original, paragraph.content.source_offset(from))
+        let left: i64 = 0
+        let right: i64 = 0
+        if next < fragments.len() && fragments[next].line.to_u64() == i {
+            left = fragments[next].x
+            right = left
+        }
+        while next < fragments.len() && fragments[next].line.to_u64() == i {
+            right = std.num.max(right, fragments[next].x + fragments[next].width)
+            next += 1
+        }
+        out.push(";$start,$left,${right - left},${line.baseline}")
+    }
+    out
+}

@@ -1,0 +1,349 @@
+/// A shaped text, ready to be broken into lines of any width. docs/architecture/text-engine.md explains the design.
+///
+/// All lengths are thousandths of a CSS px.
+namespace breact.text
+
+@derive(Copy, Eq, Show)
+pub enum LineHeight { Normal, Px(i32) }
+
+/// What a span gives to its lines. The first one is the text node itself.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    /// The span around it. The first one names itself.
+    pub parent: u32 = 0
+    /// Names all that shapes a word: the fonts, the size, the weight, the `letter-spacing`. A color does not.
+    pub font: u32 = 0
+    /// One device px in 1/1000 CSS px, which heights are rounded to. Less than 1 counts as 1.
+    pub device_px: i32 = 1_000
+    /// Of the first font, rounded to whole device px as in browsers.
+    pub ascent: i32
+    pub descent: i32
+    pub line_gap: i32 = 0
+    pub line_height: LineHeight = .Normal
+    /// The advance of a space with its `letter-spacing`. Tabs use the one of the first span, as CSS asks.
+    pub space: i32
+    /// Half the advance of a `0`. A tab with less room goes to the next stop.
+    pub least_tab: i32
+    /// The advance of the hyphen that a soft hyphen shows at the end of a line.
+    pub hyphen: i32
+    /// The advance of the ellipsis where a line is cut. It is the one of the first span.
+    pub ellipsis: i32
+}
+
+/// What the shaper found: the text from `from` to the next cluster moves the pen by `advance`.
+@derive(Copy, Eq, Show)
+pub struct Cluster {
+    pub from: u32
+    pub advance: i32
+    /// Its font, as a place in the list of metrics, counted from 1. 0 is the first font of the span.
+    pub metrics: u32 = 0
+}
+
+/// How high a font is, rounded to whole device px as in browsers.
+@derive(Copy, Eq, Show)
+pub struct Metrics {
+    pub ascent: i32
+    pub descent: i32
+    pub line_gap: i32 = 0
+}
+
+@derive(Copy, Eq)
+priv enum StopKind {
+    Visible
+    /// White space that hangs at the end of a line, or is dropped there.
+    Space
+    /// An ideographic space. It hangs too, but is never dropped.
+    WideSpace
+    Tab
+    Newline
+}
+
+/// A place where a caret can stand, and the grapheme cluster after it.
+@derive(Copy)
+priv struct Stop {
+    at: u32
+    advance: i32
+    span: u32
+    kind: StopKind
+    level: u8
+    can_break: bool = false
+    /// In a ligature with the stop before it.
+    is_joined: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum SegmentEnd {
+    Soft
+    Newline
+    Text
+}
+
+/// The stops between two places where a line can end.
+@derive(Copy)
+priv struct Segment {
+    from: u32
+    /// Where the white space at its end starts.
+    spaces: u32
+    to: u32
+    end: SegmentEnd
+    has_tab: bool
+    /// Without the white space, and only that. Both are 0 if there is a tab, which depends on its place.
+    width: i64
+    space_width: i64
+    /// The width of the hyphen that a soft hyphen before the white space shows if the line ends here, or 0.
+    hyphen: i32
+    /// It is part of a word that is too long for a line, so nothing comes before it.
+    starts_line: bool = false
+}
+
+/// Stops in another font than the first one of their span, where that font makes a line higher.
+@derive(Copy)
+priv struct Fallback {
+    from: u32
+    to: u32
+    metrics: u32
+}
+
+/// A span without a stop, or one that starts inside of a cluster. It counts for the line of this stop.
+@derive(Copy, Eq, Ord)
+priv struct EmptySpan {
+    stop: u32
+    span: u32
+}
+
+pub struct Paragraph {
+    pub content: Content
+    pub spans: Vec<Span>
+    priv stops: Vec<Stop> = []
+    priv segments: Vec<Segment> = []
+    priv metrics: Vec<Metrics>
+    priv fallbacks: Vec<Fallback> = []
+    priv empty_spans: Vec<EmptySpan> = []
+    /// In the order of the text. Empty if the shaper gives none, as in a browser.
+    priv glyphs: Vec<PlacedGlyph> = []
+    /// What the text does not have, but its lines can end in. There is a hyphen for each font.
+    priv ellipsis: Vec<ShapedGlyph> = []
+    priv hyphens: Vec<Mark> = []
+    /// It has Thai, Lao, Khmer or Burmese, whose words have no spaces between them. Lines end only at spaces and
+    /// other sure places, because finding the words needs a dictionary.
+    pub needs_dictionary: bool = false
+}
+
+/// `clusters` start at 0 and follow each other. A cluster can hold several letters, as in a ligature. `metrics` are
+/// the ones of the fonts that clusters name.
+pub fn Paragraph.new(move content: Content, move spans: Vec<Span>, move metrics: Vec<Metrics>, clusters: [Cluster]) -> Paragraph {
+    let paragraph = Paragraph { content, spans, metrics }
+    find_stops(mut paragraph)
+    place_empty_spans(mut paragraph)
+    give_advances(mut paragraph, clusters)
+    find_segments(mut paragraph)
+    paragraph
+}
+
+/// Finds the clusters, what they are, and where a line may start.
+priv fn find_stops(mut paragraph: Paragraph) {
+    let white_space = paragraph.content.white_space
+    let clusters = Clusters {}
+    let before = Before {}
+    let run: u64 = 0
+    let at: u64 = 0
+    let length = paragraph.content.text.len()
+    paragraph.stops.reserve(length)
+    while at < length {
+        let char = std.text.decode_char(paragraph.content.text, at)
+        let found = properties(char.c)
+        if line_class(found) == LINE_SA { paragraph.needs_dictionary = true }
+        let starts = starts_cluster(mut clusters, found, at == 0)
+        let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
+        while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at {
+            run += 1
+            if !starts { paragraph.empty_spans.push(EmptySpan { stop: (paragraph.stops.len() - 1).to_u32(), span: paragraph.content.runs[run].span }) }
+        }
+        if starts {
+            // One with a carriage return before it is in the same cluster.
+            let is_newline = char.c == 13 && at + 1 < length && paragraph.content.text.byte(at + 1) == 10
+            let kind = if is_newline { StopKind.Newline } else { kind_of(char.c, white_space) }
+            let Run { span, level, .. } = paragraph.content.runs[run]
+            paragraph.stops.push(Stop { at: at.to_u32(), advance: 0, span, kind, level, can_break: can_break && wraps(white_space) })
+        }
+        at += char.len
+    }
+}
+
+/// As in Chromium, an empty span stays on the line of what is before it, but not after a line end in the text. One
+/// between the two characters of a line end is not after it.
+priv fn place_empty_spans(mut paragraph: Paragraph) {
+    let stop: u64 = 0
+    for i in 0..paragraph.content.empty.len() {
+        let Run { from, span, .. } = paragraph.content.empty[i]
+        while stop < paragraph.stops.len() && paragraph.stops[stop].at < from { stop += 1 }
+        let next = if stop < paragraph.stops.len() { paragraph.stops[stop].at } else { paragraph.content.text.len().to_u32() }
+        let is_after = stop > 0 && (from < next || paragraph.stops[stop - 1].kind != .Newline)
+        paragraph.empty_spans.push(EmptySpan { stop: (if is_after { stop - 1 } else { stop }).to_u32(), span })
+    }
+    paragraph.empty_spans.sort()
+}
+
+/// Browsers let no other space of Unicode hang.
+priv fn kind_of(char: u32, white_space: WhiteSpace) -> StopKind {
+    if char == 10 { return .Newline }
+    if char == 9 { return .Tab }
+    if white_space is .BreakSpaces { return .Visible }
+    if char == 32 || char == 13 { .Space } else if char == IDEOGRAPHIC_SPACE { .WideSpace } else { .Visible }
+}
+
+const IDEOGRAPHIC_SPACE: u32 = 0x3000
+
+/// The letters of a ligature share its advance evenly.
+priv fn give_advances(mut paragraph: Paragraph, clusters: [Cluster]) {
+    let stop: u64 = 0
+    for i in 0..clusters.len() {
+        let end = if i + 1 < clusters.len() { clusters[i + 1].from } else { paragraph.content.text.len().to_u32() }
+        let first = stop
+        while stop < paragraph.stops.len() && paragraph.stops[stop].at < end { stop += 1 }
+        share(mut paragraph.stops, first, stop, clusters[i].advance)
+        // A cluster that starts inside of a grapheme belongs to the stop before it.
+        if clusters[i].metrics > 0 && stop > 0 { add_fallback(mut paragraph, std.num.min(first, stop - 1), stop, clusters[i].metrics) }
+    }
+}
+
+/// With a `line-height` in px, only the first font counts.
+priv fn add_fallback(mut paragraph: Paragraph, from: u64, to: u64, metrics: u32) {
+    for stop in from..to {
+        if !(paragraph.spans[paragraph.stops[stop].span.to_u64()].line_height is .Normal) { continue }
+        let count = paragraph.fallbacks.len()
+        if count > 0 && paragraph.fallbacks[count - 1].to.to_u64() == stop && paragraph.fallbacks[count - 1].metrics == metrics {
+            paragraph.fallbacks[count - 1].to += 1
+        } else {
+            paragraph.fallbacks.push(Fallback { from: stop.to_u32(), to: stop.to_u32() + 1, metrics })
+        }
+    }
+}
+
+priv fn share(mut stops: Vec<Stop>, first: u64, end: u64, advance: i32) {
+    if first == end {
+        // The cluster starts inside of a grapheme.
+        if end > 0 { stops[end - 1].advance += advance }
+        return
+    }
+    let count = (end - first).to_i64()
+    let given: i64 = 0
+    for i in first..end {
+        let upto = advance.to_i64() * ((i - first).to_i64() + 1) / count
+        stops[i].advance += (upto - given).to_i32()
+        stops[i].is_joined = i > first
+        given = upto
+    }
+}
+
+const SOFT_HYPHEN: u32 = 0xAD
+
+priv fn find_segments(mut paragraph: Paragraph) {
+    let from: u64 = 0
+    let count = paragraph.stops.len()
+    for next in 1..count + 1 {
+        let is_newline = paragraph.stops[next - 1].kind == .Newline
+        if next < count && !is_newline && !paragraph.stops[next].can_break && !breaks_spaces(paragraph, next) { continue }
+        let end: SegmentEnd = if is_newline { .Newline } else if next == count { .Text } else { .Soft }
+        paragraph.segments.push(segment_of(paragraph, from, next, end))
+        from = next
+    }
+}
+
+/// With `break-spaces` a line may end after each white space, but not before a newline. As in Chromium, carriage returns
+/// alone belong to the space or tab before them, and to a newline after them.
+priv fn breaks_spaces(paragraph: Paragraph, next: u64) -> bool {
+    if !(paragraph.content.white_space is .BreakSpaces) { return false }
+    if is_return(paragraph, next) && char_at(paragraph, next - 1) != IDEOGRAPHIC_SPACE { return false }
+    let after = next
+    while after + 1 < paragraph.stops.len() && is_return(paragraph, after) { after += 1 }
+    if paragraph.stops[after].kind == .Newline { return false }
+    let last = next - 1
+    while last > 0 && is_return(paragraph, last) { last -= 1 }
+    let char = char_at(paragraph, last)
+    char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE && last == next - 1
+}
+
+/// Whether it is a carriage return without a line feed.
+priv fn is_return(paragraph: Paragraph, stop: u64) -> bool {
+    paragraph.stops[stop].kind != .Newline && char_at(paragraph, stop) == 13
+}
+
+priv fn char_at(paragraph: Paragraph, stop: u64) -> u32 {
+    std.text.decode_char(paragraph.content.text, paragraph.stops[stop].at.to_u64()).c
+}
+
+priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) -> Segment {
+    let hangs_tabs = !(paragraph.content.white_space is .BreakSpaces)
+    let spaces = to
+    while spaces > from {
+        let kind = paragraph.stops[spaces - 1].kind
+        if !(kind is .Space | .WideSpace | .Newline) && !(kind is .Tab && hangs_tabs) { break }
+        spaces -= 1
+    }
+    let is_hyphen = end == .Soft && spaces > from && char_at(paragraph, spaces - 1) == SOFT_HYPHEN
+    let segment = Segment {
+        from: from.to_u32(),
+        spaces: spaces.to_u32(),
+        to: to.to_u32(),
+        end,
+        has_tab: false,
+        width: 0,
+        space_width: 0,
+        hyphen: if is_hyphen { paragraph.spans[paragraph.stops[spaces - 1].span.to_u64()].hyphen } else { 0 },
+    }
+    for i in from..to { segment.has_tab = segment.has_tab || paragraph.stops[i].kind == .Tab }
+    if !segment.has_tab {
+        segment.width = width_between(paragraph, from, spaces, 0)
+        segment.space_width = width_between(paragraph, spaces, to, 0)
+    }
+    segment
+}
+
+/// `overflow-wrap: break-word` for lines of one width: cuts the words that are too long for a line of their own.
+priv fn cut_long_words(mut paragraph: Paragraph, wanted: i64) {
+    let width = std.num.clamp(wanted, 0, LONGEST)
+    let cut: Vec<Segment> = []
+    for i in 0..paragraph.segments.len() {
+        let segment = paragraph.segments[i]
+        if fits(widths_at(paragraph, segment, 0).0, width) {
+            cut.push(segment)
+            continue
+        }
+        let from = segment.from.to_u64()
+        let x: i64 = 0
+        for stop in from..segment.spaces.to_u64() {
+            x += advance_at(paragraph, stop, x)
+            if fits(x, width) { continue }
+            // The letters of a ligature stay together.
+            let start = stop
+            while start > from && paragraph.stops[start].is_joined { start -= 1 }
+            if start == from { continue }
+            cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, start, .Soft) })
+            from = start
+            x = width_between(paragraph, start, stop + 1, 0)
+        }
+        cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, segment.to.to_u64(), segment.end) })
+    }
+    paragraph.segments = cut
+}
+
+/// The width of stops that start at `x` in their line.
+priv fn width_between(paragraph: Paragraph, from: u64, to: u64, x: i64) -> i64 {
+    let end = x
+    for i in from..to { end += advance_at(paragraph, i, end) }
+    end - x
+}
+
+const SPACES_IN_A_TAB: i64 = 8
+
+/// A tab goes to the next multiple of 8 spaces that is far enough away.
+priv fn advance_at(paragraph: Paragraph, stop: u64, x: i64) -> i64 {
+    let found = paragraph.stops[stop]
+    if found.kind != .Tab { return found.advance.to_i64() }
+    let space = paragraph.spans[0].space.to_i64()
+    let tab = SPACES_IN_A_TAB * space
+    if tab <= 0 { return 0 }
+    let left = tab - x % tab
+    if left < paragraph.spans[0].least_tab.to_i64() { left + tab } else { left }
+}
