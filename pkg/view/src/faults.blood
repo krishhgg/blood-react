@@ -45,7 +45,7 @@ pub fn View.is_composing(view: View) -> bool { view.shown.fields.is_composing(vi
 priv fn View.find_dead(view: View, tree: breact.core.Tree) -> Option<str> {
     let focus = view.user.focus
     if focus != breact.wire.NULL_NODE_ID && focusable_around(tree, focus) != focus { return .Some("the focus is at ${focus.index}, which cannot have it") }
-    if view.user.held is .Some(held) {
+    for held in view.user.held {
         if held != breact.wire.NULL_NODE_ID && tree.position(held).is_none() { return .Some("the pressed node ${held.index} is gone") }
     }
     for item in view.scene.items {

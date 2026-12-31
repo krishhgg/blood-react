@@ -135,6 +135,8 @@ const fieldSteps = [
   // This field has a handler for keys, so the cut waits for JavaScript.
   { name: 'message: cut and pasted', actions: [...letters('cut'), ...key('cmd+a'), ...key('cmd+x'), ...key('cmd+v', 2)] },
   { name: 'message: sent that too', actions: key('Enter') },
+  { name: 'message: cut and pasted in a hurry', actions: inHurry([...letters('cat'), ...key('cmd+a'), ...key('cmd+x'), ...key('cmd+v', 2)]) },
+  { name: 'message: sent the cat', actions: key('Enter') },
 
   { name: 'message: typed on right after Enter', actions: inHurry([...letters('one'), ...key('Enter'), ...letters('two')]) },
 
@@ -147,7 +149,8 @@ const fieldSteps = [
 
   { name: 'notes: three lines', actions: [...letters('first line'), ...key('Enter'), ...letters('second'), ...key('Enter'), ...letters('third line')] },
   { name: 'notes: up and down', actions: [...key('ArrowUp', 2), ...key('ArrowDown')] },
-  { name: 'notes: selected lines', actions: [...key('cmd+ArrowLeft'), ...key('shift+ArrowDown'), ...key('shift+cmd+ArrowRight')] },
+  { name: 'notes: to the end of a selected line', actions: [...key('cmd+ArrowLeft'), ...key('shift+ArrowDown'), ...key('shift+cmd+ArrowRight')] },
+  { name: 'notes: selected lines', actions: [...key('ArrowLeft'), ...key('shift+ArrowDown'), ...key('shift+ArrowRight', 10)] },
   { name: 'notes: cut them', actions: key('cmd+x') },
   { name: 'notes: pasted them at the start', actions: [...key('cmd+ArrowUp'), ...key('cmd+v')] },
   { name: 'notes: dragged over lines', actions: [['at', ['notes', 3, 0]], ['press'], ['at', ['notes', 2, 1]], ['release']] },
@@ -166,6 +169,7 @@ const fieldSteps = [
 const CARET_STAYS = 'the caret stays where the user types, and in browsers it goes to the end when an app changes the text';
 const TYPING_GOES_ON = 'typing does not wait for React, so the app can hear of a text with a letter that it is about to refuse, and the text ends the same';
 const HOME_AND_END = 'on the Mac, Home and End scroll and leave the caret where it is';
+const ENDS_LINE = 'on the Mac, a selection that takes a line end is at the end of that line already, and in browsers it goes on to the end of the next one';
 const UNDO_IN_FIELD = 'each field has its own undo, and Chromium has one list for the page, so that undo moves the focus to another field';
 
 /**
@@ -191,6 +195,7 @@ export const APPS = [
       'short: typed in the middle of a full field': { what: CARET_STAYS, looks: /("abxcd" from|has the selection) 3 to 3, in Chromium .*5 to 5$/ },
       'digits: a letter in the middle': { what: CARET_STAYS, looks: /("123" from|has the selection) 1 to 1, in Chromium .*3 to 3$/ },
       'digits: typed in a hurry': { what: TYPING_GOES_ON, looks: /^event 7: change digits "124x5", in Chromium change digits "1245"$/ },
+      'notes: to the end of a selected line': { what: ENDS_LINE, looks: /(third line" from|has the selection) 11 to 18, in Chromium .*11 to 28$/ },
       Home: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 5 to 5, in Chromium .*0 to 0$/ },
       End: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 0 to 0, in Chromium .*5 to 5$/ },
       'undo beyond the first change of a field': {
