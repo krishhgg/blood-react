@@ -58,6 +58,8 @@ priv enum Step {
     /// For the field `to`, or if there is none, for the one that has the focus then.
     Type { typed: Typed, to: Option<breact.wire.NodeId>, time: u64 }
     WindowFocus { is_gained: bool, time: u64 }
+    /// By somebody else.
+    ClipboardChanged
 }
 
 /// An event with the frame that it was aimed at.
@@ -121,6 +123,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
         .Paste { text } => user.type_in(.Paste { text }, time),
         .Preedit { text, selection, replaces } => user.type_in(.Preedit { text, selection, replaces }, time),
         .EndPreedit => user.type_in(.EndPreedit, time),
+        .ClipboardChanged => user.steps.push(.ClipboardChanged),
         .Edit(edit) => user.type_in(.Edit(edit), time),
         .Wheel { .. } => {}
     }
@@ -289,11 +292,14 @@ priv fn Interaction.drop_preedits(mut user: Interaction) {
     user.steps.retain { step => !(step is .Type { typed: .Preedit { .. }, .. }) }
 }
 
-/// The window read the clipboard when the pastes came, and what was cut or copied before them was not there yet.
-priv fn Interaction.paste_instead(mut user: Interaction, copied: str) {
+/// The window read the clipboard when the pastes came, and what was cut or copied before them was not there yet. Returns
+/// whether it should be there now. Not if somebody else wrote to the clipboard since: then the later pastes have that.
+priv fn Interaction.paste_instead(mut user: Interaction, copied: str) -> bool {
     for step in mut user.steps {
+        if step is .ClipboardChanged { return false }
         if step is .Type { typed: .Paste { .. }, to, time } { step = .Type { typed: .Paste { text: copied.clone() }, to, time } }
     }
+    true
 }
 
 priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u64> {
@@ -339,7 +345,9 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
                 _ => return false,
             }
             let _ = user.steps.try_remove(0)
-            if typed is .Edit(.Copy) | .Edit(.Cut) && fields.copied is .Some(text) { user.paste_instead(text) }
+            if typed is .Edit(.Copy) | .Edit(.Cut) && fields.copied is .Some(text) {
+                if !user.paste_instead(text) { fields.copied = .None }
+            }
         }
         .KeyDown(event) => {
             let (key, mods, time) = if event.input is .Key { key, mods, .. } { (key.clone(), mods, event.time) } else { ("", 0u32, event.time) }
@@ -376,6 +384,7 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
             // The key has done its work, and must not type into the next field.
             user.gives_up = true
         }
+        .ClipboardChanged => { let _ = user.steps.try_remove(0) }
         .WindowFocus { is_gained, time } => {
             let kind = if is_gained { breact.wire.FOCUS_WINDOW_GAINED } else { breact.wire.FOCUS_WINDOW_LOST }
             let event = Outgoing { epoch: epoch_at(lane, at, user.mount), time, target: user.focus, input: .Focus { related: breact.wire.NULL_NODE_ID, kind } }

@@ -169,11 +169,6 @@ test "a selection over lines is as high as they are, and shows the line ends" {
         shown.editor.select(0, 2)
         shown.update()
         assert shown.says()[0] == "box 0 0 16 24 80bcff99" && shown.says()[1].starts_with("text")
-        // Chromium shows a space after a line that wraps between two letters too.
-        let narrow = show("abcdefgh", true, 40_000, 90_000)
-        narrow.editor.select(0, 7)
-        narrow.update()
-        assert [(box.rect.x, box.rect.width) for item in narrow.scene().items if item is .Box(box)] == [(0i32, 40_000i32), (0, 16_000), (40_000, 8_000)]
         // A space of 8.3 px goes up to the next device px.
         shown.look.span.space = 8_300
         shown.editor.select(0, 3)
@@ -181,6 +176,48 @@ test "a selection over lines is as high as they are, and shows the line ends" {
             shown.look.span.device_px = device_px
             shown.update()
             assert [box.rect.width for item in shown.scene().items if item is .Box(box)] == [16_000, width]
+        }
+    }
+}
+
+test "where a line wraps, a selection shows a space only if it goes on, as in Chromium 161" {
+    provide { breact.text.Shaper.Fixed } {
+        // The width of the first line, and what is selected in the next one. A line has room for five letters.
+        for item in [
+            ("abcdefgh", 4u64, 32i32, 0i32),
+            ("abcdefgh", 5, 40, 0),
+            ("abcdefgh", 6, 48, 8),
+            // At a space.
+            ("abc defg", 4, 32, 0),
+            ("abc defg", 5, 40, 8),
+            // The space sticks out of the line.
+            ("abcde fg", 5, 40, 0),
+            ("abcde fg", 6, 48, 0),
+            ("abcde fg", 7, 56, 8),
+            // A line end counts as soon as it is selected.
+            ("abcde\nfg", 5, 40, 0),
+            ("abcde\nfg", 6, 48, 0),
+            ("abcde\nfg", 7, 48, 8),
+            // From right to left. Each letter has two bytes.
+            ("אבגדהוז", 10, 40, 0),
+            ("אבגדהוז", 12, 40, 8),
+            ("abאבגדה", 8, 40, 0),
+            ("abאבגדה", 10, 40, 8),
+            ("אב\nגד", 4, 16, 0),
+            ("אב\nגד", 5, 24, 0),
+            // Digits after such letters run to the right.
+            ("אב12345", 7, 40, 0),
+            ("אב12345", 8, 48, 8),
+            ("אבגד123", 9, 40, 0),
+            ("אבגד123", 10, 48, 8),
+        ] {
+            let (text, to, first, second) = item
+            let shown = show(text, true, 40_000, 90_000)
+            shown.editor.select(0, to)
+            shown.update()
+            let widths = [0i32, 0]
+            for each in shown.scene().items { if each is .Box(box) { widths[if box.rect.y == 0 { 0u64 } else { 1 }] += box.rect.width / 1_000 } }
+            assert widths == [first, second]
         }
     }
 }
