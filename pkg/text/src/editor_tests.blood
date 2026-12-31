@@ -489,16 +489,98 @@ test "dragging ends a composition" {
     }
 }
 
-test "a caret inside of a character goes back to its start" {
+test "a caret is never set inside of a character, and a selection takes whole ones" {
     provide { Shaper.Fixed } {
-        let desk = desk_of("x|", true)
-        desk.editor.set_text("xe\u{301}y")
+        let desk = desk_of("ae\u{301}x|", false)
         desk.editor.select(2, 2)
-        desk.go(.Back, false)
-        assert desk.editor.caret.at == 1
+        assert desk.shown() == "a|e\u{301}x"
+        desk.delete(.Back)
+        assert desk.shown() == "|e\u{301}x" && desk.editor.undo()
         desk.editor.select(2, 2)
-        desk.go(.Forward, false)
-        assert desk.editor.caret.at == 4
+        desk.editor.insert("Z", .None)
+        assert desk.shown() == "aZ|e\u{301}x"
+        // Both ends go outward, in both directions.
+        let other = desk_of("ae\u{301}o\u{301}x|", false)
+        other.editor.select(2, 5)
+        assert other.shown() == "a[e\u{301}o\u{301}|x"
+        other.editor.select(5, 2)
+        assert other.shown() == "a|e\u{301}o\u{301}[x"
+        other.editor.select(0, 2)
+        assert other.shown() == "[ae\u{301}|o\u{301}x"
+        other.delete(.Back)
+        assert other.shown() == "|o\u{301}x"
+        // The halves of a flag are counted from the start of the line.
+        let flags = desk_of("\u{1F1FA}\u{1F1F8}\u{1F1E9}\u{1F1EA}\n\u{1F1FA}|", true)
+        flags.editor.select(12, 12)
+        assert flags.shown() == "\u{1F1FA}\u{1F1F8}|\u{1F1E9}\u{1F1EA}\n\u{1F1FA}"
+        flags.editor.select(17, 17)
+        assert flags.editor.caret.at == 17
+    }
+}
+
+test "an edit that joins what is around it leaves the caret before that character" {
+    provide { Shaper.Fixed } {
+        // A letter before a mark that stood alone.
+        let desk = desk_of("|\u{301}x", false)
+        desk.editor.insert("a", .None)
+        assert desk.shown() == "|a\u{301}x"
+        assert desk.editor.undo() && desk.shown() == "|\u{301}x"
+        assert desk.editor.redo() && desk.shown() == "|a\u{301}x"
+        desk.editor.insert("b", .None)
+        assert desk.shown() == "b|a\u{301}x"
+        // What stood between two Korean letters or two halves of a flag.
+        for (first, second) in [("\u{1100}", "\u{1161}"), ("\u{1F1FA}", "\u{1F1F8}")] {
+            for motion in [Motion.Back, Motion.Forward] {
+                let between = desk_of(if motion == .Back { "z${first}x|${second}y" } else { "z$first|x${second}y" }, false)
+                between.delete(motion)
+                assert between.shown() == "z|$first${second}y"
+                assert between.editor.undo() && between.editor.text == "z${first}x${second}y"
+                assert between.editor.redo() && between.shown() == "z|$first${second}y"
+                between.editor.insert("Z", .None)
+                assert between.shown() == "zZ|$first${second}y"
+            }
+        }
+    }
+}
+
+test "what is composed before a mark joins it, and the caret goes before both" {
+    let desk = desk_of("|\u{301}x", false)
+    desk.editor.compose("k", 1, 1, .None)
+    assert desk.shown() == "|k\u{301}x" && desk.editor.marked == .Some((0, 1))
+    desk.editor.compose("ka", 2, 2, .None)
+    assert desk.shown() == "k|a\u{301}x" && desk.editor.marked == .Some((0, 2))
+    desk.editor.stop_composing()
+    assert desk.shown() == "k|a\u{301}x"
+    // The input method's own caret and selection.
+    let own = desk_of("a|x", false)
+    own.editor.compose("e\u{301}o", 1, 1, .None)
+    assert own.shown() == "a|e\u{301}ox"
+    own.editor.compose("e\u{301}o", 1, 3, .None)
+    assert own.shown() == "a[e\u{301}|ox"
+    own.editor.compose("k", 9, 9, .None)
+    assert own.shown() == "ak|x"
+}
+
+test "words end between characters, also where UAX 29 ends one inside" {
+    provide { Shaper.Fixed } {
+        // An Arabic number sign and what comes after it are one character.
+        assert moved("a \u{600}\u{65E5}|", .WordLeft, false) == "a |\u{600}\u{65E5}" && deleted("a \u{600}\u{65E5}|", .WordLeft) == "a |"
+        assert moved("|a\u{600}\u{1F1FA}", .WordRight, false) == "a\u{600}\u{1F1FA}|"
+        assert deleted("|a\u{600}\u{1F1FA}", .WordRight) == "|"
+        let desk = desk_of("a\u{600}\u{1F1FA}|", false)
+        desk.press(1, 10, 2, false)
+        assert desk.shown() == "[a\u{600}\u{1F1FA}|"
+    }
+}
+
+test "a motion to the edge of a line that changes nothing leaves the end that moves" {
+    provide { Shaper.Fixed } {
+        for (before, motion) in [("ab |cd[", Motion.LineRight), ("ab |cd[\nef", .LineEnd), ("a|b\n[cd", .LineRight)] {
+            assert moved(before, motion, true) == before
+        }
+        for motion in [Motion.LineLeft, .LineStart] { assert moved("ab\n[cd| ef", motion, true) == "ab\n[cd| ef" }
+        // To the edge of a paragraph, the end there goes on.
+        assert moved("ab |cd[\nef", .ParagraphEnd, true) == "ab [cd|\nef"
     }
 }
 
@@ -761,9 +843,10 @@ priv fn check_random_edits(seed: u64) {
                         let end = from
                         while end > 0 && plain.text[end - 1] != 10 { end -= 1 }
                         desk.go(.LineStart, extends)
-                        // With shift it only grows, at its start.
-                        if extends { plain.anchor = to }
-                        moves_to = .Some(end)
+                        // With shift it only grows, at its start. If it cannot, the end that moved before goes on.
+                        let stays = extends && from != to && end == from
+                        if extends && !stays { plain.anchor = to }
+                        moves_to = .Some(if stays { plain.caret } else { end })
                     }
                     _ => {
                         desk.press((random / 300 % 12).to_i64() * 8, (random / 5_000 % 4).to_i64() * 20, 1, false)
@@ -798,5 +881,60 @@ priv fn check_random_edits(seed: u64) {
             assert desk.editor.text == last
         }
         assert edits == 600
+    }
+}
+
+/// Whether an offset is not inside of a character, seen from the start of the text.
+priv fn is_edge(text: str, at: u64) -> bool {
+    let clusters = Clusters {}
+    let next: u64 = 0
+    while next < at {
+        let char = std.text.decode_char(text, next)
+        let _ = starts_cluster(mut clusters, properties(char.c), next == 0)
+        next += char.len
+    }
+    next == at && (at == text.len() || at == 0 || starts_cluster(mut clusters, properties(std.text.decode_char(text, at).c), false))
+}
+
+test "whatever is done, a caret and a selection never end inside of a character, part 1" { check_edges(17) }
+test "whatever is done, a caret and a selection never end inside of a character, part 2" { check_edges(40_009) }
+test "whatever is done, a caret and a selection never end inside of a character, part 3" { check_edges(8_000_003) }
+
+/// Texts of parts that join with what stands beside them: marks, halves of flags, Korean letters, emoji and a joiner.
+priv fn check_edges(seed: u64) needs { std.test.Asserts } {
+    let parts = ["a", " ", "\n", "\u{301}", "\u{301}", "\u{1F1FA}", "\u{1100}", "\u{1161}", "\u{1F469}", "\u{200D}", "\u{600}", "\u{5D0}"]
+    let motions: [Motion; 20] = [
+        .Left, .Right, .Back, .Forward, .Up, .Down, .WordLeft, .WordRight, .WordBack, .WordForward, .LineLeft, .LineRight, .LineStart, .LineEnd,
+        .ParagraphStart, .ParagraphEnd, .TextStart, .TextEnd, .ParagraphBack, .ParagraphForward,
+    ]
+    provide { Shaper.Fixed } {
+        let random = seed
+        for _ in 0..40 {
+            let desk = desk_of("|", true)
+            desk.width = 36_000
+            let did = ""
+            for _ in 0..40 {
+                random = random * 48_271 % 2_147_483_647
+                let (kind, a, b) = (random % 12, random / 12 % 61, random / 1_000 % 67)
+                let part = parts[a % 12]
+                let (x, y) = ((b % 6).to_i64() * 8, (a % 5).to_i64() * 20)
+                match kind {
+                    0 | 1 | 2 => desk.editor.insert(part, .None)
+                    3 | 4 => desk.delete(motions[a % 20])
+                    5 | 6 => desk.go(motions[a % 20], b % 2 == 0)
+                    7 => desk.editor.select(a % (desk.editor.text.len() + 1), b % (desk.editor.text.len() + 1))
+                    8 => desk.editor.compose("$part${parts[b % 12]}", a % 5, b % 5, .None)
+                    9 => if a % 2 == 0 { desk.editor.stop_composing() } else { let _ = desk.editor.undo() }
+                    10 => { let _ = desk.editor.redo() }
+                    _ => {
+                        desk.press(x, y, (a % 3).to_u32() + 1, b % 4 == 0)
+                        if b % 2 == 0 { desk.drag(y / 2, x) }
+                    }
+                }
+                did = "$kind $a $b"
+                let (text, anchor, at) = (desk.editor.text.clone(), desk.editor.anchor, desk.editor.caret.at)
+                if !is_edge(text, anchor) || !is_edge(text, at) { std.test.fail_msg("after $did: $anchor and $at in $text") }
+            }
+        }
     }
 }

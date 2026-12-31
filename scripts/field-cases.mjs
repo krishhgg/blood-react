@@ -9,6 +9,7 @@
  *
  *   ["insertText", TEXT]
  *   ["setMarkedText", TEXT, FROM, TO]   what an input method shows, with its own selection
+ *   ["select", FROM, TO]                a program sets the selection
  *   ["unmarkText"], ["selectAll"], ["undo"], ["redo"]
  *   ["word", AT], ["paragraph", AT]     a double and a triple click on a character
  */
@@ -132,6 +133,22 @@ function casesByHand() {
   add('columns, a selection that ends', 'abcdefgh|\nij\nklmnopqrs', [extending('moveDown:'), extending('moveDown:'), 'moveUp:', 'moveUp:']);
   add('columns, at the edge of the text', 'abcdefgh\nijk|', ['moveDown:', 'moveUp:', 'moveUp:', 'moveDown:']);
   add('columns, back from the edge', 'abcdefg|h\nijk', ['moveDown:', 'moveDown:', 'moveUp:']);
+  // A caret never stands inside of a character, also when an edit joins what is around it: marks, Korean letters, flags and emoji.
+  const mark = '\u0301';
+  add('a caret that is set inside of a character', `ae${mark}x|`, [['select', 2, 2], 'deleteBackward:', ['undo'], ['select', 2, 2], ['insertText', 'Z']]);
+  add('a selection that starts inside of a character', `|ae${mark}o${mark}x`, [['select', 2, 4], ['select', 2, 3], ['insertText', 'Z']]);
+  add('a selection that ends inside of a character', `ae${mark}x|`, [['select', 0, 2], ['insertText', 'Z']]);
+  add('typing before a mark', `|${mark}x`, [...typed('ab'), 'moveRight:', 'moveLeft:', 'moveLeft:', 'deleteForward:']);
+  add('undo typing before a mark', `|${mark}x`, [...typed('a'), ['undo'], ['redo'], ...typed('b')]);
+  for (const [name, first, second] of [['Korean letters', '\u1100', '\u1161'], ['halves of a flag', '\u{1F1FA}', '\u{1F1F8}'], ['a joiner and an emoji', '\u{1F469}\u200D', '\u{1F467}']]) {
+    add(`deleting between ${name}`, `z${first}x|${second}y`, ['deleteBackward:', ['insertText', 'Z'], 'deleteBackward:', 'deleteForward:']);
+    add(`deleting forward between ${name}`, `z${first}|x${second}y`, ['deleteForward:', 'moveRight:', 'deleteBackward:']);
+    add(`deleting a selection between ${name}`, `z${first}[xy|${second}y`, ['deleteBackward:', 'deleteBackward:']);
+  }
+  add('a composition before a mark', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['insertText', 'c'], ...typed('d')]);
+  add('a composition before a mark that ends', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['unmarkText'], 'moveRight:']);
+  add('a composition before a mark that is given up', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ...typed('d')]);
+  add('a caret inside of a character of a composition', 'a|x', [['setMarkedText', `e${mark}o`, 1, 1], ['setMarkedText', `e${mark}o`, 1, 2], ['unmarkText']]);
   return cases;
 }
 

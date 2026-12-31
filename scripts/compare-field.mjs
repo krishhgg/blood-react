@@ -32,10 +32,14 @@ const ON_PURPOSE = [
   ['the TextKits differ in paragraphs, and ours takes no line end and stops where the selection started', [
     'a selection to the left, moveParagraphForwardAndModifySelection:', 'paragraphs Forward, ab\nc|d\n\nef[ gh\nij',
   ]],
-  ['a motion to an edge only makes a selection larger, which TextKit 2 does not always do, and the end at that edge moves next, where TextKit 1 can move the other one', [
-    'wrapped, line ends, extending', 'random 16', 'random 103', 'random 248', 'random 329', 'random 353',
+  ['a motion to an edge never makes a selection smaller, as TextKit 2 does, and the end that it moved goes on, where TextKit 1 can move the other one', [
+    'random 16', 'random 103', 'random 248', 'random 353',
   ]],
-  ['a selection that shrinks to nothing goes on from there, and the Mac still knows its other end', ['random 352']],
+  ['down goes one line on from the end of a wrapped line, where TextKit 2 goes on two, and TextKit 1 moves the other end after the next motion to an edge', ['wrapped, line ends, extending']],
+  ['by words a selection first shrinks to nothing and goes on from there, where TextKit 2 goes past that, and TextKit 1 still knows the other end', ['random 352']],
+  ['a selection takes whole characters at both ends, where the Mac lets one that starts at an edge end inside of a character and then takes that apart', [
+    'a selection that ends inside of a character',
+  ]],
 ];
 
 const MOTIONS = {
