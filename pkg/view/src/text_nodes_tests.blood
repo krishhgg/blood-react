@@ -103,6 +103,20 @@ priv fn Texted.commit(mut page: Texted, ops: Edits) needs { breact.text.Shaper }
     page.tree.clear_changes()
 }
 
+priv fn Texted.take_out(mut page: Texted, parent: u32, index: u32) needs { breact.text.Shaper } {
+    let ops = Edits {}
+    ops.start(breact.wire.OP_REMOVE_CHILD, parent)
+    ops.id(index)
+    page.commit(ops)
+}
+
+/// As the last child.
+priv fn Texted.put_back(mut page: Texted, parent: u32, index: u32) needs { breact.text.Shaper } {
+    let ops = Edits {}
+    ops.place(breact.wire.OP_INSERT_BEFORE, parent, index, 0)
+    page.commit(ops)
+}
+
 priv fn Texted.at(page: Texted, index: u32) -> u32 { page.tree.position(breact.wire.NodeId { index, gen: 1 }) ?? breact.core.NONE }
 
 /// The indices of nodes.
@@ -458,12 +472,118 @@ test "a field has the size of its font, whatever it is given" {
     }
 }
 
+test "a text that changed while it was out of the tree is the new one when it is back" {
+    provide { breact.text.Shaper.Fixed } {
+        // A string alone, and one in a span.
+        for top in [2u32, 3] {
+            let page = new_texted()
+            let ops = Edits {}
+            ops.add(0, 1, VIEW, "")
+            if top == 3 { ops.add(1, 3, SPAN, "") }
+            ops.add(if top == 3 { 3 } else { 1 }, 2, TEXT, "aa")
+            page.commit(ops)
+            assert page.boxes(1) == [16_000]
+            page.take_out(1, top)
+            let text = Edits {}
+            text.text(2, "aaa aaa")
+            page.commit(text)
+            page.put_back(1, top)
+            assert page.boxes(1) == [56_000]
+            // The container can change too.
+            page.take_out(1, top)
+            let clamped = Edits {}
+            clamped.style(1, breact.wire.STYLE_PROP_MAX_LINES, .Some(.Int32(1)))
+            page.commit(clamped)
+            page.put_back(1, top)
+            assert page.texts.measure(page.at(top), .Width(30_000)) is .Ready { height: 20_000, .. }
+            // One that did not change is not made again.
+            page.take_out(1, top)
+            page.put_back(1, top)
+            assert page.boxes(1) == [56_000] && page.texts.changed().is_empty()
+        }
+    }
+}
+
+test "nothing is kept of a field that is deleted" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, breact.wire.NODE_KIND_INPUT, "")
+        page.commit(ops)
+        assert page.texts.field_span(page.at(1)) is .Some(_)
+        let gone = Edits {}
+        gone.start(breact.wire.OP_DELETE_SUBTREE, 1)
+        page.commit(gone)
+        assert page.texts.kept.is_empty()
+    }
+}
+
+test "a span with a display that it inherits is what its parent is" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let inherit = Edits {}
+        inherit.style(3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.KEYWORD_INHERIT)))
+        page.commit(inherit)
+        assert page.boxes(1) == [16_000, -1, 16_000]
+        // A span in a span, which is no block itself.
+        let inner = Edits {}
+        inner.style(3, breact.wire.STYLE_PROP_DISPLAY, .None)
+        inner.add(3, 6, SPAN, "")
+        inner.add(6, 7, TEXT, "gh")
+        inner.style(6, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.KEYWORD_INHERIT)))
+        page.commit(inner)
+        assert page.boxes(1) == [80_000]
+        // Now the outer one has a box in it, and only its display changes.
+        let split = Edits {}
+        split.add(3, 8, VIEW, "")
+        page.commit(split)
+        assert page.boxes(3) == [32_000, -1]
+        let block = Edits {}
+        block.style(3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_BLOCK)))
+        page.commit(block)
+        assert page.boxes(3) == [16_000, -1, -1]
+        let initial = Edits {}
+        initial.style(3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.KEYWORD_INITIAL)))
+        page.commit(initial)
+        assert page.boxes(3) == [32_000, -1]
+    }
+}
+
+test "a box in nested spans is there, and they are one text again without it" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let ops = Edits {}
+        ops.add(3, 6, SPAN, "")
+        ops.add(6, 7, SPAN, "")
+        page.commit(ops)
+        assert page.boxes(1) == [64_000]
+        let box = Edits {}
+        box.add(7, 8, VIEW, "")
+        page.commit(box)
+        assert page.boxes(1) == [16_000, -1, 16_000] && page.boxes(3) == [16_000, -1] && page.boxes(6) == [-1] && page.boxes(7) == [-1]
+        page.take_out(7, 8)
+        assert page.boxes(1) == [64_000]
+        page.put_back(7, 8)
+        assert page.boxes(1) == [16_000, -1, 16_000]
+    }
+}
+
+/// Whether a node is in the tree and nothing above it is hidden.
+priv fn Texted.can_show(page: Texted, at: u32) -> bool {
+    let above = at
+    while above != breact.core.NONE && page.styles.layout(above).display != .None {
+        if above == breact.core.ROOT { return true }
+        above = page.tree.parent_at(above)
+    }
+    false
+}
+
 /// Everything that layout and drawing see of the texts.
 priv fn Texted.shown(mut page: Texted, count: u32) -> str {
     let all = ""
     for index in 0..=count {
         let at = page.tree.position(if index == 0 { breact.wire.NULL_NODE_ID } else { breact.wire.NodeId { index, gen: 1 } }) ?? breact.core.NONE
-        if at == breact.core.NONE || page.styles.layout(at).display == .None { continue }
+        if at == breact.core.NONE || !page.can_show(at) { continue }
         if page.texts.is_text(at) { all.push("[$index ${page.drawn(index, 60_000)}]") }
         else if page.texts.is_passed(at) { all.push("[$index passed]") }
     }
@@ -482,9 +602,10 @@ test "texts stay right through random commits" {
             let whole = breact.core.Tree.new()
             let parents: Vec<u32> = [0]
             let kinds: Vec<u8> = [VIEW]
+            let outs: Vec<bool> = [false]
             for seq in 1u64..=60 {
                 let ops = Edits {}
-                for _ in 0..1 + random.below(3) { change_something(mut random, mut ops, mut parents, mut kinds) }
+                for _ in 0..1 + random.below(3) { change_something(mut random, mut ops, mut parents, mut kinds, mut outs) }
                 page.commit(ops)
                 ops.apply_to(mut whole, seq)
                 let fresh = Texted { tree: whole, styles: Styles.new(1_000), texts: Texts.new() }
@@ -500,49 +621,63 @@ test "texts stay right through random commits" {
     }
 }
 
-/// `parents` and `kinds` are by index. A node is never deleted, but it can be taken out and put back.
-priv fn change_something(mut random: Dice, mut ops: Edits, mut parents: Vec<u32>, mut kinds: Vec<u8>) {
+/// `parents`, `kinds` and `outs` are by index. A node is never deleted, but it can be taken out and put back.
+priv fn change_something(mut random: Dice, mut ops: Edits, mut parents: Vec<u32>, mut kinds: Vec<u8>, mut outs: Vec<bool>) {
     let words: [str; 6] = ["ab", " cd", "ef gh ", " ", "", "i\u{5D0}\u{5D1} k"]
     let count = parents.len()
     let one = random.below(count)
-    let choice = random.below(10)
+    let choice = random.below(12)
     if one == 0 || (choice < 4 && count < 24) {
         let kind = [VIEW, TEXT, TEXT, SPAN, SPAN][random.below(5)]
         let parent = random.below(count)
         while kinds[parent] == TEXT { parent = parents[parent].to_u64() }
         ops.create(count.to_u32(), kind)
         if kind == TEXT { ops.text(count.to_u32(), words[random.below(6)]) }
-        ops.place(breact.wire.OP_INSERT_BEFORE, parent.to_u32(), count.to_u32(), first_of(parents, parent.to_u32(), random.below(2) == 0))
+        ops.place(breact.wire.OP_INSERT_BEFORE, parent.to_u32(), count.to_u32(), first_of(parents, outs, parent.to_u32(), random.below(2) == 0))
         parents.push(parent.to_u32())
         kinds.push(kind)
+        outs.push(false)
     } else if choice < 6 && kinds[one] == TEXT {
         ops.text(one.to_u32(), words[random.below(6)])
     } else if choice < 7 {
         // To the end or the start of its parent.
-        let before = first_of(parents, parents[one], random.below(2) == 0)
-        if before != one.to_u32() { ops.place(breact.wire.OP_MOVE_BEFORE, parents[one], one.to_u32(), before) }
+        let before = first_of(parents, outs, parents[one], random.below(2) == 0)
+        if before != one.to_u32() && !outs[one] { ops.place(breact.wire.OP_MOVE_BEFORE, parents[one], one.to_u32(), before) }
     } else if choice < 8 {
         ops.hide(one.to_u32(), random.below(2) == 0)
+    } else if choice >= 10 {
+        if outs[one] {
+            ops.place(breact.wire.OP_INSERT_BEFORE, parents[one], one.to_u32(), first_of(parents, outs, parents[one], random.below(2) == 0))
+        } else {
+            ops.start(breact.wire.OP_REMOVE_CHILD, parents[one])
+            ops.id(one.to_u32())
+        }
+        outs[one] = !outs[one]
     } else if kinds[one] != TEXT {
-        let styles: [(u16, breact.core.StyleValue); 8] = [
+        let styles: [(u16, breact.core.StyleValue); 13] = [
+            (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.KEYWORD_INHERIT)),
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_FLEX)),
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_BLOCK)),
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_NONE)),
             (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.POSITION_ABSOLUTE)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.POSITION_FIXED)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Int32(2)),
             (breact.wire.STYLE_PROP_FONT_SIZE, .MilliPx(20_000)),
             (breact.wire.STYLE_PROP_WHITE_SPACE, .Enum(breact.style.WHITE_SPACE_PRE)),
             (breact.wire.STYLE_PROP_TEXT_ALIGN, .Enum(breact.style.TEXT_ALIGN_CENTER)),
             (breact.wire.STYLE_PROP_MAX_LINES, .Int32(1)),
         ]
-        let item = styles[random.below(8)].clone()
+        let item = styles[random.below(13)].clone()
         ops.style(one.to_u32(), item.0, if random.below(3) == 0 { .None } else { .Some(item.1) })
     }
 }
 
-/// Some child of a parent, or 0 for its end.
-priv fn first_of(parents: [u32], parent: u32, at_end: bool) -> u32 {
+/// Some child of a parent that is in it, or 0 for its end.
+priv fn first_of(parents: [u32], outs: [bool], parent: u32, at_end: bool) -> u32 {
     if at_end { return 0 }
-    for i in 1..parents.len() { if parents[i] == parent { return i.to_u32() } }
+    for i in 1..parents.len() { if parents[i] == parent && !outs[i] { return i.to_u32() } }
     0
 }
 

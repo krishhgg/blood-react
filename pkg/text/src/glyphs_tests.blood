@@ -134,6 +134,20 @@ test "ligatures and marks" {
     }
 }
 
+test "a long word is cut before a ligature and not inside of it" {
+    provide { Shaper.Joining } {
+        let words = Words.new()
+        let span = Shaper.span(0)
+        // `a` and one half of `fi` would fit.
+        let layout = FieldLayout.new(mut words, "afib", span, .Left, true, 18_000)
+        assert lines_of(layout, "afib") == "a|fi|b"
+        assert glyph_places(layout.paragraph, 18_000, .Left, .Clip, .None).contains("f1,")
+        // One that is wider than a line stays whole.
+        let narrow = FieldLayout.new(mut words, "fia", span, .Left, true, 12_000)
+        assert lines_of(narrow, "fia") == "fi|a"
+    }
+}
+
 test "a word is shaped once, and an old one keeps its glyphs" {
     provide { Shaper.Fixed } {
         let words = Words.new()

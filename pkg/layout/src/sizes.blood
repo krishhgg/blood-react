@@ -138,13 +138,13 @@ priv fn content_widths_if<S: Source>(
     content_widths(mut layout, source, at, known, containing) ?? (0i64, 0i64)
 }
 
-/// The width that an image gets from its height. If the height is not known, it is the one of the image
-/// within the limits (CSS 2, 10.4). `ends` are padding and border.
+/// The width that an image gets from its height within the limits (CSS 2, 10.4). Without a height, and where a limit
+/// asks for the content, it is the height of the image itself. `ends` are padding and border.
 priv fn image_width(own: (i64, i64), height: Option<i64>, limits: Limits, ends: i64) -> i64 {
     let (width, natural) = own
     if width == 0 || natural == 0 { return width }
-    let size = height ?? natural + ends
-    std.num.max(clamp_height(limits, size, size) - ends, 0) * width / natural
+    let content = natural + ends
+    std.num.max(clamp_height(limits, height ?? content, content) - ends, 0) * width / natural
 }
 
 priv fn image_height(own: (i64, i64), width: i64) -> i64 {
@@ -210,16 +210,19 @@ priv fn contributed_widths<S: Source>(mut layout: Layout, source: S, at: u32, kn
     let style = source.style(at)
     let sides = edges(style, LEFT, RIGHT, 0)
     let around = margins(style, LEFT, RIGHT, 0)
-    let needs = !(style.width is .Px(_)) || needs_widths(style) || layout.asks_all
-    let (min, max) = content_widths_if(mut layout, source, needs, at, known, 0)
+    let needs = !(style.width is .Px(_)) || needs_widths(style)
+    let follows = layout.follows_height
+    let (min, max) = content_widths_if(mut layout, source, needs || layout.asks_all, at, known, 0)
+    // What is only asked early makes no difference.
+    if !needs { layout.follows_height = follows }
     let content = Content { min: min + sides, max: max + sides, space: LARGEST }
     (narrow_width(style, content, sides, source.kind(at)) + around, block_child_width(style, content, content.max, sides) + around)
 }
 
 /// What a box adds to the smallest width. An image with a percentage can become as small as its container
-/// (Sizing 5.2.2).
+/// (Sizing 5.2.2), but not in Chromium if its smallest width asks for the content.
 priv fn narrow_width(style: Style, content: Content, sides: i64, kind: Kind) -> i64 {
-    let shrinks = kind == .Image && (style.width is .Percent(_) || style.max_width is .Percent(_))
+    let shrinks = kind == .Image && !asks_content(style.min_width) && (style.width is .Percent(_) || style.max_width is .Percent(_))
     if !shrinks { return block_child_width(style, content, content.min, sides) }
     std.num.max(known_width(style.min_width, content, content.min) ?? 0, sides)
 }

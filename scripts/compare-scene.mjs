@@ -31,35 +31,46 @@ function randomPage(seed) {
   const random = randomFrom(seed);
   const { below, chance, pick } = random;
   const boxes = [];
-  const length = () => 20 * (1 + below(9));
-  const add = (depth, parent, stickies) => {
+  const length = () => 10 + below(171);
+  // `around` says what the boxes around are, as far as it counts for this one.
+  const add = (depth, parent, around) => {
     const isLeaf = depth > 4 || chance(0.35);
     // See `layout-engine.md` for three sticky boxes in each other.
-    const position = chance(0.5) ? 0 : 1 + below(stickies < 2 ? 4 : 3);
+    const position = chance(0.5) ? 0 : 1 + below(around.stickies < 2 && !around.isHalf ? 4 : 3);
+    const display = chance(0.04) ? 0 : pick([1, 1, 1, 2, 3]);
+    const isInLine = around.isInLine || DISPLAY[display] === 'inline-block';
     let [across, down] = chance(0.65) ? [0, 0] : [below(5), below(5)];
-    // As the contract resolves them: next to an axis that scrolls, `visible` is `auto` and `clip` is `hidden`.
-    if ([1, 3, 4].includes(down)) across = [4, 1, 1, 3, 4][across];
-    if ([1, 3, 4].includes(across)) down = [4, 1, 1, 3, 4][down];
+    // As the contract resolves them: next to an axis that scrolls, `visible` is `auto`, and `clip` stays.
+    if (across === 0 && [1, 3, 4].includes(down)) across = 4;
+    if (down === 0 && [1, 3, 4].includes(across)) down = 4;
+    // Where a box scrolls on one axis and clips on the other, Chromium takes each axis of its own: a sticky box in it
+    // can stick to two boxes, and only one that scrolls down stands on its bottom edge in a row. Layout does neither.
+    if (isInLine && down === 2 && across !== 0 && across !== 2) down = 1;
+    const isHalf = around.isHalf || (across !== 0 && down !== 0 && (across === 2) !== (down === 2));
     // How far one can scroll differs if a box is all left of the page, so there is none.
-    const inset = () => (position === 0 || chance(0.3) ? AUTO : 10 * (below(18) - 1));
+    const inset = () => (position === 0 || chance(0.3) ? AUTO : below(171) - 10);
     // A scene has no round corners between borders of different widths, or where only one axis clips.
     const [borderA, radius] = [chance(0.8) ? 0 : 10, chance(0.75) || (across === 0) !== (down === 0) ? 0 : pick([10, 30, 1000])];
     const box = {
-      depth, display: chance(0.04) ? 0 : pick([1, 1, 1, 2, 3]), position,
+      depth, display, position,
       z: chance(0.65) ? AUTO : below(5) - 2, opacity: chance(0.85) ? 100 : 50,
       isVisible: chance(0.1) ? 0 : parent?.isVisible ?? 1, isHit: chance(0.1) ? 0 : parent?.isHit ?? 1,
       across, down, width: isLeaf || chance(0.7) ? length() : AUTO, height: isLeaf || chance(0.5) ? length() : AUTO,
-      marginTop: chance(0.7) ? 0 : 10 * (below(8) - 5), marginLeft: chance(0.7) ? 0 : 10 * (below(6) - 1),
+      marginTop: chance(0.7) ? 0 : below(71) - 50, marginLeft: chance(0.7) ? 0 : below(51) - 10,
       top: inset(), left: inset(), borderA, borderB: radius > 0 ? borderA : chance(0.8) ? 0 : 20,
-      radius, scrollX: 10 * below(12), scrollY: 10 * below(12),
+      radius, scrollX: below(111), scrollY: below(111),
     };
     boxes.push(box);
     // Chromium finds a box that has lines also outside of its round corners.
     if (parent && DISPLAY[box.display] === 'inline-block') parent.radius = 0;
-    if (!isLeaf) for (let i = below(4) + (depth === 1 ? 1 : 0); i > 0 && boxes.length < 14; i--) add(depth + 1, box, stickies + (position === 4 ? 1 : 0));
+    if (!isLeaf) for (let i = below(4) + (depth === 1 ? 1 : 0); i > 0 && boxes.length < 14; i--) add(depth + 1, box, { stickies: around.stickies + (position === 4 ? 1 : 0), isHalf, isInLine });
+    // Chromium counts an empty `relative` box for how far one can scroll where it would be without its insets, and
+    // layout does not. So there is none.
+    const isInFlow = (each) => each.depth === depth + 1 && each.display !== 0 && each.position !== 2 && each.position !== 3;
+    if (position === 1 && box.height === AUTO && !boxes.slice(boxes.indexOf(box)).some(isInFlow)) box.height = length();
   };
-  const scroll = { x: chance(0.5) ? 0 : 10 * below(20), y: chance(0.5) ? 0 : 10 * below(20) };
-  for (let i = 1 + below(4); i > 0; i--) add(1, null, 0);
+  const scroll = { x: chance(0.5) ? 0 : below(191), y: chance(0.5) ? 0 : below(191) };
+  for (let i = 1 + below(4); i > 0; i--) add(1, null, { stickies: 0, isHalf: false, isInLine: false });
   return { scroll, boxes };
 }
 
@@ -80,8 +91,8 @@ function isBeyondGroups({ boxes }) {
       if (above.across !== 0 || above.down !== 0) cuts = true;
       if (above.opacity < 100) fades = true;
     }
-    // The window scrolls too.
-    return fades;
+    // Without anything on the way that cuts it off, the box stands there in both.
+    return fades && cuts;
   });
 }
 

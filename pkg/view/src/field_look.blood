@@ -242,13 +242,16 @@ priv fn clip_of(rect: breact.scene.Rect, padding: [i32; 4], is_multiline: bool) 
     breact.scene.Rect { x: rect.x - left, y: rect.y - padding[0], width: rect.width + left + right, height: rect.height + padding[0] + padding[2] }
 }
 
-/// A selection that goes on in the next line has the width of a space at the end of this one.
+/// A selection with a line end in it has the width of a space there. Where a line wraps, it has that only if it goes on
+/// in the next one, and as in Chromium not after a letter that runs to the left.
 priv fn Field.selected(field: Field, from: u64, to: u64) -> Vec<breact.text.Selected> {
     let found = field.layout.parts(from, to)
     let lines = field.layout.lines.lines
     for number in 0..lines.len() {
         let (start, end) = field.layout.paragraph.line_range(lines[number])
         if from >= end || to < end || end > field.made.text.len() || number + 1 == lines.len() || start == end { continue }
+        let wraps = field.made.text.byte(end - 1) != 10
+        if wraps && (to == end || runs_left(field.layout.paragraph.content.runs, end - 1)) { continue }
         // Its last letter is the one before the line end, and an empty line has none.
         let x = field.layout.paragraph.place(field.layout.lines, field.layout.align, breact.text.Caret { at: end, side: .Before }).x
         // Chrome takes a little more than a space. All of the last device px is nearest to that.
@@ -257,6 +260,16 @@ priv fn Field.selected(field: Field, from: u64, to: u64) -> Vec<breact.text.Sele
         found.push(breact.text.Selected { line: number.to_u32(), x, width: right - x })
     }
     found
+}
+
+/// Whether the letter with this byte runs from right to left.
+priv fn runs_left(runs: [breact.text.Run], at: u64) -> bool {
+    let level = 0u8
+    for run in runs {
+        if run.from.to_u64() > at { break }
+        level = run.level
+    }
+    level % 2 == 1
 }
 
 /// A line at the lower end of the font. It is shorter than its letters, so that two parts beside each other can be

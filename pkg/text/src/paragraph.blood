@@ -104,8 +104,8 @@ priv struct Fallback {
     metrics: u32
 }
 
-/// A span without a stop. It counts for the line of this stop.
-@derive(Copy)
+/// A span without a stop, or one that starts inside of a cluster. It counts for the line of this stop.
+@derive(Copy, Eq, Ord)
 priv struct EmptySpan {
     stop: u32
     span: u32
@@ -155,7 +155,10 @@ priv fn find_stops(mut paragraph: Paragraph) {
         if line_class(found) == LINE_SA { paragraph.needs_dictionary = true }
         let starts = starts_cluster(mut clusters, found, at == 0)
         let can_break = allows_line(mut before, paragraph.content.text, at, char, found)
-        while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at { run += 1 }
+        while run + 1 < paragraph.content.runs.len() && paragraph.content.runs[run + 1].from.to_u64() <= at {
+            run += 1
+            if !starts { paragraph.empty_spans.push(EmptySpan { stop: (paragraph.stops.len() - 1).to_u32(), span: paragraph.content.runs[run].span }) }
+        }
         if starts {
             // One with a carriage return before it is in the same cluster.
             let is_newline = char.c == 13 && at + 1 < length && paragraph.content.text.byte(at + 1) == 10
@@ -167,15 +170,18 @@ priv fn find_stops(mut paragraph: Paragraph) {
     }
 }
 
-/// As in Chromium, an empty span stays on the line of what is before it, but not after a line end in the text.
+/// As in Chromium, an empty span stays on the line of what is before it, but not after a line end in the text. One
+/// between the two characters of a line end is not after it.
 priv fn place_empty_spans(mut paragraph: Paragraph) {
     let stop: u64 = 0
     for i in 0..paragraph.content.empty.len() {
         let Run { from, span, .. } = paragraph.content.empty[i]
         while stop < paragraph.stops.len() && paragraph.stops[stop].at < from { stop += 1 }
-        let is_after = stop > 0 && paragraph.stops[stop - 1].kind != .Newline
+        let next = if stop < paragraph.stops.len() { paragraph.stops[stop].at } else { paragraph.content.text.len().to_u32() }
+        let is_after = stop > 0 && (from < next || paragraph.stops[stop - 1].kind != .Newline)
         paragraph.empty_spans.push(EmptySpan { stop: (if is_after { stop - 1 } else { stop }).to_u32(), span })
     }
+    paragraph.empty_spans.sort()
 }
 
 /// Browsers let no other space of Unicode hang.
@@ -183,7 +189,7 @@ priv fn kind_of(char: u32, white_space: WhiteSpace) -> StopKind {
     if char == 10 { return .Newline }
     if char == 9 { return .Tab }
     if white_space is .BreakSpaces { return .Visible }
-    if char == 32 { .Space } else if char == IDEOGRAPHIC_SPACE { .WideSpace } else { .Visible }
+    if char == 32 || char == 13 { .Space } else if char == IDEOGRAPHIC_SPACE { .WideSpace } else { .Visible }
 }
 
 const IDEOGRAPHIC_SPACE: u32 = 0x3000
@@ -244,11 +250,23 @@ priv fn find_segments(mut paragraph: Paragraph) {
     }
 }
 
-/// With `break-spaces` a line may end after each white space, but not before a newline.
+/// With `break-spaces` a line may end after each white space, but not before a newline. As in Chromium, carriage returns
+/// alone belong to the space or tab before them, and to a newline after them.
 priv fn breaks_spaces(paragraph: Paragraph, next: u64) -> bool {
-    if !(paragraph.content.white_space is .BreakSpaces) || paragraph.stops[next].kind == .Newline { return false }
-    let char = char_at(paragraph, next - 1)
-    char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE
+    if !(paragraph.content.white_space is .BreakSpaces) { return false }
+    if is_return(paragraph, next) && char_at(paragraph, next - 1) != IDEOGRAPHIC_SPACE { return false }
+    let after = next
+    while after + 1 < paragraph.stops.len() && is_return(paragraph, after) { after += 1 }
+    if paragraph.stops[after].kind == .Newline { return false }
+    let last = next - 1
+    while last > 0 && is_return(paragraph, last) { last -= 1 }
+    let char = char_at(paragraph, last)
+    char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE && last == next - 1
+}
+
+/// Whether it is a carriage return without a line feed.
+priv fn is_return(paragraph: Paragraph, stop: u64) -> bool {
+    paragraph.stops[stop].kind != .Newline && char_at(paragraph, stop) == 13
 }
 
 priv fn char_at(paragraph: Paragraph, stop: u64) -> u32 {
@@ -283,7 +301,8 @@ priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) ->
 }
 
 /// `overflow-wrap: break-word` for lines of one width: cuts the words that are too long for a line of their own.
-priv fn cut_long_words(mut paragraph: Paragraph, width: i64) {
+priv fn cut_long_words(mut paragraph: Paragraph, wanted: i64) {
+    let width = std.num.clamp(wanted, 0, LONGEST)
     let cut: Vec<Segment> = []
     for i in 0..paragraph.segments.len() {
         let segment = paragraph.segments[i]
@@ -294,13 +313,15 @@ priv fn cut_long_words(mut paragraph: Paragraph, width: i64) {
         let from = segment.from.to_u64()
         let x: i64 = 0
         for stop in from..segment.spaces.to_u64() {
-            let end = x + advance_at(paragraph, stop, x)
-            if stop > from && !fits(end, width) {
-                cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, stop, .Soft) })
-                from = stop
-                end = advance_at(paragraph, stop, 0)
-            }
-            x = end
+            x += advance_at(paragraph, stop, x)
+            if fits(x, width) { continue }
+            // The letters of a ligature stay together.
+            let start = stop
+            while start > from && paragraph.stops[start].is_joined { start -= 1 }
+            if start == from { continue }
+            cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, start, .Soft) })
+            from = start
+            x = width_between(paragraph, start, stop + 1, 0)
         }
         cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, segment.to.to_u64(), segment.end) })
     }

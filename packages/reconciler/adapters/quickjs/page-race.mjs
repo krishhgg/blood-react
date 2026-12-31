@@ -149,16 +149,25 @@ const show = children => children.map(item => h(Item, { key: item.id, item }));
 
 function Item({ item }) {
   const { type, styles, children, focusable } = item;
+  tellHidden(styles.display === 'none' || styles.visibility === 'hidden');
   const common = { style: css(styles), events: eventsOf(item) };
   switch (type) {
     case 'text': return h('view', common, item.text, h('span', { style: css(item.spanStyles) }, item.span));
     case 'field': return h(Field, { item, common });
     case 'sized': return h(Sized, { common });
     case 'boundary': return h(Boundary, { common, key: item.throws }, h(Thrower, { throws: item.throws }), ...show(children));
-    case 'lazy': return h(React.Suspense, { fallback: h('view', common, 'waits') }, h(Lazy, { item }), h('view', common, ...show(children)));
+    case 'lazy': return h(React.Suspense, { fallback: h(Waits, { common }) }, h(Lazy, { item }), h('view', common, ...show(children)));
     case 'scroller': return h(item.id % 2 ? 'scroll' : 'view', { ...common, focusable }, ...show(children));
     default: return h('view', { ...common, focusable }, ...show(children));
   }
+}
+
+/** Before the commit leaves, so that the host knows it first. */
+const tellHidden = isHidden => React.useInsertionEffect(() => { if (isHidden) console.log('hidden'); }, [isHidden]);
+
+function Waits({ common }) {
+  tellHidden(true); // React hides what is in the Suspense.
+  return h('view', common, 'waits');
 }
 
 function Field({ item: { id, way, isArea, text, placeholder, readOnly, disabled }, common }) {
@@ -398,6 +407,13 @@ function around(node) {
   return all.join(' in ');
 }
 
+/** In milli px, as in the font of the test. */
+function fontSize(node) {
+  for (let at = node; at; at = at.parent) { const size = at.fields.style?.get(properties.get('font-size').id)?.value; if (size !== undefined) return size; }
+  return 16_000;
+}
+const isAroundText = node => node.kind === wire.NODE_KIND_VIEW && [wire.NODE_KIND_TEXT, wire.NODE_KIND_TEXT_SPAN].includes(node.first?.kind);
+
 /** `places` has the ID and the rectangle in the window of each box that the scene shows. */
 function check(hex, places, rested) {
   must(activity === rested, `after both sides came to rest: ${done.slice(rested - activity)}`);
@@ -408,8 +424,10 @@ function check(hex, places, rested) {
   }
   const sticky = new Set();
   for (const [index, gen, ...place] of places) {
+    const width = place[2];
     const node = bridge.record.findNode(bridge.structural_epoch, { index, gen });
     must(node, `the scene shows ${index}:${gen}, which React does not have`);
+    if (isAroundText(node) && width === fontSize(node) / 2) continue; // An ellipsis, which belongs to the box around the text.
     if (node.kind === wire.NODE_KIND_TEXT || node.kind === wire.NODE_KIND_TEXT_SPAN) continue; // The scene has a box for the whole paragraph.
     for (let at = node; at; at = at.parent) if (at.fields.style?.get(properties.get('position').id)?.value === 5) sticky.add(node);
     if (sticky.has(node)) continue; // A measure does not know how far it is moved.

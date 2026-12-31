@@ -38,6 +38,8 @@ priv struct Seen {
     heard: u32 = 0
     /// Edits after which a field was compared with the model.
     typed: u32 = 0
+    /// Pastes after which a field and the clipboard were compared with it.
+    pasted: u32 = 0
     composed: u32 = 0
     /// Compositions that the page ended by itself.
     ended: u32 = 0
@@ -129,7 +131,7 @@ needs { std.sys.Threads, std.sys.Clock, breact.js.Engine, breact.page_check.Loop
     if race.failure != "" { return "seed $seed: FAIL in turn $turns: ${race.failure}\nafter ${race.user.done()}\nThe page: ${race.page.describe()}" }
     let seen = race.seen
     let end = if seen.closed > 0 { "stopped" } else { "ok" }
-    "seed $seed: $end checks=${seen.checks} frames=${seen.frames} ticks=${seen.ticks} rests=${seen.rests} inputs=${seen.inputs} heard=${seen.heard} typed=${seen.typed} composed=${seen.composed} ended=${seen.ended} copied=${seen.copied} restored=${seen.restored} focused=${seen.focused} waited=${seen.waited} sizes=${seen.sizes} closed=${seen.closed}"
+    "seed $seed: $end checks=${seen.checks} frames=${seen.frames} ticks=${seen.ticks} rests=${seen.rests} inputs=${seen.inputs} heard=${seen.heard} typed=${seen.typed} pasted=${seen.pasted} composed=${seen.composed} ended=${seen.ended} copied=${seen.copied} restored=${seen.restored} focused=${seen.focused} waited=${seen.waited} sizes=${seen.sizes} closed=${seen.closed}"
 }
 
 priv fn Race.stop_late(mut race: Race) needs { breact.page_check.Loop } {
@@ -202,7 +204,7 @@ priv fn Race.sleep(mut race: Race, runtime: breact.js.Runtime) needs { breact.pa
 priv fn Race.do_something(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.page_check.Loop, breact.text.Shaper } {
     for input in race.user.next(race.page, runtime, mut race.dice) {
         race.seen.inputs += 1
-        race.give(runtime, input)
+        race.give(runtime, race.user.with_clipboard(input))
         if race.failure != "" { return }
     }
     race.compare_field(runtime)
@@ -242,7 +244,7 @@ priv fn Race.look(mut race: Race, runtime: breact.js.Runtime) needs { breact.tex
 priv fn Race.compare_field(mut race: Race, runtime: breact.js.Runtime) {
     race.take_logs(runtime)
     if race.failure != "" || !race.page.is_open() { return }
-    let fault = race.user.compare(race.page, runtime, mut race.seen.typed, mut race.seen.composed)
+    let fault = race.user.compare(race.page, runtime, mut race.seen.typed, mut race.seen.pasted, mut race.seen.composed)
     if fault != "" { race.failure = "$fault" }
 }
 
@@ -252,6 +254,8 @@ priv fn Race.take_logs(mut race: Race, runtime: breact.js.Runtime) {
         if std.text.starts_with(log.text, "restored ") {
             race.seen.restored += 1
             race.user.note_restored(std.text.split(log.text, " ")[1])
+        } else if log.text == "hidden" {
+            race.user.note_hidden()
         } else if std.text.starts_with(log.text, "arrived ") {
             race.hearing.note(std.text.split(log.text, " ")[1])
         } else { race.logs.push(log.clone()) }

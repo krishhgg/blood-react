@@ -16,14 +16,16 @@ priv fn op_value(mut ops: Ops, index: u32, ack: u64, text: str, caret: u32) {
     ops.bytes.push_u16_le(0)
 }
 
-priv fn op_true(mut ops: Ops, index: u32, prop: str) {
+priv fn op_true(mut ops: Ops, index: u32, prop: str) { op_bool(mut ops, index, prop, true) }
+
+priv fn op_bool(mut ops: Ops, index: u32, prop: str, value: bool) {
     op_start(mut ops, breact.wire.OP_SET_PROPS, index)
     ops.bytes.push_u16_le(0)
     ops.bytes.push_u16_le(1)
     ops.bytes.push_u32_le(prop.len().to_u32())
     ops.bytes.push_str(prop)
     ops.bytes.push_byte(breact.wire.PROP_VAL_SET_BOOL)
-    ops.bytes.push_byte(1)
+    ops.bytes.push_byte(if value { 1 } else { 0 })
 }
 
 priv fn add_field(mut ops: Ops, index: u32, kind: u8, text: str) {
@@ -81,7 +83,7 @@ test "a click puts the caret between two letters, and typing goes there without 
         on.input(insert("é😀"))
         assert on.read() == "text:ones!é😀 two(8-8)@1"
         let (rev, selection) = on.lane.thread().roots()[0].root.tree().edit_at(1)
-        assert rev == 4 && selection.end_utf8 == 11 && selection.end_utf16 == 8
+        assert rev == 3 && selection.end_utf8 == 11 && selection.end_utf16 == 8
     }
 }
 
@@ -106,14 +108,14 @@ test "what React stores wins over what the field had, also before the next key" 
         on.input(insert("s"))
         let _ = on.read()
         let ops = Ops {}
-        op_value(mut ops, 1, 2, "ONES TWO", 4)
+        op_value(mut ops, 1, 1, "ONES TWO", 4)
         on.commit(ops)
         // No frame was drawn since.
         on.input(insert("!"))
         assert on.read() == "text:ONES! TWO(5-5)@1"
         // An answer to an older edit is late, and changes nothing.
         let late = Ops {}
-        op_value(mut late, 1, 2, "late", 0)
+        op_value(mut late, 1, 1, "late", 0)
         on.commit(late)
         on.input(insert("?"))
         assert on.read() == "text:ONES!? TWO(6-6)@1"
@@ -324,6 +326,63 @@ test "copy, cut, paste and undo" {
     }
 }
 
+test "a paste that waited behind a cut or a copy gets the text of that, and not what the clipboard had before" {
+    provide { breact.text.Shaper.Fixed } {
+        for item in [(Edit.Cut, true, false, "one two+one two"), (.Copy, true, false, "one two+one two"), (.Cut, true, true, "OLD+OLD"), (.Cut, false, false, "one twoOLD+OLD")] {
+            let (edit, is_selected, is_prevented, expected) = item
+            let on = form(64)
+            let ops = Ops {}
+            listen(mut ops, 1, KEYS, KEYS)
+            on.commit(ops)
+            on.input(press(75, 5))
+            if is_selected { on.input(.Edit(.SelectAll)) }
+            on.input(key("x"))
+            on.input(.Edit(edit))
+            // The window reads the clipboard now, and the first key still waits for JavaScript.
+            on.input(key("v"))
+            on.input(.Paste { text: "OLD" })
+            on.input(insert("+"))
+            on.input(.Paste { text: "OLD" })
+            for prevented in [is_prevented, false] {
+                let _ = on.read()
+                let seq = on.lane.thread().roots()[0].root.tree().pending_acks()[0].event_seq
+                answer(mut on, 1, seq, prevented)
+            }
+            assert !on.view.is_waiting() && value_of(on, 1) == expected
+        }
+    }
+}
+
+test "a paste after somebody else wrote to the clipboard gets that, although a cut before it still waited" {
+    provide { breact.text.Shaper.Fixed } {
+        // The other one can have written the text that was there before too. A cut after it counts again.
+        for item in [("NEW", false, "one twoNEW", Option<str>.None), ("OLD", false, "one twoOLD", .None), ("NEW", true, "one two", .Some("one two"))] {
+            let (text, cuts_again, expected, copied) = item
+            let on = form(64)
+            let ops = Ops {}
+            listen(mut ops, 1, KEYS, KEYS)
+            on.commit(ops)
+            on.input(press(5, 5))
+            on.input(.Edit(.SelectAll))
+            on.input(key("x"))
+            on.input(.Edit(.Cut))
+            on.input(.Paste { text: "OLD" })
+            on.input(.ClipboardChanged)
+            if cuts_again {
+                on.input(.Edit(.SelectAll))
+                on.input(.Edit(.Cut))
+            }
+            on.input(.Paste { text: text.clone() })
+            let _ = on.read()
+            let seq = on.lane.thread().roots()[0].root.tree().pending_acks()[0].event_seq
+            answer(mut on, 1, seq, false)
+            assert !on.view.is_waiting() && value_of(on, 1) == expected
+            // The clipboard keeps what is newer than the cut.
+            assert on.view.take_copied() == copied
+        }
+    }
+}
+
 test "a field that is only for reading can be selected and copied" {
     provide { breact.text.Shaper.Fixed } {
         let on = form(64)
@@ -498,11 +557,15 @@ test "the fields of a rebuilt tree are other ones" {
         let on = form(64)
         on.input(press(75, 5))
         on.input(preedit("ni"))
-        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
-        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, 9)
-        let _ = on.lane.return_tree(mount_one(), move tree)
+        let ops = Ops {}
+        add_field(mut ops, 1, breact.wire.NODE_KIND_INPUT, "again")
+        on.rebuild(ops)
+        on.draw()
         assert on.view.take_end_preedit() && on.view.text_target().is_none()
-        assert !(on.view.shown.fields.all.any { entry => entry.editor.marked.is_some() })
+        let _ = on.read()
+        on.input(press(75, 5))
+        on.input(insert("!"))
+        assert value_of(on, 1) == "again!"
     }
 }
 
@@ -513,7 +576,7 @@ test "a commit can move the caret and leave the text" {
         on.input(insert("s"))
         assert selected(on) == (4, 4)
         let ops = Ops {}
-        op_value(mut ops, 1, 2, "ones two", 1)
+        op_value(mut ops, 1, 1, "ones two", 1)
         on.commit(ops)
         on.draw()
         assert selected(on) == (1, 1)
@@ -606,7 +669,7 @@ test "a key right after a text from React sees the lines of that text" {
         on.input(press(75, 5))
         let _ = on.read()
         let ops = Ops {}
-        op_value(mut ops, 1, 1, "ab", 0)
+        op_value(mut ops, 1, 0, "ab", 0)
         on.commit(ops)
         // No frame was drawn since.
         on.input(.Edit(.Move { by: .LineEnd, extends: false }))
@@ -639,5 +702,85 @@ test "no caret blinks in a field that is hidden" {
         on.commit(ops)
         on.draw()
         assert on.view.next_change() == .None
+    }
+}
+
+/// Field 1 with this text and the caret of React at this byte.
+priv fn holding(text: str, caret: u32) -> Stand needs { breact.text.Shaper } {
+    let on = form(64)
+    on.input(press(1, 5))
+    let _ = on.read()
+    let ops = Ops {}
+    op_value(mut ops, 1, 9, text, caret)
+    on.commit(ops)
+    on.draw()
+    on
+}
+
+test "JavaScript hears where the caret is if React put it inside of a character" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("e\u{301}x", 1)
+        assert selected(on) == (0, 0) && on.read() == ""
+        // The caret is at the start already, so the key moves nothing.
+        on.input(.Edit(.Move { by: .Left, extends: false }))
+        assert on.read() == "text:e\u{301}x(0-0)@1" && value_of(on, 1) == "e\u{301}x"
+        on.input(.Edit(.Move { by: .Left, extends: false }))
+        assert on.read() == ""
+        // And a selection takes the whole of it.
+        on.input(.Edit(.Move { by: .Right, extends: true }))
+        assert on.read() == "text:e\u{301}x(0-2)@1"
+    }
+}
+
+test "JavaScript, the tree and the input method have the same caret when letters join" {
+    provide { breact.text.Shaper.Fixed } {
+        // What is there, what is typed before it, and the text and the caret then.
+        for (there, typed, composes) in [("\u{301}x", "e", false), ("\u{301}x", "e", true), ("\u{200D}\u{1F4BB}", "\u{1F469}", false)] {
+            let on = holding(there, 0)
+            on.input(if composes { preedit(typed) } else { insert(typed) })
+            assert on.read() == "text:$typed$there(0-0)@1" && selected(on) == (0, 0)
+            let (_, stored) = on.lane.thread().roots()[0].root.tree().edit_at(1)
+            assert (stored.start_utf8, stored.end_utf8, stored.end_utf16) == (0, 0, 0)
+            on.draw()
+            assert on.view.text_target() is .Some(target) && target.x == 0
+            if composes {
+                // The composition goes on, although the caret is before it.
+                assert !on.view.take_end_preedit()
+                on.input(preedit("eg"))
+                assert value_of(on, 1) == "eg$there"
+                on.input(insert("o"))
+                assert value_of(on, 1) == "o$there" && !on.view.take_end_preedit()
+            }
+        }
+    }
+}
+
+test "a word that the system corrects does not take the caret, also for JavaScript" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("teh cat", 7)
+        on.input(.Insert { text: "their", replaces: .Some(Range16 { from: 0, to: 3 }) })
+        assert on.read() == "text:their cat(9-9)@1" && selected(on) == (9, 9)
+        on.input(insert("s"))
+        assert value_of(on, 1) == "their cats"
+    }
+}
+
+test "both ends of a selection that shift moves go to JavaScript" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("one two", 3)
+        on.input(.Edit(.Move { by: .LineEnd, extends: true }))
+        on.input(.Edit(.Move { by: .LineStart, extends: true }))
+        assert on.read() == "text:one two(3-7)@1 text:one two(7-0)@1"
+    }
+}
+
+test "the input method hears that a drag ended its composition" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("one", 0)
+        on.input(press(1, 5))
+        on.input(preedit("ni"))
+        assert !on.view.take_end_preedit() && on.read() == "text:nione(2-2)@1"
+        on.input(.PointerMove { x: 17_000, y: 5_000, mods: PRESSED })
+        assert on.view.take_end_preedit() && value_of(on, 1) == "nione"
     }
 }

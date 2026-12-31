@@ -113,8 +113,26 @@ priv fn focusable_around(lane: breact.core.Lane, node: breact.wire.NodeId) -> br
     let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
     let at = tree.position(node) ?? breact.core.NONE
     while at != breact.core.NONE && at != breact.core.ROOT {
-        if tree.is_focusable_at(at) { return tree.id_at(at) }
+        if is_usable(tree, at) { return tree.id_at(at) }
         at = tree.parent_at(at)
     }
     breact.wire.NULL_NODE_ID
+}
+
+/// Whether a node can have the focus: nothing hides or disables it. The app gives each style as a keyword.
+priv fn is_usable(tree: breact.core.Tree, node: u32) -> bool {
+    if !tree.is_focusable_at(node) { return false }
+    let visibility = 0u32
+    let at = node
+    while at != breact.core.NONE && at != breact.core.ROOT {
+        if tree.is_hidden_at(at) { return false }
+        for item in tree.style_at(at).view_of() {
+            let .Enum(keyword) = item.value else { continue }
+            if item.prop_id == breact.wire.STYLE_PROP_DISPLAY && keyword == breact.style.DISPLAY_NONE { return false }
+            // The nearest one counts.
+            if item.prop_id == breact.wire.STYLE_PROP_VISIBILITY && visibility == 0 { visibility = keyword }
+        }
+        at = tree.parent_at(at)
+    }
+    visibility != breact.style.VISIBILITY_HIDDEN
 }

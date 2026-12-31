@@ -24,7 +24,9 @@ pub struct User {
     /// Whether the page was seen composing with it.
     priv is_composing: bool = false
     pub clipboard: str = "copied"
-    /// How many letters the user typed. Each is another one, so no field may have one twice.
+    /// What another program writes to the clipboard next.
+    priv others: str = ""
+    /// How many letters the user typed. Each is another one.
     priv letters: u32 = 0
     priv model: Model = Model {}
     /// Fields in which React put an old text back.
@@ -42,6 +44,10 @@ priv struct Model {
     from: u64 = 0
     to: u64 = 0
     marked: Option<(u64, u64)> = .None
+    /// What the clipboard has once the page has done all that the user did.
+    clipboard: str = ""
+    /// How often the user pasted.
+    pastes: u32 = 0
     /// Whether the app prevents the key "q" here.
     prevents: bool = false
     epoch: u64 = 0
@@ -78,6 +84,20 @@ priv fn Model.move_by(mut model: Model, is_left: bool) {
     } else if is_left { model.from.saturating_sub(1) } else { std.num.min(model.to + 1, model.text.len()) }
     model.from = at
     model.to = at
+}
+
+/// Nothing is copied if nothing is selected.
+priv fn Model.take_selected(mut model: Model, cuts: bool) {
+    if model.from == model.to { return }
+    model.clipboard = std.text.join([std.text.from_scalar(letter) for letter in model.text.view_of()[model.from..model.to]], "")
+    if cuts { model.insert("") }
+}
+
+/// What the window does with the clipboard before the page gets an input: it reads it when a paste comes, although a
+/// cut before it can still wait.
+pub fn User.with_clipboard(mut user: User, input: breact.view.Input) -> breact.view.Input {
+    if input is .ClipboardChanged { user.clipboard = user.others.clone() }
+    if input is .Paste { .. } { .Paste { text: user.clipboard.clone() } } else { input.clone() }
 }
 
 /// The last inputs, for a failure.
@@ -162,6 +182,8 @@ pub fn User.next(mut user: User, page: breact.page.Page, runtime: breact.js.Runt
         name = "wheel $x $y by $by"
         let phase = [breact.wire.SCROLL_PHASE_NONE, breact.wire.SCROLL_PHASE_NONE, breact.wire.SCROLL_PHASE_BEGAN, breact.wire.SCROLL_PHASE_CHANGED][(c / 256 % 4).to_u64()]
         inputs.push(.Wheel { x, y, delta_x: if c % 3 == 0 { by } else { 0 }, delta_y: by, phase, mods: 0 })
+    } else if kind < 58 && user.model.is_known {
+        name = user.use_clipboard(mut inputs, a, b)
     } else if kind < 72 {
         name = "type"
         user.end_composing(mut inputs)
@@ -248,6 +270,44 @@ priv fn User.compose(mut user: User, page: breact.page.Page, mut inputs: Vec<bre
     name
 }
 
+/// Copies or cuts and pastes at once, so that the paste can come while the rest still waits. Now and then another program
+/// writes to the clipboard in between.
+priv fn User.use_clipboard(mut user: User, mut inputs: Vec<breact.view.Input>, way: u32, by: u32) -> str {
+    user.end_composing(mut inputs)
+    let names: Vec<str> = []
+    if way % 4 > 0 {
+        names.push("select all")
+        user.press_key(mut inputs, "x", .Edit(.SelectAll))
+        user.model.from = 0
+        user.model.to = user.model.text.len()
+    } else if user.model.from == user.model.to {
+        names.push("select left")
+        user.press_key(mut inputs, "ArrowLeft", .Edit(.Move { by: .Left, extends: true }))
+        user.model.from = user.model.from.saturating_sub(1)
+    }
+    if by % 8 > 0 {
+        let cuts = by % 8 < 5
+        names.push(if cuts { "cut" } else { "copy" })
+        user.press_key(mut inputs, "x", .Edit(if cuts { .Cut } else { .Copy }))
+        user.model.take_selected(cuts)
+    }
+    if by / 8 % 3 == 0 {
+        names.push("another program copies")
+        user.others = user.letter()
+        user.model.clipboard = user.others.clone()
+        inputs.push(.ClipboardChanged)
+    }
+    for _ in 0..by / 32 % 3 {
+        names.push("paste")
+        user.press_key(mut inputs, "x", .Paste { text: "" })
+        // An `Input` makes a space of a line end.
+        if std.text.contains(user.model.clipboard, "\n") { user.model.is_known = false }
+        user.model.insert(user.model.clipboard.clone())
+        user.model.pastes += 1
+    }
+    std.text.join(names, " and ")
+}
+
 /// What the model does not know. It starts again from what the field has then.
 priv fn User.edit(mut user: User, mut inputs: Vec<breact.view.Input>, way: u32, by: u32) -> str {
     user.end_composing(mut inputs)
@@ -265,13 +325,16 @@ priv fn User.edit(mut user: User, mut inputs: Vec<breact.view.Input>, way: u32, 
         3 => ("undo", breact.view.Input.Edit(.Undo)),
         4 => ("redo", breact.view.Input.Edit(.Redo)),
         5 => ("enter", breact.view.Input.Edit(.NewLine)),
-        6 => ("paste", breact.view.Input.Paste { text: user.clipboard.clone() }),
+        6 => ("paste", breact.view.Input.Paste { text: "" }),
         7 => ("delete $motion", breact.view.Input.Edit(.Delete(motion))),
         _ => ("select $motion", breact.view.Input.Edit(.Move { by: motion, extends: way % 20 > 9 })),
     }
     user.press_key(mut inputs, if way % 10 == 5 { "Enter" } else { "x" }, move input)
     name.clone()
 }
+
+/// The app hid something, maybe only for a moment. A field in it lost the focus, and took nothing.
+pub fn User.note_hidden(mut user: User) { user.model.is_known = false }
 
 /// React puts an old text back into a field, "index:gen:epoch". Call it before `compare` for all that JavaScript has said.
 pub fn User.note_restored(mut user: User, field: str) { user.restored.push(field.clone()) }
@@ -285,7 +348,7 @@ priv fn User.follow(mut user: User, page: breact.page.Page, runtime: breact.js.R
     let node = page.focus()
     let .Some((text, prevents, epoch)) = runtime.call { mut lane => plain_text(lane, node) } else { return }
     if user.is_restored(node, epoch) { return }
-    user.model = Model { is_known: true, node, from: target.selection.from.to_u64(), to: target.selection.to.to_u64(), prevents, epoch }
+    user.model = Model { is_known: true, node, from: target.selection.from.to_u64(), to: target.selection.to.to_u64(), prevents, epoch, clipboard: user.clipboard.clone() }
     for letter: u32 in std.text.chars(text) { user.model.text.push(letter) }
 }
 
@@ -301,18 +364,14 @@ priv fn plain_text(lane: breact.core.Lane, node: breact.wire.NodeId) -> Option<(
     let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
     let .Some(at) = tree.position(node) else { return .None }
     if !tree.has_prop_at(at, "plain") { return .None }
-    // While something in a Suspense waits, React hides it all and keeps the old value, whatever the app has.
-    let above = at
-    while above != breact.core.ROOT && above != breact.core.NONE {
-        if tree.is_hidden_at(above) { return .None }
-        above = tree.parent_at(above)
-    }
+    // Such as in a Suspense that waits. Then React keeps the old value, whatever the app has.
+    if !is_usable(tree, at) { return .None }
     .Some((tree.text_at(at).to_owned(), tree.masks_at(at).prevent_default != 0, state.structural_epoch))
 }
 
 /// Compares the field with the model once the page has done all that the user did. Returns the first fault, or an
 /// empty string.
-pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime, mut typed: u32, mut composed: u32) -> str {
+pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime, mut typed: u32, mut pasted: u32, mut composed: u32) -> str {
     let was_composing = user.is_composing
     if page.is_waiting() { return "" }
     user.is_composing = page.is_composing()
@@ -333,12 +392,15 @@ pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.R
     if page.focus() != model.node { return "the field ${model.node.index} lost the focus, and nobody took it away" }
     let expected = std.text.join([std.text.from_scalar(letter) for letter in model.text], "")
     if text != expected { return "the field ${model.node.index} has '$text' and the user typed '$expected'" }
+    if user.clipboard != model.clipboard { return "the clipboard has '${user.clipboard}' instead of '${model.clipboard}'" }
     typed += model.edits
+    pasted += model.pastes
     if model.marked.is_some() != user.is_composing { return "the page and the input method disagree about a composition" }
     if page.text_target() is .Some(target) {
         let (from, to) = (target.selection.from.to_u64(), target.selection.to.to_u64())
         if (from, to) != (model.from, model.to) { return "$from to $to is selected in the field ${model.node.index} instead of ${model.from} to ${model.to}" }
     }
     user.model.edits = 0
+    user.model.pastes = 0
     ""
 }
