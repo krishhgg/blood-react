@@ -8,7 +8,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 - `text-wasm` expects the same bytes from Wasm as from native for the recorded texts.
 - `text-live` compares more random texts with a live Chromium.
 - `text-refused` expects Thai, Lao, Khmer and Burmese to be refused by name.
-- `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, refusals and kept words on native and VM targets.
+- `text-blood` checks exact lines at any width, white space and heights across spans, directions, fragments, ellipses, carets, also on empty lines, selections, offsets, refusals and kept words on native and VM targets.
 
 ## How to get to it (user POV)
 

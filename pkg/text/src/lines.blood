@@ -73,8 +73,13 @@ priv fn widths_at(paragraph: Paragraph, segment: Segment, x: i64) -> (i64, i64) 
     (width, width_between(paragraph, segment.spaces.to_u64(), segment.to.to_u64(), x + width))
 }
 
-/// The lines at a width, up to `max_lines` of them. What cannot be broken sticks out of its line.
-pub fn Paragraph.lines(paragraph: Paragraph, width: i64, max_lines: Option<u32>) -> Lines {
+/// More than any text needs, and few enough for the sums here.
+const LONGEST: i64 = std.i64.MAX / 128
+
+/// The lines at a width, up to `max_lines` of them. What cannot be broken sticks out of its line. A width below 0
+/// counts as 0.
+pub fn Paragraph.lines(paragraph: Paragraph, wanted: i64, max_lines: Option<u32>) -> Lines {
+    let width = std.num.clamp(wanted, 0, LONGEST)
     let found = Lines { width }
     let first: u64 = 0
     while first < paragraph.segments.len() {

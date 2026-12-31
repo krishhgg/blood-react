@@ -31,7 +31,7 @@ A **span** brings what the shaper knows of its font: ascent, descent and line ga
 **White space** follows CSS Text 4.1. Spaces collapse across spans, and a space belongs to the span in which it starts. Two choices where the draft leaves one or browsers agree against it:
 
 - A line end between two CJK characters stays a space, as in Chromium. Firefox removes it.
-- `\r` is white space. In `pre` it has no width, and ends a line only together with the `\n` after it.
+- `\r` is white space. In `pre` it has no width, and ends a line only together with the `\n` after it. After a space or a tab it belongs to them, so in `pre-wrap` a line can end after it.
 
 At the end of a line, white space that collapses is dropped. In `pre-wrap` it hangs: it does not count for the smallest width, and moves the line only before a line end. With `break-spaces` it takes room and wraps.
 
@@ -44,23 +44,23 @@ At the end of a line, white space that collapses is dropped. In `pre-wrap` it ha
 Other choices:
 
 - **Soft hyphen:** A line can end there only if the hyphen has room too. If not, it ends earlier. White space may stand between the two: `ab\u00AD cd` shows the hyphen too, but not with `break-spaces`. A soft hyphen at the end of a text shows none. Chromium still counts one for the smallest and the largest width there, and we don't.
-- **The separators** U+2028, U+2029 and U+0085 end no line, but a line may end after them. A line never ends beside a vertical tab or a form feed.
+- **The separators** U+2028, U+2029 and U+0085 end no line, but a line may end after them. A line never ends between one of them or a letter and a vertical tab, a form feed or a line end. After white space it may end before a vertical tab or a form feed, as in Chromium. Several of these in a row are not exact: in `pre-wrap`, Chromium counts a form feed between white space as white space, and we don't.
 - **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space. A tab at the end of a line hangs. At the end of a text that is centered or at the right, Chromium 159 leaves the white space out of the width of the line if the tab starts outside of the box, and counts it otherwise. We always count it, so such a line can start further left than in Chromium.
 - **The ideographic space** hangs at the end of a line, as in the draft and Firefox. In Chromium it takes room. It is never dropped, and it counts for the smallest and the largest width, as in both browsers.
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for.
 
-**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads three arrays.
+**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 20,356 bytes of tables for 169 kinds of characters, in three levels. A lookup reads four arrays: one for each level, and the kinds.
 
 **Checked against data:** `LineBreakTest.txt` has 19,338 strings. 3,173 of them have a control character (general category Cc), which CSS treats in its own way. Of the others, 504 have a letter of a script that needs a dictionary (class SA without marks). The 15,661 that are left were broken with `pre-wrap` in a box without width, and 15,524 break as in Chromium 159, if a cluster is never cut. In 122 of the 137 others there is an ideographic space after a space or a mark, where Chromium does not end a line. The rest have a mark after a zero width space or an ideographic space, or `£(`.
 
 ### Heights
 
-A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. So does a span of which nothing is left, such as an empty one or a line end that collapsed: it is on the line of what stands before it, or after a line end in the text on the next line, as in Chromium. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
+A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. So does a span of which nothing is left, such as an empty one or a line end that collapsed: it is on the line of what stands before it, or after a line end in the text on the next line, as in Chromium. A span that starts inside of a cluster, such as one with only a mark, counts for the line of that cluster too. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
 
 **Other fonts:** With `line-height: normal`, each font that a line uses counts, as in Chromium and Firefox: `abc` in DejaVu Sans at 16px is 19 px high, and 24 px with `日本` from Noto Sans CJK beside it. The first font of a span always counts. With a `line-height` in px only the first one does. The line gap of another font counts as in Chromium, but not in Firefox. The font of an ellipsis or a hyphen does not count.
 
-A text without letters has no lines and no height. A line end at the end of the text does not start another line. Both are so in browsers, but wire V1 §8.6 says otherwise, see [proposals](#proposals).
+A text of which the white-space rules leave nothing has no lines and no height. White space that `pre` keeps does make lines. A line end at the end of the text does not start another line. Both are so in browsers, but wire V1 §8.6 says otherwise, see [proposals](#proposals).
 
 ## Spans, fallback, emoji
 
@@ -85,7 +85,7 @@ White space at the end of a line follows the base direction, so it is at the rig
 `lines(width, max_lines)` stops after that many lines and says if there were more. Then the last one ends in an ellipsis, whatever `text-overflow` says. With `text-overflow: ellipsis`, so does each line that is too long. Only `fragments` knows of that, so layout needs `max-lines` alone.
 
 - What does not fit beside the ellipsis goes, from the right, in either direction of the text. The ellipsis follows what is left.
-- The first character always stays. A ligature stays whole, and the hyphen of a soft hyphen goes first.
+- The first character always stays. A ligature stays whole, and the hyphen of a soft hyphen goes before the letters beside it. From right to left it is at the left, so there it stays, even without its letters. Chromium does the same.
 - The ellipsis has the font of the text itself, without `letter-spacing`, and changes no height.
 - White space that hangs does not make a line too long.
 - Carets and selections stay where they are without an ellipsis, as in Chromium.
