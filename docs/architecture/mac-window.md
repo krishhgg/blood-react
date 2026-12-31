@@ -20,6 +20,7 @@
 About the rest of the input:
 
 - A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
+- A paste reads the clipboard at that time too, so it gets what a cut or a copy before it put there. macOS counts the writes to the clipboard. Before a copy, a cut and a paste the window compares the count, and sends `ClipboardChanged` if another program wrote. It never writes over something newer.
 - If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
 
 **A click on a window in the background** only gives it the focus, as in other Mac apps, and the app doesn't hear of it. On a virtual Mac, 3 of 3 clicks without the focus were lost like this, and 3 of 3 with it arrived.
@@ -48,6 +49,8 @@ read() -> pixels
 **The first frame** compiles the shaders. On an M-series MacBook it took 4.4 to 5.1 ms and once 39.5 ms (5 fresh processes), and 112 to 151 ms (5 more) with shaders that macOS had not seen before, as at the first start of all. Each later frame of the same scene, one button, took 0.3 to 0.4 ms. All windows share the shaders, and they stay until the program ends.
 
 **A closed window leaves nothing of ours behind.** `drive_live` counts our views, our renderers and the windows of the system below them. Each goes off the count in its `dealloc`, not when we close it, so one that anything still keeps is noticed. On a virtual Mac this count is all that a test can go by: the heap and the memory of the GPU go up and down by MiB there. Other kinds of leaks only show on a real Mac.
+
+There the heap grows also without a mistake of ours. macOS 26.2 keeps 1 to 2 KiB of each window with a title bar for good: observers that AppKit adds for the title bar. A program with nothing but AppKit shows the same, and nothing stays of windows without a title bar. The system also keeps small freed blocks for later, and that fills up over about 300 windows, but not when `MallocNanoZone=0` is set. So a limit for the growth alone fits one shell and fails in another. The test warms up with 300 apps, and then compares 100 apps with 100 empty windows of Blood. An app may leave 1 KiB more. It does so twice and takes the smaller growth of each, since now and then the heap grows by about 540 KiB once, also with nothing but empty windows. With the first app, the apps left between 52 KiB less and 42 KiB more in 20 runs, half of them with `MallocNanoZone=0`. With 2 KiB lost per app on purpose, it was 128 to 218 KiB more in 16 runs.
 
 **On the Mac we draw ourselves,** in [`renderer.m`](../../pkg/host/c/renderer.m). Blood 0.0.23 still opens the window and presents its frames. Its own shapes and text cannot show a scene:
 

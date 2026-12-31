@@ -7,7 +7,7 @@ Package {
     deps: [
         Dep { name: "breact.core" }
         Dep { name: "breact.js", allow_ffi: true, caps: [.Clock, .Scheduler] }
-        Dep { name: "breact.page", allow_ffi: true, caps: [.Clock, .Scheduler] }
+        Dep { name: "breact.page", caps: [.Clock, .Scheduler] }
         Dep { name: "breact.scene" }
         Dep { name: "breact.style" }
         Dep { name: "breact.text" }

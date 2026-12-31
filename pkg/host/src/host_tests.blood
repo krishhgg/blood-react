@@ -217,6 +217,66 @@ test "shortcuts of the menu copy, cut, paste and undo" {
     }
 }
 
+test "a paste gets what the clipboard holds when its turn comes" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        // Cut or copy, what another program writes after that, whether our own text comes too, and what the paste gives.
+        for item in [("x", "", true, "ours"), ("c", "", true, "ours"), ("x", "theirs", true, "theirs"), ("c", "old", true, "old"), ("x", "", false, "old")] {
+            let (key, theirs, writes, expected) = item
+            let window = hidden()
+            defer window.close()
+            window.set_text_target(field(0))
+            assert window.set_clipboard("old")
+            // Both keys are there before the first is taken.
+            window.drive_key(KEY_DOWN, if key == "x" { 7 } else { 8 }, key, COMMAND)
+            window.drive_key(KEY_DOWN, 9, "v", COMMAND)
+            window.drive_key(KEY_DOWN, 9, "v", COMMAND)
+            window.wait(0)
+            let got: Vec<breact.view.Input> = []
+            while window.next() is .Some(input) {
+                if input is .Edit(.Cut) | .Edit(.Copy) {
+                    if theirs != "" { window.drive_copy_elsewhere(theirs) }
+                    // The text of another program is newer.
+                    if writes { assert window.set_clipboard("ours") == (theirs == "") }
+                }
+                if !(input is .KeyDown { .. }) { got.push(input) }
+            }
+            let all: Vec<breact.view.Input> = [if key == "x" { .Edit(.Cut) } else { .Edit(.Copy) }]
+            if theirs != "" { all.push(.ClipboardChanged) }
+            for _ in 0..2 { all.push(.Paste { text: expected.clone() }) }
+            expect(got, all)
+        }
+    }
+}
+
+test "each copy, cut and paste tells once that another program wrote to the clipboard" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.set_text_target(field(0))
+        // Nothing is there yet, so there is nothing to paste. What comes after it still does.
+        window.drive_key(KEY_DOWN, 9, "v", COMMAND)
+        window.drive_key(KEY_DOWN, 0, "a", COMMAND)
+        let got = [input.clone() for input in window.inputs() if !(input is .KeyDown { .. })]
+        expect(got, [.Edit(.SelectAll)])
+        for (code, key, edit) in [(8u32, "c", breact.view.Input.Edit(.Copy)), (7, "x", .Edit(.Cut)), (9, "v", .Paste { text: "theirs" })] {
+            window.drive_copy_elsewhere("theirs")
+            // Nothing else asks for it.
+            window.drive_key(KEY_DOWN, 0, "a", COMMAND)
+            window.drive_key(KEY_DOWN, code, key, COMMAND)
+            window.drive_key(KEY_DOWN, code, key, COMMAND)
+            let got = [input.clone() for input in window.inputs() if !(input is .KeyDown { .. })]
+            expect(got, [.Edit(.SelectAll), .ClipboardChanged, edit.clone(), edit.clone()])
+        }
+        // After a copy that knows of theirs, ours is the newer one.
+        assert window.set_clipboard("ours")
+        window.drive_key(KEY_DOWN, 9, "v", COMMAND)
+        let got = [input.clone() for input in window.inputs() if !(input is .KeyDown { .. })]
+        expect(got, [.Paste { text: "ours" }])
+    }
+}
+
 test "modifiers are keys of their own" {
     if !is_mac() { return }
     provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
@@ -763,7 +823,12 @@ test "many wakes at once are one" {
         for is_picture in [false, true] {
             let window = if is_picture { Window.open_picture(64.0, 64.0, ui.BackingScale.Scale1x) } else { Window.open(64.0, 64.0, "test") }
             defer window.close()
-            window.wait(0)
+            // macOS sends a new window an event about 105 ms after it opened. That must not end the wait below.
+            for _ in 0..20 {
+                let start = std.perf.now_ns()
+                window.wait(200)
+                if std.perf.now_ns() - start >= 200_000_000 { break }
+            }
             let waker = window.waker()
             // More than Blood keeps.
             for _ in 0..300 { waker.wake() }

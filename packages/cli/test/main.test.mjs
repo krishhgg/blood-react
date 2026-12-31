@@ -38,7 +38,7 @@ test('the command makes the file, or says what stops it', async () => {
   for (const [args, message] of [[[], ''], [['--out', ''], ''], [[...out, 'more'], ''], [[...out, '--wrong'], `Unknown option '--wrong'`]]) {
     const { status, stderr, code } = await run(app('"p-1"'), ...args);
     assert.deepEqual([status, code], [2, null], args.join(' '));
-    assert.ok(stderr.startsWith(message) && stderr.trimEnd().split('\n').at(-1).startsWith('usage: '), stderr);
+    assert.ok(stderr.startsWith(message) && /^usage: blood-react build /m.test(stderr), stderr);
     assert.doesNotMatch(stderr, /^ +at /m);
   }
 });

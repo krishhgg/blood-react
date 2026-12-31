@@ -36,7 +36,8 @@ pub struct TextTarget {
 /// The next thing that happened, or `None` until the next `wait`.
 ///
 /// Give each to the view, and call `set_text_target` if that moved the focus or the caret, before you ask for
-/// the next: a key becomes text or a command at that time, for the field that has the focus then.
+/// the next: a key becomes text or a command at that time, for the field that has the focus then. Write what was cut or
+/// copied with `set_clipboard` before that too: a paste reads the clipboard at that time.
 pub fn Window.next(window: Window) -> Option<breact.view.Input> needs { NativeView } {
     if window.view == 0 { return .None }
     let v = [0i32; 8]
@@ -58,7 +59,8 @@ pub fn Window.next(window: Window) -> Option<breact.view.Input> needs { NativeVi
         11 => .EndPreedit
         12 => .Paste { text: first }
         13 => .Edit(edit(v[0], MOTIONS[v[1].to_u64()]))
-        _ => .WindowFocus(v[0] != 0)
+        14 => .WindowFocus(v[0] != 0)
+        _ => .ClipboardChanged
     })
 }
 
@@ -84,7 +86,8 @@ pub fn Window.set_cursor(mut window: Window, cursor: u32) needs { NativeView } {
     NativeView.set_cursor(window.view, cursor)
 }
 
-/// Puts a text into the clipboard.
+/// Puts what the user cut or copied into the clipboard. Returns false and writes nothing if somebody else wrote there since
+/// the last `Copy`, `Cut` or `Paste`, as that is newer.
 pub fn Window.set_clipboard(window: Window, text: str) -> bool needs { NativeView } {
     window.view != 0 && NativeView.copy(window.view, std.bytes.of_str(text).view_of()) == 1
 }

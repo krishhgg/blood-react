@@ -1,6 +1,6 @@
 # Text on the Mac
 
-Contributors can check that `pkg/coretext` shapes and draws text with the installed fonts as Chrome does on the same Mac.
+Contributors can check that `pkg/coretext` shapes and draws text with the installed fonts as Chrome does on the same Mac. The program in `pkg/app` uses it.
 
 ## Sub-features
 
@@ -10,6 +10,7 @@ Contributors can check that `pkg/coretext` shapes and draws text with the instal
 - `coretext-chrome` compares the widths and heights of 1,854 texts with Chrome: 12 font lists, 7 sizes, 8 weights and `letter-spacing` in Latin, other scripts and emoji in three lists, and `Apple Color Emoji` alone.
 - `coretext-pixels` compares the pixels of 362 words and emoji with Chrome, at 1x and at 2x.
 - `coretext-fields` compares the pixels of 154 text fields with Chrome, at 1x and at 2x: caret, selection, composition, placeholder, scrolling, text areas and other scripts. The rules of the look, such as when the caret blinks, are tests of `pkg/view`.
+- `coretext-app` compares the pixels of the running first app with Chrome at 1x and at 2x, also after clicks, typing, a composition, a selection and added entries.
 
 ## How to get to it (user POV)
 
@@ -22,6 +23,7 @@ Preconditions: Use macOS, Node 22 and Blood 0.0.23. A GPU is needed for `coretex
 - **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/coretext/ pkg/coretext_check/`. Expect all tests to pass, with zero skips and refusals.
 - **Chrome:** Run `node scripts/compare-coretext.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 10 seconds. Expect 0 as the exit code and `0 new or changed`.
 - **Text fields:** Run `node scripts/compare-fields.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`, and `blood test pkg/view` for the rules. Expect 0 as the exit code and `0 new or changed`. With a directory as the second argument it writes each pair that differs as a picture, ours above.
+- **The first app:** Run `demos/first-app/build.sh`, and then `node scripts/compare-app-text.mjs "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. It takes about 25 seconds. Expect 0 as the exit code and `0 new or changed`. With a directory as the second argument it writes our picture, the one of Chrome and the differing px.
 
 ## Gotchas
 

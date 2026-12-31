@@ -1,6 +1,6 @@
 # Text engine
 
-**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. It also has the state of a text field. Only tests call it, and no system implements its `Shaper` yet. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
+**Status: design, with a first part built.** [`pkg/text`](../../pkg/text/src/paragraph.blood) breaks shaped text into lines and says where fragments, glyphs, carets and selections are, in both directions. It also has the state of a text field. `pkg/view` uses it for the texts of a tree, and [`pkg/coretext`](coretext.md) is its `Shaper` on the Mac. An experiment that shapes with HarfBuzz comes in a pull request of its own. Numbers on this page that name HarfBuzz are from it. The end of this page lists [what is missing](#what-is-missing).
 
 What the properties mean is in [CSS Text](https://drafts.csswg.org/css-text-3/), [CSS Inline](https://drafts.csswg.org/css-inline-3/) and the [style contract](style-contract.md). This page says how the engine gets there, and where it chooses.
 
@@ -25,6 +25,23 @@ A **span** brings what the shaper knows of its font: ascent, descent and line ga
 `letter-spacing` is part of the advances. Only the shaper can add it: it turns ligatures off, and Chromium gives none to cursive scripts such as Arabic.
 
 **On the web** a browser is the shaper, and it answers later. `Words.clusters` therefore gives either the clusters or the words that are missing. The caller shapes them, adds them and asks again. In a browser that is one round for a whole commit, and layout sees `Pending` until then. On desktop it happens at once: [`Shaper`](../../pkg/text/src/shaper.blood) is the service that a system implements, and everything is shaped before layout starts. A browser may answer with one cluster for a whole word. Only a caret inside of a word needs more, and asks for it then.
+
+## The texts of a tree
+
+[`Texts`](../../pkg/view/src/text_nodes.blood) in `pkg/view` keeps the paragraphs of a tree. React makes a node for each string and each inline element, and CSS says which of them are one text:
+
+- **In a block container**, neighbours that are strings or inline spans are one text. What is out of the flow or not displayed does not end it.
+- **In a flex or grid container**, only neighbouring strings are. Each span is a box of its own, with its content as a text.
+- **A span is no inline span** if it has a `display` or holds something other than text. Then it is a box in a block container too.
+- **White space** that is all gone after collapsing makes no box.
+
+The first node of a text stands for it in layout, and layout passes over the others. The container is the first span of the paragraph, with its line height, `white-space` and `text-align`. Each string and each span is a span of its own, so a color is looked up only when it is drawn, and a click finds its node.
+
+`update` runs between the styles and layout. It looks at the containers of the nodes that changed and makes only those texts again that have another string, font or order. The lines of the last width are kept for drawing.
+
+`Input` and `TextArea` answer layout here too: one or two lines of their font, 20 zeros wide.
+
+Not there yet: boxes and pictures between the letters of an inline span, the backgrounds, borders and paddings of inline spans, and a `white-space` of their own.
 
 ## White space and lines
 

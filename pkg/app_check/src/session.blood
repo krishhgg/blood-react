@@ -1,0 +1,173 @@
+/// An app in QuickJS with everything that a window has but the window.
+namespace breact.app_check
+
+const MOUNT: breact.wire.Mount = breact.wire.Mount { root_id: 1, root_incarnation: 1 }
+
+/// How often in a row JavaScript has to say that it has nothing to do, without a new frame. React's own tasks take
+/// turns with the scripts that ask.
+const QUIET_ROUNDS: u32 = 20
+
+/// Longer than anything takes on a loaded machine.
+const PATIENCE_NS: u64 = 30_000_000_000
+
+/// Longer than anything fades. A caret blinks for ever.
+const REST_NS: u64 = 5_000_000_000
+
+const MARK: str = "breact.app_check: quiet"
+
+pub struct Session {
+    page: breact.page.Page
+    /// Where the pointer is.
+    x: i32 = 0
+    y: i32 = 0
+    is_down: bool = false
+    clipboard: str = ""
+    /// What an input method believes, until the page says that it ended the composition.
+    is_composing: bool = false
+    /// What the app wrote to the console, and what went wrong.
+    notes: Vec<str> = []
+}
+
+/// Lets JavaScript and the host finish everything.
+pub fn Session.settle(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
+    let until = std.sys.Clock.now() + PATIENCE_NS
+    let quiet = 0u32
+    let is_asked = false
+    while quiet < QUIET_ROUNDS {
+        if std.sys.Clock.now() > until {
+            session.notes.push("the app never came to rest")
+            return
+        }
+        if session.page.wants_frames(runtime) { session.page.frame(runtime) } else { session.page.turn(runtime) }
+        if session.page.take_frame() { quiet = 0 }
+        if !is_asked {
+            is_asked = true
+            runtime.run_source("quiet.js", std.bytes.of_str("console.log('$MARK')"))
+        }
+        runtime.wait(100_000_000)
+        for log in runtime.take_logs() {
+            if log.text == MARK {
+                is_asked = false
+                quiet += 1
+            } else {
+                session.notes.push("${log.level}: ${log.text}")
+            }
+        }
+    }
+    if !session.page.is_open() { session.notes.push("the root is closed") }
+}
+
+/// Waits until nothing changes by itself any more, such as scroll bars that fade.
+pub fn Session.rest(mut session: Session, runtime: breact.js.Runtime) needs { std.sys.Clock, breact.text.Shaper } {
+    let until = std.sys.Clock.now() + REST_NS
+    while session.page.wants_frames(runtime) || session.page.next_turn() is .Some(_) {
+        if std.sys.Clock.now() > until {
+            session.notes.push("something moves all the time")
+            return
+        }
+        runtime.wait(10_000_000)
+        if session.page.wants_frames(runtime) { session.page.frame(runtime) } else { session.page.turn(runtime) }
+    }
+}
+
+/// Does what the words of a step say, as a window reports it.
+pub fn Session.act(mut session: Session, runtime: breact.js.Runtime, step: str) needs { std.sys.Clock, breact.text.Shaper } fails { std.Malformed, std.Overflow } {
+    let words = step.split("\t")
+    match words[0] {
+        "point" => {
+            session.x = px(words[1])?
+            session.y = px(words[2])?
+            session.send(runtime, .PointerMove { x: session.x, y: session.y, mods: if session.is_down { breact.wire.MOD_BUTTON_LEFT } else { 0 } })
+        }
+        "press" => {
+            let clicks = if words.len() > 1 { std.num.parse_u32(words[1])? } else { 1 }
+            session.is_down = true
+            session.send(runtime, .PointerDown { x: session.x, y: session.y, button: breact.wire.POINTER_BUTTON_LEFT, clicks, mods: breact.wire.MOD_BUTTON_LEFT })
+        }
+        "release" => {
+            session.is_down = false
+            session.send(runtime, .PointerUp { x: session.x, y: session.y, button: breact.wire.POINTER_BUTTON_LEFT, mods: 0 })
+        }
+        "wheel" => session.send(runtime, .Wheel { x: session.x, y: session.y, delta_x: 0, delta_y: px(words[1])?, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 }),
+        "type" => session.send(runtime, .Insert { text: words[1].clone(), replaces: .None }),
+        "compose" => {
+            let selection = breact.view.Range16 { from: std.num.parse_u32(words[2])?, to: std.num.parse_u32(words[3])? }
+            session.send(runtime, .Preedit { text: words[1].clone(), selection, replaces: .None })
+        }
+        "key" => {
+            // What the system makes of the key comes between its press and its release.
+            let mods = std.num.parse_u32(words[3])?
+            session.send(runtime, .KeyDown { key: words[1].clone(), code: words[2].clone(), mods, is_repeat: false })
+            if session.meaning_of(words.view_of()[4..]) is .Some(input) { session.send(runtime, input) }
+            session.send(runtime, .KeyUp { key: words[1].clone(), code: words[2].clone(), mods })
+        }
+        "resize" => session.page.resize(runtime, size_of(words)?),
+        _ => session.notes.push("nobody knows the step $step"),
+    }
+}
+
+/// What an input method hears: whether a field takes text, what is selected in it, and whether a composition goes on.
+pub fn Session.target(mut session: Session) -> str {
+    if session.page.take_end_preedit() { session.is_composing = false }
+    let state = if session.is_composing { "composing\n" } else { "" }
+    let .Some(target) = session.page.text_target() else { return state }
+    "target\t${target.selection.from}\t${target.selection.to}\n$state"
+}
+
+priv fn Session.meaning_of(mut session: Session, words: [str]) -> Option<breact.view.Input> {
+    match words[0] {
+        "nothing" => .None,
+        "insert" => .Some(.Insert { text: words[1].clone(), replaces: .None }),
+        "paste" => .Some(.Paste { text: session.clipboard.clone() }),
+        "line" => .Some(.Edit(.NewLine)),
+        "all" => .Some(.Edit(.SelectAll)),
+        "copy" => .Some(.Edit(.Copy)),
+        "cut" => .Some(.Edit(.Cut)),
+        "undo" => .Some(.Edit(.Undo)),
+        "redo" => .Some(.Edit(.Redo)),
+        _ => {
+            let motion = motion_of(words[words.len() - 1]) ?? {
+                session.notes.push("nobody knows the key that means ${words[0]}")
+                return .None
+            }
+            .Some(.Edit(if words[0] == "delete" { .Delete(motion) } else { .Move { by: motion, extends: words[0] == "extend" } }))
+        }
+    }
+}
+
+priv fn motion_of(name: str) -> Option<breact.text.Motion> {
+    match name {
+        "Left" => .Some(.Left),
+        "Right" => .Some(.Right),
+        "Back" => .Some(.Back),
+        "Forward" => .Some(.Forward),
+        "Up" => .Some(.Up),
+        "Down" => .Some(.Down),
+        "WordLeft" => .Some(.WordLeft),
+        "WordRight" => .Some(.WordRight),
+        "LineLeft" => .Some(.LineLeft),
+        "LineRight" => .Some(.LineRight),
+        "TextStart" => .Some(.TextStart),
+        "TextEnd" => .Some(.TextEnd),
+        _ => .None,
+    }
+}
+
+pub fn Session.send(mut session: Session, runtime: breact.js.Runtime, move input: breact.view.Input) needs { std.sys.Clock, breact.text.Shaper } {
+    if input is .Preedit { .. } {
+        // An end that nobody has heard of yet was that of the last one.
+        let _ = session.page.take_end_preedit()
+        session.is_composing = true
+    } else if input is .Insert { .. } {
+        session.is_composing = false
+    }
+    session.page.input(runtime, move input)
+    if session.page.take_copied() is .Some(text) { session.clipboard = text }
+}
+
+priv fn px(word: str) -> i32 fails { std.Malformed, std.Overflow } { std.num.parse_i32(word)? * 1_000 }
+
+/// Of `size` or `resize`.
+priv fn size_of(words: [str]) -> breact.wire.Size fails { std.Malformed, std.Overflow } {
+    breact.wire.Size { width_milli: px(words[1])?, height_milli: px(words[2])?, dpi_scale_milli: 1_000 }
+}

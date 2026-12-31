@@ -1,0 +1,110 @@
+/// What the scene shows of each node, one line for each in the order of the tree. Lengths are in 1/1000 px of the
+/// window, colors 0xRRGGBBAA.
+namespace breact.app_check
+
+/// Boxes are `box X Y WIDTH HEIGHT FILL RADIUS BORDER_TOP RIGHT BOTTOM LEFT BORDER_COLOR TEXT` with the glyphs of
+/// a field, and strings
+/// `text X Y WIDTH HEIGHT COLOR SIZE WEIGHT TEXT`, with the text of the glyphs. `none` is a node that is not in the scene.
+priv fn describe(scene: breact.scene.Scene, tree: breact.core.Tree) -> str {
+    // An app that has not rendered yet has no nodes at all.
+    if tree.position_count() == 0 { return "" }
+    let lines: Vec<str> = []
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        let is_text = tree.kind_at(at) == breact.wire.NODE_KIND_TEXT
+        lines.push(if is_text { text_of(scene, tree.id_at(at), tree.id_at(tree.parent_at(at))) } else { box_of(scene, tree.id_at(at)) })
+        at = after(tree, at)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// `field FROM TO TEXT` for each text field, with its selection in the units of JavaScript.
+priv fn fields_of(tree: breact.core.Tree) -> str {
+    if tree.position_count() == 0 { return "" }
+    let lines = ""
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        let kind = tree.kind_at(at)
+        if kind == breact.wire.NODE_KIND_INPUT || kind == breact.wire.NODE_KIND_TEXT_AREA {
+            let (_, selection) = tree.edit_at(at)
+            let (start, end) = (selection.start_utf16, selection.end_utf16)
+            let text = tree.text_at(at).to_owned()
+            lines.push("field\t${std.num.min(start, end)}\t${std.num.max(start, end)}\t${text.replace("\n", "\\n")}\n")
+        }
+        at = after(tree, at)
+    }
+    lines
+}
+
+/// `focus N` for the node with the focus, which has the Nth line of `describe`, from 0. Nothing if there is none.
+priv fn focus_of(tree: breact.core.Tree, focus: breact.wire.NodeId) -> str {
+    if tree.position_count() == 0 { return "" }
+    let line = 0u32
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        if tree.id_at(at) == focus { return "focus $line\n" }
+        line += 1
+        at = after(tree, at)
+    }
+    ""
+}
+
+/// The next node from the top down.
+priv fn after(tree: breact.core.Tree, from: u32) -> u32 {
+    let child = tree.first_child_at(from)
+    if child != breact.core.NONE { return child }
+    let at = from
+    while at != breact.core.ROOT {
+        if tree.next_at(at) != breact.core.NONE { return tree.next_at(at) }
+        at = tree.parent_at(at)
+    }
+    breact.core.NONE
+}
+
+/// Scroll bars are boxes of the node too, and always after its own.
+priv fn box_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+    for item in scene.items {
+        let .Box(box) = item else { continue }
+        if box.node != node { continue }
+        let (x, y) = scene.origin(box.group)
+        let rect = box.rect
+        let border = box.border
+        return "box ${x + rect.x.to_i64()} ${y + rect.y.to_i64()} ${rect.width} ${rect.height} ${box.fill} ${box.radius[0]} ${border[0]} ${border[1]} ${border[2]} ${border[3]} ${box.border_color} ${letters_of(scene, node)}"
+    }
+    "none"
+}
+
+priv fn letters_of(scene: breact.scene.Scene, node: breact.wire.NodeId) -> str {
+    let letters: Vec<str> = []
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        if text.node != node { continue }
+        for glyph in scene.glyphs[text.from.to_u64()..text.to.to_u64()] { letters.push(std.text.from_scalar(glyph.id)) }
+    }
+    std.text.join(letters, "")
+}
+
+/// The glyphs of the test font are numbered as their letters. The `…` of a line that is cut off belongs to the
+/// element around the string.
+priv fn text_of(scene: breact.scene.Scene, node: breact.wire.NodeId, parent: breact.wire.NodeId) -> str {
+    let letters = ""
+    let looks = ""
+    let (left, top, right, bottom) = (std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN)
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        if text.node != node && text.node != parent { continue }
+        let (x, y) = scene.origin(text.group)
+        let (size, spacing) = parts_of(text.font)
+        for i in text.from.to_u64()..text.to.to_u64() {
+            let glyph = scene.glyphs[i]
+            letters.push(std.text.from_scalar(glyph.id))
+            left = std.num.min(left, x + glyph.x.to_i64())
+            right = std.num.max(right, x + (glyph.x + size / 2 + spacing).to_i64())
+            top = std.num.min(top, y + (glyph.y - size).to_i64())
+            bottom = std.num.max(bottom, y + (glyph.y + whole_px(size / 4)).to_i64())
+        }
+        looks = "${text.color} $size ${((text.font >> 16) & 15) * 100}"
+    }
+    if letters.is_empty() { return "none" }
+    "text $left $top ${right - left} ${bottom - top} $looks $letters"
+}

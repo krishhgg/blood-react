@@ -5,7 +5,7 @@ import type { FC, ReactNode, Ref } from 'react';
 /** What a `ref` gives, and the target of an event. */
 export interface ElementHandle {
   readonly id: string;
-  /** The text of a `TextInput`, and '' for all others. A new text is sent at once, but `onChange` does not run. */
+  /** The text of a field, and '' for all others. A new text is sent at once, but `onChange` does not run. */
   value: string;
 }
 
@@ -17,7 +17,7 @@ export interface ElementEvent {
   readonly currentTarget: ElementHandle;
   readonly timeStamp: number;
   readonly defaultPrevented: boolean;
-  /** Of the default actions, only what a key does to a `TextInput` and the click by Enter and Space can be prevented. */
+  /** Of the default actions, only what a key does to a field and the click by Enter and Space can be prevented. */
   preventDefault(): void;
   stopPropagation(): void;
 }
@@ -73,10 +73,11 @@ export interface ButtonProps extends ViewProps {
   readonly disabled?: boolean;
 }
 
-export interface TextInputProps extends CommonProps {
+/** Of a `TextInput` and a `TextArea`. */
+export interface FieldProps extends CommonProps {
   /** Makes React own the text: it only changes with this prop. */
   readonly value?: string;
-  /** The first text of an input that owns its text. */
+  /** The first text of a field that owns its text. */
   readonly defaultValue?: string;
   readonly placeholder?: string;
   readonly disabled?: boolean;
@@ -85,8 +86,11 @@ export interface TextInputProps extends CommonProps {
   readonly onChange?: (event: ChangeEvent) => void;
 }
 
+export type TextInputProps = FieldProps;
+export type TextAreaProps = FieldProps;
+
 /** What the renderer calls each element. */
-export type ElementType = 'root' | 'view' | 'text' | 'button' | 'input' | 'scroll';
+export type ElementType = 'root' | 'view' | 'text' | 'button' | 'input' | 'area' | 'scroll';
 
 // The renderer knows them by name, so nothing stands between an app and its nodes.
 const element = <Props>(type: ElementType) => type as unknown as FC<Props>;
@@ -99,5 +103,7 @@ export const Text = element<TextProps>('text');
 export const Button = element<ButtonProps>('button');
 /** A field for one line of text. */
 export const TextInput = element<TextInputProps>('input');
+/** A field for many lines, where Enter starts a new one. It needs a size, such as `h-24 w-full`. */
+export const TextArea = element<TextAreaProps>('area');
 /** A box that scrolls down when its content is higher. It needs a height, such as `h-64`, or `flex-1` in a column. */
 export const ScrollView = element<ViewProps>('scroll');

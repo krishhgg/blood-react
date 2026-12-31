@@ -131,7 +131,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -208,17 +208,48 @@ jobs:
           BREACT_PICTURE: ${{ runner.temp }}/window.png
         run: blood test --timeout 60 -k "a visible window" pkg/host
 
-      - name: Keep the picture of the window
+      - uses: actions/setup-node@v4
+        if: runner.os == 'macOS' && !cancelled()
+        with:
+          node-version: '22'
+
+      - name: The first app in a visible window on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        env:
+          BREACT_RUN_VISIBLE_TESTS: "1"
+          BREACT_PICTURES: ${{ runner.temp }}
+        run: |
+          demos/first-app/build.sh
+          node packages/cli/dist/packages/cli/src/main.js build demos/first-app/test/full-list.tsx --out demos/first-app/dist/full-list.js
+          export BREACT_FIRST_APP="$PWD/demos/first-app/dist/app.js" BREACT_FULL_LIST="$PWD/demos/first-app/dist/full-list.js"
+          # Not in one run, which would open both at the same time. Only one program has the focus.
+          blood test --timeout 60 "breact.app.the first app"
+          blood test --timeout 60 "breact.app.pictures of the first app"
+          # It says how large the heap and the GPU's memory are, which it doesn't compare on this virtual Mac.
+          blood test --timeout 60 --show-output "breact.app.opening and closing an app many times takes no more memory"
+
+      - name: The pictures of the first app against Chromium
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        run: node scripts/compare-window.mjs --save "$RUNNER_TEMP" "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "$RUNNER_TEMP"/{1-start,2-pressed,3-typed,4-scrolled,5-narrow}{,@2x}.png
+
+      - name: The start command on the Mac
+        if: runner.os == 'macOS' && !cancelled()
+        timeout-minutes: 6
+        run: node packages/cli/test/start-on-mac.mjs
+
+      - name: Keep the pictures of the windows
         if: runner.os == 'macOS' && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: window
           path: |
-            ${{ runner.temp }}/window.png
-            ${{ runner.temp }}/window.png.txt
-          if-no-files-found: warn
+            ${{ runner.temp }}/*.png
+            ${{ runner.temp }}/*.txt
 
       - name: Blood test
+        if: ${{ !cancelled() }}
         run: blood test
 
       - name: Blood VM tests (pure packages)
@@ -407,6 +438,8 @@ jobs:
           (cd packages/cli && corepack pnpm test:native)
           demos/first-app/build.sh
           (cd demos/first-app && corepack pnpm test:native)
+          node --test scripts/pictures.test.mjs
+          node scripts/compare-app.mjs
 
   wasm-check:
     name: Wasm toolchain check

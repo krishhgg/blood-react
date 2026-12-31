@@ -1,6 +1,6 @@
 # Scene
 
-Contributors can check what the host paints of a tree, in which order, and what is under the pointer. No app uses it yet.
+Contributors can check what the host paints of a tree, in which order, and what is under the pointer. [View](./view.md) makes such a scene for each frame.
 
 ## Sub-features
 
