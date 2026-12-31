@@ -110,6 +110,49 @@ priv fn boxes_in(text: str) -> str fails { Refused } {
     boxes_of(page, layout)
 }
 
+test "numbers of tracks" {
+    assert is_refused("1 display:grid;grid-template-columns:repeat(0,minmax(0,1fr))\n")
+    // More than 32 bits, and one more than that.
+    for count in ["4294967296", "4294967297"] {
+        assert read_page("1 display:grid;grid-template-rows:repeat($count,minmax(0,1fr))\n")?.nodes[1].style.grid_rows == std.u32.MAX
+    }
+}
+
+test "images that make a row need another height are refused" {
+    let start = "1 display:grid;width:50px;height:300px\n2 align-self:stretch\t\t80 40\n"
+    for rest in [
+        "2 align-self:stretch;min-width:100%\t\t40 80\n",
+        "2 display:flex\n3 flex-grow:1\t\t40 80\n",
+        "2 align-self:stretch;margin-top:auto;min-width:100%\t\t40 80\n",
+        "2 align-self:stretch;margin-top:auto\t\t40 80\n",
+    ] {
+        let page = read_page("$start$rest")?
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        assert has_refused_gaps(page, layout)
+    }
+}
+
+priv fn has_refused_gaps(page: Page, layout: breact.layout.Layout) -> bool {
+    try {
+        refuse_gaps(page, layout)?
+        false
+    } catch {
+        Refused { .. } => true
+    }
+}
+
+test "rows that share the space leave nothing over" {
+    let text = "1 display:grid;height:1px\n"
+    for _ in 0..300 { text.push("2 overflow:hidden\n3 height:10px\n") }
+    let page = read_page(text)?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    // The last row. Node 601 is the box in it.
+    let last = layout.rect(600)
+    assert layout.rect(1).height == 1_000 && last.y + last.height == 1_000
+}
+
 test "percentages need a known height, and margins stay apart" {
     assert boxes_in("1 height:200px;padding-top:10px;border-left-width:5px\n2 height:50%;margin-bottom:-20px\n3 height:50%\n2 margin-left:auto;width:25%;min-height:20px\n")?
         == "0,0,400000,200000 5000,10000,395000,95000 0,0,395000,47500 301250,85000,98750,20000"

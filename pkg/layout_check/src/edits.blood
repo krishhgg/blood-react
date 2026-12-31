@@ -29,7 +29,8 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
         if random.below(4) == 0 {
             let width = (random.below(3) * 100_000 + 200_000).to_i32()
             // As with a kind, a seed keeps its edits with a smaller number.
-            let height = if kinds > 29 { (random.below(3) * 100_000 + 200_000).to_i32() } else { page.window.height() }
+            let draw = if kinds > 29 { random.below(3) } else { random.state / 1_000 % 3 }
+            let height = (draw * 100_000 + 200_000).to_i32()
             resize(mut page, mut layout, width, height)
             edits.push(" window $width $height")
         }
@@ -51,6 +52,8 @@ priv fn check_edits(mut page: Page, mut layout: breact.layout.Layout, delays: bo
         if found != expected { return "step $step ($edits): expected $expected, found $found" }
         let other_reach = compare_reach(page, layout, fresh)
         if !other_reach.is_empty() { return "step $step ($edits): $other_reach" }
+        let other_container = compare_containers(page, layout, fresh)
+        if !other_container.is_empty() { return "step $step ($edits): $other_container" }
         let climbs = check_no_climb(mut page, mut layout, random.pick(page))
         if !climbs.is_empty() { return "step $step ($edits): $climbs" }
         edits.push(" |")
@@ -67,6 +70,16 @@ priv fn compare_reach(page: Page, layout: breact.layout.Layout, fresh: breact.la
         if found != expected { return "the reach of $at is $found, expected $expected" }
         let (stuck, expected_stuck) = (layout.sticky(page, at), fresh.sticky(page, at))
         if stuck != expected_stuck { return "$at sticks at $stuck, expected $expected_stuck" }
+    }
+    ""
+}
+
+/// The same places can come from another containing block, which would only show at the next change.
+priv fn compare_containers(page: Page, layout: breact.layout.Layout, fresh: breact.layout.Layout) -> str {
+    for at in 1..page.nodes.len().to_u32() {
+        if !(page.nodes[at.to_u64()].style.position is .Absolute | .Fixed) || !is_displayed(page, at) { continue }
+        let (found, expected) = (layout.container(at), fresh.container(at))
+        if found != expected { return "the containing block of $at is $found, expected $expected" }
     }
     ""
 }
