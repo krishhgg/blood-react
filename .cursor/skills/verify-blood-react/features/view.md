@@ -27,7 +27,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 
 - **All of it:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60 pkg/view/`. Expect all tests to pass, with zero skips and refusals.
 - **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It checks the table of the clock, and a page whose JavaScript is played by the test: new sizes, a held font, a hidden page, a rejected commit, and a frame that takes long.
-- **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. Add `--asan` for the address sanitizer.
+- **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. It also clicks into a field, presses an arrow key and types a letter, and `onChange` must run once. Add `--asan` or `--tsan` for a sanitizer.
 - **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
 
 ## Gotchas

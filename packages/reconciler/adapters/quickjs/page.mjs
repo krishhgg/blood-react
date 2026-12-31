@@ -46,12 +46,12 @@ function beSlow() {
   while (performance.now() < end) { /* JavaScript is busy. */ }
 }
 
-/** The last field is sent by Enter, and then empty. */
+/** The last field is sent by Enter, and then empty. Each `onChange` is logged. */
 function Fields() {
   const [texts, setTexts] = React.useState(['', '', '', '']);
   const [sent, setSent] = React.useState('');
   const change = (i, text) => setTexts(all => all.map((each, k) => (k === i ? text : each)));
-  fields.forEach(({ accept }, i) => { onType[i] = text => change(i, accept(text)); });
+  fields.forEach(({ accept }, i) => { onType[i] = text => { console.log(`change ${i} ${text}`); change(i, accept(text)); }; });
   onEnter = () => { setSent(texts[3]); change(3, ''); };
   return [...fields.map(({ ref }, i) => h('input', { ...field, key: i, ref, value: texts[i], events: i === 3 ? preventsKeys : {} })), h('view', { key: 'sent' }, `sent:${sent},`)];
 }
