@@ -23,6 +23,8 @@ for (const [what, source, error] of [
   ['a box in a text', '<Text><View /></Text>', /View is inside of a Text/],
   ['a box style in a line of text', '<Text>a<Text className="p-1">b</Text></Text>', /can only have a font and a color, and "p-1" sets more/],
   ['a style', '<View style={{ width: 1 }} />', /View has no prop "style"/],
+  ['a label in a line of text', '<Text>a<Text aria-label="x">b</Text></Text>', /cannot have an aria-label/],
+  ['a handler that never runs', '<Text onFocus={() => {}}>a</Text>', /Text has no prop "onFocus"/],
   ['a prop that does not exist', '<Button onclick={() => {}} />', /Button has no prop "onclick"/],
 ]) {
   test(`what an element cannot have is an error: ${what}`, async () => {
