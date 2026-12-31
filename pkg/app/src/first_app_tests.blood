@@ -175,6 +175,15 @@ test "the first app" {
         assert !app.shown(letters).contains("Milk")
         assert pictures == "" || app.window.screenshot("$pictures/list-removed.png")
         assert app.take_lines() == []
+
+        // Nothing takes text any more when the app closes its root, also in the middle of a composition.
+        app.click(field)
+        app.window.drive_preedit("に", 1, 1)
+        app.expect(letters, app.shown(letters).replace("Whatisnext?", "に"))
+        assert app.window.drive_is_composing()
+        app.runtime.run_source("close.js", std.bytes.of_str("bloodLane.close(1, 1n)"))
+        assert app.run_until({ app => !app.page.is_open() }) is .None
+        assert !app.page.is_open() && !app.window.drive_is_composing()
     }
 }
 

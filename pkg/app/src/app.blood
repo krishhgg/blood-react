@@ -104,6 +104,8 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
     // An app that shows nothing gets a window too, so that the user can close it.
     if app.is_loaded && !app.is_shown && !app.options.is_hidden && !app.is_due {
         app.is_shown = true
+        // The next turn asks for frames again, and then they come from the display that shows the window.
+        app.window.set_frames(false)
         app.window.show()
     }
     .None
@@ -128,7 +130,9 @@ priv fn App.sleep_ms(app: App) -> u64 needs { std.sys.Clock } {
 /// The system hears where typed text goes and what the user copied.
 priv fn App.tell(mut app: App) needs { breact.host.NativeView } {
     if app.page.take_end_preedit() { app.window.end_preedit() }
-    app.window.set_text_target(match app.page.text_target() {
+    // A root that is closed takes no text, and its last scene stays.
+    let target: Option<breact.view.TextTarget> = if app.page.is_open() { app.page.text_target() } else { .None }
+    app.window.set_text_target(match target {
         .Some(breact.view.TextTarget { selection, x, y, height }) => .Some(breact.host.TextTarget { selection, x, y, height })
         .None => .None
     })
