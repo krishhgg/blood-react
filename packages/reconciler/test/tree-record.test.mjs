@@ -682,11 +682,12 @@ test('a selection event does not undo the text React sent for the same revision'
   const sealed = record.seal();
   const crossing = select(node, 1); // Its text is still "abc".
   send(sealed);
-  assert.equal(shown(node)[0], 'ABC');
+  assert.deepEqual(shown(node), ['ABC', 3, 3]);
   receive(node, crossing);
+  assert.deepEqual(node.input.selection, [3, 3]); // As the host has it since that commit.
   record.update(node, { value: 'abc' });
   commit();
-  assert.deepEqual(shown(node), ['abc', 1, 1]);
+  assert.deepEqual(shown(node), ['abc', 3, 3]);
   record.update(node, { value: 'ABC' });
   receive(node, select(node, 2)); // Before the answer is sealed.
   fail();
