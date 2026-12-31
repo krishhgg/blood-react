@@ -101,6 +101,8 @@ test "letter-spacing splits ligatures, but not joined letters or marks" {
         assert width(shape(spaced, "ae\u{30B}b", false)) == width(shape(plain, "ae\u{30B}b", false)) + 3_000
         assert width(shape(spaced, "سلام", true)) == width(shape(plain, "سلام", true))
         assert shape(spaced, "a\u{AD}b", false).clusters[1].advance == 0
+        // The engine counts on this. In Chrome a carriage return alone has no width either.
+        assert starts(shape(spaced, "a\rb", false)) == [0, 1, 2] && shape(spaced, "a\rb", false).clusters[1].advance == 0
         // From right to left the space is at the left of a letter.
         let hebrew = shape(spaced, "שלום", true)
         assert hebrew.glyphs[0].x == 1_000 && hebrew.glyphs[0].from == 6
