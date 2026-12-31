@@ -341,6 +341,23 @@ test "percentages of a font are inherited as lengths, and a number as line heigh
     assert styles.text(inner).size == 515_396_075
 }
 
+test "what is taken out of the tree is not resolved again until it comes back" {
+    let tree = two_views()
+    let styles = Styles.new(1_000)
+    set(mut styles, mut tree, 2, 1, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.MilliPx(20_000)))
+    let inner = position(tree, 2)
+    let out = Ops {}
+    op_remove(mut out, 1, 2)
+    commit_ops(out, mut tree, 3)
+    updated(mut styles, mut tree)
+    assert styles.retexted().is_empty() && styles.text(inner).size == 20_000
+    let back = Ops {}
+    op_place(mut back, breact.wire.OP_INSERT_BEFORE, 0, 2, 0)
+    commit_ops(back, mut tree, 4)
+    updated(mut styles, mut tree)
+    assert styles.retexted() == [inner] && styles.text(inner).size == 16_000
+}
+
 test "currentcolor is the color of the node that has it, also of one that inherits it" {
     let tree = two_views()
     let styles = Styles.new(1_000)

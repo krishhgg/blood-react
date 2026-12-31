@@ -124,7 +124,7 @@ priv fn tell_layout(mut boxes: Boxes) {
         if !boxes.nodes.tree.is_live_at(at) { continue }
         let change = boxes.nodes.tree.change_at(at)
         let parent = boxes.nodes.tree.parent_at(at)
-        // A node that only moved among its siblings keeps its answers.
+        // A node that only moved among its siblings keeps its answers, but not one that was out of the tree for a frame.
         if (change & breact.core.CHANGED_NODE) != 0 || parent != boxes.told[at.to_u64()].parent {
             boxes.told[at.to_u64()] = Told { parent, sees: sees(boxes.nodes, at) }
             boxes.layout.forget(at)
