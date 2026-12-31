@@ -22,6 +22,8 @@ const { values: options } = parseArgs({
 const first = Number(options.first);
 const seeds = Number(options.seeds ?? (options.asan || options.tsan ? 40 : 400));
 const parts = Math.min(4, seeds);
+const patience = 90; // Seconds for one seed. The host itself gives up on a run after 40.
+const enough = 10; // Failures. A page that is broken would take hours otherwise.
 
 await withProgram({ ...options, main: 'breact.page_check.races.main' }, async program => {
   const versions = options.react ? [options.react] : ['react18', 'react19'];
@@ -33,8 +35,8 @@ await withProgram({ ...options, main: 'breact.page_check.races.main' }, async pr
     let from = first + Math.floor(seeds * part / parts);
     const end = first + Math.floor(seeds * (part + 1) / parts);
     // A program stops at its first failure, and another one goes on after it.
-    while (from < end) {
-      const output = await outputOf(program, [], { input: programInput([end - from, from], scripts[react]) });
+    while (from < end && failures.length < enough) {
+      const output = await outputOf(program, [], { input: programInput([end - from, from], scripts[react]), patience });
       const lines = output.trimEnd().split('\n');
       const wrong = lines.findIndex((line, i) => !new RegExp(`^seed ${from + i}: (ok|stopped) `).test(line));
       const good = wrong === -1 ? lines : lines.slice(0, wrong);
@@ -50,9 +52,10 @@ Repeat it with: node adapters/quickjs/run-page-races.mjs --react ${versions[reac
       from++;
     }
   }));
-  console.log(`${failures.length > 0 ? `${failures.length} of` : 'ok:'} ${seeds} seeds from ${first}: ${Object.entries(seen).map(([name, times]) => `${name} ${times}`).join(', ')}`);
+  const all = `${seeds} seeds from ${first}`;
+  console.log(`${failures.length === 0 ? `ok: ${all}` : failures.length < enough ? `${failures.length} of ${all}` : `stopped after ${failures.length} failures, of ${all}`}: ${Object.entries(seen).map(([name, times]) => `${name} ${times}`).join(', ')}`);
   if (failures.length > 0) {
-    for (const failure of failures.slice(0, 10)) console.error(failure);
+    for (const failure of failures) console.error(failure);
     process.exitCode = 1;
     return;
   }

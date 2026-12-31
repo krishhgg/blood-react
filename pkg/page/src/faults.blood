@@ -9,8 +9,16 @@ pub fn Page.find_fault(mut page: Page, runtime: breact.js.Runtime) -> str needs 
     // Until JavaScript has asked for a frame, the window shows the last one.
     if !can_redraw(state) { return "" }
     if page.view.needs_draw || page.held.is_some() { return if page.has_more || page.waits_for_tick || page.is_hidden { "" } else { "the scene is old and nobody makes a new one" } }
+    // Not from `frame_of`, whose mistakes would be here too.
+    let frame = breact.view.Frame {
+        structural_epoch: state.structural_epoch,
+        font_epoch: runtime.call { mut lane => lane.thread().font_epoch() },
+        scale: state.size.dpi_scale_milli,
+        width: state.size.width_milli,
+        height: state.size.height_milli,
+    }
     let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return "" }
-    let fault = page.view.find_fault(mut tree)
+    let fault = page.view.find_fault(mut tree, frame)
     give_back(runtime, mount, move tree)
     fault
 }
@@ -26,6 +34,21 @@ pub fn Page.describe(page: Page) -> str {
     let wants = "has_more ${page.has_more}, waits_for_tick ${page.waits_for_tick}, needs_draw ${page.view.needs_draw}, held ${page.held.is_some()}, next change ${page.view.next_change()}"
     "$wants, ${page.view.describe()}"
 }
+
+/// The node that a press at this point is for.
+pub fn Page.target_at(page: Page, runtime: breact.js.Runtime, x: i32, y: i32) -> breact.wire.NodeId {
+    let mount = page.mount
+    runtime.call { mut lane =>
+        for each in lane.thread().roots() {
+            let state = each.root.state()
+            if state.mount == mount && !(state.phase is .Closed) { return page.view.aimed_at(each.root.tree(), state.structural_epoch, x, y) }
+        }
+        breact.wire.NULL_NODE_ID
+    }
+}
+
+/// The box that was scrolled last, and when, as long as its bars show.
+pub fn Page.last_scrolled(page: Page) -> Option<(breact.wire.NodeId, u64)> { page.view.last_scrolled() }
 
 /// The node with the focus, or the null node.
 pub fn Page.focus(page: Page) -> breact.wire.NodeId { page.view.focus() }

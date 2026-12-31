@@ -9,6 +9,10 @@ pub shareable extern service Loop {
     /// The time of the random runs, which only `pass` changes.
     fn now_us() -> u64 = "page_check_now_us"
     fn pass(us: u64) = "page_check_pass"
+    /// Forgets the time and a wake that nobody waited for.
+    fn reset() = "page_check_reset"
+    /// The time outside.
+    fn real_ms() -> u64 = "page_check_real_ms"
 }
 
 /// Longer than anything takes on a loaded machine.

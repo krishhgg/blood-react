@@ -273,18 +273,18 @@ priv fn User.edit(mut user: User, mut inputs: Vec<breact.view.Input>, way: u32, 
     name.clone()
 }
 
-/// React puts an old text back into a field, "index:gen". Call it before `compare` for all that JavaScript has said.
+/// React puts an old text back into a field, "index:gen:epoch". Call it before `compare` for all that JavaScript has said.
 pub fn User.note_restored(mut user: User, field: str) { user.restored.push(field.clone()) }
 
-priv fn User.is_restored(user: User, node: breact.wire.NodeId) -> bool { user.restored.contains("${node.index}:${node.gen}") }
+priv fn User.is_restored(user: User, node: breact.wire.NodeId, epoch: u64) -> bool { user.restored.contains("${node.index}:${node.gen}:$epoch") }
 
 /// Starts a model if the user could type into a field now whose text the app leaves alone.
 priv fn User.follow(mut user: User, page: breact.page.Page, runtime: breact.js.Runtime) {
     if user.model.is_known || page.is_waiting() || !user.composed.is_empty() || page.is_composing() { return }
     let .Some(target) = page.text_target() else { return }
     let node = page.focus()
-    if user.is_restored(node) { return }
     let .Some((text, prevents, epoch)) = runtime.call { mut lane => plain_text(lane, node) } else { return }
+    if user.is_restored(node, epoch) { return }
     user.model = Model { is_known: true, node, from: target.selection.from.to_u64(), to: target.selection.to.to_u64(), prevents, epoch }
     for letter: u32 in std.text.chars(text) { user.model.text.push(letter) }
 }
@@ -321,18 +321,16 @@ pub fn User.compare(mut user: User, page: breact.page.Page, runtime: breact.js.R
     if user.is_composing && user.composed.is_empty() && (runtime.call { mut lane => is_running(lane) }) { return "the page composes a text that the input method does not have" }
     if !user.model.is_known { return "" }
     let model: view Model = user.model
-    if page.focus() != model.node || user.is_restored(model.node) {
-        user.model.is_known = false
-        return ""
-    }
     let .Some((text, _, epoch)) = runtime.call { mut lane => plain_text(lane, model.node) } else {
         user.model.is_known = false
         return ""
     }
-    if epoch != model.epoch {
+    if epoch != model.epoch || user.is_restored(model.node, epoch) {
         user.model.is_known = false
         return ""
     }
+    // Whatever moves the focus also ends the model.
+    if page.focus() != model.node { return "the field ${model.node.index} lost the focus, and nobody took it away" }
     let expected = std.text.join([std.text.from_scalar(letter) for letter in model.text], "")
     if text != expected { return "the field ${model.node.index} has '$text' and the user typed '$expected'" }
     typed += model.edits

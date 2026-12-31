@@ -16,7 +16,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
 - `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
-- `view-page-races` lets a random React app and a random user work on one page, and compares the page after each turn with one that is made from the same tree without a past.
+- `view-page-races` lets a random React app and a random user work on one page, and compares the page after each turn with one that is made from the same tree without a past, for the size that the window has. React must also hear of each press, scroll and change of the focus, at the right node.
 
 ## How to get to it (user POV)
 
@@ -30,7 +30,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It is a table of cases without a window.
 - **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. Add `--asan` for the address sanitizer.
 - **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
-- **A random app and user:** Run `node adapters/quickjs/run-page-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1` and how often each thing happened. Use `--seeds` for more, and `--asan` or `--tsan` for a sanitizer, with 40 seeds. A failure names the last inputs and the command that repeats it. The threads meet as they like, so the same seed can need many tries, for example with `for i in $(seq 40)`.
+- **A random app and user:** Run `node adapters/quickjs/run-page-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1` and how often each thing happened. Use `--seeds` for more, and `--asan` or `--tsan` for a sanitizer, with 40 seeds. A failure names the last inputs and the command that repeats it. A run that goes on for ever fails after 40 seconds, and one that hangs after 90. The tool stops after 10 failures. The threads meet as they like, so the same seed can need many tries, for example with `for i in $(seq 40)`.
 
 ## Gotchas
 

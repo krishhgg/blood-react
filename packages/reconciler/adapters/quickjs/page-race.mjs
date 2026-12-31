@@ -33,7 +33,7 @@ let isClosed = false;
 
 const transport = new NativeThread(globalThis.bloodLane).openRoot({ root_id: 1, root_incarnation: 1n }, {
   receive(message) { note(`message ${message.kind ?? message.type ?? ''}`); bridge.receive(message); },
-  onEvent(event) { note(`event ${event.kind} ${event.phase ?? ''}`); onEvent(event); },
+  onEvent(event) { note(`event ${event.kind} ${event.phase ?? ''}`); hear(event); onEvent(event); },
 });
 const losesCommits = seed % 8 === 3;
 const bridge = new RootBridge({
@@ -310,6 +310,21 @@ function act() {
   else render();
 }
 
+/** What the host compares with what the user did, see heard.blood. */
+let arrived = [];
+let latest = 0n;
+function hear({ kind, phase, focus_kind, timestamp_us, target_node: { index, gen } }) {
+  must(timestamp_us >= latest, `a ${kind} event of ${timestamp_us} came after one of ${latest}`);
+  latest = timestamp_us;
+  const gained = focus_kind === wire.FOCUS_GAINED || focus_kind === wire.FOCUS_WINDOW_GAINED;
+  const bit = kind === 'scroll' ? wire.EVENT_MASK_SCROLL
+    : kind === 'focus' ? (gained ? wire.EVENT_MASK_FOCUS : wire.EVENT_MASK_BLUR)
+    : kind !== 'pointer' ? 0
+    : phase === wire.POINTER_PHASE_DOWN ? wire.EVENT_MASK_POINTER_DOWN
+    : phase === wire.POINTER_PHASE_UP ? wire.EVENT_MASK_POINTER_UP : 0;
+  if (bit) arrived.push([timestamp_us, bit, index, gen].join(':'));
+}
+
 function onEvent(event) {
   const node = bridge.record.findNode(event.structural_epoch, event.target_node);
   if (event.kind === 'input') {
@@ -335,12 +350,12 @@ function onEvent(event) {
  * React puts back the last value that it committed. That is an old one while a Suspense around the field waits, or if
  * the app has removed the field and a transition still shows it. Then the host must not expect what the user typed.
  */
-function tellRestored(node, { text, target_node: { index, gen } }) {
+function tellRestored(node, { text, structural_epoch, target_node: { index, gen } }) {
   if (node.fields.value === undefined || node.fields.value === text) return;
   const place = placeOf(node, bridge.record.root);
   if (place === 'removed') return;
   must(place === 'hidden' || !itemOf(node.fields.props.get('item').value), `React put '${node.fields.value}' over '${text}'`);
-  console.log(`restored ${index}:${gen}`);
+  console.log(`restored ${index}:${gen}:${structural_epoch}`);
 }
 const heard = new WeakMap(); // The last text that the app heard of each field.
 
@@ -368,6 +383,8 @@ async function rest() {
   const isBusy = () => pending > 0 || countTimers() > 0;
   while (isBusy() && !isClosed) await pause(1);
   await settle();
+  if (arrived.length > 0) console.log(`arrived ${arrived}`);
+  arrived = [];
   console.log(`rest ${isBusy() || bridge.scheduled ? 'busy' : activity}`);
 }
 
