@@ -15,13 +15,11 @@ void breact_host_renderer_set_frame(uint64_t renderer, uint32_t background, cons
 }
 void breact_host_renderer_state(uint64_t renderer, uint64_t *out, uint64_t length) { (void)renderer; (void)out; (void)length; }
 
+void breact_host_view_prepare(void) {}
 uint64_t breact_host_view_open(uint64_t host) { (void)host; return 0; }
 void breact_host_view_close(uint64_t view) { (void)view; }
 void breact_host_view_focus(uint64_t view) { (void)view; }
 uint32_t breact_host_view_next(uint64_t view, int32_t *out, uint64_t length) { (void)view; (void)out; (void)length; return 0; }
-void breact_host_view_modifiers(uint64_t view, uint32_t shift, uint32_t control, uint32_t option, uint32_t command) {
-    (void)view; (void)shift; (void)control; (void)option; (void)command;
-}
 void breact_host_view_text(uint64_t view, uint32_t which, uint8_t *out, uint64_t length) { (void)view; (void)which; (void)out; (void)length; }
 uint32_t breact_host_view_scale(uint64_t view) { (void)view; return 1000; }
 void breact_host_view_set_text(uint64_t view, uint32_t takes_text, uint32_t from, uint32_t to, int32_t x, int32_t y, int32_t height) {
@@ -36,6 +34,10 @@ uint32_t breact_host_selection_color(uint32_t is_active) { return is_active ? 0x
 uint32_t breact_host_view_is_covered(uint64_t view) { (void)view; return 0; }
 uint32_t breact_host_view_frames(uint64_t view) { (void)view; return 0; }
 void breact_host_drive_clipboard(uint64_t view) { (void)view; }
+void breact_host_drive_no_link(uint64_t view) { (void)view; }
+void breact_host_drive_button(uint64_t view, uint32_t kind, uint32_t button, int32_t x, int32_t y) {
+    (void)view; (void)kind; (void)button; (void)x; (void)y;
+}
 void breact_host_drive_mouse(uint64_t view, uint32_t kind, int32_t x, int32_t y, uint32_t clicks, uint64_t flags) {
     (void)view; (void)kind; (void)x; (void)y; (void)clicks; (void)flags;
 }

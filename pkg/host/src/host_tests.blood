@@ -66,6 +66,20 @@ test "a click has its place, its count and the button" {
             .PointerDown { x: 11_000, y: 21_000, button: 1, clicks: 2, mods: 0x11 },
             .PointerUp { x: 11_000, y: 21_000, button: 1, mods: 1 },
         ])
+        // The fourth button is no modifier, but held as the others are.
+        window.drive_button(OTHER_DOWN, 4, 11.0, 21.0)
+        window.drive_button(OTHER_DRAGGED, 4, 310.0, 21.0)
+        window.drive_button(OTHER_UP, 4, 310.0, 21.0)
+        window.drive_button(OTHER_DOWN, 3, 11.0, 21.0)
+        window.drive_button(OTHER_UP, 3, 11.0, 21.0)
+        expect(window.inputs(), [
+            .PointerDown { x: 11_000, y: 21_000, button: 4, clicks: 1, mods: 0 },
+            .PointerMove { x: 310_000, y: 21_000, mods: 0 },
+            .PointerUp { x: 310_000, y: 21_000, button: 4, mods: 0 },
+            .PointerLeave,
+            .PointerDown { x: 11_000, y: 21_000, button: 3, clicks: 1, mods: 0x40 },
+            .PointerUp { x: 11_000, y: 21_000, button: 3, mods: 0 },
+        ])
         // The release was lost.
         window.drive_mouse(MOUSE_DOWN, 1.0, 1.0)
         window.drive_mouse(MOUSE_MOVED, 2.0, 2.0)
@@ -581,12 +595,16 @@ test "a visible window gets the focus, each input once, and the frames of the di
         let window = hidden()
         defer window.close()
         let painter = breact.paint.Painter.new()
+        // The display takes over the frames that an app asked for before it shows its window.
+        window.set_frames(true)
         window.show()
+        let has_link = window.has_link
+        window.set_frames(false)
         let focus = window.real_inputs(1)
 
         // All is tried before anything fails, so that one run says what this Mac can do.
         window.set_frames(true)
-        let has_link = window.has_link
+        has_link = has_link && window.has_link
         // What the display gives if nobody draws.
         let before = NativeView.frames(window.view)
         let start = std.perf.now_ns()
@@ -653,6 +671,108 @@ test "a visible window gets the focus, each input once, and the frames of the di
             text_of("é"),
             .KeyUp { key: "e", code: "KeyE", mods: 0 },
         ])
+    }
+}
+
+/// The keys of modifiers by their place, with "+" or "-", and the kinds of the rest.
+priv fn Window.order(mut window: Window) -> str needs { ui.WindowHost, NativeView } {
+    let order = [match input {
+        .KeyDown { code, .. } => "+$code"
+        .KeyUp { code, .. } => "-$code"
+        .PointerDown { .. } => "down"
+        .PointerUp { .. } => "up"
+        .Wheel { .. } => "wheel"
+        .PointerMove { .. } => "move"
+        _ => "other"
+    } for input in window.all_inputs()]
+    std.text.join(order, " ")
+}
+
+test "each modifier comes in its turn, however busy the app was" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        // Shift goes down, Command too, and Shift up.
+        assert window.drive_press(FLAGS_CHANGED, 56, SHIFT)
+        assert window.drive_press(FLAGS_CHANGED, 55, SHIFT | COMMAND)
+        assert window.drive_press(FLAGS_CHANGED, 56, COMMAND)
+        assert window.drive_press(FLAGS_CHANGED, 55, 0)
+        let seen = window.order()
+        std.test.assert_msg(seen == "+ShiftLeft +MetaLeft -ShiftLeft -MetaLeft", seen)
+        // The right one alone, and before a click.
+        assert window.drive_press(FLAGS_CHANGED, 60, 0x20004)
+        window.drive_mouse(MOUSE_DOWN, 10.0, 10.0, 1, 0x20004)
+        window.drive_mouse(MOUSE_UP, 10.0, 10.0, 1, 0x20004)
+        assert window.drive_press(FLAGS_CHANGED, 60, 0)
+        window.drive_mouse(MOUSE_DOWN, 10.0, 10.0)
+        window.drive_mouse(MOUSE_UP, 10.0, 10.0)
+        let seen = window.order()
+        std.test.assert_msg(seen == "+ShiftRight down up -ShiftRight down up", seen)
+        // Down and up again before a letter.
+        assert window.drive_press(FLAGS_CHANGED, 56, SHIFT)
+        assert window.drive_press(FLAGS_CHANGED, 56, 0)
+        window.type_key(KEY_J)
+        let seen = window.order()
+        std.test.assert_msg(seen == "+ShiftLeft -ShiftLeft +KeyJ -KeyJ", seen)
+    }
+}
+
+test "a window that closes during a composition leaves nothing behind" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver, std.sys.Clock.Live } {
+        let window = hidden()
+        std.test.assert_msg(window.drive_is_us(), "this test needs the U.S. layout of the keyboard, and doesn't change that of the user")
+        window.set_text_target(field(0))
+        window.type_key(KEY_E, OPTION)
+        expect(only_text(window.inputs()), [preedit("´", 1, 1)])
+        window.close()
+        let none = Live { views: 0, renderers: 0, windows: 0 }
+        let live = drive_live(none)
+        std.test.assert_msg(live == none, "$live")
+    }
+}
+
+test "a window counts the frames itself if the display gives no link" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        assert NativeView.set_frames(window.view, 1) == 1
+        assert NativeView.set_frames(window.view, 0) == 1
+        let window = hidden()
+        defer window.close()
+        NativeDriver.no_link(window.view)
+        assert NativeView.set_frames(window.view, 1) == 0
+    }
+}
+
+test "a window on no display still has a size" {
+    if !is_mac() { return }
+    provide { ui.WindowHost, NativeView, NativeRenderer, NativeDriver } {
+        let window = hidden()
+        defer window.close()
+        window.drive_scale(0)
+        assert window.size().scale == 1000 && window.size().width > 0
+    }
+}
+
+test "many wakes at once are one" {
+    provide { ui.WindowHost, NativeView, NativeRenderer, EventWake } {
+        if !is_mac() { return }
+        for is_picture in [false, true] {
+            let window = if is_picture { Window.open_picture(64.0, 64.0, ui.BackingScale.Scale1x) } else { Window.open(64.0, 64.0, "test") }
+            defer window.close()
+            window.wait(0)
+            let waker = window.waker()
+            // More than Blood keeps.
+            for _ in 0..300 { waker.wake() }
+            window.wait(1000)
+            let start = std.perf.now_ns()
+            window.wait(100)
+            let waited = (std.perf.now_ns() - start) / 1_000_000
+            std.test.assert_msg(waited >= 90, "picture $is_picture waited $waited ms")
+        }
     }
 }
 
