@@ -3,16 +3,18 @@ namespace breact.host
 
 /// `view` is never 0 here. Texts go over in UTF-8.
 pub extern service NativeView {
+    /// Before the first window opens.
+    fn prepare() = "breact_host_view_prepare"
     fn open(host: u64) -> u64 = "breact_host_view_open"
     fn close(view: u64) = "breact_host_view_close"
     fn focus(view: u64) = "breact_host_view_focus"
     fn next(view: u64, mut out: [i32]) -> u32 = "breact_host_view_next"
-    fn modifiers(view: u64, shift: u32, control: u32, option: u32, command: u32) = "breact_host_view_modifiers"
     fn text(view: u64, which: u32, mut out: [u8]) = "breact_host_view_text"
     fn scale(view: u64) -> u32 = "breact_host_view_scale"
     fn set_text(view: u64, takes_text: u32, from: u32, to: u32, x: i32, y: i32, height: i32) = "breact_host_view_set_text"
     fn end_preedit(view: u64) = "breact_host_view_end_preedit"
     fn set_cursor(view: u64, css: u32) = "breact_host_view_set_cursor"
+    /// 0 if the display doesn't count frames.
     fn set_frames(view: u64, is_on: u32) -> u32 = "breact_host_view_set_frames"
     fn is_covered(view: u64) -> u32 = "breact_host_view_is_covered"
     fn frames(view: u64) -> u32 = "breact_host_view_frames"

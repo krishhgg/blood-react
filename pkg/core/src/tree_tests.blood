@@ -660,6 +660,21 @@ test "the parent of a deleted node is noted, and nothing is left to read at its 
     assert tree.position(breact.wire.NodeId { index: 1, gen: 1 }).is_none()
 }
 
+test "a node that is taken out is noted if it still lives" {
+    let tree = Tree.new()
+    let first: Vec<u8> = []
+    for index in 1u32..=2 { push_create(mut first, index, breact.wire.NODE_KIND_VIEW) }
+    for index in 1u32..=2 { push_append(mut first, index - 1, index) }
+    assert run(mut tree, first, 4, 1) is .Applied(_)
+    let _ = take_changes(mut tree)
+    let second: Vec<u8> = []
+    push_op(mut second, breact.wire.OP_REMOVE_CHILD, 1)
+    second.push_u32_le(2)
+    second.push_u32_le(1)
+    assert run(mut tree, second, 1, 2) is .Applied(_)
+    assert take_changes(mut tree) == "1:$CHANGED_CHILDREN 2:$CHANGED_PLACE"
+}
+
 /// The second node of a slot.
 priv fn push_create_again(mut out: Vec<u8>, index: u32) {
     out.push_byte(breact.wire.OP_CREATE_NODE)

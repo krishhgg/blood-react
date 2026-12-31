@@ -20,11 +20,11 @@ Call `loadTranslator` as the [package README](../../../../packages/tailwind/READ
 
 Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as described in the verification map and run `mkdir -p "$EVIDENCE_DIR/tailwind-classes"`. Run the commands in `packages/tailwind`, after `corepack pnpm install --frozen-lockfile --ignore-scripts`. Blood and a GPU are not needed.
 
-- **Tests and recorded answers:** Run `corepack pnpm test`. Expect 24 passing tests and no skips in a few seconds. They cover 23,286 classes and 1,932 recorded cases.
+- **Tests and recorded answers:** Run `corepack pnpm test`. Expect 28 passing tests and no skips in a few seconds. They cover 23,286 classes and 1,932 recorded cases.
 - **Breaks:** Run `corepack pnpm test:breaks`. Expect `ok: all 138 breaks were noticed` in about three minutes.
 - **Chromium:** After `corepack pnpm build`, set `CHROMIUM` to a `chrome-headless-shell` executable and run `node test/chromium.mjs "$CHROMIUM" --check`. Expect 14,128 cases and `ok: the translation agrees with Chromium` in about 15 seconds. It writes nothing. 336 lists have classes that conflict. There the named properties may differ, and do in 138 of them.
 - **New answers:** After a change of the cases, run it without `--check`. It writes `test/chromium.json`. Review the changed lines.
-- **Page of utilities:** Run `node scripts/gen-utilities.mjs --check`. Expect a zero exit and no output. Without `--check` it writes the page.
+- **Page of utilities:** Run `node scripts/gen-utilities.mjs --check`. Expect a zero exit and no output. Without `--check` it writes the page, and any other option is an error. The page counts only the classes that Tailwind lists, and says what "work" means.
 
 ## Gotchas
 

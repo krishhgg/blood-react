@@ -49,9 +49,9 @@ These stop the build, each with its file, line and column:
 - an entity such as `&amp;` in `className="..."`. Write the character itself,
 - two classes that change each other's values, such as `leading-6 md:text-lg`. `text-sm/6 md:text-lg/6` says the same and works.
 
-A class that the host cannot show, or only in part, is a warning with the reason, such as `shadow-md`: V1 has no box-shadow. A list that comes to an element in some other way, such as `{...props}` from a file, throws when the element is made. So no class is ever dropped without a word.
+A class that the host cannot show, or only in part, is a warning with the reason, such as `shadow-md`: V1 has no box-shadow. A list that comes to an element in some other way, such as `{...props}` from a file or `styles[key]` with a key that is not there, throws when the element is made. So no class is ever dropped without a word.
 
-A CSS file that the app imports, its own or that of a package, is for Tailwind: `@theme` and `@utility` count, and all else is ignored. `@import "tailwindcss"` can stand there and is not needed. Any other `@import` in it stops the build. CSS that a package imports by itself is ignored.
+A CSS file that the app imports, its own or that of a package, is for Tailwind: `@theme` and `@utility` count, and all else is ignored. `@import "tailwindcss"` can stand there and is not needed. Any other `@import` in it stops the build. CSS that a package imports by itself is ignored. A package whose `exports` name its CSS only for `style` or `import` is not found.
 
 ## Conditions
 

@@ -25,6 +25,8 @@ pub struct Fields {
     priv places: Map<breact.wire.NodeId, u64>
     /// New nodes that `update` has to look at.
     priv noted: Vec<breact.wire.NodeId> = []
+    /// Whether the field with the focus takes text, as of the last `go_on`.
+    pub is_open: bool = false
     /// The colors of the system for selected text, in a window with the focus and in another one.
     pub selection: u32 = 0xB3D7_FFFF
     pub pale_selection: u32 = 0xDCDC_DCFF
@@ -47,7 +49,6 @@ pub struct FieldEntry {
     height: i64
     /// The selection in the tree when the editor last had the same.
     stored: breact.wire.Selection
-    is_read_only: bool
     /// The text is another one than what `field` laid out.
     is_stale: bool = false
     /// Where the last scene has it.
@@ -57,6 +58,7 @@ pub struct FieldEntry {
 /// Something that changes a field or what is selected in it.
 pub enum Typed {
     Insert { text: str, replaces: Option<Range16> }
+    Paste { text: str }
     Preedit { text: str, selection: Range16, replaces: Option<Range16> }
     EndPreedit
     Edit(Edit)
@@ -100,7 +102,6 @@ priv fn note_field(mut fields: Fields, tree: breact.core.Tree, at: u32) {
 pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.NodeId, time: u64) needs { breact.text.Shaper } {
     let tree: view breact.core.Tree = boxes.nodes.tree
     if (fields.all.any { entry => tree.position(entry.node).is_none() }) {
-        if (fields.all.any { entry => entry.editor.marked.is_some() && tree.position(entry.node).is_none() }) { fields.ends_preedit = true }
         fields.all.retain { entry => tree.position(entry.node).is_some() }
         fields.places.clear()
         for i in 0..fields.all.len() { let _ = fields.places.put(fields.all[i].node, i) }
@@ -111,12 +112,6 @@ pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.No
         if at == breact.core.NONE || !is_displayed(boxes.nodes, at) { continue }
         if fields.all[i].follow(boxes.nodes.tree, at) { fields.ends_preedit = true }
         let (look, width, height) = fields.look(boxes, at, focus)
-        fields.all[i].is_read_only = boxes.nodes.tree.has_prop_at(at, "readOnly")
-        // From now on it would not take the end of the composition either.
-        if fields.all[i].is_read_only && fields.all[i].editor.marked.is_some() {
-            fields.all[i].drop_composition()
-            fields.ends_preedit = true
-        }
         fields.all[i].look = look
         fields.all[i].width = width
         fields.all[i].height = height
@@ -137,7 +132,7 @@ pub fn Fields.update(mut fields: Fields, mut boxes: Boxes, focus: breact.wire.No
         editor.select(stored.start_utf8.to_u64(), stored.end_utf8.to_u64())
         let field = Field.new(mut boxes.nodes.texts.words, editor, look, width, height, millis(time))
         let _ = fields.places.put(node, fields.all.len())
-        fields.all.push(FieldEntry { node, editor, field, look, width, height, stored, is_read_only: boxes.nodes.tree.has_prop_at(at, "readOnly") })
+        fields.all.push(FieldEntry { node, editor, field, look, width, height, stored })
     }
     fields.blinks = .None
     if fields.find(focus) is .Some(i) {
@@ -217,11 +212,7 @@ pub fn Fields.is_composing(fields: Fields, node: breact.wire.NodeId) -> bool {
     if fields.find(node) is .Some(i) { fields.all[i].editor.marked.is_some() } else { false }
 }
 
-pub fn Fields.is_line(fields: Fields, node: breact.wire.NodeId) -> bool {
-    if fields.find(node) is .Some(i) { !fields.all[i].editor.is_multiline } else { false }
-}
-
-/// The field loses the focus. What was composed stays.
+/// The field loses the focus or takes no text any more. What was composed stays.
 pub fn Fields.leave(mut fields: Fields, node: breact.wire.NodeId) {
     let .Some(i) = fields.find(node) else { return }
     if fields.all[i].editor.marked.is_none() { return }
@@ -246,7 +237,7 @@ pub fn Fields.is_stale(fields: Fields) -> bool { fields.all.any { entry => entry
 pub fn Fields.target(fields: Fields, scene: breact.scene.Scene, focus: breact.wire.NodeId) -> Option<TextTarget> {
     let .Some(i) = fields.find(focus) else { return .None }
     let entry: view FieldEntry = fields.all[i]
-    if entry.is_read_only || entry.is_stale { return .None }
+    if !fields.is_open || entry.is_stale { return .None }
     let (from, to) = entry.editor.selection()
     let selection = Range16 { from: breact.text.utf16_offset(entry.editor.text, from).to_u32(), to: breact.text.utf16_offset(entry.editor.text, to).to_u32() }
     // A field that is out of sight takes text too.
@@ -262,6 +253,8 @@ pub enum Outcome {
     Done { changed: bool }
     /// Only after `lay_out`.
     NeedsLayout
+    /// Only after the next `update`, which is the first to know the field.
+    NeedsFrame
     /// Only when JavaScript has read an event.
     NeedsRoom
 }
@@ -280,11 +273,12 @@ priv fn is_end(typed: Typed) -> bool { if typed is .Preedit { text, .. } { text.
 
 priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root: u64, node: breact.wire.NodeId, typed: Typed, time: u64) -> Outcome {
     let nothing = Outcome.Done { changed: false }
-    let .Some(i) = fields.find(node) else { return nothing }
     let state = lane.thread().roots()[at_root].root.state()
     let epoch = breact.wire.Epoch { mount: state.mount, structural_epoch: state.structural_epoch }
     let tree: view breact.core.Tree = lane.thread().roots()[at_root].root.tree()
     let .Some(at) = tree.position(node) else { return nothing }
+    if !(if changes_text(typed) { can_edit(tree, at) } else { is_field(tree, at) && can_focus(tree, at) }) { return nothing }
+    let .Some(i) = fields.find(node) else { return .NeedsFrame }
     let (rev, _) = tree.edit_at(at)
     if fields.all[i].follow(tree, at) {
         fields.ends_preedit = true
@@ -292,26 +286,26 @@ priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root:
         if typed is .Preedit { .. } { return nothing }
     }
     if fields.all[i].is_stale && needs_layout(typed) { return .NeedsLayout }
-    if fields.all[i].is_read_only && changes_text(typed) { return nothing }
 
     let editor = fields.all[i].editor.clone()
     let copied = apply(mut editor, fields.all[i].field, typed)
     if editor.text.len() > MOST_TEXT { return nothing }
     let is_same_text = editor.text == fields.all[i].editor.text
     let was_composing = fields.all[i].editor.marked.is_some()
-    let is_same = is_same_text && editor.anchor == fields.all[i].editor.anchor && editor.caret.at == fields.all[i].editor.caret.at
-    let selection = fields.all[i].stored
-    if !is_same {
-        selection = selection_of(editor)
-        let input = breact.wire.TreeInput.Text { edit_rev: rev + 1, selection, kind: breact.wire.INPUT_KIND_OPTIMISTIC, text: editor.text.clone() }
+    let selection = selection_of(editor)
+    // What React stored can be inside of a character, where the editor has no caret. JavaScript hears where it is.
+    if !is_same_text || selection != fields.all[i].stored {
+        // A new selection alone is no new edit, so what React stores for the last one still counts.
+        if !is_same_text { rev += 1 }
+        let input = breact.wire.TreeInput.Text { edit_rev: rev, selection, kind: breact.wire.INPUT_KIND_OPTIMISTIC, text: editor.text.clone() }
         match lane.dispatch(epoch, time, node, move input) {
             .Refused { code: breact.wire.ERR_LIMIT_EXCEEDED } => return .NeedsRoom,
             .Delivered { .. } => {}
             _ => return nothing,
         }
-        assert lane.record_local_edit(epoch.mount, node, rev + 1, editor.text, selection)
+        assert lane.record_local_edit(epoch.mount, node, rev, editor.text, selection)
     }
-    if was_composing && editor.marked.is_none() && !(typed is .Insert { .. } | .Preedit { .. } | .EndPreedit) { fields.ends_preedit = true }
+    if was_composing && editor.marked.is_none() && !(typed is .Insert { .. } | .Paste { .. } | .Preedit { .. } | .EndPreedit) { fields.ends_preedit = true }
     if copied is .Some(text) { fields.copied = .Some(text.clone()) }
     fields.all[i].editor = editor
     fields.all[i].stored = selection
@@ -323,6 +317,7 @@ priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root:
 priv fn apply(mut editor: breact.text.Editor, field: Field, typed: Typed) -> Option<str> {
     match typed {
         .Insert { text, replaces } => editor.insert(text, in_utf8(editor.text, replaces)),
+        .Paste { text } => editor.insert(text, .None),
         .Preedit { text, selection, replaces } => {
             let (from, to) = (breact.text.utf8_offset(text, selection.from.to_u64()), breact.text.utf8_offset(text, selection.to.to_u64()))
             editor.compose(text, from, to, in_utf8(editor.text, replaces))
@@ -372,7 +367,7 @@ priv fn needs_layout(typed: Typed) -> bool { typed is .Press { .. } | .Drag { ..
 
 priv fn changes_text(typed: Typed) -> bool {
     match typed {
-        .Insert { .. } | .Preedit { .. } | .EndPreedit => true,
+        .Insert { .. } | .Paste { .. } | .Preedit { .. } | .EndPreedit => true,
         .Edit(edit) => edit is .Delete(_) | .NewLine | .Cut | .Undo | .Redo,
         _ => false,
     }

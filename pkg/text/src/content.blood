@@ -42,7 +42,7 @@ pub struct Content {
 /// The texts of the spans in order. Offsets in the original count through all of them.
 pub fn Content.new(white_space: WhiteSpace, texts: [(u32, str)]) -> Content {
     let content = Content { white_space }
-    for (span, text) in texts { push(mut content, span, text) }
+    for i in 0..texts.len() { push(mut content, texts, i) }
     if has_right_to_left(content.text) { content.runs = cut_at_levels(content.runs, levels_of(content.text)) }
     content
 }
@@ -62,14 +62,15 @@ priv fn cut_at_levels(runs: [Run], levels: [Level]) -> Vec<Run> {
     cut
 }
 
-priv fn push(mut content: Content, span: u32, text: str) {
+priv fn push(mut content: Content, texts: [(u32, str)], index: u64) {
+    let (span, text) = texts[index]
     let from = content.text.len()
     let at: u64 = 0
     while at < text.len() {
         let start = at
         if collapses(content.white_space) && is_space(text.byte(at)) {
             while at < text.len() && is_space(text.byte(at)) { at += 1 }
-            push_space(mut content, text, start, at)
+            push_space(mut content, texts, index, start, at)
             continue
         }
         while at < text.len() && !(collapses(content.white_space) && is_space(text.byte(at))) { at += 1 }
@@ -84,23 +85,41 @@ priv fn push(mut content: Content, span: u32, text: str) {
 /// A carriage return is white space, as in Chromium and Firefox.
 priv fn is_space(byte: u8) -> bool { byte == 32 || byte == 9 || byte == 10 || byte == 13 }
 
+/// Whether white space has a line end in the next spans, and whether a zero width space comes after all of it.
+priv fn what_follows(texts: [(u32, str)], index: u64, from: u64) -> (bool, bool) {
+    let has_newline = false
+    let at = from
+    for i in index..texts.len() {
+        let text = texts[i].1
+        while at < text.len() && is_space(text.byte(at)) {
+            has_newline = has_newline || text.byte(at) == 10
+            at += 1
+        }
+        if at < text.len() { return (has_newline, text[at..text.len()].starts_with(ZERO_WIDTH_SPACE)) }
+        at = 0
+    }
+    (has_newline, false)
+}
+
 /// White space from `from` to `to` becomes one space, or its line ends if they count.
-priv fn push_space(mut content: Content, text: str, from: u64, to: u64) {
-    let newlines: u64 = 0
+priv fn push_space(mut content: Content, texts: [(u32, str)], index: u64, from: u64, to: u64) {
+    let text = texts[index].1
+    let has_newline = false
     for i in from..to {
         if text.byte(i) != 10 { continue }
-        newlines += 1
+        has_newline = true
         if keeps_newlines(content.white_space) {
             keep(mut content, text, i, i + 1)
             content.after_space = true
         }
     }
-    // A line end beside a zero width space is no space.
-    let is_nothing = newlines > 0 && (content.text.ends_with(ZERO_WIDTH_SPACE) || text[to..text.len()].starts_with(ZERO_WIDTH_SPACE))
-    if content.after_space || is_nothing { return }
+    if content.after_space { return }
+    content.after_space = true
+    let (has_more, is_before_zero_width) = what_follows(texts, index, to)
+    // A line end that counts drops the spaces before it. Any other beside a zero width space is no space.
+    if (has_newline || has_more) && (keeps_newlines(content.white_space) || content.text.ends_with(ZERO_WIDTH_SPACE) || is_before_zero_width) { return }
     cut(mut content, from)
     content.text.push(" ")
-    content.after_space = true
 }
 
 priv fn keep(mut content: Content, text: str, from: u64, to: u64) {

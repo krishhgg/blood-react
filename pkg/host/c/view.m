@@ -21,7 +21,9 @@ enum { EDIT_MOVE, EDIT_EXTEND, EDIT_DELETE, EDIT_SELECT_ALL, EDIT_NEW_LINE, EDIT
 
 // As in breact.wire.
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_META = 8, MOD_BUTTON_LEFT = 0x10 };
-enum { BUTTON_LEFT = 1, BUTTON_RIGHT, BUTTON_MIDDLE, BUTTON_AUX2 = 5 };
+enum { BUTTON_LEFT = 1, BUTTON_RIGHT, BUTTON_AUX2 = 5 };
+// The left, the right and the middle one.
+enum { BUTTONS_WITH_MOD = 7 };
 enum { PHASE_NONE, PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED, PHASE_MOMENTUM };
 
 // Motions, in the order of `breact.text.Motion`.
@@ -189,12 +191,15 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     // Where the next event goes while a key is with the text system, or -1 for the end.
     NSInteger insertAt;
     NSEvent *lastKey;
+    // The buttons that are down, a bit for each.
     int buttons;
     NSEventModifierFlags flags;
     bool isInside;
     CADisplayLink *link;
     NSCursor *cursor;
     NSPasteboard *pasteboard;
+    // Only in tests.
+    bool hasOwnPasteboard, hasNoLink;
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
     bool takesText;
     NSRange selected, marked;
@@ -223,7 +228,10 @@ static _Atomic uint32_t liveViews, liveWindows;
 
 @implementation BreactView
 
-- (void)dealloc { liveViews--; }
+- (void)dealloc {
+    if (hasOwnPasteboard) [pasteboard releaseGlobally];
+    liveViews--;
+}
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
@@ -267,7 +275,7 @@ static _Atomic uint32_t liveViews, liveWindows;
 
 - (int32_t)mods:(NSEventModifierFlags)now {
     return (now & NSEventModifierFlagShift ? MOD_SHIFT : 0) | (now & NSEventModifierFlagControl ? MOD_CTRL : 0) |
-           (now & NSEventModifierFlagOption ? MOD_ALT : 0) | (now & NSEventModifierFlagCommand ? MOD_META : 0) | buttons;
+           (now & NSEventModifierFlagOption ? MOD_ALT : 0) | (now & NSEventModifierFlagCommand ? MOD_META : 0) | (buttons & BUTTONS_WITH_MOD) * MOD_BUTTON_LEFT;
 }
 
 // Mouse
@@ -283,16 +291,16 @@ static _Atomic uint32_t liveViews, liveWindows;
 }
 
 - (void)down:(NSEvent *)event button:(int)button {
-    if (button > BUTTON_AUX2) return;
-    if (button <= BUTTON_MIDDLE) buttons |= MOD_BUTTON_LEFT << (button - 1);
+    if (button < BUTTON_LEFT || button > BUTTON_AUX2) return;
+    buttons |= 1 << (button - 1);
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     isInside = true;
     PUSH(DOWN, thousandths(at.x), thousandths(at.y), button, (int32_t)MAX(event.clickCount, 1), [self mods:event.modifierFlags]);
 }
 
 - (void)up:(NSEvent *)event button:(int)button {
-    if (button > BUTTON_AUX2) return;
-    if (button <= BUTTON_MIDDLE) buttons &= ~(MOD_BUTTON_LEFT << (button - 1));
+    if (button < BUTTON_LEFT || button > BUTTON_AUX2) return;
+    buttons &= ~(1 << (button - 1));
     NSPoint at = [self convertPoint:event.locationInWindow fromView:nil];
     PUSH(UP, thousandths(at.x), thousandths(at.y), button, [self mods:event.modifierFlags]);
     isInside = NSPointInRect(at, self.bounds);
@@ -328,7 +336,7 @@ static _Atomic uint32_t liveViews, liveWindows;
     // A finger that only rests on the pad.
     if (event.phase == NSEventPhaseMayBegin || event.phase == NSEventPhaseCancelled) return;
     int phase = PHASE_NONE;
-    if (event.momentumPhase) phase = event.momentumPhase == NSEventPhaseEnded ? PHASE_ENDED : PHASE_MOMENTUM;
+    if (event.momentumPhase) phase = event.momentumPhase & (NSEventPhaseEnded | NSEventPhaseCancelled) ? PHASE_ENDED : PHASE_MOMENTUM;
     else if (event.phase == NSEventPhaseBegan) phase = PHASE_BEGAN;
     else if (event.phase == NSEventPhaseEnded) phase = PHASE_ENDED;
     else if (event.phase) phase = PHASE_CHANGED;
@@ -496,7 +504,28 @@ static _Atomic uint32_t liveViews, liveWindows;
 
 @end
 
-static BreactView *viewOf(uint64_t view) { return (__bridge BreactView *)(void *)view; }
+// The caller releases it again, as ARC does by itself. Else it would stay in a pool, and Blood has none around our calls.
+static NS_RETURNS_RETAINED BreactView *viewOf(uint64_t view) { return (__bridge BreactView *)(void *)view; }
+
+// The app hands on the keys and the mouse, but Blood keeps the events of modifiers. So we see those as the app takes
+// them from its queue, in the order of the others.
+@interface BreactApplication : NSApplication
+@end
+@implementation BreactApplication
+- (NSEvent *)nextEventMatchingMask:(NSEventMask)mask untilDate:(NSDate *)until inMode:(NSRunLoopMode)mode dequeue:(BOOL)isTaken {
+    NSEvent *event = [super nextEventMatchingMask:mask untilDate:until inMode:mode dequeue:isTaken];
+    if (isTaken && event.type == NSEventTypeFlagsChanged) {
+        NSResponder *first = (event.window ?: self.keyWindow).firstResponder;
+        if ([first isKindOfClass:BreactView.class]) [(BreactView *)first setFlags:event.modifierFlags];
+    }
+    return event;
+}
+@end
+
+// Comes before Blood opens the first window, as the first to ask for the app says of which class it is.
+void breact_host_view_prepare(void) {
+    @autoreleasepool { [BreactApplication sharedApplication]; }
+}
 
 // A window that is only a picture has no view, and gives 0.
 uint64_t breact_host_view_open(uint64_t host) {
@@ -524,7 +553,9 @@ uint64_t breact_host_view_open(uint64_t host) {
 }
 
 // Showing a window gives the keys to Blood's view.
-void breact_host_view_focus(uint64_t handle) { [viewOf(handle).window makeFirstResponder:viewOf(handle)]; }
+void breact_host_view_focus(uint64_t handle) {
+    @autoreleasepool { [viewOf(handle).window makeFirstResponder:viewOf(handle)]; }
+}
 
 void breact_host_view_close(uint64_t handle) {
     @autoreleasepool {
@@ -532,7 +563,12 @@ void breact_host_view_close(uint64_t handle) {
         [NSNotificationCenter.defaultCenter removeObserver:view];
         [view->link invalidate];
         view->link = nil;
-        view->takesText = false;
+        // The system keeps a view that still composes.
+        if (view->takesText) {
+            [view dropMarkedText];
+            view->takesText = false;
+            [view useTextInput:false];
+        }
         [view removeFromSuperview];
         CFRelease((void *)handle);
     }
@@ -548,7 +584,7 @@ uint32_t breact_host_view_next(uint64_t handle, int32_t *out, uint64_t length) {
         if (key && view->takesText) {
             view->insertAt = 0;
             // A copy, as the event has kept what it read of itself before the text system took the keys before it.
-            [view interpretKeyEvents:@[ key.CGEvent ? [NSEvent eventWithCGEvent:key.CGEvent] : key ]];
+            [view interpretKeyEvents:@[ (key.CGEvent ? [NSEvent eventWithCGEvent:key.CGEvent] : nil) ?: key ]];
             view->insertAt = -1;
         }
         BreactEvent *event = view->queue.firstObject;
@@ -562,25 +598,6 @@ uint32_t breact_host_view_next(uint64_t handle, int32_t *out, uint64_t length) {
     }
 }
 
-// Blood keeps the event of a modifier for itself, and says only that there was one.
-void breact_host_view_modifiers(uint64_t handle, uint32_t shift, uint32_t control, uint32_t option, uint32_t command) {
-    @autoreleasepool {
-        BreactView *view = viewOf(handle);
-        NSEvent *last = NSApp.currentEvent;
-        if (last.type == NSEventTypeFlagsChanged && last.window == view.window) {
-            [view setFlags:last.modifierFlags];
-            return;
-        }
-        // Another event came after it, so the side is no longer known if it isn't the one from before.
-        NSEventModifierFlags now = view->flags & NSEventModifierFlagCapsLock;
-        const uint32_t down[] = { shift, control, option, command };
-        for (size_t i = 0; i < 4; i++) {
-            if (down[i]) now |= MODIFIERS[2 * i].both | (view->flags & (MODIFIERS[2 * i].side | MODIFIERS[2 * i + 1].side));
-        }
-        [view setFlags:now];
-    }
-}
-
 // Copies the first or second text of the event that was taken last.
 void breact_host_view_text(uint64_t handle, uint32_t which, uint8_t *out, uint64_t length) {
     @autoreleasepool {
@@ -591,9 +608,12 @@ void breact_host_view_text(uint64_t handle, uint32_t which, uint8_t *out, uint64
     }
 }
 
-// Px of a device in a thousand CSS px.
+// Px of a device in a thousand CSS px. Never 0, so that others can divide by it.
 uint32_t breact_host_view_scale(uint64_t handle) {
-    return (uint32_t)lround(viewOf(handle).window.backingScaleFactor * 1000);
+    @autoreleasepool {
+        long scale = lround(viewOf(handle).window.backingScaleFactor * 1000);
+        return scale > 0 ? (uint32_t)scale : 1000;
+    }
 }
 
 uint32_t breact_host_view_is_covered(uint64_t handle) { return viewOf(handle)->isCovered; }
@@ -677,12 +697,12 @@ uint32_t breact_host_view_set_frames(uint64_t handle, uint32_t isOn) {
     if (@available(macOS 14.0, *)) {
         @autoreleasepool {
             BreactView *view = viewOf(handle);
-            if (!view->link && isOn) {
+            if (!view->link && isOn && !view->hasNoLink) {
                 view->link = [view displayLinkWithTarget:view selector:@selector(tick:)];
                 [view->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
             }
             view->link.paused = !isOn;
-            return 1;
+            return view->link != nil;
         }
     }
     return 0;
@@ -694,8 +714,9 @@ uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t le
     @autoreleasepool {
         NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
         NSPasteboard *pasteboard = viewOf(handle)->pasteboard;
+        if (!string) return 0;
         [pasteboard clearContents];
-        return string && [pasteboard setString:string forType:NSPasteboardTypeString];
+        return [pasteboard setString:string forType:NSPasteboardTypeString];
     }
 }
 
@@ -703,7 +724,7 @@ uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t le
 //
 // They go through the queue of the app and Blood's loop, as real ones do. The last step differs for a hidden window:
 // the app drops what is for a window without the focus, so a monitor hands it to the view before that. The wheel goes
-// that way for every window.
+// that way for every window, and so do the buttons that are neither left nor right.
 
 static void hand(NSWindow *window, NSEvent *event) {
     BreactView *view = (BreactView *)window.firstResponder;
@@ -734,11 +755,17 @@ static void drive(NSEvent *event) {
     static id monitor;
     if (!monitor) monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskAny handler:^NSEvent *(NSEvent *each) {
         NSWindow *window = each.window;
-        if (each.type == NSEventTypeScrollWheel && !window) {
+        if (!window && each.CGEvent) {
             NSWindow *meant = [NSApp windowWithWindowNumber:CGEventGetIntegerValueField(each.CGEvent, kCGEventSourceUserData)];
             if (![meant.firstResponder isKindOfClass:BreactView.class]) return each;
-            [(BreactView *)meant.firstResponder scrollWheel:each];
-            return nil;
+            BreactView *view = (BreactView *)meant.firstResponder;
+            switch (each.type) {
+                case NSEventTypeScrollWheel: [view scrollWheel:each]; return nil;
+                case NSEventTypeOtherMouseDown: [view otherMouseDown:each]; return nil;
+                case NSEventTypeOtherMouseUp: [view otherMouseUp:each]; return nil;
+                case NSEventTypeOtherMouseDragged: [view otherMouseDragged:each]; return nil;
+                default: return each;
+            }
         }
         if (window.isVisible || ![window.firstResponder isKindOfClass:BreactView.class]) return each;
         hand(window, each);
@@ -749,8 +776,16 @@ static void drive(NSEvent *event) {
 
 // The clipboard of the user stays as it is.
 void breact_host_drive_clipboard(uint64_t handle) {
-    viewOf(handle)->pasteboard = NSPasteboard.pasteboardWithUniqueName;
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        if (view->hasOwnPasteboard) return;
+        view->pasteboard = NSPasteboard.pasteboardWithUniqueName;
+        view->hasOwnPasteboard = true;
+    }
 }
+
+// As on a system that gives no link to the display.
+void breact_host_drive_no_link(uint64_t handle) { viewOf(handle)->hasNoLink = true; }
 
 // `type` is an NSEventType.
 void breact_host_drive_mouse(uint64_t handle, uint32_t type, int32_t x, int32_t y, uint32_t clicks, uint64_t flags) {
@@ -762,21 +797,34 @@ void breact_host_drive_mouse(uint64_t handle, uint32_t type, int32_t x, int32_t 
     }
 }
 
+// An event with the number of a window can't be given a place in it. So this one names no window, its place on the
+// screen counts as the place in the window, and the monitor finds the view by the number in it.
+static void driveAt(BreactView *view, CGEventRef made, int32_t x, int32_t y) {
+    NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
+    CGEventSetLocation(made, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
+    CGEventSetIntegerValueField(made, kCGEventSourceUserData, view.window.windowNumber);
+    drive([NSEvent eventWithCGEvent:made]);
+}
+
+// `type` is an NSEventType for a button that is neither left nor right, and `button` 2 for the middle one.
+void breact_host_drive_button(uint64_t handle, uint32_t type, uint32_t button, int32_t x, int32_t y) {
+    @autoreleasepool {
+        CGEventRef made = CGEventCreateMouseEvent(NULL, (CGEventType)type, CGPointZero, (CGMouseButton)button);
+        if (!made) return;
+        driveAt(viewOf(handle), made, x, y);
+        CFRelease(made);
+    }
+}
+
 // `phase` is a CGScrollPhase, and `momentum` a CGMomentumScrollPhase. Both 0 is a wheel with steps.
 void breact_host_drive_wheel(uint64_t handle, int32_t x, int32_t y, int32_t deltaX, int32_t deltaY, uint32_t phase, uint32_t momentum) {
     @autoreleasepool {
-        BreactView *view = viewOf(handle);
         bool isPrecise = phase || momentum;
         CGEventRef made = CGEventCreateScrollWheelEvent(NULL, isPrecise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 2, deltaY, deltaX);
         if (!made) return;
         CGEventSetIntegerValueField(made, kCGScrollWheelEventScrollPhase, phase);
         CGEventSetIntegerValueField(made, kCGScrollWheelEventMomentumPhase, momentum);
-        // An event with the number of a window can't be given a place in it. So this one names no window, its place on
-        // the screen counts as the place in the window, and the monitor finds the view by this number.
-        NSPoint at = [view convertPoint:NSMakePoint(x / 1000.0, y / 1000.0) toView:nil];
-        CGEventSetLocation(made, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
-        CGEventSetIntegerValueField(made, kCGEventSourceUserData, view.window.windowNumber);
-        drive([NSEvent eventWithCGEvent:made]);
+        driveAt(viewOf(handle), made, x, y);
         CFRelease(made);
     }
 }
@@ -874,8 +922,11 @@ void breact_host_drive_text_state(uint64_t handle, int32_t *out, uint64_t length
 
 // As if other windows covered this one, or no longer.
 void breact_host_drive_cover(uint64_t handle, uint32_t isCovered) {
-    viewOf(handle)->isCovered = isCovered;
-    [viewOf(handle) wake];
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        view->isCovered = isCovered;
+        [view wake];
+    }
 }
 
 // Clicks the red button of the title bar.
@@ -885,13 +936,15 @@ void breact_host_drive_close(uint64_t handle) {
 
 // Drags an edge, at the next wait: two sizes in CSS px, from inside of the event loop as AppKit does it.
 void breact_host_drive_resize(uint64_t handle, uint32_t width, uint32_t height, uint32_t width2, uint32_t height2) {
-    NSWindow *window = viewOf(handle).window;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        for (NSView *view in window.contentView.subviews) [view viewWillStartLiveResize];
-        [window setContentSize:NSMakeSize(width, height)];
-        [window setContentSize:NSMakeSize(width2, height2)];
-        for (NSView *view in window.contentView.subviews) [view viewDidEndLiveResize];
-    });
+    @autoreleasepool {
+        NSWindow *window = viewOf(handle).window;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (NSView *view in window.contentView.subviews) [view viewWillStartLiveResize];
+            [window setContentSize:NSMakeSize(width, height)];
+            [window setContentSize:NSMakeSize(width2, height2)];
+            for (NSView *view in window.contentView.subviews) [view viewDidEndLiveResize];
+        });
+    }
 }
 
 static const void *const SCALE = &SCALE;
@@ -923,7 +976,9 @@ void breact_host_drive_scale(uint64_t handle, uint32_t scale) {
     }
 }
 
-uint32_t breact_host_drive_is_key(uint64_t handle) { return viewOf(handle).window.isKeyWindow; }
+uint32_t breact_host_drive_is_key(uint64_t handle) {
+    @autoreleasepool { return viewOf(handle).window.isKeyWindow; }
+}
 
 uint32_t breact_host_drive_live_views(void) { return liveViews; }
 uint32_t breact_host_drive_live_windows(void) { return liveWindows; }

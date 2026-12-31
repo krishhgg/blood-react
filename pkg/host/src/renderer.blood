@@ -5,6 +5,7 @@ namespace breact.host
 pub extern service NativeRenderer {
     fn open(host: u64) -> u64 = "breact_host_renderer_open"
     fn close(renderer: u64, host: u64) = "breact_host_renderer_close"
+    fn restart(renderer: u64) = "breact_host_renderer_restart"
     fn add_glyphs(renderer: u64, which: u32, version: u32, size: u32, pixels: [u8], parts: [breact.paint.Part]) = "breact_host_renderer_add_glyphs"
     fn set_frame(
         renderer: u64,
@@ -42,6 +43,7 @@ pub struct Pass {
     pub height: u64
     /// As Metal numbers it.
     pub format: u64
+    /// `Gpu` can be about an earlier pass, and stays until `draw` has said it.
     pub error: Option<RenderError>
 }
 
@@ -70,7 +72,7 @@ pub fn Window.last_pass(window: Window) -> Pass needs { NativeRenderer } {
 pub fn Window.draw(mut window: Window, mut painter: breact.paint.Painter, options: PresentOptions = PresentOptions {}) -> Result<Shown, RenderError> needs { ui.WindowHost, NativeRenderer } {
     let handle = window.renderer
     if handle == 0 || !window.is_open() { return .Err(.Unavailable) }
-    if !check_frame(painter.frame, painter.glyphs.coverage.size, painter.glyphs.colors.size) { return .Err(.BadFrame) }
+    if !check_frame(painter.frame, painter.glyphs.coverage, painter.glyphs.colors) { return .Err(.BadFrame) }
     window.send(0, mut painter.glyphs.coverage)
     window.send(1, mut painter.glyphs.colors)
     let frame = painter.frame
@@ -81,6 +83,7 @@ pub fn Window.draw(mut window: Window, mut painter: breact.paint.Painter, option
     let _ = ui.WindowHost.present_frame(window.inner.host_handle(), [], [], [], [], [], [], [], [], flags, 0)
     let pass = window.last_pass()
     if pass.error is .Some(error) {
+        NativeRenderer.restart(handle)
         window.atlas_versions = [0, 0]
         return .Err(error)
     }
@@ -97,8 +100,9 @@ priv fn Window.send(mut window: Window, which: u64, mut atlas: breact.paint.Atla
     atlas.sent()
 }
 
-/// Whether all that the tables point to is there, and layers are closed in order.
-priv fn check_frame(frame: breact.paint.Frame, coverage: u32, colors: u32) -> bool {
+/// Whether all that the tables point to is there, each step draws something, and layers are closed in order.
+priv fn check_frame(frame: breact.paint.Frame, coverage: breact.paint.Atlas, colors: breact.paint.Atlas) -> bool {
+    if !is_whole(coverage, 1) || !is_whole(colors, 4) { return false }
     let clips = frame.clips.len()
     if clips == 0 || clips > MAX_TABLE || frame.quads.len() > MAX_TABLE || frame.sprites.len() > MAX_TABLE { return false }
     for at in 0..clips {
@@ -112,9 +116,9 @@ priv fn check_frame(frame: breact.paint.Frame, coverage: u32, colors: u32) -> bo
     for step in frame.steps {
         let (from, to) = (step.from.to_u64(), step.to.to_u64())
         let is_right = match step.kind {
-            breact.paint.DRAW_QUADS => from <= to && to <= frame.quads.len()
-            breact.paint.DRAW_GLYPHS => from <= to && to <= frame.sprites.len() && in_atlas(frame.sprites[from..to], coverage)
-            breact.paint.DRAW_COLOR_GLYPHS => from <= to && to <= frame.sprites.len() && in_atlas(frame.sprites[from..to], colors)
+            breact.paint.DRAW_QUADS => from < to && to <= frame.quads.len()
+            breact.paint.DRAW_GLYPHS => from < to && to <= frame.sprites.len() && in_atlas(frame.sprites[from..to], coverage)
+            breact.paint.DRAW_COLOR_GLYPHS => from < to && to <= frame.sprites.len() && in_atlas(frame.sprites[from..to], colors)
             breact.paint.LAYER_START => {
                 depth += 1
                 depth <= breact.paint.MAX_LAYERS
@@ -134,8 +138,21 @@ priv fn check_frame(frame: breact.paint.Frame, coverage: u32, colors: u32) -> bo
 /// 4 million boxes or glyphs take 256 MB. No window shows that many.
 priv const MAX_TABLE: u64 = 1 << 22
 
-priv fn in_atlas(sprites: [breact.paint.Sprite], size: u32) -> bool {
-    let side = size.to_f32()
+/// Whether the pixels and the new parts of an atlas have the sizes that it says.
+priv fn is_whole(atlas: breact.paint.Atlas, bytes: u64) -> bool {
+    let size = atlas.size.to_u64()
+    if size == 0 || atlas.size > breact.paint.MAX_ATLAS || atlas.pixels.len() != size * size * bytes { return false }
+    for part in atlas.added {
+        if part.width == 0 || part.height == 0 { return false }
+        if part.x.to_u64() + part.width.to_u64() > size || part.y.to_u64() + part.height.to_u64() > size { return false }
+    }
+    true
+}
+
+/// An atlas without glyphs has no texture.
+priv fn in_atlas(sprites: [breact.paint.Sprite], atlas: breact.paint.Atlas) -> bool {
+    if atlas.is_empty() { return false }
+    let side = atlas.size.to_f32()
     for sprite in sprites {
         if !(sprite.u >= 0.0 && sprite.v >= 0.0 && sprite.u + sprite.rect[2] <= side && sprite.v + sprite.rect[3] <= side) { return false }
     }

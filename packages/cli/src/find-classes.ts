@@ -1,5 +1,6 @@
 /** Finds every class list that an app can give to `className`, by reading its source. */
 
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
@@ -16,8 +17,8 @@ export interface Problem extends SourcePlace { readonly text: string }
 
 export interface ClassList extends SourcePlace { readonly className: string }
 
-/** What an expression can be: a string, or something false that gives no class. */
-type Value = string | false;
+/** What an expression can be: a string, or something that gives no class. `null` is also undefined, for `??`. */
+type Value = string | false | null;
 type Scope = { readonly checker: ts.TypeChecker; readonly open: Set<ts.Node> };
 
 /** `cond && 'a'` doubles the number of lists, so a long call can have very many. */
@@ -75,7 +76,9 @@ export function findClassLists(entry: string): Found {
     for (const { fileName: text, pos } of ts.preProcessFile(file.text).importedFiles) {
       if (!text.endsWith('.css')) continue;
       try {
-        styles.add(text.startsWith('.') ? resolve(dirname(file.fileName), text) : createRequire(file.fileName).resolve(text));
+        const path = text.startsWith('.') ? resolve(dirname(file.fileName), text) : createRequire(file.fileName).resolve(text);
+        if (!existsSync(path)) throw new Error('missing');
+        styles.add(path);
       } catch {
         problems.push({ ...placeOf(file, pos), text: `cannot find the CSS file "${text}"` });
       }
@@ -134,7 +137,8 @@ function valuesOf(node: ts.Expression, scope: Scope): Set<Value> {
     if (entity) throw new Unknown(node, `\`${entity}\` in a class list is not built yet. Write the character itself`);
     return new Set([node.text]);
   }
-  if (isFalse(node)) return new Set([false]);
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return new Set([false]);
+  if (isNullish(node)) return new Set([null]);
   if (ts.isConditionalExpression(node)) return union(node, valuesOf(node.whenTrue, scope), valuesOf(node.whenFalse, scope));
   if (ts.isTemplateExpression(node)) {
     let texts = new Set([node.head.text]);
@@ -158,7 +162,7 @@ const shortText = (node: ts.Node): string => {
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
 };
 
-const isFalse = (node: ts.Expression): boolean => node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword ||
+const isNullish = (node: ts.Expression): boolean => node.kind === ts.SyntaxKind.NullKeyword ||
   ts.isIdentifier(node) && node.text === 'undefined';
 
 function limited<T>(node: ts.Node, values: Set<T>): Set<T> {
@@ -177,7 +181,7 @@ function combine(node: ts.Node, left: Set<string>, right: Set<string>, end = '')
 /** The same without values that are false: a template or `+` would write them out as `false`. */
 function textsOf(node: ts.Expression, scope: Scope): Set<string> {
   const values = valuesOf(node, scope);
-  if (values.has(false)) {
+  if (values.has(false) || values.has(null)) {
     throw new Unknown(node, `\`${shortText(node)}\` can be false, and then a class named "false" or "undefined" would come out. Use \`? :\` with '' or \`clsx\``);
   }
   return values as Set<string>;
@@ -186,11 +190,13 @@ function textsOf(node: ts.Expression, scope: Scope): Set<string> {
 function binaryValues(node: ts.BinaryExpression, scope: Scope): Set<Value> {
   const { left, right, operatorToken: { kind } } = node;
   if (kind === ts.SyntaxKind.PlusToken) return combine(node, textsOf(left, scope), textsOf(right, scope));
-  if (kind === ts.SyntaxKind.AmpersandAmpersandToken) return union(node, new Set([false]), valuesOf(right, scope));
+  // The left side can be false or nothing at all, and only the second goes on after `??`.
+  if (kind === ts.SyntaxKind.AmpersandAmpersandToken) return union(node, new Set([false, null]), valuesOf(right, scope));
   if (kind === ts.SyntaxKind.BarBarToken || kind === ts.SyntaxKind.QuestionQuestionToken) {
     const first = valuesOf(left, scope);
-    first.delete(false);
-    if (kind === ts.SyntaxKind.BarBarToken) first.delete('');
+    first.delete(null);
+    if (kind === ts.SyntaxKind.BarBarToken) for (const value of [false, ''] as const) first.delete(value);
+    // The right side counts also if the left one looks complete, because an object can lack the key.
     return union(node, first, valuesOf(right, scope));
   }
   throw new Unknown(node, unknownText(node));
@@ -283,5 +289,5 @@ function memberValues(node: ts.PropertyAccessExpression | ts.ElementAccessExpres
   }
   if (wanted === undefined) return union(node, ...[...values.values()].map(value => valuesOf(value, inside(node, scope))));
   const value = values.get(wanted);
-  return value ? valuesOf(value, inside(node, scope)) : new Set([false]);
+  return value ? valuesOf(value, inside(node, scope)) : new Set([null]);
 }

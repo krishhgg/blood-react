@@ -77,7 +77,7 @@ Expected healthy output on macOS:
 - `scripts/hygiene-check.sh` ends with `ok: all repository hygiene checks passed`.
 - `echo 1 5 | "$VERIFY_DIR/render-check"` exits `0` and prints a line with `worst is seed` for the scales 1000 and 2000.
 
-Linux and Windows have no renderer yet. There `render-check` prints `no renderer: Unavailable` and exits `1`. Report features of the GPU as blocked there, not as verified.
+Linux and Windows have no renderer yet. There `render-check` prints `seed 1: Unavailable` for the input `1 5` and exits `1`. Report features of the GPU as blocked there, not as verified.
 
 ## Drive
 

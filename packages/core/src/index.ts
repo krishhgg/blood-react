@@ -7,7 +7,7 @@ import { openRoot, type AppRoot } from './root.js';
 
 export { Button, ScrollView, Text, TextArea, TextInput, View } from './elements.js';
 export type {
-  ButtonProps, ChangeEvent, ClickEvent, ElementEvent, ElementHandle, FocusEvent, KeyEvent, TextAreaProps, TextInputProps, ViewProps,
+  ButtonProps, ChangeEvent, ClickEvent, ElementEvent, ElementHandle, FocusEvent, KeyEvent, TextAreaProps, TextInputProps, TextProps, ViewProps,
 } from './elements.js';
 export { clsx, type ClassValue } from './clsx.js';
 export type { AppRoot } from './root.js';

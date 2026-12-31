@@ -107,6 +107,21 @@ pub fn random_scene(seed: u64) -> breact.scene.Scene {
     scene
 }
 
+/// Keeps four groups, makes them fade, and gives each item one of them. Then the items of a group do not follow each
+/// other, so some layers have several parts.
+fn mix(mut scene: breact.scene.Scene, seed: u64) {
+    let random = Random.new(seed)
+    scene.groups.truncate(std.num.min(scene.groups.len(), 4))
+    for i in 1..scene.groups.len() { scene.groups[i].opacity = (1 + random.below(999)).to_f32() / 1000.0 }
+    for item in mut scene.items {
+        let group = random.below(scene.groups.len()).to_u32()
+        item = match item {
+            .Box(box) => .Box(breact.scene.Box { group, ..box })
+            .Text(text) => .Text(breact.scene.Text { group, ..text })
+        }
+    }
+}
+
 /// Glyphs of random px. Every fifth has colors.
 pub layer RandomGlyphs: breact.paint.GlyphSource {
     fn shade(red: u8, green: u8, _blue: u8) -> u32 { (red.to_u32() + green.to_u32()) / 128 }

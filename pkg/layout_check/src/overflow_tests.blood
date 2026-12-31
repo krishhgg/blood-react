@@ -57,6 +57,23 @@ test "the reach of a node says when all below it can be skipped" {
     assert layout.reach(page, 9) is .None
 }
 
+test "a box that is hidden with its parent leaves no mark behind" {
+    let page = read_page("1 height:50px\n2 height:20px\n3 position:absolute;width:10px;height:10px\n")?
+    let layout = layout_of(mut page)
+    page.nodes[1].style.display = .None
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[3].style.width = .Px(20_000)
+    layout.mark_style(3)
+    let _ = lay_out(mut page, mut layout)
+    page.nodes[3].style.position = .Static
+    layout.mark_style(3)
+    page.nodes[1].style.display = .Block
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.reach(page, 2) == .Some(breact.layout.Rect { x: 0, y: 0, width: 400_000, height: 20_000 })
+}
+
 test "a text with other lines tells the boxes around it, and no answer above is needed" {
     let page = read_page("1 width:100px;height:100px;overflow:hidden\n2 height:20px\n3 width:50px\tword\n3 width:50px\ta\n")?
     let layout = layout_of(mut page)

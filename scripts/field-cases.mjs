@@ -7,8 +7,9 @@
  * Each case has a text, the selection it starts with and commands. `[` and `|` are both ends of the selection, or
  * `|` is the caret. A line is `columns` letters wide. A command is the selector of a key binding of the Mac, or
  *
- *   ["insertText", TEXT]
- *   ["setMarkedText", TEXT, FROM, TO]   what an input method shows, with its own selection
+ *   ["insertText", TEXT]                or with FROM and TO, the part that it takes the place of
+ *   ["setMarkedText", TEXT, FROM, TO]   what an input method shows, with its own selection, and FROM and TO as above
+ *   ["select", FROM, TO]                a program sets the selection
  *   ["unmarkText"], ["selectAll"], ["undo"], ["redo"]
  *   ["word", AT], ["paragraph", AT]     a double and a triple click on a character
  */
@@ -115,6 +116,57 @@ function casesByHand() {
     for (const text of ['ab cd\nef gh| ij\nkl', 'ab\nc[d\n\nef| gh\nij', 'ab\nc|d\n\nef[ gh\nij']) add(`paragraphs ${side}, ${text}`, text, times(4, `moveParagraph${side}AndModifySelection:`));
   }
   add('select all', 'ab\ncd|', [['selectAll'], 'moveLeft:', ['selectAll'], 'moveDown:', ['selectAll'], extending('moveLeft:')]);
+  const [left, right] = [extending('moveLeft:'), extending('moveRight:')];
+  for (const [text, selector] of [['ab |אבג cd', right], ['a|b אבג cd', right], ['ab אבג| cd', left], ['ab אבג c|d', left], ['|שלום עולם', left], ['שלום עולם|', right], ['שלום 12|34 עולם', left], ['שלום 12|34 עולם', right]]) {
+    add(`both directions, ${text}, ${selector}`, text, times(10, selector));
+  }
+  add('from the right, extending and back', 'שלום ע|ולם', [...times(3, right), ...times(3, left)]);
+  for (const text of ['ab c[d\nef g|h', 'ab c|d\nef g[h', 'ab c[d\n|ef\ngh', 'ab [cd| ef', 'ab |cd[ ef']) {
+    for (const [first, second] of [['moveToLeftEndOfLine:', 'moveToRightEndOfLine:'], ['moveToEndOfLine:', 'moveToBeginningOfLine:'], ['moveToBeginningOfParagraph:', 'moveToEndOfParagraph:'], ['moveToEndOfDocument:', 'moveToBeginningOfDocument:']]) {
+      add(`to the edges, ${first} ${text}`, text, [first, second, first].map(extending));
+    }
+  }
+  add('undo and redo, then typing', '|', [...typed('a'), ['undo'], ['redo'], ...typed('b'), ['undo'], ['undo']]);
+  add('undo, then typing', 'xy|', [...typed('ab'), 'moveLeft:', ...typed('cd'), ['undo'], ...typed('e'), ['undo'], ['undo']]);
+  add('undo taking back, then typing', '|', [...typed('abc'), 'deleteBackward:', ['undo'], ...typed('d'), ['undo']]);
+  add('undo deleting a word, then taking back', 'ab cd|', ['deleteWordBackward:', ...typed('x'), ['undo'], 'deleteBackward:', ['undo'], ['undo']]);
+  add('columns, a selection that ends', 'abcdefgh|\nij\nklmnopqrs', [extending('moveDown:'), extending('moveDown:'), 'moveUp:', 'moveUp:']);
+  add('columns, at the edge of the text', 'abcdefgh\nijk|', ['moveDown:', 'moveUp:', 'moveUp:', 'moveDown:']);
+  add('columns, back from the edge', 'abcdefg|h\nijk', ['moveDown:', 'moveDown:', 'moveUp:']);
+  // A caret never stands inside of a character, also when an edit joins what is around it: marks, Korean letters, flags and emoji.
+  const mark = '\u0301';
+  add('a caret that is set inside of a character', `ae${mark}x|`, [['select', 2, 2], 'deleteBackward:', ['undo'], ['select', 2, 2], ['insertText', 'Z']]);
+  add('a selection that starts inside of a character', `|ae${mark}o${mark}x`, [['select', 2, 4], ['select', 2, 3], ['insertText', 'Z']]);
+  add('a selection that ends inside of a character', `ae${mark}x|`, [['select', 0, 2], ['insertText', 'Z']]);
+  add('typing before a mark', `|${mark}x`, [...typed('ab'), 'moveRight:', 'moveLeft:', 'moveLeft:', 'deleteForward:']);
+  add('undo typing before a mark', `|${mark}x`, [...typed('a'), ['undo'], ['redo'], ...typed('b')]);
+  for (const [name, first, second] of [['Korean letters', '\u1100', '\u1161'], ['halves of a flag', '\u{1F1FA}', '\u{1F1F8}'], ['a joiner and an emoji', '\u{1F469}\u200D', '\u{1F467}']]) {
+    add(`deleting between ${name}`, `z${first}x|${second}y`, ['deleteBackward:', ['insertText', 'Z'], 'deleteBackward:', 'deleteForward:']);
+    add(`deleting forward between ${name}`, `z${first}|x${second}y`, ['deleteForward:', 'moveRight:', 'deleteBackward:']);
+    add(`deleting a selection between ${name}`, `z${first}[xy|${second}y`, ['deleteBackward:', 'deleteBackward:']);
+  }
+  add('a composition before a mark', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['insertText', 'c'], ...typed('d')]);
+  add('a composition before a mark that ends', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['unmarkText'], 'moveRight:']);
+  add('a composition before a mark that is given up', `|${mark}x`, [['setMarkedText', 'k', 1, 1], ['setMarkedText', '', 0, 0], ...typed('d')]);
+  add('a caret inside of a character of a composition', 'a|x', [['setMarkedText', `e${mark}o`, 1, 1], ['setMarkedText', `e${mark}o`, 1, 2], ['unmarkText']]);
+  // The system can name any part of the text, also one that starts or ends inside of a character.
+  for (const [text, ranges] of [[`ae${mark}o${mark}x|`, [[2, 2], [2, 3], [2, 4], [0, 2], [1, 4], [1, 3]]], ['z\u1100\u1161y|', [[2, 2], [2, 3], [1, 2]]], ['z\u{1F1FA}\u{1F1F8}y|', [[3, 3], [3, 5], [1, 3]]]]) {
+    for (const [from, to] of ranges) {
+      add(`${from} to ${to} of ${text} replaced`, text, [['insertText', 'Z', from, to], ['insertText', 'Q']]);
+      add(`${from} to ${to} of ${text} composed`, text, [['setMarkedText', 'k', 1, 1, from, to], ['setMarkedText', 'ka', 2, 2], ['insertText', 'c']]);
+    }
+  }
+  for (const [from, to] of [[1, 1], [2, 2], [2, 3], [1, 2], [2, 4]]) {
+    add(`${from} to ${to} replaced in a composition`, 'a|x', [['setMarkedText', `e${mark}o`, 3, 3], ['insertText', 'Z', from, to], ['insertText', 'Q']]);
+    add(`${from} to ${to} composed in a composition`, 'a|x', [['setMarkedText', `e${mark}o`, 3, 3], ['setMarkedText', 'k', 1, 1, from, to], ['insertText', 'Q']]);
+  }
+  for (const text of ['a|bcdef', 'ab|cdef', 'abc|def', 'abcd|ef', 'abcde|f', 'a[b|cdef', 'a[bc|def', 'abc[d|ef', 'abcd[e|f', 'abcd|e[f']) {
+    add(`2 to 4 replaced in ${text}`, text, [['insertText', 'XYZ', 2, 4], ['insertText', 'Q']]);
+    add(`2 to 4 deleted in ${text}`, text, [['insertText', '', 2, 4]]);
+    add(`2 to 2 replaced in ${text}`, text, [['insertText', 'XY', 2, 2]]);
+  }
+  add('2 to 4 deleted by an input method', 'abcdef|', [['setMarkedText', '', 0, 0, 2, 4], ['insertText', 'Q']]);
+  add('deleting between Korean letters, with the caret after them', 'z\u1100x\u1161y|', [['insertText', '', 2, 3], ['insertText', 'Q']]);
   return cases;
 }
 

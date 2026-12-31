@@ -101,6 +101,8 @@ test "letter-spacing splits ligatures, but not joined letters or marks" {
         assert width(shape(spaced, "ae\u{30B}b", false)) == width(shape(plain, "ae\u{30B}b", false)) + 3_000
         assert width(shape(spaced, "سلام", true)) == width(shape(plain, "سلام", true))
         assert shape(spaced, "a\u{AD}b", false).clusters[1].advance == 0
+        // The engine counts on this. In Chrome a carriage return alone has no width either.
+        assert starts(shape(spaced, "a\rb", false)) == [0, 1, 2] && shape(spaced, "a\rb", false).clusters[1].advance == 0
         // From right to left the space is at the left of a letter.
         let hebrew = shape(spaced, "שלום", true)
         assert hebrew.glyphs[0].x == 1_000 && hebrew.glyphs[0].from == 6
@@ -144,8 +146,12 @@ test "emoji have the room of their size in device px" {
         }
         // It is the same picture.
         assert faces == Vec.filled(4, faces[0])
-        // The picture is 17.5 px wide, and the room is in whole device px.
-        assert shape(breact.text.Shaper.font(request("system-ui", 14_000)), "😀", false).clusters[0].advance == 18_000
+        // The picture is 17.5 px wide, and the room is in whole device px. A space and a digit of this font have the same.
+        for (size, scale, advance) in [(14_000i32, 1_000u32, 18_000i32), (16_000, 1_000, 20_000), (14_000, 2_000, 14_000), (29_500, 2_000, 29_500)] {
+            let font = breact.text.Shaper.font(breact.text.FontRequest { scale, ..request("Apple Color Emoji", size) })
+            assert [cluster.advance for cluster in shape(font, "😀 1", false).clusters] == [advance, advance, advance]
+            assert breact.text.Shaper.span(font).space == advance
+        }
     }
 }
 
@@ -192,7 +198,7 @@ test "any text and any size has an answer" {
         assert width(shape(spaced, "ab", false)) == 0
         for size in [-5i32, 1, 16_000, std.i32.MAX] {
             let font = breact.text.Shaper.font(breact.text.FontRequest { families: "x\0y", size, weight: 5_000, letter_spacing: std.i32.MIN })
-            for text in ["", "\0", "\u{AD}", "\u{200B}\u{FEFF}", "\u{301}", "\u{10FFFF}\u{FFFF}", "\u{202E}abc\u{202C}", "क्षि", "\u{200D}👨\u{200D}", "\r\n\t"] {
+            for text in ["", "\0", "\u{AD}", "\u{200B}\u{FEFF}", "\u{FEFF}", "\u{FEFF}\u{FEFF}ab", "\u{301}", "\u{10FFFF}\u{FFFF}", "\u{202E}abc\u{202C}", "क्षि", "\u{200D}👨\u{200D}", "\r\n\t"] {
                 for is_right_to_left in [false, true] {
                     let shaped = shape(font, text, is_right_to_left)
                     assert shaped.clusters.is_empty() == text.is_empty()
@@ -206,5 +212,37 @@ test "any text and any size has an answer" {
         let hyphen = shape(breact.text.Shaper.font(request("Menlo", 16_000)), "a\u{AD}b", false)
         assert starts(hyphen) == [0, 1, 3] && hyphen.clusters[1].advance == 0 && hyphen.glyphs.len() == 2
         assert starts(shape(nothing, "\u{200B}\u{AD}a\u{AD}", false)) == [0, 3, 5, 6]
+        // Also at the start of a text, where others take it for a mark of the encoding.
+        assert starts(shape(nothing, "\u{FEFF}", false)) == [0] && starts(shape(nothing, "\u{FEFF}aé😀b", false)) == [0, 3, 4, 6, 10]
+    }
+}
+
+@target(os: "macos")
+test "a font without a size is none of 1 px" {
+    for is_nothing_first in [false, true] {
+        provide { CoreText, Fonts.Opened, Shaper } {
+            let sizes = if is_nothing_first { [0i32, 1_000] } else { [1_000i32, 0] }
+            let spans = [breact.text.Shaper.span(breact.text.Shaper.font(request("Helvetica", size))) for size in sizes]
+            let (nothing, small) = if is_nothing_first { (spans[0], spans[1]) } else { (spans[1], spans[0]) }
+            assert (nothing.ascent, nothing.descent, nothing.space) == (0, 0, 0)
+            assert (small.ascent, small.space) == (1_000, 278)
+        }
+    }
+}
+
+@target(os: "macos")
+test "unknown numbers have no text and no height" {
+    provide { CoreText, Fonts.Opened, Shaper } {
+        let font = CoreText.font(Fonts.store(), std.bytes.of_str("Menlo\0"), 16_000, 400, 0)
+        let face = CoreText.first_face(Fonts.store(), font)
+        for (font, face, scale) in [(font + 1, 0u32, 1u32), (999, 999, 1), (std.u32.MAX, std.u32.MAX, 1), (font, face, 0)] {
+            assert scale == 0 || CoreText.first_face(Fonts.store(), font) == 0
+            let out: Vec<i32> = [7, 7, 7]
+            CoreText.metrics(Fonts.store(), face, scale, mut out)
+            assert out == [0, 0, 0]
+            assert CoreText.shape(Fonts.store(), font, scale, std.bytes.of_str("a😀"), 0, 1) == 1
+            CoreText.take(Fonts.store(), mut out)
+            assert out[0] == 0
+        }
     }
 }
