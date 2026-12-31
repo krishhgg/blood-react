@@ -36,6 +36,19 @@ priv fn fields_of(tree: breact.core.Tree) -> str {
     lines
 }
 
+/// `focus N` for the node with the focus, which has the Nth line of `describe`, from 0. Nothing if there is none.
+priv fn focus_of(tree: breact.core.Tree, focus: breact.wire.NodeId) -> str {
+    if tree.position_count() == 0 { return "" }
+    let line = 0u32
+    let at = tree.first_child_at(breact.core.ROOT)
+    while at != breact.core.NONE {
+        if tree.id_at(at) == focus { return "focus $line\n" }
+        line += 1
+        at = after(tree, at)
+    }
+    ""
+}
+
 /// The next node from the top down.
 priv fn after(tree: breact.core.Tree, from: u32) -> u32 {
     let child = tree.first_child_at(from)

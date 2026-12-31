@@ -94,6 +94,14 @@ function compareFields(lines, nodes) {
   return wrong;
 }
 
+/** Whether the same node has the focus, also if it is a button. */
+function compareFocus(lines, nodes) {
+  const found = Number(lines.find((line) => line.startsWith('focus '))?.slice(6) ?? -1);
+  const expected = nodes.findIndex((node) => node.has_focus);
+  const show = (i) => (i < 0 ? 'nothing' : `node ${i} (${nodes[i]?.kind})`);
+  return found === expected ? [] : [`${show(found)} has the focus, in Chromium ${show(expected)}`];
+}
+
 /** What the handlers of the app wrote down, in their order. Errors are notes too. */
 function compareWritten(lines, written) {
   const found = lines.filter((line) => line.startsWith('note '));
@@ -105,8 +113,8 @@ function compareWritten(lines, written) {
 
 /** What differs after a step. */
 function compareNodes(lines, nodes, { written, composes = false }) {
-  const found = lines.filter((line) => !/^(note |field\t|target\t|composing$)/.test(line));
-  const wrong = [...compareFields(lines, nodes), ...compareWritten(lines, written)];
+  const found = lines.filter((line) => !/^(note |field\t|focus |target\t|composing$)/.test(line));
+  const wrong = [...compareFields(lines, nodes), ...compareFocus(lines, nodes), ...compareWritten(lines, written)];
   if (lines.includes('composing') !== composes) wrong.push(`the input method ${composes ? 'has ended the composition, and in Chromium it goes on' : 'still composes, and in Chromium it has ended'}`);
   if (found.length !== nodes.length) wrong.push(`${found.length} nodes, in Chromium ${nodes.length}`);
   else found.forEach((line, i) => wrong.push(...differencesOf(readNode(line), nodes[i]).map((each) => `node ${i} (${nodes[i].text ?? nodes[i].kind}): ${each}`)));

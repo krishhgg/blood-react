@@ -12,7 +12,7 @@
 ///     compose TEXT FROM TO             what an input method shows, and what is selected in it
 ///     resize WIDTH HEIGHT
 ///     +...                             any of these, but the next line comes before JavaScript is done
-///     look                             prints what is where, the fields and the notes, and then `done`
+///     look                             prints what is where, the fields, the focus and the notes, and then `done`
 ///     draw                             prints the picture
 namespace breact.app_check
 
@@ -38,7 +38,9 @@ fails { std.sys.IoError, std.Malformed, std.Overflow, breact.js.StartError, brea
             "look" => {
                 let lines = runtime.with_tree(MOUNT) { mut tree => describe(session.page.scene(), tree) } ?? "note the root is closed"
                 let fields = runtime.with_tree(MOUNT) { mut tree => fields_of(tree) } ?? ""
-                std.sys.Stdio.write_out("$lines\n$fields${session.target()}")?
+                let node = session.page.focus()
+                let focus = runtime.with_tree(MOUNT) { mut tree => focus_of(tree, node) } ?? ""
+                std.sys.Stdio.write_out("$lines\n$fields$focus${session.target()}")?
                 for note in session.notes { std.sys.Stdio.write_out("note $note\n")? }
                 session.notes.clear()
                 std.sys.Stdio.write_out("done\n")?
