@@ -116,15 +116,14 @@ pub fn Runtime.is_blocked(runtime: Runtime) -> bool {
 }
 
 /// The last call before a host with an event loop of its own sleeps. `work` sends the events that waited, and
-/// returns whether some still have no room. If this returns true, there is something to step already. Otherwise
-/// `Config.wake` is called once, as soon as JavaScript's thread brings something to step, a log, a first callback
-/// for a frame, its own end, or, if asked for, room for an event.
+/// returns whether some still have no room. If this returns true, there is something already, so don't sleep.
+/// Otherwise `Config.wake` is called once, as soon as JavaScript's thread brings something to step, a log, a first
+/// callback for a frame, its own end, or, if asked for, room for an event. All but the steps are told only once.
 pub fn Runtime.rest(runtime: Runtime, work: (mut breact.core.Lane) -> bool) -> bool {
     enter(runtime.line) { mut port =>
         port.room_wanted = work(mut port.lane)
-        port.has_news = false
-        port.host_waits = !has_step(port)
-        !port.host_waits
+        port.host_waits = true
+        end_host_wait(mut port)
     }
 }
 
@@ -201,7 +200,7 @@ priv fn run_thread(move arg: (Line, Config)) -> u64 needs { Engine } {
     let port = match std.hot.try_box_new(move line) {
         .Ok(port) => port,
         .Err(line) => {
-            enter_js(line) { mut port => port.stopped = true }
+            enter_js(line) { mut port => stop(mut port) }
             drop_line(move line)
             return 0
         }
@@ -213,7 +212,7 @@ priv fn run_thread(move arg: (Line, Config)) -> u64 needs { Engine } {
         Engine.close(js)
     }
     let line = std.hot.box_into_inner<Line>(port)
-    enter_js(line) { mut port => port.stopped = true }
+    enter_js(line) { mut port => stop(mut port) }
     drop_line(move line)
     0
 }

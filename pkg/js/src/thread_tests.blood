@@ -546,3 +546,26 @@ test "the host hears of a font before the next entry" {
         runtime.close()
     }
 }
+
+test "a host that rests is told once of what came before" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start(2)?
+        run(runtime, "console.log('hi'); requestAnimationFrame(() => {});")
+        // JavaScript's thread sleeps now, so nothing else will wake the host.
+        assert until(runtime) { wait => wait is .Work }
+        assert runtime.wants_frame()
+        assert runtime.rest { mut _lane => false }
+        assert !runtime.rest { mut _lane => false }
+        assert runtime.take_logs().len() == 1
+        assert !runtime.rest { mut _lane => false }
+        runtime.close()
+    }
+    // It has no memory, so its thread ends at once.
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, Engine } {
+        let runtime = start_with(Config { memory_limit: 1000 })?
+        while !runtime.is_stopped() {}
+        assert runtime.rest { mut _lane => false }
+        assert !runtime.rest { mut _lane => false }
+        runtime.close()
+    }
+}

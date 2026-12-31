@@ -27,7 +27,8 @@ priv struct Port {
     frame_wanted: bool = false
     /// The host has events that did not fit, so it wants to hear when JavaScript reads one.
     room_wanted: bool = false
-    /// Something that the host has to hear of once.
+    /// Something that the host has to hear of once: a log, a first callback for a frame, room for an event, or the
+    /// end of JavaScript's thread.
     has_news: bool = false
     logs: Vec<Log> = []
     lost_logs: u64 = 0
@@ -164,7 +165,7 @@ priv fn is_js_wait_over(port: Port, closing: bool) -> bool {
 }
 
 priv fn has_host_work(port: Port) -> bool {
-    port.stopped || port.has_news || !port.logs.is_empty() || has_step(port)
+    port.has_news || has_step(port)
 }
 
 /// The host has to answer a measure that has started, so that is no news.
@@ -243,5 +244,11 @@ priv fn close_mount(mut port: Port, mount: breact.wire.Mount) {
 
 /// The rest of the lines is counted, so that a script can't fill the memory.
 priv fn add_log(mut port: Port, move log: Log) {
+    port.has_news = true
     if port.logs.len() < MOST_LOGS { port.logs.push(move log) } else { port.lost_logs += 1 }
+}
+
+priv fn stop(mut port: Port) {
+    port.stopped = true
+    port.has_news = true
 }

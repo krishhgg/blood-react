@@ -17,7 +17,25 @@ test "a page that closed still takes what JavaScript sent before it heard of tha
 }
 
 /// JavaScript sends a commit that changes no node.
-priv fn commit(runtime: breact.js.Runtime, mount: breact.wire.Mount, seq: u64) {
+priv fn commit(runtime: breact.js.Runtime, mount: breact.wire.Mount, seq: u64) { send(runtime, mount, seq, 0, []) }
+
+/// The first commit: a node of this kind with a text. It can have the focus.
+priv fn commit_text(runtime: breact.js.Runtime, mount: breact.wire.Mount, kind: u8) {
+    let ops: Vec<u8> = []
+    push_op(mut ops, breact.wire.OP_CREATE_NODE, [1, 1, kind.to_u32() | breact.wire.NODE_FLAG_FOCUSABLE.to_u32() << 8])
+    push_op(mut ops, breact.wire.OP_INSERT_BEFORE, [0, 0, 1, 1, 0, 0])
+    // No flags, no revision that it answers, and three bytes.
+    push_op(mut ops, breact.wire.OP_SET_TEXT, [1, 1, 0, 0, 0, 3])
+    for byte in std.bytes.of_str("abc") { ops.push(byte) }
+    send(runtime, mount, 1, 3, ops)
+}
+
+priv fn push_op(mut ops: Vec<u8>, opcode: u8, numbers: [u32]) {
+    ops.push(opcode)
+    for number in numbers { ops.push_u32_le(number) }
+}
+
+priv fn send(runtime: breact.js.Runtime, mount: breact.wire.Mount, seq: u64, op_count: u32, ops: [u8]) {
     let frame: Vec<u8> = []
     frame.push_u32_le(breact.wire.WIRE_MAGIC_U32)
     frame.push_u16_le(breact.wire.WIRE_VERSION)
@@ -25,8 +43,9 @@ priv fn commit(runtime: breact.js.Runtime, mount: breact.wire.Mount, seq: u64) {
     frame.push_u32_le(mount.root_id)
     // The incarnation, the structural epoch, the commit and the last event that JavaScript has seen.
     for number in [mount.root_incarnation, 1, seq, 0] { frame.push_u64_le(number) }
-    // Chunk 0 of 1, without operations and without bytes for them.
-    for number in [0u32, 1, 0, 0] { frame.push_u32_le(number) }
+    // Chunk 0 of 1.
+    for number in [0u32, 1, op_count, ops.len().to_u32()] { frame.push_u32_le(number) }
+    for byte in ops { frame.push(byte) }
     let binding = breact.core.Binding { epoch: breact.wire.Epoch { mount, structural_epoch: 1 }, commit_seq: .Some(seq) }
     assert runtime.call { mut lane => lane.send_chunk(binding, frame) is .Queued }
 }
@@ -35,6 +54,13 @@ priv fn commit(runtime: breact.js.Runtime, mount: breact.wire.Mount, seq: u64) {
 priv fn present(runtime: breact.js.Runtime, mount: breact.wire.Mount, resize_epoch: u64, commit_seq: u64) {
     let request = breact.wire.PresentRequest { epoch: breact.wire.Epoch { mount, structural_epoch: 1 }, resize_epoch, commit_seq, settled: true }
     assert runtime.call { mut lane => lane.present(request) }
+}
+
+/// A component of the first commit measures.
+priv fn measure_once(runtime: breact.js.Runtime, mount: breact.wire.Mount) {
+    let node_id = breact.wire.NodeId { index: 1, gen: 1 }
+    let epoch = breact.wire.Epoch { mount, structural_epoch: 1 }
+    assert runtime.call { mut lane => lane.measure(breact.wire.MeasureRequest { epoch, resize_epoch: 1, commit_seq: 1, request_id: 1, node_id }) }
 }
 
 /// JavaScript reads all that it got. Returns the last new size.
@@ -79,9 +105,7 @@ test "a root that measures shows each new size once JavaScript has measured for 
         let page = Page.open(runtime, 1, wide(200))
         let mount = page.mount
         commit(runtime, mount, 1)
-        let node_id = breact.wire.NodeId { index: 1, gen: 1 }
-        let epoch = breact.wire.Epoch { mount, structural_epoch: 1 }
-        assert runtime.call { mut lane => lane.measure(breact.wire.MeasureRequest { epoch, resize_epoch: 1, commit_seq: 1, request_id: 1, node_id }) }
+        measure_once(runtime, mount)
         present(runtime, mount, 1, 1)
         page.turn(runtime)
         assert page.take_frame() && page.scene().width == 200_000
@@ -121,6 +145,170 @@ test "a frame that waits for the display is drawn with a size that came meanwhil
         assert !page.take_frame() && page.wants_frames(runtime)
         page.resize(runtime, wide(250))
         assert page.take_frame() && page.scene().width == 250_000
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+priv fn add(cell: std.sync.Shared<std.sync.Atomic<u64>>, us: u64) -> u64 { cell.with { time => time.fetch_add(us, .Relaxed) } }
+
+/// Time only passes when a test or `Slow` says so.
+priv layer Standing(time: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock {
+    fn now() -> u64 { add(time, 0) * 1_000 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Each text takes longer than a frame of the display.
+priv layer Slow(time: std.sync.Shared<std.sync.Atomic<u64>>): breact.text.Shaper needs { breact.text.Shaper } {
+    fn font(request: breact.text.FontRequest) -> u32 { breact.text.Shaper.font(request) }
+    fn span(font: u32) -> breact.text.Span { breact.text.Shaper.span(font) }
+    fn metrics(number: u32) -> breact.text.Metrics { breact.text.Shaper.metrics(number) }
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<breact.text.Cluster>, mut glyphs: Vec<breact.text.ShapedGlyph>) {
+        let _ = add(time, SHORTEST_REFRESH + 2_000)
+        breact.text.Shaper.shape(font, text, is_right_to_left, mut clusters, mut glyphs)
+    }
+}
+
+test "a frame that took long is not followed by another before the display had time for it" {
+    provide { std.sys.Threads.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 2, events: 4 } })?
+        let time = std.sync.Shared.new_atomic(1_000_000u64)
+        provide { Standing(time), Slow(time) } {
+            let page = Page.open(runtime, 1, wide(200))
+            let mount = page.mount
+            commit_text(runtime, mount, breact.wire.NODE_KIND_TEXT)
+            present(runtime, mount, 1, 1)
+            commit(runtime, mount, 2)
+            present(runtime, mount, 1, 2)
+            page.turn(runtime)
+            assert page.take_frame() && page.scene().glyphs.len() == 3
+            // The window looks for input after that long, and then it goes on with the rest.
+            assert !runtime.call { mut lane => lane.entries().is_empty() } && page.next_turn() == .Some(0)
+            page.turn(runtime)
+            assert runtime.call { mut lane => lane.entries().is_empty() } && page.next_turn().is_none()
+            assert !page.take_frame() && page.wants_frames(runtime)
+            page.frame(runtime)
+            assert page.take_frame()
+            page.close(runtime)
+        }
+        std.sync.Shared.release_atomic(move time)
+        runtime.close()
+    }
+}
+
+test "a frame that waits is drawn with the font that JavaScript measured with" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        measure_once(runtime, mount)
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame()
+        page.resize(runtime, wide(300))
+        assert read_size(runtime, mount) == .Some(wide(300))
+        // The font has to wait until JavaScript is done with the size.
+        assert runtime.call { mut lane => lane.change_font(2_000, 0) is .Held }
+        present(runtime, mount, 2, 1)
+        page.last_frame = .Some(0xffff_ffff_ffff_ffff)
+        page.turn(runtime)
+        assert !page.take_frame() && page.held.is_some() && page.font_epoch == 2
+        let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { assert false; return }
+        assert frame_of(page, state).font_epoch == 1 && frame_of(page, state).width == 300_000
+        page.frame(runtime)
+        assert page.take_frame() && page.scene().width == 300_000
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+test "a hidden or closed page gives JavaScript no frame" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        runtime.run_source("test.js", std.bytes.of_str("requestAnimationFrame(() => {})"))
+        while !runtime.wants_frame() { runtime.wait(1_000_000_000) }
+        page.set_hidden(true)
+        page.frame(runtime)
+        assert runtime.wants_frame() && !page.wants_frames(runtime)
+        page.set_hidden(false)
+        assert page.wants_frames(runtime)
+        page.close(runtime)
+        page.frame(runtime)
+        assert runtime.wants_frame()
+        runtime.close()
+    }
+}
+
+test "the caret of a hidden page asks for no turn" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit_text(runtime, mount, breact.wire.NODE_KIND_TEXT_AREA)
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame() && page.focus() == breact.wire.NULL_NODE_ID
+        page.input(runtime, .KeyDown { key: "Tab", code: "Tab", mods: 0, is_repeat: false })
+        page.frame(runtime)
+        assert page.focus() == breact.wire.NodeId { index: 1, gen: 1 }
+        assert page.take_frame() && page.next_turn().is_some()
+        page.set_hidden(true)
+        page.turn(runtime)
+        assert page.next_turn().is_none()
+        page.set_hidden(false)
+        page.turn(runtime)
+        assert page.next_turn().is_some()
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+test "a frame that waits is not drawn once a commit was rejected" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        present(runtime, mount, 1, 1)
+        page.last_frame = .Some(0xffff_ffff_ffff_ffff)
+        page.turn(runtime)
+        assert !page.take_frame() && page.wants_frames(runtime)
+        // One operation is promised and none is there.
+        send(runtime, mount, 2, 1, [])
+        page.turn(runtime)
+        let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { assert false; return }
+        assert state.phase is .Failed
+        page.frame(runtime)
+        assert !page.take_frame() && !page.wants_frames(runtime)
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+test "a change after the scene was drawn asks for another turn, but only if that can draw it" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame() && page.next_turn().is_none()
+        // As a step does that waited until JavaScript made room.
+        page.view.needs_draw = true
+        end_call(mut page, runtime)
+        assert page.next_turn() == .Some(0)
+        page.waits_for_tick = true
+        end_call(mut page, runtime)
+        assert page.next_turn().is_none() && page.wants_frames(runtime)
+        page.waits_for_tick = false
+        page.set_hidden(true)
+        end_call(mut page, runtime)
+        assert page.next_turn().is_none()
         page.close(runtime)
         runtime.close()
     }

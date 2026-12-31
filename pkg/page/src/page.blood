@@ -23,13 +23,17 @@ pub struct Page {
     priv is_tick: bool = false
     /// Something is to be drawn at the next frame of the display.
     priv waits_for_tick: bool = false
+    /// When the last scene was done.
     priv last_frame: Option<u64> = .None
+    /// The font that JavaScript works with. The lane can have a newer one, which comes with the next step.
+    priv font_epoch: u64
 }
 
-/// It is only good for the commit that the tree had.
+/// It is only good for the commit that the tree had. JavaScript has measured for its size and its font.
 @derive(Copy)
 priv struct Held {
     size: breact.wire.Size
+    font_epoch: u64
     structural_epoch: u64
     commit_seq: u64
 }
@@ -37,8 +41,11 @@ priv struct Held {
 /// Opens a root in the lane. JavaScript can render into it after this.
 pub fn Page.open(runtime: breact.js.Runtime, root_id: u32, size: breact.wire.Size) -> Page {
     let mount = breact.wire.Mount { root_id, root_incarnation: 1 }
-    assert runtime.call { mut lane => lane.mount(breact.core.Root.new(mount, size)) }
-    Page { mount, view: breact.view.View.new(mount) }
+    let font_epoch = runtime.call { mut lane =>
+        assert lane.mount(breact.core.Root.new(mount, size))
+        lane.thread().font_epoch()
+    }
+    Page { mount, view: breact.view.View.new(mount), font_epoch }
 }
 
 /// False once JavaScript or the host has closed the root. Nothing changes any more then.
@@ -53,13 +60,16 @@ pub fn Page.take_frame(mut page: Page) -> bool { std.mem.replace(mut page.has_fr
 /// The field that gets what the user types, for the input method.
 pub fn Page.text_target(page: Page) -> Option<breact.view.TextTarget> { page.view.text_target() }
 
+/// The node with the focus, or the null node.
+pub fn Page.focus(page: Page) -> breact.wire.NodeId { page.view.focus() }
+
 /// Whether the page ended a composition by itself, such as at a click. Then the input method has to be told.
 pub fn Page.take_end_preedit(mut page: Page) -> bool { page.view.take_end_preedit() }
 
 /// What the user copied or cut since the last call.
 pub fn Page.take_copied(mut page: Page) -> Option<str> { page.view.take_copied() }
 
-/// The colors of the system for selected text, in a window with the focus and in another one.
+/// The colors of the system for selected text, in a window with the focus and in another one. Call `turn` after it.
 pub fn Page.set_selection_colors(mut page: Page, focused: u32, other: u32) { page.view.set_selection_colors(focused, other) }
 
 /// One of `breact.style.CURSOR_*`.
@@ -90,16 +100,22 @@ pub fn Page.resize(mut page: Page, runtime: breact.js.Runtime, size: breact.wire
     finish(mut page, runtime)
 }
 
-/// Handles all that JavaScript asked for.
+/// Handles what JavaScript asked for. If that takes longer than a frame of the display, the rest comes with the next
+/// turn, so that JavaScript can't keep the window from its input.
 pub fn Page.turn(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
-    page.view.tick(now())
+    let start = now()
+    page.view.tick(start)
     // Also when the page is closed: JavaScript may still wait for an answer, and the lane keeps what it sent before.
     loop {
         match runtime.step() {
-            .Font(_) => page.view.needs_draw = true,
+            .Font(epoch) => {
+                page.font_epoch = epoch
+                page.view.needs_draw = true
+            }
             .Lane(.Idle) => break,
             .Lane(step) => handle(mut page, runtime, move step),
         }
+        if now().saturating_sub(start) >= SHORTEST_REFRESH { break }
     }
     finish(mut page, runtime)
 }
@@ -108,7 +124,8 @@ pub fn Page.turn(mut page: Page, runtime: breact.js.Runtime) needs { breact.text
 /// over means at once, and `.None` never.
 pub fn Page.next_turn(page: Page) -> Option<u64> {
     if page.has_more { return .Some(0) }
-    if !page.is_open { return .None }
+    // Nobody sees a caret blink in a hidden window.
+    if !page.is_open || page.is_hidden { return .None }
     let next = page.view.next_change()
     if next == .Some(EACH_FRAME) { .None } else { next }
 }
@@ -122,9 +139,10 @@ pub fn Page.wants_frames(page: Page, runtime: breact.js.Runtime) -> bool {
 }
 
 /// The display begins a frame. Runs the callbacks of `requestAnimationFrame`, whose changes come to a later `turn`.
+/// In a hidden or closed window they wait.
 pub fn Page.frame(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
     page.is_tick = true
-    if runtime.wants_frame() { runtime.frame() }
+    if page.is_open && !page.is_hidden && runtime.wants_frame() { runtime.frame() }
     page.turn(runtime)
     page.is_tick = false
 }
@@ -150,7 +168,7 @@ priv fn handle(mut page: Page, runtime: breact.js.Runtime, move step: breact.cor
         .Present { result: .Authorized(size), .. } => {
             let mount = page.mount
             let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return }
-            page.held = .Some(Held { size, structural_epoch: state.structural_epoch, commit_seq: state.applied_commit })
+            page.held = .Some(Held { size, font_epoch: page.font_epoch, structural_epoch: state.structural_epoch, commit_seq: state.applied_commit })
             show(mut page, runtime, false)
         }
         .Measure(request) => {
@@ -167,6 +185,12 @@ priv fn handle(mut page: Page, runtime: breact.js.Runtime, move step: breact.cor
 priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Shaper, std.sys.Clock } {
     go_on(mut page, runtime)
     show(mut page, runtime, false)
+    end_call(mut page, runtime)
+    page.view.lay_out_fields(now())
+}
+
+/// JavaScript may have made room only now, for something that the user did. So this can change what was just drawn.
+priv fn end_call(mut page: Page, runtime: breact.js.Runtime) {
     let mount = page.mount
     let can_draw = false
     let has_step = runtime.rest { mut lane =>
@@ -174,10 +198,7 @@ priv fn finish(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.S
         if state_of(lane, mount) is .Some(state) { can_draw = can_redraw(state) && !page.is_hidden && !page.waits_for_tick }
         page.view.is_waiting()
     }
-    // JavaScript may have made room only now, for something that the user did. And a step can come after the scene that
-    // it changes was drawn.
     page.has_more = has_step || (page.is_open && (page.view.has_stale_fields() || (page.view.needs_draw && can_draw)))
-    page.view.lay_out_fields(now())
 }
 
 /// Draws if there is something new and it is time for it.
@@ -187,7 +208,7 @@ priv fn show(mut page: Page, runtime: breact.js.Runtime, is_resize: bool) needs 
         page.is_open = false
         return
     }
-    if page.held is .Some(held) && (held.structural_epoch != state.structural_epoch || held.commit_seq != state.applied_commit) { page.held = .None }
+    if page.held is .Some(held) && !is_good(held, state) { page.held = .None }
     let time = now()
     let moment = Moment {
         is_authorized: page.held.is_some(),
@@ -202,16 +223,18 @@ priv fn show(mut page: Page, runtime: breact.js.Runtime, is_resize: bool) needs 
     let when = decide(moment)
     page.waits_for_tick = when == .NextTick
     if when == .NextTick || when == .Later { return }
-    if when == .Draw {
-        // JavaScript has measured for the size that its frame names. Without that, the window may have a newer one by now.
-        let size = if page.held is .Some(held) && !can_redraw(state) { held.size } else { state.size }
-        draw(mut page, runtime, size)
-    }
+    if when == .Draw { draw(mut page, runtime, frame_of(page, state)) }
     page.held = .None
     page.view.has_moved = false
     page.has_frame = true
     page.is_tick = false
-    page.last_frame = .Some(time)
+    // Drawing takes time too, and the display had none for the next frame before that.
+    page.last_frame = .Some(now())
+}
+
+/// A frame that waits is not drawn after a rejected commit: the numbers of its styles may mean something else then.
+priv fn is_good(held: Held, state: breact.core.RootState) -> bool {
+    state.phase is .Running && held.structural_epoch == state.structural_epoch && held.commit_seq == state.applied_commit
 }
 
 /// Several keys can wait, and each needs the text laid out that the one before it left.
@@ -224,9 +247,8 @@ priv fn go_on(mut page: Page, runtime: breact.js.Runtime) needs { breact.text.Sh
 }
 
 /// The host makes no other call between looking at the state and taking the tree, so both are of one commit.
-priv fn draw(mut page: Page, runtime: breact.js.Runtime, size: breact.wire.Size) needs { breact.text.Shaper, std.sys.Clock } {
+priv fn draw(mut page: Page, runtime: breact.js.Runtime, frame: breact.view.Frame) needs { breact.text.Shaper, std.sys.Clock } {
     let mount = page.mount
-    let .Some(frame) = runtime.call { mut lane => frame_of(lane, mount, .Some(size)) } else { return }
     let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return }
     page.view.draw(mut tree, frame, now())
     give_back(runtime, mount, move tree)
@@ -236,7 +258,8 @@ priv fn draw(mut page: Page, runtime: breact.js.Runtime, size: breact.wire.Size)
 priv fn measure(mut page: Page, runtime: breact.js.Runtime, node: breact.wire.NodeId) -> breact.wire.Rect needs { breact.text.Shaper } {
     let nothing = breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 }
     let mount = page.mount
-    let .Some(frame) = runtime.call { mut lane => frame_of(lane, mount, .None) } else { return nothing }
+    let .Some(state) = runtime.call { mut lane => state_of(lane, mount) } else { return nothing }
+    let frame = frame_with(state, state.size, page.font_epoch)
     let .Some(tree) = runtime.call { mut lane => lane.lend_tree(mount) } else { return nothing }
     let rect = page.view.measure(mut tree, frame, node)
     give_back(runtime, mount, move tree)
@@ -251,17 +274,16 @@ priv fn give_back(runtime: breact.js.Runtime, mount: breact.wire.Mount, move tre
     }
 }
 
-/// With the size that the root has now, if there is no other.
-priv fn frame_of(lane: breact.core.Lane, mount: breact.wire.Mount, size: Option<breact.wire.Size>) -> Option<breact.view.Frame> {
-    let .Some(state) = state_of(lane, mount) else { return .None }
-    let breact.wire.Size { width_milli, height_milli, dpi_scale_milli } = size ?? state.size
-    .Some(breact.view.Frame {
-        structural_epoch: state.structural_epoch,
-        font_epoch: lane.thread().font_epoch(),
-        scale: dpi_scale_milli,
-        width: width_milli,
-        height: height_milli,
-    })
+/// What to draw now. A component that measured fits only the size and the font of its own frame. Without one, the
+/// window may have newer ones by now.
+priv fn frame_of(page: Page, state: breact.core.RootState) -> breact.view.Frame {
+    if page.held is .Some(held) && !can_redraw(state) { return frame_with(state, held.size, held.font_epoch) }
+    frame_with(state, state.size, page.font_epoch)
+}
+
+priv fn frame_with(state: breact.core.RootState, size: breact.wire.Size, font_epoch: u64) -> breact.view.Frame {
+    let breact.wire.Size { width_milli, height_milli, dpi_scale_milli } = size
+    breact.view.Frame { structural_epoch: state.structural_epoch, font_epoch, scale: dpi_scale_milli, width: width_milli, height: height_milli }
 }
 
 priv fn state_of(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<breact.core.RootState> {

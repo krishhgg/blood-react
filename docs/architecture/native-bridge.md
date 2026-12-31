@@ -155,8 +155,8 @@ A measure is an entry of the lane. When it is its turn, every commit before it i
 
 - **Rejected: the layout of the last frame.** It would be older than the refs that JavaScript asks about.
 - **Pending text.** In a native host text never is: the host shapes it when layout asks. In a browser, the text questions go back to JavaScript inside the same call, and it calls again with the answers, at most 6 rounds. The last round uses an estimate and leaves the text dirty (spec §8). No measure ends as pending.
-- **Waiting.** A measure waits for a frame that is being made. To keep this short, the host handles all entries of the lane before it lowers and draws. A frame's stages 1 to 3 cannot be interrupted.
-- **A frame can be authorized for an older size.** The step that authorizes it may let in a size that was held back. The components have not measured it. So `.Authorized` now carries the size of its frame, and layout uses that one. A held font is safe already: `Runtime.step` reports it before the next entry, and the host switches only then.
+- **Waiting.** A measure waits for a frame that is being made. To keep this short, a turn of the host draws at most one frame, and takes no more entries of the lane after 8 ms. Then it looks for input first. A frame's stages 1 to 3 cannot be interrupted.
+- **A frame can be authorized for an older size.** The step that authorizes it may let in a size that was held back. The components have not measured it. So `.Authorized` now carries the size of its frame, and layout uses that one. That step may let a held font in too. `Runtime.step` reports it before the next entry, and only then the page switches. A frame keeps the font that the page had when it was authorized, also if it waits for the display.
 
 ## 4. The frame clock
 
@@ -172,7 +172,7 @@ One pure function decides, from the state and the time: `decide` in [`clock.bloo
 
 **Drawing again without JavaScript** needs a [new rule](#proposals), which is `can_redraw` in the proof. If it says no, the host can still move groups of the old list, so scrolling goes on while a commit waits for its frame.
 
-**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, or room for an event that had none. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
+**Idle.** The display link (`CADisplayLink`, frame callbacks, a waitable swapchain) runs only while an animation, a held frame or a `requestAnimationFrame` needs it. Otherwise the main thread waits in the system's event loop without a time limit. JavaScript's thread wakes it with `Config.wake`, a C function that the window gives: once after each `Runtime.rest`, when there is an entry, a log, a first callback of `requestAnimationFrame`, room for an event that had none, or the end of its thread. If one of these came before `Runtime.rest`, that call says so, and the host does not sleep. [`pkg/page_check`](../../pkg/page_check/src/main.blood) runs an app in such a loop, and checks that nothing wakes it when nothing happens.
 
 **Live resize** must never show an old frame stretched.
 
