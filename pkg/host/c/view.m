@@ -16,7 +16,7 @@
 void *blood_mac_nswindow(uint64_t host);
 
 // As in view.blood.
-enum { MOVE = 1, DOWN, UP, LEAVE, CANCEL, WHEEL, KEY_DOWN, KEY_UP, INSERT, PREEDIT, END_PREEDIT, PASTE, EDIT, FOCUS };
+enum { MOVE = 1, DOWN, UP, LEAVE, CANCEL, WHEEL, KEY_DOWN, KEY_UP, INSERT, PREEDIT, END_PREEDIT, PASTE, EDIT, FOCUS, CLIPBOARD_CHANGED };
 enum { EDIT_MOVE, EDIT_EXTEND, EDIT_DELETE, EDIT_SELECT_ALL, EDIT_NEW_LINE, EDIT_COPY, EDIT_CUT, EDIT_UNDO, EDIT_REDO };
 
 // As in breact.wire.
@@ -198,6 +198,9 @@ static bool isModifierDown(size_t i, NSEventModifierFlags flags) {
     CADisplayLink *link;
     NSCursor *cursor;
     NSPasteboard *pasteboard;
+    // The count of the clipboard at the last copy, cut or paste, or after we wrote there. Another one tells that somebody
+    // else did.
+    NSInteger clipboardCount;
     // Only in tests.
     bool hasOwnPasteboard, hasNoLink;
     // The text field with the focus: whether there is one, its selection, and its caret in the window.
@@ -240,6 +243,7 @@ static _Atomic uint32_t liveViews, liveWindows;
     insertAt = -1;
     cursor = NSCursor.arrowCursor;
     pasteboard = NSPasteboard.generalPasteboard;
+    clipboardCount = pasteboard.changeCount;
     marked = NSMakeRange(NSNotFound, 0);
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self addTrackingArea:[[NSTrackingArea alloc]
@@ -470,11 +474,8 @@ static _Atomic uint32_t liveViews, liveWindows;
 - (void)undo:(id)sender { (void)sender; PUSH(EDIT, EDIT_UNDO, 0); }
 - (void)redo:(id)sender { (void)sender; PUSH(EDIT, EDIT_REDO, 0); }
 - (void)selectAll:(id)sender { (void)sender; PUSH(EDIT, EDIT_SELECT_ALL, 0); }
-- (void)paste:(id)sender {
-    (void)sender;
-    NSString *text = [pasteboard stringForType:NSPasteboardTypeString];
-    if (text) PUSH_PLAIN(PASTE)->text = text;
-}
+// Gets its text when its turn comes, as a cut before it may still wait in the queue.
+- (void)paste:(id)sender { (void)sender; PUSH_PLAIN(PASTE); }
 
 // Window
 
@@ -574,6 +575,10 @@ void breact_host_view_close(uint64_t handle) {
     }
 }
 
+static bool isAboutClipboard(BreactEvent *event) {
+    return event->kind == PASTE || (event->kind == EDIT && (event->values[0] == EDIT_COPY || event->values[0] == EDIT_CUT));
+}
+
 // Takes the next event and gives its kind, or 0. `out` gets 6 values and the lengths of its two texts in UTF-8.
 uint32_t breact_host_view_next(uint64_t handle, int32_t *out, uint64_t length) {
     if (length < 8) return 0;
@@ -587,9 +592,22 @@ uint32_t breact_host_view_next(uint64_t handle, int32_t *out, uint64_t length) {
             [view interpretKeyEvents:@[ (key.CGEvent ? [NSEvent eventWithCGEvent:key.CGEvent] : nil) ?: key ]];
             view->insertAt = -1;
         }
-        BreactEvent *event = view->queue.firstObject;
-        if (!event) return 0;
-        [view->queue removeObjectAtIndex:0];
+        BreactEvent *event;
+        for (;;) {
+            event = view->queue.firstObject;
+            if (!event) return 0;
+            NSInteger count = isAboutClipboard(event) ? view->pasteboard.changeCount : view->clipboardCount;
+            if (count != view->clipboardCount) {
+                // The event itself comes after this.
+                view->clipboardCount = count;
+                return CLIPBOARD_CHANGED;
+            }
+            [view->queue removeObjectAtIndex:0];
+            if (event->kind != PASTE) break;
+            event->text = [view->pasteboard stringForType:NSPasteboardTypeString];
+            // A picture, for example, can't be pasted.
+            if (event->text) break;
+        }
         view->taken = event;
         memcpy(out, event->values, sizeof event->values);
         out[6] = (int32_t)[event->text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
@@ -713,10 +731,11 @@ uint32_t breact_host_view_frames(uint64_t handle) { return viewOf(handle)->ticks
 uint32_t breact_host_view_copy(uint64_t handle, const uint8_t *text, uint64_t length) {
     @autoreleasepool {
         NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
-        NSPasteboard *pasteboard = viewOf(handle)->pasteboard;
-        if (!string) return 0;
-        [pasteboard clearContents];
-        return [pasteboard setString:string forType:NSPasteboardTypeString];
+        BreactView *view = viewOf(handle);
+        // What somebody else wrote since the copy or the cut is newer.
+        if (!string || view->pasteboard.changeCount != view->clipboardCount) return 0;
+        view->clipboardCount = [view->pasteboard clearContents];
+        return [view->pasteboard setString:string forType:NSPasteboardTypeString];
     }
 }
 
@@ -780,7 +799,19 @@ void breact_host_drive_clipboard(uint64_t handle) {
         BreactView *view = viewOf(handle);
         if (view->hasOwnPasteboard) return;
         view->pasteboard = NSPasteboard.pasteboardWithUniqueName;
+        view->clipboardCount = view->pasteboard.changeCount;
         view->hasOwnPasteboard = true;
+    }
+}
+
+// As another program, and only into a clipboard of our own.
+void breact_host_drive_copy_elsewhere(uint64_t handle, const uint8_t *text, uint64_t length) {
+    @autoreleasepool {
+        BreactView *view = viewOf(handle);
+        if (!view->hasOwnPasteboard) return;
+        [view->pasteboard clearContents];
+        [view->pasteboard setString:[[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding]
+                            forType:NSPasteboardTypeString];
     }
 }
 

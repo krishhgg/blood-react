@@ -88,6 +88,13 @@ test "the first app" {
         app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
 
         app.expect_focus(is_hidden)
+        // Nothing moves, so no frame wakes the program. The clicks after that show that frames start again.
+        let (start, turns) = (std.perf.now_ns(), 0u32)
+        while std.perf.now_ns() - start < 300_000_000 {
+            assert app.turn(310) is .None
+            turns += 1
+        }
+        std.test.assert_msg(turns <= 5 && !app.page.wants_frames(app.runtime), "$turns turns at rest (${app.state()})")
         // The counter, with the colors for hover and press.
         let (less, more) = (app.text_at(letters, "−"), app.text_at(letters, "+"))
         app.expect_color(more, SLATE_200)
@@ -192,6 +199,59 @@ test "the first app" {
         app.runtime.run_source("close.js", std.bytes.of_str("bloodLane.close(1, 1n)"))
         app.expect_that({ app => !app.page.is_open() })
         assert !app.page.is_open() && !app.window.drive_is_composing()
+    }
+}
+
+/// The keys of each step come at once, while JavaScript is busy and can't say yet whether it prevents them.
+test "the first app pastes what was cut or copied last, by it or by another program" {
+    let path = provide { std.sys.SystemEnv } { asked("BREACT_FIRST_APP") }
+    if !is_mac() || path == "" { return }
+    let bundle = provide { std.sys.Host } { std.sys.Fs.read(path)? }
+    provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.EventWake, breact.host.NativeDriver, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
+        let app = App.open("app.js", move bundle, Options { is_hidden: true })?
+        defer app.close()
+        app.window.drive_clipboard()
+        app.expect_that({ app => app.is_loaded() && app.scene().items.len() > 5 })
+        let letters = Letters.new()
+        app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
+        app.click(app.text_at(letters, "Whatisnext?"))
+        app.window.drive_copy_elsewhere("old")
+        app.type_text("ab")
+        app.expect(letters, "$HEAD|0|+|ab|Add|Nothinghereyet.")
+
+        let keep_busy = "const end = Date.now() + 300; while (Date.now() < end) {}"
+        let steps: [(u32, str, str, str); 5] = [
+            // The key, what another program writes after it, and what the field has after two pastes.
+            (7, "x", "", "abab"),
+            (8, "c", "", "abababab"),
+            (7, "x", "new", "newnew"),
+            // The same text again is newer too.
+            (8, "c", "new", "newnew"),
+            (7, "x", "", "newnewnewnew"),
+        ]
+        for (code, key, theirs, expected) in steps {
+            app.runtime.run_source("busy.js", std.bytes.of_str("{ $keep_busy }"))
+            app.press(0, "a", breact.host.COMMAND)
+            app.press(code, key, breact.host.COMMAND)
+            if theirs != "" {
+                // The app has taken the first keys when the other program writes.
+                assert app.turn(0) is .None
+                app.window.drive_copy_elsewhere(theirs)
+            }
+            app.press(9, "v", breact.host.COMMAND)
+            app.press(9, "v", breact.host.COMMAND)
+            app.expect(letters, "$HEAD|0|+|$expected|Add|Nothinghereyet.")
+        }
+        // A cut that JavaScript answers late doesn't take the place of what another program wrote after it.
+        app.runtime.run_source("busy.js", std.bytes.of_str("{ $keep_busy }"))
+        app.press(0, "a", breact.host.COMMAND)
+        app.press(7, "x", breact.host.COMMAND)
+        assert app.turn(0) is .None
+        app.window.drive_copy_elsewhere("new")
+        app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
+        app.press(9, "v", breact.host.COMMAND)
+        app.expect(letters, "$HEAD|0|+|new|Add|Nothinghereyet.")
+        assert app.take_lines() == []
     }
 }
 

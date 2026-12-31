@@ -16,6 +16,7 @@ pub extern service NativeDriver {
     fn waiting(renderer: u64) -> u64 = "breact_host_drive_waiting"
     fn button(view: u64, kind: u32, button: u32, x: i32, y: i32) = "breact_host_drive_button"
     fn clipboard(view: u64) = "breact_host_drive_clipboard"
+    fn copy_elsewhere(view: u64, text: [u8]) = "breact_host_drive_copy_elsewhere"
     fn mouse(view: u64, kind: u32, x: i32, y: i32, clicks: u32, flags: u64) = "breact_host_drive_mouse"
     fn wheel(view: u64, x: i32, y: i32, delta_x: i32, delta_y: i32, phase: u32, momentum: u32) = "breact_host_drive_wheel"
     fn key(view: u64, kind: u32, code: u32, flags: u64, text: [u8], is_repeat: u32) = "breact_host_drive_key"
@@ -69,6 +70,11 @@ pub fn drive_live(expected: Live) -> Live needs { NativeDriver, std.sys.Clock } 
 /// Copies and pastes with a clipboard of its own from now on, not with that of the user.
 pub fn Window.drive_clipboard(window: Window) needs { NativeDriver } {
     if window.view != 0 { NativeDriver.clipboard(window.view) }
+}
+
+/// Another program writes to the clipboard, which has to be the one of `drive_clipboard`.
+pub fn Window.drive_copy_elsewhere(window: Window, text: str) needs { NativeDriver } {
+    if window.view != 0 { NativeDriver.copy_elsewhere(window.view, std.bytes.of_str(text).view_of()) }
 }
 
 /// Whether the window has the focus. A click on a visible window without it only gives it the focus.

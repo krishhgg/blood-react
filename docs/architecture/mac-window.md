@@ -19,6 +19,7 @@
 About the rest of the input:
 
 - A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
+- A paste reads the clipboard at that time too, so it gets what a cut or a copy before it put there. macOS counts the writes to the clipboard. Before a copy, a cut and a paste the window compares the count, and sends `ClipboardChanged` if another program wrote. It never writes over something newer.
 - If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
 
 **A click on a window in the background** only gives it the focus, as in other Mac apps, and the app doesn't hear of it. On a virtual Mac, 3 of 3 clicks without the focus were lost like this, and 3 of 3 with it arrived.
