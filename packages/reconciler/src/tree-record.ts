@@ -91,7 +91,8 @@ function splitOps(ops: readonly CommitOp[]): CommitOp[][] {
   let commit: CommitOp[] = [];
   let bytes = 0;
   const commits = [commit];
-  for (const [i, op] of ops.entries()) {
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!;
     const next = ops[i + 1];
     const size = maxBytes(op);
     const selection = next?.kind === 'SetEditState' ? maxBytes(next) : 0;
@@ -381,7 +382,8 @@ export class TreeRecord {
     if (changes.length > 0) this.names = null; // A move can change which of two equal names comes first.
     for (const node of updated) this.updateFields(node, changes);
     const relations: CommitOp[] = [];
-    for (const node of new Set([...updated, ...this.related])) this.updateA11y(node, relations);
+    for (const node of updated) this.updateA11y(node, relations);
+    for (const node of this.related) this.updateA11y(node, relations); // A second time gives no operations.
     return [...acks, ...creates, ...changes, ...relations, ...deletes];
   }
 
@@ -459,6 +461,7 @@ export class TreeRecord {
 
   private updateA11y(node: HostNode, ops: CommitOp[]): void {
     const sealed = node.sealed!;
+    if (!node.fields.a11y && !sealed.a11y) return;
     const a11y = resolveA11y(node.fields, name => (this.names ??= this.findNames()).get(name) ?? null);
     for (const op of a11yOps(sealed.id, sealed.a11y, a11y)) ops.push(op);
     sealed.a11y = a11y;

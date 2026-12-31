@@ -5,6 +5,7 @@ Contributors can check that what React renders becomes Wire V1 commits that buil
 ## Sub-features
 
 - `tree-record-commits` checks when node IDs are given out and cleared, slot reuse and retirement, event acknowledgments, changes that throw, portal order and memory release, without React.
+- `tree-record-values` checks that a value that Wire V1 cannot carry is refused where React hands it over, with the encoder's own error. It tries every kind of value in every field, each limit, and 20,000 random nodes. Ordinary nodes must be accepted without encoding them.
 - `tree-record-rebuild` checks an empty rebuild, one with changes that were never sent, and changes over the operation and byte limits, which are split into several commits both when first sealed and when rebuilt.
 - `tree-record-inputs` checks the text and selection of inputs without React: accepted, rewritten and rejected edits, typing that JavaScript has not heard of, answers to an edit from an older epoch, events that are out of date, and offsets in text outside the BMP.
 - `tree-record-typing` tries every short order of typing, moving the selection, hearing of an edit, answering it, an unrelated update, a commit arriving, a failure and a rebuild. No commit may replace typing that JavaScript has not heard of. Once everything has arrived, the text must be React's value or the latest typing.
@@ -20,7 +21,7 @@ From the checkout root, run `corepack pnpm test` and `corepack pnpm test:react` 
 Preconditions: Use Node 22 with Corepack. Set `EVIDENCE_DIR` as in the verification map and save each output and exit code under `$EVIDENCE_DIR/bridge-tree-record/`. Skip native builds and GPU setup.
 
 - **Install** — Run `cd packages/reconciler && corepack pnpm install --frozen-lockfile --ignore-scripts`, then install both adapters as described in [React dependency isolation](./react-isolation.md). No lockfile should change.
-- **Without React** — Run `corepack pnpm test`. Expect 242 passing tests with no skips. 31 of them are in `test/tree-record.test.mjs`. The others belong to [bridge recovery](./bridge-recovery.md) and [Wire V1 conformance](./wire-v1.md). The typing test prints its size: 53,727 states for a controlled input in orders of up to 8 steps, and 2,513 for an uncontrolled one in up to 9. It takes about 10 seconds.
+- **Without React** — Run `corepack pnpm test`. Expect 246 passing tests with no skips. 31 of them are in `test/tree-record.test.mjs` and 4 in `test/node-fields.test.mjs`. The others belong to [bridge recovery](./bridge-recovery.md) and [Wire V1 conformance](./wire-v1.md). The typing test prints its size: 53,727 states for a controlled input in orders of up to 8 steps, and 2,513 for an uncontrolled one in up to 9. It takes about 10 seconds.
 - **With React** — Run `corepack pnpm test:react`. It builds the package and runs the same files in a development and then a production process. Expect 416 passing tests in each, with no skips. 120 of them are in `adapters/tree-record.test.mjs`, 60 per React version. The others belong to [bridge recovery](./bridge-recovery.md).
 - **One seed** — A failed random test starts its message with `TREE_SEED=<number>`. Run `TREE_SEED=<number> NODE_ENV=production node --test --test-name-pattern=random adapters/tree-record.test.mjs` to repeat it. Use the `NODE_ENV` of the run that failed.
 

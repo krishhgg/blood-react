@@ -11,7 +11,6 @@
 - The [sizes and fonts](../../pkg/core/src/thread.blood) of several roots and the [lane](../../pkg/core/src/lane.blood) with its reserved space are `ThreadSim` and `LaneSim` in Blood. The calls of [JavaScript's thread](../../pkg/core/src/lane_requests.blood) and those of [the host's thread](../../pkg/core/src/lane_host.blood) are in separate files.
 - The [port](../../pkg/js/src/port.blood) holds a lane for two threads, and the [runtime](../../pkg/js/src/thread.blood) runs QuickJS on one of them. [Two threads](#two-threads) describes both. [`NativeThread`](../../packages/reconciler/src/native-transport.ts) is their TypeScript side, and gives each `RootBridge` its way to the lane. The [recovery scenarios](../../packages/reconciler/adapters/bridge-recovery.scenarios.mjs) run on its calls with both React versions, in step with the reference model. They read the messages themselves, so its loop over the messages has [tests of its own](../../packages/reconciler/test/native-transport.test.mjs).
 - The [JavaScript reference model](../../scripts/wire-v1-codec.mjs) models each root as `RootSim`, which is Blood's part. It follows [When a commit fails](#when-a-commit-fails), the host's side of [Rebuilding the tree](#rebuilding-the-tree), and Blood's flags in [Resizing](#resizing). `ThreadSim` is the host's part of resizing and fonts, and `LaneSim` its part of [Capacity](#capacity). [`RootBridge`](../../packages/reconciler/src/root-bridge.ts) is the bridge's side of all four. The verifier also has small models of it, to check both sides together.
-- The Phase 0 [coordinator](../../pkg/js/src/protocol.blood) and [QuickJS host](../../pkg/js/c/breact_qjs.c) are prototypes that only the first-frame spike still uses. They have one synchronous waiter and can lose an event if an allocation fails.
 
 ## Who does what
 
@@ -158,41 +157,49 @@ On a native host, JavaScript has a thread of its own. `Lane` has no lock, so a `
 
 **The lock.** Handling a chunk holds the lock until the whole commit is applied. JavaScript only notices if it calls the lane meanwhile. Layout and drawing must not run inside the lock, but both read the tree, and the tree is part of `Lane`. JavaScript's calls never use a tree, except that a used-up counter releases it, but they do change the state that is stored beside it: reading a size event admits the next size. So the host's thread cannot read a tree without the lock as things are. The native bridge has two ways out. `Lane` could lend a root's tree to the host between two steps and take it back before the next one, which needs a rule for a root that closes meanwhile. Or the host copies what layout needs while it holds the lock.
 
-**What it costs.** [`run-measure.mjs`](../../packages/reconciler/adapters/quickjs/run-measure.mjs) measures this with a host that answers at once and does no layout or drawing. These numbers are from React 19.3.1 in a production build, on a shared arm64 Linux server whose cores were about two thirds busy with other work. Another machine or a quiet one gives other numbers.
+**What it costs.** [`run-measure.mjs`](../../packages/reconciler/adapters/quickjs/run-measure.mjs) measures this with a host that answers at once and does no layout or drawing. These numbers are from one run with React 19.3.1 in a production build, on a shared arm64 Linux server with 16 cores. Other work kept about half of them busy at the start and few at the end: the load average of one minute fell from 12 to 3. Another machine gives other numbers, and a busy one much longer worst times.
 
 | In microseconds | n | min | p50 | p99 | max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Commit with one changed node, without React, until the acceptance | 10,000 | 115 | 121 | 150 | 3,393 |
-| Synchronous measurement | 10,000 | 16 | 17 | 22 | 1,574 |
-| Lock held: one chunk of several, 1 MB text | 300 | 2.5 | 4.5 | 41 | 45 |
-| Lock held: one chunk of several, 10,000 new nodes | 380 | 1.6 | 4.8 | 252 | 3,080 |
-| Lock held: commit that applies 1,000 new nodes | 20 | 568 | 587 | 655 | 655 |
-| Lock held: commit that applies 10,000 new nodes | 20 | 5,490 | 5,590 | 9,758 | 9,758 |
-| The whole commit with 1,000 new nodes, without `createNode` | 20 | 61,361 | 63,937 | 66,266 | 66,266 |
-| The whole commit with 10,000 new nodes, without `createNode` | 20 | 604,959 | 640,679 | 660,266 | 660,266 |
-| `checkNode` for 1,000 views with 2 properties and 2 styles | 30 | 47,863 | 48,064 | 48,183 | 48,183 |
-| `checkNode` for 10,000 such views | 30 | 480,341 | 481,066 | 483,285 | 483,285 |
+| Commit with one changed node, without React, until the acceptance | 10,000 | 46 | 49 | 56 | 2,938 |
+| Synchronous measurement | 10,000 | 11 | 15 | 20 | 1,089 |
+| Lock held: one chunk of several, 1 MB text | 300 | 2.3 | 4.4 | 40 | 45 |
+| Lock held: one chunk of several, 10,000 new nodes | 380 | 2.4 | 4.5 | 56 | 324 |
+| Lock held: commit that applies 1,000 new nodes | 20 | 367 | 395 | 476 | 476 |
+| Lock held: commit that applies 10,000 new nodes | 20 | 4,162 | 4,247 | 11,089 | 11,089 |
+| The whole commit with 1,000 new nodes, without `createNode` | 20 | 22,834 | 25,354 | 26,554 | 26,554 |
+| The whole commit with 10,000 new nodes, without `createNode` | 20 | 224,989 | 252,792 | 268,081 | 268,081 |
+| `checkNode` for 1,000 views with 2 properties and 2 styles | 30 | 2,480 | 2,494 | 2,512 | 2,512 |
+| `checkNode` for 10,000 such views | 30 | 24,444 | 24,490 | 24,732 | 24,732 |
 
 The next table has 120 commits per second for 30 seconds, on a tree of 1,000 nodes. A frame is late if its commit is accepted more than 8.33 ms after the frame was due. The times are the work of React and the bridge for one frame.
 
 | State is kept in | Changed nodes | Late | p50 | p99 | max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| each item | 1 | 0 of 3,600 | 3.4 ms | 3.7 ms | 7.2 ms |
-| each item | 10 | 0 of 3,600 | 4.3 ms | 4.4 ms | 7.6 ms |
-| each item | 100 | 3,600 of 3,600 | 12.7 ms | 13.2 ms | 16.1 ms |
-| the list, which makes the elements of all items again | 1 | 3,600 of 3,600 | 9.2 ms | 9.4 ms | 10.7 ms |
-| the list, which makes the elements of all items again | 10 | 3,600 of 3,600 | 10.0 ms | 10.2 ms | 13.2 ms |
-| the list, which makes the elements of all items again | 100 | 3,600 of 3,600 | 18.2 ms | 21.8 ms | 40.9 ms |
+| each item | 1 | 0 of 3,600 | 2.2 ms | 2.5 ms | 3.6 ms |
+| each item | 10 | 0 of 3,600 | 2.4 ms | 2.7 ms | 4.9 ms |
+| each item | 100 | 0 of 3,600 | 4.6 ms | 4.9 ms | 7.4 ms |
+| the list, which makes the elements of all items again | 1 | 2 of 3,600 | 6.4 ms | 6.5 ms | 7.9 ms |
+| the list, which makes the elements of all items again | 10 | 0 of 3,600 | 6.5 ms | 6.8 ms | 8.1 ms |
+| the list, which makes the elements of all items again | 100 | 3,600 of 3,600 | 8.4 ms | 8.6 ms | 10.1 ms |
 
-The time goes to JavaScript.
+An earlier run on the same server, with 11 to 19 threads busy, had 30 to 216 late frames in each of the first five rows, and frames of up to 22 ms. So on a busy machine even these rows miss some frames.
 
-`run-measure.mjs --split` shows where in JavaScript. This is the p50 of 1,000 commits each, with the state in each item, in milliseconds. Only one property of each node changes, so there is little to encode, but `checkNode` encodes all fields of the node.
+The time goes to JavaScript. In the first two rows the host handles a commit in 1 to 2 microseconds at p50.
 
-| Changed nodes | All | React | `checkNode` | Rest of `TreeRecord` | Fields from props | Encoding | Blood applies it |
+`run-measure.mjs --split` shows where in JavaScript. Only one property of each node changes, and the state is in each item. These are milliseconds from one run of 1,000 commits each, at a load average of 3. The columns after the first are medians.
+
+| Changed nodes | All, p95 | All | React | `checkNode` | Rest of `TreeRecord` | Fields from props | Encoding |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 50 | 8.05 | 3.98 | 2.57 | 1.15 | 0.13 | 0.21 | 0.006 |
-| 200 | 22.3 | 6.17 | 10.2 | 4.60 | 0.50 | 0.80 | 0.023 |
-| 500 | 51.4 | 10.7 | 25.6 | 11.9 | 1.24 | 2.00 | 0.065 |
+| 50 | 3.38 | 3.30 | 2.52 | 0.16 | 0.35 | 0.10 | 0.16 |
+| 200 | 7.39 | 7.14 | 4.05 | 0.64 | 1.39 | 0.43 | 0.62 |
+| 500 | 15.8 | 15.4 | 7.28 | 1.60 | 3.80 | 1.14 | 1.54 |
+
+A run of 1,000 commits with 11 to 17 busy threads had a p95 of 4.77, 10.0 and 20.9 ms. React alone takes most of a frame for 500 nodes, so large amounts of live data need another way than one React component for each value.
+
+`checkNode` only encodes a node that it is about to refuse, for the encoder's error, or one with more than about 1.4 million UTF-16 units of text.
+
+`pkg/js` is compiled with `-O2`, because QuickJS then needs about a third less time for React's part. `breact.js.spike.main` for arm64 Linux, stripped and built with `--opt s --lto full`, has 1,924,712 bytes this way, and 1,680,040 with `-Os`. Blood has one set of C flags per package, so our own C file is compiled this way too, which adds 0.9 KB of that.
 
 **Memory.** In Blood 0.0.23, running out of memory ends the process. These places ask for memory while a runtime works:
 

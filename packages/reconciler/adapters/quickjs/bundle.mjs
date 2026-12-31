@@ -28,10 +28,11 @@ const timedModules = { 'tree-record.js': './node-fields.js', 'root-bridge.js': '
  * Returns the source of `entry` with everything it imports. `react` is `react18` or `react19`. With
  * `timed`, the bridge has the timers that measure-split.mjs reads.
  */
-export async function bundle(entry, react, mode, { timed = false } = {}) {
+export async function bundle(entry, react, mode, { minify = false, timed = false } = {}) {
   const { outputFiles: [{ contents }] } = await build({
     entryPoints: [entry],
     bundle: true,
+    minify,
     write: false,
     format: 'iife',
     target: 'es2023',

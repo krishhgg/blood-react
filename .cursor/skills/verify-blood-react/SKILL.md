@@ -13,7 +13,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
   - [React dependency isolation](./features/react-isolation.md) checks the React 18 and 19 installations together, and the order of each version's host callbacks, in development and production. Only Node 22 and Corepack are needed.
   - [Bridge tree record](./features/bridge-tree-record.md) renders with React 18 and 19 and checks that the sealed commits build the same tree, also after a failed commit and a rebuild. Only Node 22 and Corepack are needed.
   - [Bridge recovery](./features/bridge-recovery.md) makes commits fail at different moments and checks that the root rebuilds and presents again, or closes with the reason. It also checks new sizes and fonts, and several roots that share one lane with little room. It needs the same tools, and Blood and Clang to run the scenarios in QuickJS.
-  - [JavaScript thread](./features/javascript-thread.md) runs QuickJS on its own thread against a real lane, with small scripts. It needs Blood and Clang, and Node 22 for the TypeScript side, but no window.
+  - [JavaScript thread](./features/javascript-thread.md) runs QuickJS on its own thread against a real lane, with small scripts. It also races React against a host that does what it likes. It needs Blood and Clang, and Node 22 for the TypeScript side, but no window.
   - [Retained tree](./features/retained-tree.md) applies fixture and random commits to the native tree and compares every result with the reference model. It needs Node 22, Blood and Clang, but no window.
   - [Scheduler of one root](./features/root-scheduler.md) runs golden traces, random transitions and exhaustive searches through the Blood scheduler and the reference model. It needs Node 22, Blood and Clang, but no window.
   - [Lane of several roots](./features/lane.md) runs golden traces, random calls and exhaustive searches with several roots, sizes and fonts through Blood and the reference model. It needs the same tools.
@@ -24,7 +24,7 @@ This skill drives the compiled Blood React native host executable (`breact.host.
   - [Style contract](./features/style-contract.md) checks what each style value means, against the wire vectors and against Chromium. It needs Node 22, Blood and, for new answers, a Chromium or Chrome.
   - [Tailwind classes](./features/tailwind-classes.md) turns class names into values of the style contract and compares them with Chromium. Only Node 22 and Corepack are needed, and a Chromium for new answers.
   - `breact.host.main` (`pkg/host/src/spike.blood`), a short-lived native executable that opens a headless or visible GPU window, submits a multi-plane frame directly through `ui.WindowHost.present_frame` and `ui.WindowHost.a11y_update`, writes PNG screenshots, and benchmarks cross-thread `EventWake.post_event` wakeups.
-  - `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), a short-lived native executable that boots QuickJS-ng `v0.19.0` on a dedicated 2 MiB stack OS thread, executes React 18.3.1 or 19.3.1 from source or `BRBC` precompiled bytecode, presents the first frame through Blood `ui`, and prints timing and QuickJS heap metrics.
+  - [QuickJS React runtime](./features/quickjs-react-runtime.md) builds `breact.js.spike.main` (`pkg/js/spike/src/main.blood`), runs React 18 and 19 in it from source and from bytecode, shows the first frame through Blood `ui`, and prints how long each part took.
   - `spikes/wasm-text-probe/run.sh` (`pkg/web_text_probe`), a standalone Wasm build and headless Chromium test runner that compiles zero-import `wasm32-unknown-unknown` builds, runs multi-script batched text measurement and rendering parity checks (with full reference fonts, standalone JP OTF, or `--allow-missing-fonts` partial smoke mode), and executes `font_validator_test.mjs`.
 - **Isolation:** Each run uses a unique `RUN_ID` with two separate directories outside the repository checkout:
   - Disposable build and scratch state: `VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"`
@@ -42,10 +42,9 @@ export VERIFY_DIR="/tmp/blood-react-verify-${RUN_ID}"
 export EVIDENCE_DIR="/tmp/blood-react-evidence-${RUN_ID}"
 mkdir -p "$VERIFY_DIR" "$EVIDENCE_DIR"
 
-# Fetch locked Blood dependencies if not cached, then build the standalone binaries once.
+# Fetch locked Blood dependencies if not cached, then build the standalone binary once.
 blood pkg fetch
 blood build breact.host.main --release -o "$VERIFY_DIR/breact-host"
-blood build breact.js.spike.main --opt s --lto full -o "$VERIFY_DIR/breact-js-spike"
 ```
 
 **Ready check:** `"$VERIFY_DIR/breact-host"` exists and is executable (`test -x "$VERIFY_DIR/breact-host"`). Because `breact-host` is a short-lived native binary rather than a background daemon, no server stays running between feature drives.
@@ -102,12 +101,8 @@ Drive mapped features using the compiled `"$VERIFY_DIR/breact-host"` executable 
 - **QuickJS React 18.3/19.3 first-frame presentation (source and bytecode):**
   ```bash
   mkdir -p "$EVIDENCE_DIR/quickjs-react-runtime"
-  "$VERIFY_DIR/breact-js-spike" --source pkg/js/fixtures/react19_3_1_spike.bundle.js \
-    > "$EVIDENCE_DIR/quickjs-react-runtime/r19-source.stdout.txt"
-  "$VERIFY_DIR/breact-js-spike" --compile-bytecode pkg/js/fixtures/react19_3_1_spike.bundle.js \
-    "$VERIFY_DIR/react19.brbc"
-  "$VERIFY_DIR/breact-js-spike" --bytecode "$VERIFY_DIR/react19.brbc" \
-    > "$EVIDENCE_DIR/quickjs-react-runtime/r19-bytecode.stdout.txt"
+  (cd packages/reconciler && node adapters/quickjs/run-first-frame.mjs --out "$VERIFY_DIR/first-frame") \
+    > "$EVIDENCE_DIR/quickjs-react-runtime/first-frame.stdout.txt"
   ```
 - **Wasm text probe (full, `--allow-missing-fonts`, and `font_validator_test.mjs`):**
   ```bash
@@ -129,7 +124,7 @@ Drive mapped features using the compiled `"$VERIFY_DIR/breact-host"` executable 
     > "$EVIDENCE_DIR/host-metal-render/blood-test.stdout.txt"
   BLOOD_NO_VERDICT_CACHE=1 blood test --asan \
     > "$EVIDENCE_DIR/quickjs-react-runtime/blood-test-asan.stdout.txt"
-  BLOOD_NO_VERDICT_CACHE=1 blood test --tsan pkg/core pkg/js/src \
+  BLOOD_NO_VERDICT_CACHE=1 blood test --tsan pkg/core/ pkg/js/src/ \
     > "$EVIDENCE_DIR/quickjs-react-runtime/blood-test-tsan.stdout.txt"
   ```
 

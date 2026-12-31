@@ -331,6 +331,7 @@ jobs:
           node adapters/quickjs/run.mjs --tsan
           node adapters/quickjs/run-races.mjs
           node adapters/quickjs/run-races.mjs --tsan
+          node adapters/quickjs/run-first-frame.mjs
 
   wasm-check:
     name: Wasm toolchain check
