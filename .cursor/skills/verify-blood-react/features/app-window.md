@@ -34,6 +34,7 @@ Preconditions:
 ## Gotchas
 
 - Without `BREACT_FIRST_APP` the tests of the first app end at once and count as passed. The one that takes the pictures for Chromium also needs `BREACT_FULL_LIST` and `BREACT_PICTURES`.
+- When a wait of the first app fails, the message says whether the window was covered and had the focus, at the start of the wait and at its end. Around the clicks on Remove it also has the state right before the click and the inputs that came. A covered window draws nothing. A click needs a `press` and a `release`. A `cancel` or `leave` between them, or none of them, says that something outside the app took it.
 - Known limit: a click goes to what is on the screen when its turn comes, and doesn't wait for React to answer the click before. Two clicks on Remove in the same instant remove one entry here. In Chrome 159 they removed two in 5 of 5 tries, as Chrome lays the list out again before the second click. A user can only see this while JavaScript is busy.
 - While nobody can see the window, because it is minimized or covered or the screen is locked, it draws nothing and `requestAnimationFrame` waits. Timers and React go on. So a program started behind a locked screen draws one frame, and the rest once the screen is unlocked.
 - A color for selections that the user changes in the settings of the system shows after the next start of the app.

@@ -83,7 +83,7 @@ test "the first app" {
         let app = App.open("app.js", move bundle, Options { is_hidden })?
         defer app.close()
         app.window.drive_clipboard()
-        assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
+        app.expect_that({ app => app.is_loaded() && app.scene().items.len() > 5 })
         let letters = Letters.new()
         app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
 
@@ -123,7 +123,7 @@ test "the first app" {
         app.expect(letters, "$FIELD|に|Add|Milk|Remove|Eggs|Remove")
         // A click ends it for the system too, and keeps the text.
         app.click(field)
-        assert app.run_until({ app => !app.window.drive_is_composing() }) is .None
+        app.expect_that({ app => !app.window.drive_is_composing() })
         assert !app.window.drive_is_composing()
         app.expect(letters, "$FIELD|に|Add|Milk|Remove|Eggs|Remove")
         app.press(0, "a", breact.host.COMMAND)
@@ -152,7 +152,7 @@ test "the first app" {
         // The keys come in their order, so all entries are there then. The scene has only those that can be seen.
         app.type_text("end")
         app.expect_last(letters, "10|Remove")
-        assert app.run_until({ app => app.shown(letters).starts_with("$FIELD|end|Add|Milk|Remove") }) is .None
+        app.expect_that({ app => app.shown(letters).starts_with("$FIELD|end|Add|Milk|Remove") })
         let first = app.text_at(letters, "Milk")
         app.window.drive_wheel(first.x, first.y, 0, -100, 1)
         app.window.drive_wheel(first.x, first.y, 0, -100, 2)
@@ -160,18 +160,21 @@ test "the first app" {
         app.expect_place(letters, Seen { text: "Milk", x: first.x, y: first.y - 200.0 })
         app.window.drive_wheel(first.x, first.y, 0, -5_000, 1)
         app.window.drive_wheel(first.x, first.y, 0, 0, 4)
-        app.expect_last(letters, "20|Remove")
+        let story = ""
+        app.watch(letters, mut story, { app => app.shown(letters).ends_with("20|Remove") })
         assert pictures == "" || app.window.screenshot("$pictures/list-end.png")
         let removes = [seen.clone() for seen in app.texts(letters) if seen.text == "Remove"]
+        story.push("click (${app.state()}) ")
         app.click(removes[removes.len() - 1])
-        app.expect_last(letters, "19|Remove")
+        app.watch(letters, mut story, { app => app.shown(letters).ends_with("19|Remove") })
         app.window.drive_wheel(first.x, first.y, 0, 5_000, 1)
         app.window.drive_wheel(first.x, first.y, 0, 0, 4)
-        app.expect_place(letters, first)
+        app.watch(letters, mut story, { app => app.has(letters, first) })
 
         // The first one goes, and the next takes its place.
+        story.push("click (${app.state()}) ")
         app.click(app.text_at(letters, "Remove"))
-        app.expect_place(letters, Seen { text: "Eggs", x: first.x, y: first.y })
+        app.watch(letters, mut story, { app => app.has(letters, Seen { text: "Eggs", x: first.x, y: first.y }) })
         assert !app.shown(letters).contains("Milk")
         assert pictures == "" || app.window.screenshot("$pictures/list-removed.png")
         assert app.take_lines() == []
@@ -180,12 +183,14 @@ test "the first app" {
         app.click(field)
         app.type_text("x")
         // The click is handled then. It would end a composition that starts before.
-        app.expect(letters, app.shown(letters).replace("Whatisnext?", "x"))
+        let shown = app.shown(letters)
+        assert shown.contains("|end|")
+        app.expect(letters, shown.replace("|end|", "|xend|"))
         app.window.drive_preedit("に", 1, 1)
-        app.expect(letters, app.shown(letters).replace("|x|", "|xに|"))
+        app.expect(letters, shown.replace("|end|", "|x|に|end|"))
         assert app.window.drive_is_composing()
         app.runtime.run_source("close.js", std.bytes.of_str("bloodLane.close(1, 1n)"))
-        assert app.run_until({ app => !app.page.is_open() }) is .None
+        app.expect_that({ app => !app.page.is_open() })
         assert !app.page.is_open() && !app.window.drive_is_composing()
     }
 }
@@ -201,7 +206,7 @@ test "pictures of the first app" {
             let app = App.open("app.js", provide { std.sys.Host } { std.sys.Fs.read(path)? }, Options { is_hidden })?
             defer app.close()
             if is_hidden { app.window.drive_scale(scale) }
-            assert app.run_until({ app => app.is_loaded() && app.scene().items.len() > 5 }) is .None
+            app.expect_that({ app => app.is_loaded() && app.scene().items.len() > 5 })
             let letters = Letters.new()
             app.expect(letters, "$HEAD|0|+|Whatisnext?|Add|Nothinghereyet.")
             assert !is_hidden || app.size.scale == scale
@@ -221,7 +226,7 @@ test "pictures of the first app" {
             let list = App.open("list.js", provide { std.sys.Host } { std.sys.Fs.read(list_path)? }, Options { is_hidden })?
             defer list.close()
             if is_hidden { list.window.drive_scale(scale) }
-            assert list.run_until({ app => app.is_loaded() && !app.is_due && app.scene().items.len() > 5 }) is .None
+            list.expect_that({ app => app.is_loaded() && !app.is_due && app.scene().items.len() > 5 })
             list.expect_focus(is_hidden)
             let known = Letters.new()
             let first = list.text_at(known, "Entry0")
@@ -232,7 +237,7 @@ test "pictures of the first app" {
             list.expect_place(known, third)
             list.take_picture(pictures, "4-scrolled", 2_000)
             list.window.set_size(420, 500)
-            assert list.run_until({ app => app.size.width == 420_000 && app.size.height == 500_000 && !app.is_due }) is .None
+            list.expect_that({ app => app.size.width == 420_000 && app.size.height == 500_000 && !app.is_due })
             list.take_picture(pictures, "5-narrow", 300)
         }
     }
@@ -256,24 +261,34 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
     std.test.assert_msg(is_hidden || app.window.drive_is_key(), "the window has no focus")
 }
 
+priv fn App.expect_that(mut app: App, is_done: App -> bool)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let start = app.state()
+    let end = app.run_until(is_done)
+    std.test.assert_msg(end is .None && is_done(app), "$end: it doesn't get there. ($start), then (${app.state()})")
+}
+
 /// Waits for texts on the screen, with bars between them.
 priv fn App.expect(mut app: App, letters: Letters, expected: str)
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let start = app.state()
     let end = app.run_until({ app => !app.is_due && app.shown(letters) == expected })
-    std.test.assert_msg(end is .None && app.shown(letters) == expected, "$end: ${app.shown(letters)}, but not $expected")
+    std.test.assert_msg(end is .None && app.shown(letters) == expected, "$end: ${app.shown(letters)}, but not $expected. ($start), then (${app.state()})")
 }
 
 priv fn App.expect_last(mut app: App, letters: Letters, expected: str)
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let start = app.state()
     let end = app.run_until({ app => !app.is_due && app.shown(letters).ends_with(expected) })
-    std.test.assert_msg(end is .None && app.shown(letters).ends_with(expected), "$end: ${app.shown(letters)}, but not $expected at the end")
+    std.test.assert_msg(end is .None && app.shown(letters).ends_with(expected), "$end: ${app.shown(letters)}, but not $expected at the end. ($start), then (${app.state()})")
 }
 
 /// Waits until a text is where it should be.
 priv fn App.expect_place(mut app: App, letters: Letters, expected: Seen)
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let start = app.state()
     let end = app.run_until({ app => !app.is_due && app.has(letters, expected) })
-    std.test.assert_msg(end is .None && app.has(letters, expected), "$end: ${app.texts(letters)}, but not $expected")
+    std.test.assert_msg(end is .None && app.has(letters, expected), "$end: ${app.texts(letters)}, but not $expected. ($start), then (${app.state()})")
 }
 
 priv fn App.has(app: App, letters: Letters, expected: Seen) -> bool {
@@ -286,16 +301,18 @@ priv fn App.has(app: App, letters: Letters, expected: Seen) -> bool {
 priv fn App.shown(app: App, letters: Letters) -> str { std.text.join([seen.text.clone() for seen in app.texts(letters)], "|") }
 
 priv fn App.expect_color(mut app: App, beside: Seen, expected: (u8, u8, u8))
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let start = app.state()
     let end = std.perf.now_ns() + 10_000_000_000
     while app.color_beside(beside) != expected && std.perf.now_ns() < end { assert app.turn(1_000) is .None }
     let found = app.color_beside(beside)
-    std.test.assert_msg(found == expected, "beside ${beside.text}: $found, but not $expected")
+    std.test.assert_msg(found == expected, "beside ${beside.text}: $found, but not $expected. ($start), then (${app.state()})")
 }
 
 /// Waits until the text that starts where `seen` does is selected, in a color of the system.
 priv fn App.expect_selection(mut app: App, seen: Seen)
-needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let start = app.state()
     let (focused, other) = breact.host.selection_colors()
     let end = std.perf.now_ns() + 10_000_000_000
     let found = 0u32
@@ -305,7 +322,58 @@ needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breac
         if found == focused || found == other { return }
         assert app.turn(1_000) is .None
     }
-    std.test.assert_msg(false, "$found is no color of a selection: $focused, $other")
+    std.test.assert_msg(false, "$found is no color of a selection: $focused, $other. ($start), then (${app.state()})")
+}
+
+/// What decides whether the window draws, and whether a click on it reaches the app.
+priv fn App.state(app: App) -> str needs { breact.host.NativeView, breact.host.NativeDriver } {
+    "${if app.window.is_covered() { "covered" } else { "not covered" }}, ${if app.window.drive_is_key() { "focus" } else { "no focus" }}"
+}
+
+/// Waits like `run_until`, and adds to `story` whether the window is covered and has the focus, and which inputs come.
+/// It takes them itself, so only the waits around a click that was once lost are like this. The others test how `turn`
+/// takes them. An input that comes just as `turn` starts is missing in `story`, but the app gets it.
+priv fn App.watch(mut app: App, letters: Letters, mut story: str, is_done: App -> bool)
+needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint.GlyphSource, breact.text.Shaper, std.sys.Clock, std.test.Asserts } {
+    let state = app.state()
+    let last = ""
+    story.push("wait ($state) ")
+    let end = std.perf.now_ns() + 10_000_000_000
+    while std.perf.now_ns() < end {
+        // As `turn` does it, which finds no input then.
+        app.window.set_frames(!app.window.is_covered() && (app.is_due || app.page.wants_frames(app.runtime)))
+        let now = std.sys.Clock.now() / 1_000
+        let next = app.page.next_turn() ?? { std.u64.MAX }
+        app.window.wait(if next <= now { 0 } else { std.num.min((next - now + 999) / 1_000, 1_000) })
+        while app.window.next() is .Some(input) {
+            let name = name_of(input)
+            // A mouse gives many moves in a row.
+            if name != last { story.push("$name ") }
+            last = name
+            app.page.input(app.runtime, move input)
+        }
+        let new_state = app.state()
+        if new_state != state { story.push("($new_state) ") }
+        state = new_state
+        let code = app.turn(0)
+        std.test.assert_msg(code is .None, "$code: $story")
+        if !app.is_due && is_done(app) { return }
+    }
+    std.test.fail_msg("${story}end ($state): ${app.texts(letters)}")
+}
+
+/// Without what somebody typed.
+priv fn name_of(input: breact.view.Input) -> str {
+    match input {
+        .PointerMove { .. } => "move"
+        .PointerDown { x, y, .. } => "press at $x $y"
+        .PointerUp { x, y, .. } => "release at $x $y"
+        .PointerLeave => "leave"
+        .PointerCancel => "cancel"
+        .Wheel { .. } => "wheel"
+        .WindowFocus(has_focus) => if has_focus { "focus" } else { "blur" }
+        _ => "key or text"
+    }
 }
 
 priv fn App.press(app: App, code: u32, text: str, flags: u64 = 0) needs { breact.host.NativeDriver } {
