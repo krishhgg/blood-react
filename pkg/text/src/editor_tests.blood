@@ -564,7 +564,7 @@ test "what is composed before a mark joins it, and the caret goes before both" {
 test "words end between characters, also where UAX 29 ends one inside" {
     provide { Shaper.Fixed } {
         // An Arabic number sign and what comes after it are one character.
-        assert moved("a\u{600}|\u{1F1FA}", .WordLeft, false) == "|a\u{600}\u{1F1FA}"
+        assert moved("a \u{600}\u{65E5}|", .WordLeft, false) == "a |\u{600}\u{65E5}" && deleted("a \u{600}\u{65E5}|", .WordLeft) == "a |"
         assert moved("|a\u{600}\u{1F1FA}", .WordRight, false) == "a\u{600}\u{1F1FA}|"
         assert deleted("|a\u{600}\u{1F1FA}", .WordRight) == "|"
         let desk = desk_of("a\u{600}\u{1F1FA}|", false)
