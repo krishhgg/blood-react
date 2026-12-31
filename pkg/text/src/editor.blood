@@ -7,7 +7,7 @@ namespace breact.text
 
 pub struct Editor {
     pub text: str = ""
-    /// Where the selection started. It stays when the selection grows.
+    /// The end of the selection that stays. A motion to an edge, or out of a part that runs the other way, can change it.
     pub anchor: u64 = 0
     /// Where the caret is, or the end of the selection that moves.
     pub caret: Caret = Caret { at: 0, side: .After }
