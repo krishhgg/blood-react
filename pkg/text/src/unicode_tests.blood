@@ -33,6 +33,10 @@ test "where a line may start" {
         "3.14", "$$5 |50%", "f(x)|[1]", "“quoted” |text", "e\u{301}te\u{301}", "zero\u{200B}|width", "don\u{2060}t",
         "日|本|語", "「引|用」、|（注）", "ち|ょ|っ|と", "한|국|어", "100|円",
         "👨‍👩‍👧|👋🏽|🇺🇸|🇩🇪", "שלום |עולם", "नमस्ते |दुनिया",
+        // Quotation marks with ideographs around them.
+        "日”|本", "日|“本", "日”々", "日”・", "日”、", "日’々", "日”|ぁ", "日”|ー",
+        // Numbers with signs that are not ASCII, and Balinese syllables.
+        "€5", "€(5)", "€.5", "5€", "5.5€", "(5)€", "a€|[b]", "５％", "（5）％", "ᬅ᭄ᬅ|ᬅ", "ᬓᬓ᯲", "ᬓ|ᬓ",
     ] {
         let found = with_breaks(expected.replace("|", ""))
         if found != expected { wrong.push("expected $expected, found $found\n") }
@@ -53,4 +57,8 @@ test "UTF-8 and UTF-16 offsets" {
     assert utf16_offset("a👋b", 5) == 3 && utf8_offset("a👋b", 3) == 5
     // In the middle of a character.
     assert utf8_offset("a👋b", 2) == 1
+    for at in 1u64..5 { assert utf16_offset("a👋b", at) == 1 }
+    assert utf16_offset("é", 1) == 0 && utf16_offset("é", 2) == 1
+    // Behind the end.
+    assert utf16_offset("abc", 99) == 3 && utf8_offset("abc", 99) == 3
 }

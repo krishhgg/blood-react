@@ -4,7 +4,7 @@ Contributors can check where `pkg/text` breaks a text into lines, how large it i
 
 ## Sub-features
 
-- `text-blood` checks exact lines, directions, fragments, ellipses, carets, selections, offsets, refusals and kept words on native and VM targets.
+- `text-blood` checks exact lines at any width, white space and heights across spans, directions, fragments, ellipses, carets, also on empty lines, selections, offsets, refusals and kept words on native and VM targets.
 
 ## How to get to it (user POV)
 
