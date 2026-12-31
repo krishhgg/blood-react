@@ -24,29 +24,56 @@ export interface Bundle {
   readonly gaps: readonly Problem[];
 }
 
+const blank = (text: string): string => text.replace(/[^\n]/g, ' ');
+
+/** What is no code in CSS: a comment, a string, and a character after a backslash. */
+const quiet = /\/\*[^]*?\*\/|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|\\[^]/g;
+
 /** The app's own CSS is for Tailwind: `@theme` and `@utility`. Tailwind itself is there without its `@import`. */
-const themeOf = (files: readonly string[]): string =>
-  files.map(file => readFileSync(file, 'utf8').replace(/^\s*@import\s+(['"])tailwindcss\1\s*;/gm, '')).join('\n');
+function themeOf(files: readonly string[]): { theme: string; problems: Problem[] } {
+  const problems: Problem[] = [];
+  const texts = files.map(file => {
+    const css = readFileSync(file, 'utf8');
+    let theme = css;
+    // Everything stays in its place when it is blank, so the statements of `css` are where those of the code are.
+    for (const { index, 0: { length } } of css.replace(quiet, blank).matchAll(/@import\b[^;]*;?/g)) {
+      const found = css.slice(index, index + length);
+      if (/^@import\s+(['"])tailwindcss\1\s*;$/.test(found)) {
+        theme = theme.slice(0, index) + blank(found) + theme.slice(index + length);
+        continue;
+      }
+      const before = css.slice(0, index).split('\n');
+      problems.push({ file, line: before.length, column: before.at(-1)!.length + 1, text: `\`${found.replace(/;$/, '')}\` is not built yet. Import the file from the app itself` });
+    }
+    return theme;
+  });
+  return { theme: texts.join('\n'), problems };
+}
 
 export async function bundle(entry: string, { mode = 'production', minify = false }: BundleOptions = {}): Promise<Bundle> {
   const app = realpathSync(entry); // esbuild follows links too, and the places in errors are relative to this folder.
   const { lists, problems: unknown, styles } = findClassLists(app);
-  const { table, problems, gaps } = await compileClasses(lists, themeOf(styles));
+  const { theme, problems: imports } = themeOf(styles);
+  if (imports.length > 0) return { problems: [...unknown, ...imports], gaps: [] };
+  const { table, problems, gaps } = await compileClasses(lists, theme);
   const all = [...unknown, ...problems];
   if (all.length > 0) return { problems: all, gaps };
 
   // First come the classes, because the modules of an app can call `render`.
-  const start = `import { setClassTable } from '@blood-react/core'; setClassTable(${JSON.stringify(table)});`;
+  const modules: Readonly<Record<string, string>> = {
+    'blood-react:start': `import 'blood-react:classes'; import 'blood-react:app';`,
+    'blood-react:classes': `import { setClassTable } from '@blood-react/core'; setClassTable(${JSON.stringify(table)});`,
+  };
   const own: Plugin = {
     name: ownModules,
     setup({ onResolve, onLoad }) {
-      onResolve({ filter: /^blood-react:start$/ }, ({ path }) => ({ path, namespace: ownModules }));
-      onLoad({ filter: /.*/, namespace: ownModules }, () => ({ contents: start, resolveDir: core }));
+      onResolve({ filter: /^blood-react:/ }, ({ path }) => path === 'blood-react:app' ? { path: app } : { path, namespace: ownModules });
+      onLoad({ filter: /.*/, namespace: ownModules }, ({ path }) => ({ contents: modules[path]!, resolveDir: core }));
       onLoad({ filter: /\.css$/ }, () => ({ contents: '' }));
     },
   };
   const { outputFiles } = await build({
-    stdin: { contents: `import 'blood-react:start'; import ${JSON.stringify(app)};`, resolveDir: dirname(app), sourcefile: 'start.js' },
+    entryPoints: ['blood-react:start'],
     absWorkingDir: dirname(app),
     outfile: join(dirname(app), 'app.js'),
     write: false,
@@ -64,7 +91,7 @@ export async function bundle(entry: string, { mode = 'production', minify = fals
     plugins: [own],
   });
   const [code, map] = ['.js', '.map'].map(end => outputFiles.find(({ path }) => path.endsWith(end))!.text);
-  const isOfApp = (source: string) => !source.includes('node_modules/') && !isAbsolute(source) && source !== 'start.js' && !isInside(join(dirname(app), source));
+  const isOfApp = (source: string) => !source.includes('node_modules/') && !isAbsolute(source) && !source.startsWith(`${ownModules}:`) && !isInside(join(dirname(app), source));
   const { outputFiles: [stack] } = await build({
     stdin: {
       contents: `import { mapStacks } from './stack.js'; mapStacks(${JSON.stringify(tableOf(map!, isOfApp, 1))});`,

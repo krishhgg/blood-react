@@ -57,7 +57,7 @@ export interface Handlers {
 interface CommonProps extends Handlers {
   readonly id?: string;
   /** Tailwind classes. The build has to see them, see `packages/cli/README.md`. */
-  readonly className?: string;
+  readonly className?: string | false | null;
   readonly 'aria-label'?: string;
   readonly ref?: Ref<ElementHandle>;
 }
@@ -65,6 +65,9 @@ interface CommonProps extends Handlers {
 export interface ViewProps extends CommonProps {
   readonly children?: ReactNode;
 }
+
+/** Nothing in a text can have the focus, so it hears of no focus and no key. */
+export type TextProps = Omit<ViewProps, 'onKeyDown' | 'onFocus' | 'onBlur'>;
 
 export interface ButtonProps extends ViewProps {
   readonly disabled?: boolean;
@@ -91,7 +94,7 @@ const element = <Props>(type: ElementType) => type as unknown as FC<Props>;
 /** A box, like a `div`. */
 export const View = element<ViewProps>('view');
 /** A paragraph, like a `p`. Inside another `Text` it is a part of that text with its own font and color, like a `span`. */
-export const Text = element<ViewProps>('text');
+export const Text = element<TextProps>('text');
 /** Reacts to the pointer, Enter and Space. */
 export const Button = element<ButtonProps>('button');
 /** A field for one line of text. */
