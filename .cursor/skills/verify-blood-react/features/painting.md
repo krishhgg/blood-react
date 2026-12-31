@@ -5,6 +5,7 @@ Painting turns a scene of boxes, texts, groups and clips into pixels with Metal.
 ## Sub-features
 
 - `paint-random` compares random scenes at scale 1 and 2: rounded boxes, borders of different widths, clips within clips, groups that fade as a whole, and glyphs with and without colors.
+- `paint-parts` draws a scroll bar in a group that fades, with a box of another group over it. So the layer has two parts.
 - `paint-hook` checks that Blood calls our pass once for each frame, with the target that we expect, and that half black on white is 127 as in CSS.
 - `paint-in-flight` shows 399 frames without waiting, each with new glyphs, and compares every fiftieth.
 - `paint-refused` checks that broken frames and closed windows give an error, and that a frame after an error is whole again.

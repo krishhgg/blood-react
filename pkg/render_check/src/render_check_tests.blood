@@ -118,6 +118,39 @@ test "below 8 groups that fade, each box and glyph fades by itself" {
     }
 }
 
+test "a scroll bar in a group that fades is under what covers it" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        for scale in [ui.BackingScale.Scale1x, ui.BackingScale.Retina2x] {
+            let stage = Stage.open(scale)
+            if !has_renderer(mut stage) { return }
+            defer stage.window.close()
+            let scene = breact.scene.Scene.new(96_000, 96_000)
+            let window = breact.scene.Rect { x: 8_000, y: 8_000, width: 80_000, height: 80_000 }
+            scene.groups.push(breact.scene.Group { opacity: 0.5 })
+            scene.groups.push(breact.scene.Group { parent: 1, y: 0 - 30_000, clip: .Some(breact.scene.Clip { rect: window, radius: [12_000, 12_000, 12_000, 12_000] }) })
+            let bar = breact.scene.Rect { x: 79_000, y: 10_000, width: 7_000, height: 60_000 }
+            for (group, rect, r, fill) in [
+                (2u32, breact.scene.Rect { x: 8_000, y: 8_000, width: 80_000, height: 200_000 }, 0i32, 0x3366CCFFu32),
+                (1, bar, 3_500, 0x80),
+                (0, breact.scene.Rect { x: 40_000, y: 30_000, width: 56_000, height: 20_000 }, 0, 0xFF0000FF),
+                // The layer goes on above the cover.
+                (1, breact.scene.Rect { x: 20_000, y: 40_000, width: 30_000, height: 30_000 }, 0, 0x00FF00FF),
+            ] {
+                scene.items.push(.Box(breact.scene.Box { node: NODE, group, rect, radius: [r, r, r, r], fill }))
+            }
+            assert stage.show(scene) is .Ok(.Drawn)
+            assert [step for step in stage.painter.frame.steps if step.kind == breact.paint.LAYER_START].len() == 2
+            let off = stage.compare(scene)
+            std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "$off")
+            // In the cover over the bar, in the bar, and beside it.
+            let px = stage.scale.to_u64() / 1000
+            assert stage.red_at(82 * px, 40 * px) == 255 && stage.red_at(82 * px, 20 * px) < stage.red_at(60 * px, 20 * px)
+        }
+    }
+}
+
+priv fn Stage.red_at(stage: Stage, x: u64, y: u64) -> u8 { stage.pixels[(y * stage.side.to_u64() + x) * 4 + 2] }
+
 test "a frame that points outside of its tables is refused" {
     provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
         let stage = Stage.open(ui.BackingScale.Scale1x)
