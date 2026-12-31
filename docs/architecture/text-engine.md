@@ -228,7 +228,7 @@ Measured on Linux, Arm: HarfBuzz and the first font with its metrics take 0.66 m
 
 The small build is made with `--opt z --lto full`, the other with `--release` alone. Native has 1,000 samples in each run. Chromium has 31 batches, because its clock is coarse, and the small build had only one run, at twice the load. Node 22 has an older V8 and takes up to 30% longer than Chromium.
 
-**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. The layout engine is not in this branch yet, so CI does not check these sizes. They are from before the last changes to `pkg/core`, which add about 26,000 bytes to each module of the normal build. The word classes came later too, with 2,960 bytes of tables.
+**Size** in bytes. Each module also has the test program of `tree_check`, about 88,000 bytes of code in the normal build. These sizes are older than the current code, and CI does not check them. The last changes to `pkg/core` came later and add about 26,000 bytes to each module of the normal build. The word classes came later too, with 2,960 bytes of tables, and so did the last changes to `pkg/text` and `pkg/layout`.
 
 | Module | `--release` | gzip | Brotli | `--opt z --lto full` | gzip | Brotli |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -237,7 +237,7 @@ The small build is made with `--opt z --lto full`, the other with `--release` al
 | and `pkg/layout` | 531,037 | 183,278 | 141,625 | 323,716 | 129,329 | 106,215 |
 | and both | 631,224 | 221,799 | 171,538 | 402,949 | 161,896 | 131,887 |
 
-Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20,356 of tables, and most of the rest is code of `std` for its types. All three leave 368,776 of the 1,000,000 bytes, and 597,051 in the small build. On long texts it is as fast but for another width, so it is the better one for the web. Smaller tables would save at most 13,000 bytes, or 1,100 after Brotli, and need work at the start and 19 KB of memory. That is not worth it.
+Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20,356 of tables at that time, and most of the rest is code of `std` for its types. All three leave 368,776 of the 1,000,000 bytes, and 597,051 in the small build. On long texts it is as fast but for another width, so it is the better one for the web. Smaller tables would save at most 13,000 bytes, or 1,100 after Brotli, and need work at the start and 19 KB of memory. That is not worth it.
 
 ## The oracle
 
