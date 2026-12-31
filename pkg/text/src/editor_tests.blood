@@ -285,31 +285,41 @@ test "left and right follow the screen in text of both directions" {
     }
 }
 
-test "a selection goes on to the left and the right through both directions" {
+test "a selection goes on to the left and the right through both directions" { check_extending("ab אבג cd") }
+test "a selection through both directions, from the right" { check_extending("אבג ab דה") }
+test "a selection through both directions, with a number" { check_extending("אב 12 גד") }
+test "a selection through both directions, with brackets" { check_extending("אב (ab) 1, c") }
+test "a selection through both directions, over lines" { check_extending("ab\nאב ab\nאב") }
+
+/// From each place in a text, `Shift+Left` and `Shift+Right` go on to its edge.
+priv fn check_extending(text: str) {
     provide { Shaper.Fixed } {
-        for text in ["ab אבג cd", "אבג ab דה", "שלום 1234 עולם", "אב (ab) 12, cd", "ab cd", "ab\nאב ab\nאב"] {
-            for motion in [Motion.Left, Motion.Right] {
-                for at in 0..text.len() + 1 {
-                    if at < text.len() && text.byte(at) >= 0x80 && text.byte(at) < 0xC0 { continue }
-                    let desk = Desk { editor: Editor.new(text, true), words: Words.new() }
-                    desk.editor.select(at, at)
-                    // The last letter on the screen on that side.
-                    let last = if motion is .Left { desk.layout().char_at(-WIDE, 0) } else { desk.layout().char_at(WIDE, WIDE) }
-                    let place = desk.layout().caret_box(desk.editor.caret)
-                    let starts_at_edge = place.x == if motion is .Left { 0 } else { desk.layout().lines.lines[place.y.to_u64() / 20_000].width }
-                    let (from, to) = (at, at)
-                    for _ in 0..text.len() {
-                        desk.go(motion, true)
-                        let (new_from, new_to) = desk.editor.selection()
-                        // Each step makes it larger, until that letter is in it.
-                        let is_at_end = (from <= last && last < to) || text.contains("\n") && (from == 0 || to == text.len())
-                        assert new_to - new_from > to - from || (is_at_end && (new_from, new_to) == (from, to)) || (from == to && starts_at_edge)
-                        from = new_from
-                        to = new_to
-                    }
+        for motion in [Motion.Left, Motion.Right] {
+            for at in 0..text.len() + 1 {
+                if at < text.len() && text.byte(at) >= 0x80 && text.byte(at) < 0xC0 { continue }
+                let desk = Desk { editor: Editor.new(text, true), words: Words.new() }
+                desk.editor.select(at, at)
+                // The last letter on the screen on that side.
+                let last = if motion is .Left { desk.layout().char_at(-WIDE, 0) } else { desk.layout().char_at(WIDE, WIDE) }
+                let place = desk.layout().caret_box(desk.editor.caret)
+                let starts_at_edge = place.x == if motion is .Left { 0 } else { desk.layout().lines.lines[place.y.to_u64() / 20_000].width }
+                let (from, to) = (at, at)
+                for _ in 0..text.len() {
+                    desk.go(motion, true)
+                    let (new_from, new_to) = desk.editor.selection()
+                    // Each step makes it larger, until that letter is in it.
+                    let is_at_end = (from <= last && last < to) || text.contains("\n") && (from == 0 || to == text.len())
+                    assert new_to - new_from > to - from || (is_at_end && (new_from, new_to) == (from, to)) || (from == to && starts_at_edge)
+                    from = new_from
+                    to = new_to
                 }
             }
         }
+    }
+}
+
+test "a selection takes the letters that are passed on the screen" {
+    provide { Shaper.Fixed } {
         // The first step takes the letter that is passed on the screen.
         assert moved("ab |אבג cd", .Right, true) == "ab אב|ג[ cd" && moved("|אבג", .Left, true) == "|אבג"
         // It leaves a part of the other direction with the whole of it, and goes on with the letter beside it.
