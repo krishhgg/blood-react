@@ -14,6 +14,7 @@
 **Modifiers need an app class of our own.** Blood takes the event of a modifier from the queue of the app and doesn't hand it on, so no view gets it. Blood then reports only the flags, without the side, and after all other events of the queue. A monitor of AppKit doesn't help: it sees an event when the app hands it on, which Blood doesn't do here. So the `NSApplication` is of a small class of ours (`BreactApplication`). It shows the view each modifier as Blood takes it from the queue, in order with the keys and clicks, and changes nothing else.
 
 - The first to ask for the `NSApplication` decides its class. `Window.open` does so before it calls Blood. Pictures don't make one.
+- A modifier that is held while the window loses the focus, and released elsewhere, gives no `KeyUp`. `WindowFocus(false)` is the only sign, as in a browser: in Chromium 161 a page that loses the focus with Shift held gets `blur` and no `keyup`. Nothing stays pressed for us, as each key and click has its own modifiers.
 - If a version of Blood, or anything else in the program, makes it first, the class is the usual one. Windows and all other input go on as before, but a modifier then only comes with the next key, and one that goes down and up alone is missing. The tests of the modifiers fail in that case.
 
 About the rest of the input:

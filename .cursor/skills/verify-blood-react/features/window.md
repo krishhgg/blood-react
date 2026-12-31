@@ -33,4 +33,4 @@ Preconditions:
 - With a locked or sleeping screen the visible test fails, because macOS gives no window the focus and the display sends no frames. Do not wake or unlock it.
 - With another keyboard layout the test of real keys fails and says so. Do not change the layout of the user.
 - macOS drops events for a window without the focus, so in a hidden window the tests hand them on in its place. In the visible window, clicks and keys go the whole way. Known limit: the wheel takes the same queue, but its last step, from macOS to the view under the pointer, is not tested. A test can't make a wheel event that has a place in a window. Turn a real wheel over a list to check it. The same holds for the middle button and those after it.
-- Linux and Windows have no window of ours yet. There these tests only check that nothing opens.
+- Linux and Windows have no window of ours yet. There most of these tests return at once and check nothing, and those of `pkg/host_ime_check` are skipped.

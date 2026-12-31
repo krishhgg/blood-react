@@ -28,5 +28,5 @@ Preconditions:
 
 ## Gotchas
 
-- Linux and Windows have no renderer yet. There `render-check` prints `seed 1: Unavailable`, with the first seed of the input, and exits `1`, and the tests of `pkg/render_check` only check that.
+- Linux and Windows have no renderer yet. There `render-check` prints `seed 1: RenderError.Unavailable`, with the first seed of the input, and exits `1`, and the tests of `pkg/render_check` only check that.
 - `flat` means pixels without a curved edge. A larger number there is a wrong color, order or position, not smoothing.
