@@ -391,6 +391,8 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 - **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While something waits for text, the boxes in it already ask for their widths.
 - **Hidden boxes** are due when the hidden part appears. Until then nothing in them is measured.
 
+**What has to come first.** Nothing is asked of a box while something in it still waits for text, because a question would replace the answers that a change is compared with. Such a box gets its place only after all boxes around it have theirs. `is_settled` and `is_ready` check this in one place for all callers.
+
 Only nodes that take part in this have the data for it: such a box, its containing block and what is between them. All others have an index that says that there is none.
 
 ## What overflows

@@ -30,8 +30,6 @@ priv struct Extra {
     blocked_run: u32 = 0
     /// The extra of its containing block, and the other boxes in that one.
     holder: u32 = 0xFFFF_FFFF
-    /// The next box above it. It has to be in its place first.
-    outer: u32 = 0xFFFF_FFFF
     before: u32 = 0xFFFF_FFFF
     after: u32 = 0xFFFF_FFFF
     /// The first box that this node contains.
@@ -177,7 +175,6 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
         return
     }
     let holder = NONE
-    let outer = NONE
     // How many boxes it stands in. Those come first.
     let level: u64 = 1
     let above = at
@@ -191,12 +188,8 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
         above = parent
         let above_style = source.style(above)
         if holder == NONE && (above == ROOT || holds(above_style, style.position)) { holder = above }
-        if is_out(above_style) {
-            level += 1
-            if outer == NONE { outer = above }
-        }
+        if is_out(above_style) { level += 1 }
     }
-    layout.extras[box].outer = outer
     let held_by = extra_of(mut layout, holder)
     link(mut layout, box, held_by)
     layout.extras[box].passes_nodes = source.parent(at) != holder
@@ -407,7 +400,7 @@ priv fn place_due<S: Source>(mut layout: Layout, mut source: S) -> bool {
 }
 
 priv fn place_when_ready<S: Source>(mut layout: Layout, mut source: S, box: u64) -> bool {
-    if !is_ready(layout, box) {
+    if !is_ready(layout, source, box) {
         ask_ahead(mut layout, mut source, box)
         return false
     }
@@ -428,23 +421,34 @@ priv fn place_when_ready<S: Source>(mut layout: Layout, mut source: S, box: u64)
     true
 }
 
-/// Whether the box around it has its place, and nothing in it had to wait. Otherwise old answers can be wrong.
-priv fn is_ready(layout: Layout, box: u64) -> bool {
-    if layout.extras[box].blocked_run == layout.run { return false }
-    let outer = layout.extras[box].outer
-    // One that has just left the flow is no box yet, until its parent is placed.
-    outer == NONE || (is_box(layout, outer) && !layout.extras[layout.cells[outer.to_u64()].extra.to_u64()].is_due)
+/// Whether nothing in the node still waits for text. Before that it must not be asked: the question would replace
+/// answers that a change has to be compared with. The count is only there while changes climb.
+priv fn is_settled(layout: Layout, at: u32) -> bool {
+    let cell = layout.cells[at.to_u64()]
+    cell.waiting == 0 && (cell.extra == NONE || layout.extras[cell.extra.to_u64()].blocked_run != layout.run)
 }
 
-/// `at` does not wait for its children outside of the flow, but their text can be asked for now. If something in such a
-/// box has not settled yet, the question would replace the answers that it has to be compared with.
+/// Whether a box can get its place: it has settled, and so have the boxes that it stands in, which have their places.
+priv fn is_ready<S: Source>(layout: Layout, source: S, box: u64) -> bool {
+    let at = layout.extras[box].at
+    if !is_settled(layout, at) { return false }
+    let above = source.parent(at)
+    while above != NONE {
+        // One that has just left the flow is no box yet, until its parent is placed.
+        if is_out(source.style(above)) && (!is_box(layout, above) || !is_settled(layout, above) || layout.extras[layout.cells[above.to_u64()].extra.to_u64()].is_due) { return false }
+        above = source.parent(above)
+    }
+    true
+}
+
+/// `at` does not wait for its children outside of the flow, but their text can be asked for now.
 priv fn ask_outside<S: Source>(mut layout: Layout, source: S, at: u32) {
     if source.kind(at) != .Box { return }
     let blocks = layout.blocks
     let child = source.first_child(at)
     while child != NONE {
         let style = source.style(child)
-        if is_out(style) && style.display != .None && layout.cells[child.to_u64()].waiting == 0 { let _ = ask_widths(mut layout, child, .None) }
+        if is_out(style) && style.display != .None && is_settled(layout, child) { let _ = ask_widths(mut layout, child, .None) }
         child = source.next(child)
     }
     layout.blocks = blocks
@@ -459,7 +463,7 @@ priv fn ask_all_ahead<S: Source>(mut layout: Layout, mut source: S) {
 
 priv fn ask_ahead<S: Source>(mut layout: Layout, mut source: S, box: u64) {
     let at = layout.extras[box].at
-    if at == NONE || layout.extras[box].blocked_run == layout.run { return }
+    if at == NONE || !is_settled(layout, at) { return }
     let _ = solve(mut layout, mut source, Task { at, question: .Widths(NO_HEIGHT) })
 }
 
