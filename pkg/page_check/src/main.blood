@@ -217,15 +217,19 @@ priv fn Session.caret(session: Session) -> u32 { if session.page.text_target() i
 
 /// Nothing may wake a window in which nothing happens.
 priv fn check_rest(mut session: Session, runtime: breact.js.Runtime) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
-    // React may still finish something.
+    // React may still finish something, and a caret may still blink once.
     let quiet = 0u32
-    for _ in 0..50 {
+    let end = Loop.real_ms() + 10_000
+    while Loop.real_ms() < end {
         if session.page.wants_frames(runtime) {
             let _ = Loop.sleep(FRAME_MS)
             session.page.frame(runtime)
         }
         session.page.turn(runtime)
-        if session.page.next_turn().is_none() && !session.page.wants_frames(runtime) && Loop.sleep(100) == 0 { quiet += 1 } else { quiet = 0 }
+        let next = session.page.next_turn()
+        let wait = if next is .Some(due) { std.num.min(due.saturating_sub(std.sys.Clock.now() / 1_000) / 1_000 + 1, 100) } else { 100 }
+        let is_woken = Loop.sleep(wait.to_u32()) != 0
+        if next.is_none() && !is_woken && !session.page.wants_frames(runtime) { quiet += 1 } else { quiet = 0 }
         if quiet == 3 { return "" }
     }
     "the page never came to rest"
