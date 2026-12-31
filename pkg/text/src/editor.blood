@@ -146,35 +146,49 @@ pub fn Editor.move_by(mut editor: Editor, layout: FieldLayout, motion: Motion, e
     editor.marked = .None
     let (from, to) = editor.selection()
     let goal = editor.goal
-    if !extends && from != to {
-        let at = if editor.starts_at_first(layout, motion) { from } else { to }
-        editor.caret = Caret { at, side: .After }
-        editor.anchor = at
-        // Down goes on from the last line, below the start of the selection.
-        goal = if motion is .Down { .Some(place_of(layout, Caret { at: from, side: .After }).x) } else { .None }
-        if motion is .Left | .Right | .Back | .Forward {
-            editor.goal = .None
+    editor.goal = .None
+    if extends && motion is .Left | .Right {
+        let (anchor, at) = layout.extended(editor.anchor, editor.caret, motion is .Left)
+        editor.anchor = anchor
+        editor.caret = caret_after(at)
+        return
+    }
+    if extends && is_to_edge(motion) {
+        // Each end only moves outward, so the selection never gets smaller, and one motion after the other moves both.
+        let is_back = motion is .LineLeft | .LineStart | .ParagraphStart | .TextStart
+        editor.anchor = if is_back { to } else { from }
+        // A selection ends on the line of its last letter, also after the end of a line.
+        let ends_line = from < to && editor.text.byte(to - 1) == 10
+        if ends_line && motion is .LineRight | .LineEnd | .ParagraphEnd {
+            editor.caret = caret_after(to)
             return
         }
+        let start = if from == to { editor.caret } else if is_back { caret_after(from) } else { caret_before(editor.text, to) }
+        editor.caret = target_of(layout, editor.text, start, motion, 0)
+        return
     }
     let x = goal ?? { place_of(layout, editor.caret).x }
-    // A selection that ends where a line wraps ends on the line before.
-    let is_in_line = motion is .LineLeft | .LineRight | .LineStart | .LineEnd
-    let start = if extends && is_in_line && from != to && editor.caret.at == to { caret_before(editor.text, to) } else { editor.caret }
-    let caret = target_of(layout, editor.text, start, motion, x, extends)
+    if !extends && from != to {
+        let at = if editor.starts_at_first(layout, motion) { from } else { to }
+        editor.caret = caret_after(at)
+        editor.anchor = at
+        if motion is .Left | .Right | .Back | .Forward { return }
+        // Down goes on from the last line, below the start of the selection.
+        x = goal ?? { place_of(layout, caret_after(from)).x }
+    }
+    let caret = target_of(layout, editor.text, editor.caret, motion, x)
+    if motion is .Up | .Down {
+        // Without a line to go to, the next one aims at where the caret is then.
+        editor.goal = if place_of(layout, caret).line == place_of(layout, editor.caret).line { goal } else { .Some(x) }
+    }
     if !extends {
         editor.anchor = caret.at
-    } else if is_to_edge(motion) {
-        // A selection only grows this way, so both ends can move one after the other.
-        if caret.at < from { editor.anchor = to } else if caret.at > to { editor.anchor = from }
     } else if motion is .WordLeft | .WordRight | .WordBack | .WordForward | .ParagraphBack | .ParagraphForward {
         // By words and paragraphs it stops where the selection started, before it grows on the other side.
         let anchor = editor.anchor
         if (caret.at < anchor && anchor < editor.caret.at) || (editor.caret.at < anchor && anchor < caret.at) { caret = caret_after(anchor) }
     }
     editor.caret = if extends && from != to && caret.at == editor.anchor { caret_after(caret.at) } else { caret }
-    editor.goal = .None
-    if motion is .Up | .Down { editor.goal = .Some(x) }
 }
 
 /// Which end of a selection a motion starts from.
@@ -206,7 +220,7 @@ pub fn Editor.delete(mut editor: Editor, layout: FieldLayout, motion: Motion) {
         let target = match motion {
             .WordLeft | .WordBack => word_start_before(editor.text, at, true),
             .WordRight | .WordForward => word_end_after(editor.text, at, true),
-            _ => target_of(layout, editor.text, editor.caret, motion, x, false).at,
+            _ => target_of(layout, editor.text, editor.caret, motion, x).at,
         }
         if target == at && motion is .LineRight | .LineEnd | .ParagraphEnd | .TextEnd { target = neighbor_of(layout, at, false) }
         from = std.num.min(at, target)
@@ -235,20 +249,21 @@ pub fn Editor.press(mut editor: Editor, layout: FieldLayout, x: i64, y: i64, cli
         editor.unit = if clicks <= 1 { .Char } else if clicks == 2 { .Word } else { .Paragraph }
         editor.pressed = editor.unit_at(layout, x, y)
         editor.anchor = editor.pressed.0
-        editor.caret = if editor.unit is .Char { caret } else { Caret { at: editor.pressed.1, side: .Before } }
+        editor.caret = if editor.unit is .Char { caret } else { caret_before(editor.text, editor.pressed.1) }
     }
     editor.goal = .None
 }
 
 /// The mouse moves with the button down. The selection grows by what the click selected: letters, words or paragraphs.
 pub fn Editor.drag(mut editor: Editor, layout: FieldLayout, x: i64, y: i64) {
+    editor.marked = .None
     if editor.unit is .Char {
         editor.caret = layout.caret_at(x, y)
     } else {
         let (from, to) = editor.unit_at(layout, x, y)
         let is_back = from < editor.pressed.0
         editor.anchor = if is_back { editor.pressed.1 } else { editor.pressed.0 }
-        editor.caret = if is_back { Caret { at: from, side: .After } } else { Caret { at: std.num.max(to, editor.pressed.1), side: .Before } }
+        editor.caret = if is_back { caret_after(from) } else { caret_before(editor.text, std.num.max(to, editor.pressed.1)) }
     }
     editor.goal = .None
 }
@@ -278,6 +293,8 @@ pub fn Editor.undo(mut editor: Editor) -> bool {
     editor.caret = change.caret
     editor.undone.push(change)
     editor.goal = .None
+    // What is typed next is a step of its own, also after a redo.
+    editor.is_open = false
     true
 }
 

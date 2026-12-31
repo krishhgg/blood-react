@@ -115,6 +115,23 @@ function casesByHand() {
     for (const text of ['ab cd\nef gh| ij\nkl', 'ab\nc[d\n\nef| gh\nij', 'ab\nc|d\n\nef[ gh\nij']) add(`paragraphs ${side}, ${text}`, text, times(4, `moveParagraph${side}AndModifySelection:`));
   }
   add('select all', 'ab\ncd|', [['selectAll'], 'moveLeft:', ['selectAll'], 'moveDown:', ['selectAll'], extending('moveLeft:')]);
+  const [left, right] = [extending('moveLeft:'), extending('moveRight:')];
+  for (const [text, selector] of [['ab |אבג cd', right], ['a|b אבג cd', right], ['ab אבג| cd', left], ['ab אבג c|d', left], ['|שלום עולם', left], ['שלום עולם|', right], ['שלום 12|34 עולם', left], ['שלום 12|34 עולם', right]]) {
+    add(`both directions, ${text}, ${selector}`, text, times(10, selector));
+  }
+  add('from the right, extending and back', 'שלום ע|ולם', [...times(3, right), ...times(3, left)]);
+  for (const text of ['ab c[d\nef g|h', 'ab c|d\nef g[h', 'ab c[d\n|ef\ngh', 'ab [cd| ef', 'ab |cd[ ef']) {
+    for (const [first, second] of [['moveToLeftEndOfLine:', 'moveToRightEndOfLine:'], ['moveToEndOfLine:', 'moveToBeginningOfLine:'], ['moveToBeginningOfParagraph:', 'moveToEndOfParagraph:'], ['moveToEndOfDocument:', 'moveToBeginningOfDocument:']]) {
+      add(`to the edges, ${first} ${text}`, text, [first, second, first].map(extending));
+    }
+  }
+  add('undo and redo, then typing', '|', [...typed('a'), ['undo'], ['redo'], ...typed('b'), ['undo'], ['undo']]);
+  add('undo, then typing', 'xy|', [...typed('ab'), 'moveLeft:', ...typed('cd'), ['undo'], ...typed('e'), ['undo'], ['undo']]);
+  add('undo taking back, then typing', '|', [...typed('abc'), 'deleteBackward:', ['undo'], ...typed('d'), ['undo']]);
+  add('undo deleting a word, then taking back', 'ab cd|', ['deleteWordBackward:', ...typed('x'), ['undo'], 'deleteBackward:', ['undo'], ['undo']]);
+  add('columns, a selection that ends', 'abcdefgh|\nij\nklmnopqrs', [extending('moveDown:'), extending('moveDown:'), 'moveUp:', 'moveUp:']);
+  add('columns, at the edge of the text', 'abcdefgh\nijk|', ['moveDown:', 'moveUp:', 'moveUp:', 'moveDown:']);
+  add('columns, back from the edge', 'abcdefg|h\nijk', ['moveDown:', 'moveDown:', 'moveUp:']);
   return cases;
 }
 

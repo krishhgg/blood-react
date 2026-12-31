@@ -134,24 +134,28 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 [`Editor`](../../pkg/text/src/editor.blood) is the state of an `Input` or a `TextArea`: the text, the selection, what an input method composes, and what can be undone. [`FieldLayout`](../../pkg/text/src/field.blood) is its text on the screen. Neither knows a window or a clipboard. An `Input` is a text with `pre`, and a `TextArea` one with `pre-wrap`. An empty text and one that ends with a line end get a zero width space, so that the caret has a line to stand on.
 
-**Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
+**Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters and never inside of a ligature. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
 
-The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 792 cases with 3,546 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 520 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 13 cases differ from both, and the script names them with a reason.
+The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 828 cases with 3,731 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 548 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 19 cases differ from both, and the script names them with a reason.
 
 - **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge, but down goes on below the start of the selection.
-- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
-- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
-- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. By words they follow the text.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger, also over several lines: Shift+Cmd+Left and then Shift+Cmd+Right select the line. That is TextKit 1's rule, and Chromium's on the Mac. TextKit 2 can make it smaller. A selection that ends after a line end is at the end of that line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
+- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column, also when a selection ends or there is no line to go to.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. With shift, the first step takes the letter that is passed. The next ones stay in its direction, and where they leave a part that runs the other way, the whole part is selected. So a selection never jumps back. By words they follow the text.
 - **Deleting** to the end of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines. Deleting to the start then does nothing. Symbols such as `=` are words when they are deleted, but not when the caret moves.
-- **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
-- **Undo:** What is typed at one place is one step: letters, line ends, what is composed, and what backspace takes back. A step ends when something is typed at another place, or when a word or a selection is deleted or replaced, or a text is pasted. Each character that is deleted forward is a step. There are at most 1,000 steps and 16 MB of text.
+- **A double click** selects the word under the pointer, a triple click a paragraph with its line end. The caret is then on the next line. Dragging then goes on by words or paragraphs.
+- **Undo:** What is typed at one place is one step: letters, line ends, what is composed, and what backspace takes back. A step ends when something is typed at another place, after undo and redo, or when a word or a selection is deleted or replaced, or a text is pasted. Each character that is deleted forward is a step. There are at most 1,000 steps and 16 MB of text.
 
 **React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
 
 Different from the Mac on purpose:
 
 - Words of Chinese and Japanese are single ideographs, because their words need a dictionary.
-- Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps.
+- Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps or stands still.
+- A motion to an edge never makes a selection smaller, and the end at that edge moves next. After it, TextKit 1 can move the other end.
+- When a selection by words shrinks to nothing, the next motion goes on from there. The Mac still knows the other end.
+- A double click within half a letter of the outer edge of a line from the right selects the word there. TextKit 1 selects the one at the other end of the line, and TextKit 2 both. No case has that, because the record has no clicks.
+- A caret can be set inside of a character, and the next motion leaves it. The Mac puts it at the start of the character.
 - A motion ends a composition. The keys that move in it go to the input method.
 - Undo gives back the caret as it was before a character was deleted forward. The Mac puts it after the character.
 
