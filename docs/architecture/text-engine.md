@@ -111,7 +111,7 @@ Nothing else has to change in layout. A text without lines answers with 0 for al
 
 A shaper that sees single words cannot kern a letter with a space. In 81 comparisons with real fonts this changed no width. Firefox does the same, and shapes whole runs only for fonts that have rules for the space. That exception is open.
 
-**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.62 ms for 10,000 characters, and 0.65 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
+**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, except for thousands of soft hyphens between letters without a width, and that is fast enough: 0.62 ms for 10,000 characters, and 0.65 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
 
 ## Carets and selection
 

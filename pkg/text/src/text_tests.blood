@@ -103,6 +103,12 @@ test "no line ends before a line end" {
     assert broken(.PreWrap, "a \rb", 0)? == "a \r|b" && broken(.PreWrap, "a \r b", 0)? == "a \r |b"
     assert broken(.PreWrap, "a\n\rb", 0)? == "a\n|\rb"
     assert paragraph(.PreWrap, "ab \rcd")?.lines(20_000, .None).lines[0].width == 20_000
+    assert broken(.BreakSpaces, "a \rb", 0)? == "a \r|b" && broken(.BreakSpaces, "a\t\rb", 0)? == "a\t\r|b"
+    assert broken(.BreakSpaces, "ab \rbcd", 20_000)? == "ab \r|bcd" && broken(.BreakSpaces, "a \r\r\nb", 0)? == "a \r\r\n|b"
+    assert broken(.BreakSpaces, "a \r b", 0)? == "a \r| |b" && broken(.BreakSpaces, "a \r b", 20_000)? == "a \r| b"
+    assert broken(.BreakSpaces, "a \r\r b", 0)? == "a \r\r| |b" && broken(.BreakSpaces, "a\t\r\tb", 0)? == "a\t\r|\t|b"
+    // One before a line end belongs to that, also after an ideographic space.
+    assert broken(.BreakSpaces, "a\u{3000}\r\r\nb", 0)? == "a\u{3000}\r\r\n|b" && broken(.BreakSpaces, "a\u{3000}\r\nb", 0)? == "a\u{3000}\r\n|b"
 }
 
 test "a line may end after a separator of Unicode, but does not have to" {
@@ -247,6 +253,9 @@ test "a span that starts inside of a character makes its line higher" {
     // It counts again where it has letters.
     assert heights(.Normal, [(0, "x e"), (1, "\u{301} y"), (0, " z")], 0)? == [20, 41, 41, 20]
     assert heights(.Pre, [(0, "a\r"), (1, "\n"), (0, "b")], 90_000)? == [41, 20]
+    // One of which nothing is left, inside of a line end.
+    assert heights(.Pre, [(0, "a\r"), (1, ""), (0, "\n"), (0, "b")], 90_000)? == [41, 20]
+    assert heights(.Pre, [(0, "a\r"), (1, ""), (0, "\n")], 90_000)? == [41]
     // Together with one of which nothing is left.
     assert heights(.Normal, [(0, "x "), (1, ""), (0, "e"), (1, "\u{301}"), (0, " z "), (1, "")], 0)? == [41, 41, 41]
 }
