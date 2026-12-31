@@ -582,6 +582,14 @@ test "the system can replace any part of the text, and a caret at another place 
     assert replaced("[ab|cd", "X", 2, 2) == "[ab|Xcd" && replaced("ab[cd|", "X", 2, 2) == "abX[cd|"
     // Where it meets the caret or a part of the selection, the caret goes after it.
     for shown in ["ab|cdef", "abc|def", "abcd|ef", "a[bc|def", "a|bcde[f"] { assert replaced(shown, "XYZ", 2, 4) == "abXYZ|ef" }
+    // Between two lines, a caret that stays keeps its side, and one after a new text is beside that.
+    let sides = desk_of("teh c|at", false)
+    sides.editor.caret.side = .Before
+    sides.editor.insert("the", .Some((0, 3)))
+    assert sides.editor.caret == Caret { at: 5, side: .Before }
+    sides.editor.caret.side = .After
+    sides.editor.insert("h", .Some((5, 5)))
+    assert sides.editor.caret == Caret { at: 6, side: .Before }
     // An input method can delete too.
     let other = desk_of("abcdef|", false)
     other.editor.compose("", 0, 0, .Some((2, 4)))
