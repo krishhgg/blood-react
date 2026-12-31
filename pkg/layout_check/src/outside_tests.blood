@@ -316,9 +316,43 @@ test "an `align-self` moves a box that is too high into its containing block, al
         == "0,0,400000,50000 0,0,10000,90000"
 }
 
+/// 2 is removed with 4 in it. Then 3 comes back without 2, so nothing tells layout about 4.
+test "a box finds its containing block when a part of a removed tree comes back" {
+    let page = read_page("1 position:relative;width:100px;height:50px\n2 \n3 width:40px;height:20px\n4 position:absolute;bottom:0px;right:0px;width:10px;height:10px\n1 position:relative;overflow:hidden;width:200px;height:5px\n")?
+    let layout = layout_of(mut page)
+    assert layout.container(4) == 1
+    take_out(mut page, 2)
+    layout.mark_content(1)
+    let _ = lay_out(mut page, mut layout)
+    take_out(mut page, 3)
+    put_first(mut page, 5, 3)
+    layout.forget(3)
+    layout.mark_content(2)
+    layout.mark_content(5)
+    let _ = lay_out(mut page, mut layout)
+    assert layout.container(4) == 5
+    assert layout.rect(4) == breact.layout.Rect { x: 190_000, y: -5_000, width: 10_000, height: 10_000 }
+    assert layout.reach(page, 3) is .None
+    assert is_as_from_nothing(mut page, layout) && compare_reach(page, layout, layout_of(mut page)) == ""
+}
+
 /// Boxes in boxes and in all kinds of containers, some at their spot.
 const BOXES: str = "1 position:relative;height:120px\n2 display:inline-block;width:30px;height:10px\n2 position:absolute;display:inline-block\ta\n2 position:absolute\n3 \tsome words\n3 position:fixed\tb\n3 position:absolute;right:10%;bottom:0px\tc\n1 display:flex;translate:0px;justify-content:center;align-items:center;height:80px\n2 position:absolute\n3 position:relative;left:10%\ta few\n2 position:fixed;left:0px;right:0px;top:50%\td\n2 \n3 display:grid\n4 position:absolute;height:50%\te\n4 \tf\n"
 
 test "random changes of boxes outside of the flow, part 1" { assert changes(BOXES, [0, 1, 2, 3], 26)? == "" }
 test "random changes of boxes outside of the flow, part 2" { assert changes(BOXES, [4, 5, 6, 7], 26)? == "" }
 test "random changes of boxes outside of the flow, part 3" { assert changes(BOXES, [8, 9, 10, 11], 26)? == "" }
+
+/// A box outside of the flow with more than one text, beside texts in the flow.
+const TEXTS: str = "1 min-width:max-content\n2 \ta longer some some some longer\n2 width:120%;position:absolute;display:inline-flex\n3 \tcontent content on words\n3 flex-shrink:0\ta a words longer longer longer\n3 \tthe content the the the\n3 \ton content content words words\n2 \ta content the\n1 \n2 \twords some content longer words\n"
+
+test "text in a box outside of the flow arrives one answer at a time" {
+    for seed in [840u64, 1822] {
+        let page = read_page(TEXTS)?
+        page.delays = true
+        page.trickles = true
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        assert check_edits(mut page, mut layout, true, seed, 26) == ""
+    }
+}

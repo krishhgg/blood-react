@@ -39,6 +39,9 @@ priv struct Extra {
     /// The last sweep that came by, and whether it took all boxes.
     sweep: u32 = 0
     swept_all: bool = false
+    /// The same for the last sweep that went on to the nodes above.
+    walk: u32 = 0
+    walked_all: bool = false
     /// Whether the node is between a box and its containing block. During a run it can be a node that no longer is.
     is_between: bool = false
     /// Whether nodes are between this box and its containing block.
@@ -187,14 +190,7 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
         }
         above = parent
         let above_style = source.style(above)
-        if holder == NONE {
-            if above == ROOT || holds(above_style, style.position) {
-                holder = above
-            } else {
-                let between = extra_of(mut layout, above)
-                layout.extras[between].is_between = true
-            }
-        }
+        if holder == NONE && (above == ROOT || holds(above_style, style.position)) { holder = above }
         if is_out(above_style) {
             level += 1
             if outer == NONE { outer = above }
@@ -204,6 +200,7 @@ priv fn make_due<S: Source>(mut layout: Layout, source: S, box: u64) {
     let held_by = extra_of(mut layout, holder)
     link(mut layout, box, held_by)
     layout.extras[box].passes_nodes = source.parent(at) != holder
+    mark_between(mut layout, source, at, holder)
     // An outer box can't depend on this change.
     if level <= layout.level { return }
     for _ in layout.due.len()..level + 1 { layout.due.push([]) }
@@ -223,6 +220,17 @@ priv fn hide<S: Source>(mut layout: Layout, source: S, at: u32, top: u32) {
     layout.extras[extra].hides = true
 }
 
+/// Marks the nodes between a box and its containing block.
+priv fn mark_between<S: Source>(mut layout: Layout, source: S, at: u32, holder: u32) {
+    let above = source.parent(at)
+    // Both can have left the tree together.
+    while above != holder && above != NONE {
+        let between = extra_of(mut layout, above)
+        layout.extras[between].is_between = true
+        above = source.parent(above)
+    }
+}
+
 /// Marks only the nodes that are still between a box and its containing block.
 priv fn renew_marks<S: Source>(mut layout: Layout, source: S) {
     if !layout.has_old_marks { return }
@@ -231,13 +239,7 @@ priv fn renew_marks<S: Source>(mut layout: Layout, source: S) {
     for box in 0..layout.extras.len() {
         if layout.extras[box].holder == NONE || !layout.extras[box].passes_nodes { continue }
         let holder = layout.extras[layout.extras[box].holder.to_u64()].at
-        let above = source.parent(layout.extras[box].at)
-        // Both can have left the tree together.
-        while above != holder && above != NONE {
-            let between = extra_of(mut layout, above)
-            layout.extras[between].is_between = true
-            above = source.parent(above)
-        }
+        mark_between(mut layout, source, layout.extras[box].at, holder)
     }
 }
 
@@ -271,7 +273,8 @@ priv fn moved_box(style: Style, rect: Rect, width: i64, height: Option<i64>) -> 
     Rect { x: stored(rect.x.to_i64() + x), y: stored(rect.y.to_i64() + y), ..rect }
 }
 
-/// Takes boxes out of the lists above `at` that are no longer in the tree, because a child is gone.
+/// Takes boxes out of the lists above `at` that are no longer below it, because a child is gone. They get due when they
+/// are in the tree again.
 priv fn drop_gone<S: Source>(mut layout: Layout, source: S, at: u32) {
     let above = at
     while above != NONE {
@@ -281,7 +284,9 @@ priv fn drop_gone<S: Source>(mut layout: Layout, source: S, at: u32) {
         while box != NONE {
             let i = box.to_u64()
             box = layout.extras[i].after
-            if !is_below(source, layout.extras[i].at, above) { unlink(mut layout, i) }
+            if is_below(source, layout.extras[i].at, above) { continue }
+            unlink(mut layout, i)
+            make_due(mut layout, source, i)
         }
         if !layout.extras[extra.to_u64()].is_between { return }
         above = source.parent(above)
@@ -344,15 +349,25 @@ priv fn follow_changes<S: Source>(mut layout: Layout, source: S) {
         let extra = layout.cells[changed.at.to_u64()].extra
         if extra == NONE { continue }
         if changed.change != .Moved { sweep(mut layout, source, extra.to_u64(), true) }
-        if !layout.extras[extra.to_u64()].is_between { continue }
-        let above = changed.at
-        // With another style, the node can be the first one that holds them.
-        while above != ROOT && ((above == changed.at && changed.change is .Restyled) || !source.style(above).holds_placed) {
-            above = source.parent(above)
-            if above == NONE { break }
-            let outer = layout.cells[above.to_u64()].extra
-            if outer != NONE { sweep(mut layout, source, outer.to_u64(), changed.change is .Restyled) }
-        }
+        walk_up(mut layout, source, changed)
+    }
+}
+
+/// Boxes below the node can be in containing blocks above it. Those are not above the first node that is not between.
+priv fn walk_up<S: Source>(mut layout: Layout, source: S, changed: Changed) {
+    let all = changed.change is .Restyled
+    let above = changed.at
+    let extra = layout.cells[above.to_u64()].extra
+    while extra != NONE {
+        let i = extra.to_u64()
+        // Another change can have come this way before.
+        if !layout.extras[i].is_between || (layout.extras[i].walk == layout.sweep && (layout.extras[i].walked_all || !all)) { return }
+        layout.extras[i].walk = layout.sweep
+        layout.extras[i].walked_all = all
+        above = source.parent(above)
+        if above == NONE { return }
+        extra = layout.cells[above.to_u64()].extra
+        if extra != NONE { sweep(mut layout, source, extra.to_u64(), all) }
     }
 }
 
@@ -421,13 +436,15 @@ priv fn is_ready(layout: Layout, box: u64) -> bool {
     outer == NONE || (is_box(layout, outer) && !layout.extras[layout.cells[outer.to_u64()].extra.to_u64()].is_due)
 }
 
-/// `at` does not wait for its children outside of the flow, but their text can be asked for now.
+/// `at` does not wait for its children outside of the flow, but their text can be asked for now. If something in such a
+/// box has not settled yet, the question would replace the answers that it has to be compared with.
 priv fn ask_outside<S: Source>(mut layout: Layout, source: S, at: u32) {
     if source.kind(at) != .Box { return }
     let blocks = layout.blocks
     let child = source.first_child(at)
     while child != NONE {
-        if is_out(source.style(child)) && source.style(child).display != .None { let _ = ask_widths(mut layout, child, .None) }
+        let style = source.style(child)
+        if is_out(style) && style.display != .None && layout.cells[child.to_u64()].waiting == 0 { let _ = ask_widths(mut layout, child, .None) }
         child = source.next(child)
     }
     layout.blocks = blocks
@@ -501,7 +518,8 @@ priv fn place_box<S: Source>(mut layout: Layout, source: S, box: u64) {
     let ends = edges(style, TOP, BOTTOM, width)
     let asked = if fills_height {
         let limits = height_limits(style, .Some(height))
-        let content = if needs_content(limits) { ask_height(mut layout, source, at, across) ?? 0 } else { 0 }
+        let asked_content: Option<i64> = if needs_content(limits) { ask_height(mut layout, source, at, across) } else { .Some(0) }
+        let .Some(content) = asked_content else { return }
         Option.Some(Height.Definite(stored(std.num.max(clamp_height(limits, down_space, content), ends))))
     } else {
         own_height(mut layout, source, at, style, across, ends, .Some(height))
