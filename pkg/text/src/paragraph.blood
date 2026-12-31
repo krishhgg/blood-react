@@ -301,7 +301,8 @@ priv fn segment_of(paragraph: Paragraph, from: u64, to: u64, end: SegmentEnd) ->
 }
 
 /// `overflow-wrap: break-word` for lines of one width: cuts the words that are too long for a line of their own.
-priv fn cut_long_words(mut paragraph: Paragraph, width: i64) {
+priv fn cut_long_words(mut paragraph: Paragraph, wanted: i64) {
+    let width = std.num.clamp(wanted, 0, LONGEST)
     let cut: Vec<Segment> = []
     for i in 0..paragraph.segments.len() {
         let segment = paragraph.segments[i]
@@ -312,13 +313,15 @@ priv fn cut_long_words(mut paragraph: Paragraph, width: i64) {
         let from = segment.from.to_u64()
         let x: i64 = 0
         for stop in from..segment.spaces.to_u64() {
-            let end = x + advance_at(paragraph, stop, x)
-            if stop > from && !fits(end, width) {
-                cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, stop, .Soft) })
-                from = stop
-                end = advance_at(paragraph, stop, 0)
-            }
-            x = end
+            x += advance_at(paragraph, stop, x)
+            if fits(x, width) { continue }
+            // The letters of a ligature stay together.
+            let start = stop
+            while start > from && paragraph.stops[start].is_joined { start -= 1 }
+            if start == from { continue }
+            cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, start, .Soft) })
+            from = start
+            x = width_between(paragraph, start, stop + 1, 0)
         }
         cut.push(Segment { starts_line: true, ..segment_of(paragraph, from, segment.to.to_u64(), segment.end) })
     }

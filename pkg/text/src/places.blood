@@ -271,11 +271,17 @@ priv fn stop_at(paragraph: Paragraph, at: u64) -> u64 {
     low
 }
 
+/// The line at a height, or the nearest one.
+priv fn line_at(lines: Lines, y: i64) -> u64 {
+    let line: u64 = 0
+    while line + 1 < lines.lines.len() && lines.lines[line].top + lines.lines[line].height <= y { line += 1 }
+    line
+}
+
 /// The caret that is nearest to a point. Above and below the text, the first and the last line count.
 pub fn Paragraph.caret_at(paragraph: Paragraph, lines: Lines, align: Align, left: i64, y: i64) -> Caret {
     let x = std.num.clamp(left, -LONGEST, LONGEST)
-    let line: u64 = 0
-    while line + 1 < lines.lines.len() && lines.lines[line].top + lines.lines[line].height <= y { line += 1 }
+    let line = line_at(lines, y)
     if line >= lines.lines.len() { return Caret { at: 0, side: .After } }
     let pieces = pieces_of(paragraph, lines, lines.lines[line], align)
     if pieces.is_empty() { return Caret { at: offset_of(paragraph, lines.lines[line].from.to_u64()), side: .After } }

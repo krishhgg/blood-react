@@ -22,16 +22,20 @@ const RECORD_PATH = 'text/v1/field-mac.json';
 /** Differences that we want, as reasons with the names of the cases. */
 const ON_PURPOSE = [
   ['Chinese and Japanese words need a dictionary', ['Chinese and Japanese']],
-  ['a selection goes on letter by letter where the direction of the text changes', ['right to left, a selection']],
+  ['a selection goes on letter by letter where the direction of the text changes, and the one of the Mac jumps or stands still', [
+    'right to left, a selection', 'both directions, a|b אבג cd, moveRightAndModifySelection:', 'both directions, ab אבג c|d, moveLeftAndModifySelection:',
+    'both directions, שלום 12|34 עולם, moveLeftAndModifySelection:', 'both directions, שלום 12|34 עולם, moveRightAndModifySelection:',
+  ]],
   ['a motion ends a composition, because the input method gets the keys that move in it', ['moving in a composition']],
   ['undo gives back the caret as it was before a character was deleted forward', ['undo deleting forward', 'undo deleting in both directions']],
   ['an emoji is deleted alone in both directions', ['symbols a 👋 b, deleteWordBackward:']],
   ['the TextKits differ in paragraphs, and ours takes no line end and stops where the selection started', [
     'a selection to the left, moveParagraphForwardAndModifySelection:', 'paragraphs Forward, ab\nc|d\n\nef[ gh\nij',
   ]],
-  ['the TextKits differ in the side or the column of a caret where a line wraps', [
-    'wrapped, line ends, extending', 'random 152', 'random 296', 'random 308', 'random 352',
+  ['a motion to an edge only makes a selection larger, which TextKit 2 does not always do, and the end at that edge moves next, where TextKit 1 can move the other one', [
+    'wrapped, line ends, extending', 'random 16', 'random 103', 'random 248', 'random 329', 'random 353',
   ]],
+  ['a selection that shrinks to nothing goes on from there, and the Mac still knows its other end', ['random 352']],
 ];
 
 const MOTIONS = {
