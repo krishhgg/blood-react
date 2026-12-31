@@ -66,7 +66,7 @@ priv fn find_path<S: Source>(mut layout: Layout, source: S, at: u32) {
         below = source.parent(below)
         layout.cells[below.to_u64()].waiting += 1
     }
-    // If another path goes on from here, its own change reaches whatever has to be told above.
+    if layout.cells[below.to_u64()].path == .Tells { highest_teller = below }
     if highest_teller == NONE { return }
     let teller = at
     while teller != highest_teller {
