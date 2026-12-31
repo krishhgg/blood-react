@@ -291,3 +291,12 @@ test "scroll bars of boxes in each other come from the inside out" {
     page.nodes[2].scroll = breact.view.Scroll { bars: 128 }
     assert painted(made(mut page).0) == " 1 2 4 3 2 1"
 }
+
+test "a high z-index in a stacking context in a box does not lift the scroll bars of the box" {
+    let page = page_of([(1, scroller(100, 200)), (2, placed(.Relative, 0, block(100, 800))), (3, placed(.Relative, 0, block(50, 50))), (1, placed(.Absolute, 0, block(100, 200)))])
+    page.nodes[1].scroll = breact.view.Scroll { bars: 128 }
+    page.nodes[2].paint.z_index = .Some(0)
+    page.nodes[3].paint.z_index = .Some(50)
+    page.nodes[4].paint.z_index = .Some(10)
+    assert painted(made(mut page).0) == " 1 2 3 1 4"
+}
