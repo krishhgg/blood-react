@@ -149,30 +149,58 @@ test "a covered window rests and draws nothing, but the app goes on" {
     }
 }
 
-/// Not for AddressSanitizer, which keeps what is freed.
+/// With the first app if `BREACT_FIRST_APP` names its bundle, else with a program that draws nothing. Not for
+/// AddressSanitizer, which keeps what is freed.
 test "opening and closing an app many times takes no more memory" {
     if !is_mac() { return }
+    let path = provide { std.sys.SystemEnv } { asked("BREACT_FIRST_APP") }
+    let source = if path == "" { std.bytes.of_str("console.log('up')") } else { provide { std.sys.Host } { std.sys.Fs.read(path)? } }
+    let items: u64 = if path == "" { 0 } else { 6 }
     provide { std.sys.Threads.Live, breact.js.Engine, ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.host.EventWake, breact.coretext.CoreText, breact.coretext.Fonts.Opened, breact.coretext.Shaper, breact.coretext.Masks, std.sys.Clock.Live } {
         // No view, renderer or window of ours stays, on every Mac.
         let none = breact.host.Live { views: 0, renderers: 0, windows: 0 }
-        // The first ones fill the caches of the system. The other 30 leave about 20 KiB, and 110 if only the view stays.
-        let first = (0u64, 0u64)
-        for i in 0..40 {
-            let app = opened("console.log('up')")?
-            assert app.run_until({ app => app.is_loaded() && !app.is_due }) is .None
-            assert breact.host.NativeDriver.live_views() == 1 && breact.host.NativeDriver.live_renderers() == 1
-            app.close()
-            let live = breact.host.drive_live(none)
-            std.test.assert_msg(live == none, "$live after closing app ${i + 1}")
-            if i == 9 { first = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024) }
+        // In KiB, what 100 empty windows of Blood and 100 apps leave behind. macOS keeps 1 to 2 KiB of every window with a
+        // title bar, so only the difference tells something of ours. Each kind has two parts, in the order apps, windows,
+        // windows, apps. What stays of each app grows in both, so the smaller growth counts: now and then the system
+        // takes about 540 KiB once, also in a part with nothing but empty windows.
+        let grown: [i64; 2] = [std.i64.MAX, std.i64.MAX]
+        let before = 0i64
+        let order: [u64; 5] = [1, 1, 0, 0, 1]
+        // On a virtual GPU both go up and down by MiB, also with nothing kept, so only the count can tell something there.
+        let is_virtual = breact.host.NativeDriver.is_virtual_gpu() == 1
+        let parts: u64 = if is_virtual { 1 } else { 5 }
+        for step in 0..parts {
+            let kind = order[step]
+            // The system frees up to 50 KiB now and then, so what counts is the lowest value of 20 windows afterwards.
+            let lowest = std.i64.MAX
+            // The first part fills the caches of the system, and doesn't count.
+            let count: u64 = if is_virtual { 50 } else if step == 0 { 300 } else { 100 }
+            for i in 0..count + 20 {
+                if kind == 0 || i >= count {
+                    let window = ui.Window.open(300.0, 200.0, "Blood React", ui.tokens.Theme.Light, ui.SurfaceMode.Standard { start_hidden: true })
+                    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+                    let _ = window.poll(1, mut events)
+                    window.close()
+                } else {
+                    let app = App.open("app.js", source.clone(), Options { is_hidden: true })?
+                    assert app.run_until({ app => app.is_loaded() && !app.is_due && app.scene().items.len() >= items }) is .None
+                    assert breact.host.NativeDriver.live_views() == 1 && breact.host.NativeDriver.live_renderers() == 1
+                    app.close()
+                }
+                let live = breact.host.drive_live(none)
+                std.test.assert_msg(live == none, "$live after closing number ${i + 1} of part ${step + 1}")
+                let size = ((breact.host.NativeDriver.memory(0) + breact.host.NativeDriver.memory(1)) / 1024).to_i64()
+                if i >= count { lowest = std.num.min(lowest, size) }
+            }
+            assert lowest > 1_000
+            if step > 0 { grown[kind] = std.num.min(grown[kind], lowest - before) }
+            before = lowest
         }
-        let (heap, gpu) = (breact.host.NativeDriver.memory(0) / 1024, breact.host.NativeDriver.memory(1) / 1024)
-        let sizes = "heap ${first.0} KiB, and then $heap, and GPU ${first.1} KiB, and then $gpu"
-        if breact.host.NativeDriver.is_virtual_gpu() == 1 {
-            // Both go up and down by MiB there, also with nothing kept, so only the count can tell something.
-            provide { std.sys.Host } { std.sys.Stdio.eprintln("a virtual GPU, so these are not compared: $sizes") }
+        if is_virtual {
+            provide { std.sys.Host } { std.sys.Stdio.eprintln("a virtual GPU, so this is not compared: $before KiB") }
             return
         }
-        std.test.assert_msg(first.0 > 1_000 && heap + gpu < first.0 + first.1 + 70, sizes)
+        // 1 KiB per app that stays is too much.
+        std.test.assert_msg(grown[1] < grown[0] + 100, "100 windows left ${grown[0]} KiB, and 100 apps ${grown[1]} KiB")
     }
 }

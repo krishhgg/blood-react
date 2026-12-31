@@ -48,6 +48,8 @@ read() -> pixels
 
 **A closed window leaves nothing of ours behind.** `drive_live` counts our views, our renderers and the windows of the system below them. Each goes off the count in its `dealloc`, not when we close it, so one that anything still keeps is noticed. On a virtual Mac this count is all that a test can go by: the heap and the memory of the GPU go up and down by MiB there. Other kinds of leaks only show on a real Mac.
 
+There the heap grows also without a mistake of ours. macOS 26.2 keeps 1 to 2 KiB of each window with a title bar for good: observers that AppKit adds for the title bar. A program with nothing but AppKit shows the same, and nothing stays of windows without a title bar. The system also keeps small freed blocks for later, and that fills up over about 300 windows, but not when `MallocNanoZone=0` is set. So a limit for the growth alone fits one shell and fails in another. The test warms up with 300 apps, and then compares 100 apps with 100 empty windows of Blood. An app may leave 1 KiB more. It does so twice and takes the smaller growth of each, since now and then the heap grows by about 540 KiB once, also with nothing but empty windows. With the first app, the apps left between 52 KiB less and 42 KiB more in 20 runs, half of them with `MallocNanoZone=0`. With 2 KiB lost per app on purpose, it was 128 to 218 KiB more in 16 runs.
+
 **On the Mac we draw ourselves,** in [`renderer.m`](../../pkg/host/c/renderer.m). Blood 0.0.23 still opens the window and presents its frames. Its own shapes and text cannot show a scene:
 
 - Colors mix in linear light. Half black on white is 188 in Blood and 128 in CSS (measured; 127 with us, as 0x80 is a little more than half).
