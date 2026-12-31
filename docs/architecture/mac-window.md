@@ -9,7 +9,14 @@
 | `renderer.blood`, `renderer.m` | drawing a frame of `pkg/paint` |
 | `driver.blood` | does what a user would do, for tests |
 
-**The input comes from a view of our own** (`BreactView` in [`view.m`](../../pkg/host/c/view.m)). It is transparent, lies over Blood's, and is the first responder. Blood hands the events of the mouse and the keyboard on to such a view and doesn't report them itself, and a test checks that. Blood's own events are not enough for a text field: they have no click counts, no commands of the key bindings, no replaced text, no `KeyDown` for a letter while a field has the focus, and they cut long texts. Blood keeps the menu, the size, closing and full screen. Modifiers are the exception: Blood keeps their events. So the app is of a class of ours (`BreactApplication`), which shows them to the view as it takes them from its queue, in order with the keys and clicks.
+**The input comes from a view of our own** (`BreactView` in [`view.m`](../../pkg/host/c/view.m)). It is transparent, lies over Blood's, and is the first responder. Blood hands the events of the mouse and the keyboard on to such a view and doesn't report them itself, and a test checks that. Blood's own events are not enough for a text field: they have no click counts, no commands of the key bindings, no replaced text, no `KeyDown` for a letter while a field has the focus, and they cut long texts. Blood keeps the menu, the size, closing and full screen. Modifiers are the exception, see below.
+
+**Modifiers need an app class of our own.** Blood takes the event of a modifier from the queue of the app and doesn't hand it on, so no view gets it. Blood then reports only the flags, without the side, and after all other events of the queue. A monitor of AppKit doesn't help: it sees an event when the app hands it on, which Blood doesn't do here. So the `NSApplication` is of a small class of ours (`BreactApplication`). It shows the view each modifier as Blood takes it from the queue, in order with the keys and clicks, and changes nothing else.
+
+- The first to ask for the `NSApplication` decides its class. `Window.open` does so before it calls Blood. Pictures don't make one.
+- If a version of Blood, or anything else in the program, makes it first, the class is the usual one. Windows and all other input go on as before, but a modifier then only comes with the next key, and one that goes down and up alone is missing. The tests of the modifiers fail in that case.
+
+About the rest of the input:
 
 - A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
 - If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
@@ -21,7 +28,6 @@ What the input lacks:
 - The system can't read the text around the caret, which some input methods use for better choices.
 - There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
 - The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
-- If something else in the program asks for the `NSApplication` before our first window opens, it is not of our class. Then a modifier only comes with the next key.
 - The last step of a real wheel, from the system to the view under the pointer, is not tested: a made event has no place in a window. The tests send it through the same queue, and hand it to the view there.
 - Not tried: a real Japanese or Chinese input method and its list, dictation, the emoji picker, and the menu with accents of a held key. The tests make the calls that these make.
 
