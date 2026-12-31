@@ -50,7 +50,4 @@ pub fn Page.target_at(page: Page, runtime: breact.js.Runtime, x: i32, y: i32) ->
 /// The box that was scrolled last, and when, as long as its bars show.
 pub fn Page.last_scrolled(page: Page) -> Option<(breact.wire.NodeId, u64)> { page.view.last_scrolled() }
 
-/// The node with the focus, or the null node.
-pub fn Page.focus(page: Page) -> breact.wire.NodeId { page.view.focus() }
-
 pub fn Page.is_composing(page: Page) -> bool { page.view.is_composing() }

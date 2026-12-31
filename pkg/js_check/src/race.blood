@@ -58,6 +58,8 @@ priv struct Race {
     delays: u32 = 0
     done: bool = false
     failure: str = ""
+    /// The last one that the host has heard of.
+    font_epoch: u64 = 1
     seen: Seen = Seen {}
 }
 
@@ -103,7 +105,7 @@ priv fn mount(mut race: Race, runtime: breact.js.Runtime, mount: breact.wire.Mou
     assert runtime.call { mut lane => lane.mount(breact.core.Root.new(mount, size)) }
     race.mounts.retain { each => each.root_id != mount.root_id }
     race.mounts.push(mount)
-    race.screens.push(Screen { mount, way: race.way, view: breact.view.View.new(mount) })
+    race.screens.push(Screen { mount, way: race.way, font_epoch: race.font_epoch, view: breact.view.View.new(mount) })
     race.widths[mount.root_id.to_u64()] = size.width_milli
     run_script(runtime, "openRoot(${mount.root_id}, ${mount.root_incarnation}n)")
 }
@@ -117,7 +119,9 @@ priv fn take_turn(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Cl
         let _ = runtime.call { mut lane => lane.retry(mount) is .Some(_) }
     }
     match runtime.step() {
-        .Font(_) => {
+        .Font(epoch) => {
+            race.font_epoch = epoch
+            for screen in mut race.screens { screen.font_epoch = epoch }
             race.seen.fonts += 1
             race.was_idle = false
         }
@@ -314,7 +318,7 @@ priv fn be_idle(mut race: Race, runtime: breact.js.Runtime) needs { std.sys.Cloc
     }
     let began = std.sys.Clock.now()
     // Then JavaScript also wakes the host when it makes room for an event.
-    let _ = runtime.rest { mut _lane => true }
+    if (runtime.rest { mut _lane => true }) { return }
     runtime.wait(LATE_NS)
     if std.sys.Clock.now() - began >= LATE_NS { race.failure = "the host slept for too long" }
 }
