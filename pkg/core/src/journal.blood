@@ -7,7 +7,7 @@ namespace breact.core
 
 /// How to take back one change. `at` is the position of the slot.
 priv enum Undo {
-    Added
+    Added { at: u32 }
     Reused { at: u32, delete_commit_seq: u64 }
     /// Where the node was. `parent` is `NONE` if it was detached.
     Placed { at: u32, parent: u32, next: u32 }
@@ -61,7 +61,7 @@ priv fn roll_back(mut tree: Tree, move journal: Vec<Undo>, high_water_index: u32
 
 priv fn undo(mut tree: Tree, move entry: Undo) {
     match move entry {
-        .Added => drop_last_slot(mut tree),
+        .Added { .. } => drop_last_slot(mut tree),
         .Reused { at, delete_commit_seq } => {
             tree.slots[at.to_u64()].id.gen -= 1
             tree.slots[at.to_u64()].state = breact.wire.SLOT_STATE_REUSABLE

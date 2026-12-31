@@ -1,0 +1,358 @@
+/// The style of one node, from the values on it and from the style of its parent.
+namespace breact.view
+
+priv struct New {
+    layout: breact.layout.Style
+    text: TextStyle
+    paint: Paint
+    /// Whether it took a value from its parent that is not inherited without `inherit`.
+    borrows: bool = false
+}
+
+priv fn resolved(mut styles: Styles, tree: breact.core.Tree, at: u32, parent: u32) -> New {
+    // A top has nothing to inherit from.
+    let above = if parent == breact.core.NONE { TextStyle {} } else { styles.nodes[parent.to_u64()].text }
+    let around = if parent == breact.core.NONE { Paint {} } else { styles.nodes[parent.to_u64()].paint }
+    let new = New {
+        layout: breact.layout.Style {},
+        text: above,
+        paint: Paint { is_visible: around.is_visible, is_hit: around.is_hit, cursor: around.cursor, is_inline: tree.kind_at(at) == breact.wire.NODE_KIND_TEXT_SPAN },
+    }
+    let values = tree.style_at(at)
+    // Percentages and `currentcolor` need these two.
+    for item in values.view_of() {
+        let given = given_by(item.prop_id, item.value)
+        if item.prop_id == breact.wire.STYLE_PROP_FONT_SIZE {
+            new.text.size = font_size(given, above.size)
+        } else if item.prop_id == breact.wire.STYLE_PROP_COLOR {
+            // `currentcolor` is the inherited color.
+            if given is .Color(color) { new.text.color = color } else if given is .Initial { new.text.color = TextStyle {}.color }
+        }
+    }
+    for item in values.view_of() {
+        let given = given_by(item.prop_id, item.value)
+        if given is .Nothing { continue }
+        if set_text(mut new.text, above, item.prop_id, given) || set_inherited_paint(mut new.paint, item.prop_id, given) { continue }
+        if item.prop_id == breact.wire.STYLE_PROP_FONT_FAMILY {
+            if given is .Initial { new.text.families = 0 }
+            if item.value is .String(families) { new.text.families = number_of(mut styles, families) }
+            continue
+        }
+        if given is .Inherit {
+            if parent == breact.core.NONE { continue }
+            new.borrows = true
+            borrow(mut new, styles.nodes[parent.to_u64()], item.prop_id)
+        } else if !(given is .Initial) {
+            if item.prop_id == breact.wire.STYLE_PROP_DISPLAY { new.paint.is_inline = false }
+            if !set_paint(mut new.paint, item.prop_id, given) { set_layout(mut new.layout, item.prop_id, given, styles.scale) }
+        }
+    }
+    // React puts nothing into a string or a field, but a commit can. It does not show, and layout never comes to it.
+    let is_in_leaf = parent != breact.core.NONE && (tree.kind_at(parent) == breact.wire.NODE_KIND_TEXT || is_field(tree, parent))
+    finish(mut new, tree.is_hidden_at(at) || is_in_leaf)
+    new
+}
+
+/// What depends on several values.
+priv fn finish(mut new: New, is_hidden: bool) {
+    if new.text.line_height_factor is .Some(factor) { new.text.line_height = .Px(length_of(factor * new.text.size.to_f64())) }
+    if new.paint.is_current_background { new.paint.background = new.text.color }
+    if new.paint.is_current_border { new.paint.border_color = new.text.color }
+    let (x, y) = (new.paint.overflow_x, new.paint.overflow_y)
+    if x == .Visible && scrolls(y) { new.paint.overflow_x = .Auto }
+    if y == .Visible && scrolls(x) { new.paint.overflow_y = .Auto }
+    new.layout.scrolls_x = scrolls(new.paint.overflow_x)
+    new.layout.scrolls_y = scrolls(new.paint.overflow_y)
+    new.layout.clips_x = new.paint.overflow_x == .Clip
+    new.layout.clips_y = new.paint.overflow_y == .Clip
+    new.layout.text_align = match new.text.align {
+        .Left => .Left,
+        .Center => .Center,
+        .Right => .Right,
+    }
+    new.layout.rows_wrap = !(new.text.white_space is .Nowrap | .Pre)
+    if is_hidden { new.layout.display = .None }
+}
+
+/// Also by a program, for `hidden`.
+priv fn scrolls(overflow: Overflow) -> bool { overflow is .Hidden | .Scroll | .Auto }
+
+priv fn font_size(given: Given, above: i32) -> i32 {
+    match given {
+        .Px(px) => px,
+        .Percent(percent) => part_of(percent, above),
+        .Initial => TextStyle {}.size,
+        _ => above,
+    }
+}
+
+/// Cut toward zero.
+priv fn part_of(percent: i32, whole: i32) -> i32 {
+    let part = percent.to_i64() * whole.to_i64() / 100_000
+    std.num.clamp(part, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32()
+}
+
+/// Rounded, and at most what can be stored. It is not below 0.
+priv fn length_of(length: f64) -> i32 {
+    if length >= 2_147_483_647.0 { std.i32.MAX } else { (length + 0.5).to_i32() }
+}
+
+/// Whole device pixels, rounded down, but at least 1 for a width above 0.
+priv fn border_width(px: i32, scale: u32) -> i32 {
+    if px <= 0 { return 0 }
+    let pixels = std.num.max(px.to_i64() * scale.to_i64() / 1_000_000, 1)
+    // Rounded up, so that the painter finds the same number of pixels in it.
+    std.num.min((pixels * 1_000_000 + scale.to_i64() - 1) / scale.to_i64(), std.i32.MAX.to_i64()).to_i32()
+}
+
+/// Returns whether the property is one of text that is inherited, without the families and the color.
+priv fn set_text(mut text: TextStyle, above: TextStyle, prop_id: u16, given: Given) -> bool {
+    let initial = TextStyle {}
+    if prop_id == breact.wire.STYLE_PROP_FONT_WEIGHT {
+        if given is .Number(weight) { text.weight = weight.to_u32() } else if given is .Initial { text.weight = initial.weight }
+    } else if prop_id == breact.wire.STYLE_PROP_LINE_HEIGHT {
+        if given is .Inherit { return true }
+        text.line_height_factor = .None
+        match given {
+            .Px(px) => { text.line_height = .Px(px) }
+            .Percent(percent) => { text.line_height = .Px(part_of(percent, text.size)) }
+            .Number(factor) => { text.line_height_factor = .Some(factor) }
+            _ => { text.line_height = .Normal }
+        }
+    } else if prop_id == breact.wire.STYLE_PROP_LETTER_SPACING {
+        text.letter_spacing = match given {
+            .Px(px) => px,
+            .Percent(percent) => part_of(percent, text.size),
+            .Inherit => above.letter_spacing,
+            _ => 0,
+        }
+    } else if prop_id == breact.wire.STYLE_PROP_TEXT_ALIGN {
+        if given is .Keyword(keyword) { text.align = TEXT_ALIGNS[keyword.to_u64() - 1] } else if given is .Initial { text.align = initial.align }
+    } else if prop_id == breact.wire.STYLE_PROP_WHITE_SPACE {
+        if given is .Keyword(keyword) { text.white_space = WHITE_SPACES[keyword.to_u64() - 1] } else if given is .Initial { text.white_space = initial.white_space }
+    } else {
+        return prop_id == breact.wire.STYLE_PROP_FONT_SIZE || prop_id == breact.wire.STYLE_PROP_COLOR
+    }
+    true
+}
+
+/// Returns whether the property is one of these.
+priv fn set_inherited_paint(mut paint: Paint, prop_id: u16, given: Given) -> bool {
+    let keyword = if given is .Keyword(number) { number } else if given is .Initial { 1u32 } else { 0u32 }
+    if prop_id == breact.wire.STYLE_PROP_VISIBILITY {
+        if keyword != 0 { paint.is_visible = keyword == breact.style.VISIBILITY_VISIBLE }
+    } else if prop_id == breact.wire.STYLE_PROP_CURSOR {
+        if keyword != 0 { paint.cursor = keyword }
+    } else if prop_id == breact.wire.STYLE_PROP_POINTER_EVENTS {
+        if keyword != 0 { paint.is_hit = keyword == breact.style.POINTER_EVENTS_AUTO }
+    } else {
+        return false
+    }
+    true
+}
+
+/// Returns whether the property is one of these. `given` is no keyword of every property.
+priv fn set_paint(mut paint: Paint, prop_id: u16, given: Given) -> bool {
+    if prop_id == breact.wire.STYLE_PROP_BORDER_RADIUS {
+        paint.radius = padding_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_BORDER_COLOR {
+        paint.is_current_border = given is .Keyword(_)
+        if given is .Color(color) { paint.border_color = color }
+    } else if prop_id == breact.wire.STYLE_PROP_BACKGROUND_COLOR {
+        paint.is_current_background = given is .Keyword(_)
+        if given is .Color(color) { paint.background = color }
+    } else if prop_id == breact.wire.STYLE_PROP_OPACITY {
+        if given is .Number(opacity) { paint.opacity = opacity }
+    } else if prop_id == breact.wire.STYLE_PROP_OVERFLOW_X {
+        if given is .Keyword(keyword) { paint.overflow_x = OVERFLOWS[keyword.to_u64() - 1] }
+    } else if prop_id == breact.wire.STYLE_PROP_OVERFLOW_Y {
+        if given is .Keyword(keyword) { paint.overflow_y = OVERFLOWS[keyword.to_u64() - 1] }
+    } else if prop_id == breact.wire.STYLE_PROP_Z_INDEX {
+        paint.z_index = if given is .Number(number) { .Some(number.to_i32()) } else { .None }
+    } else if prop_id == breact.wire.STYLE_PROP_TEXT_OVERFLOW {
+        paint.has_ellipsis = given is .Keyword(keyword) && keyword == breact.style.TEXT_OVERFLOW_ELLIPSIS
+    } else if prop_id == breact.wire.STYLE_PROP_MAX_LINES {
+        paint.max_lines = if given is .Number(number) { .Some(number.to_u32()) } else { .None }
+    } else {
+        return false
+    }
+    true
+}
+
+priv fn size_of(given: Given) -> breact.layout.Size {
+    match given {
+        .Px(px) => .Px(px),
+        .Percent(percent) => .Percent(percent),
+        .Keyword(keyword) => SIZES[keyword.to_u64() - 1],
+        _ => .Auto,
+    }
+}
+
+/// Of a padding, a radius or a gap, where `normal` is 0.
+priv fn padding_of(given: Given) -> breact.layout.Length {
+    match given {
+        .Px(px) => .Px(px),
+        .Percent(percent) => .Percent(percent),
+        _ => .Px(0),
+    }
+}
+
+/// Properties of the four sides have numbers that follow each other, in the order of the sides.
+priv fn side_of(prop_id: u16, first: u16) -> Option<u64> {
+    if prop_id >= first && prop_id < first + 4 { .Some((prop_id - first).to_u64()) } else { .None }
+}
+
+/// `given` is no keyword of every property.
+priv fn set_layout(mut style: breact.layout.Style, prop_id: u16, given: Given, scale: u32) {
+    if side_of(prop_id, breact.wire.STYLE_PROP_MARGIN_TOP) is .Some(side) {
+        style.margin[side] = size_of(given)
+    } else if side_of(prop_id, breact.wire.STYLE_PROP_PADDING_TOP) is .Some(side) {
+        style.padding[side] = padding_of(given)
+    } else if side_of(prop_id, breact.wire.STYLE_PROP_TOP) is .Some(side) {
+        style.inset[side] = size_of(given)
+    } else if side_of(prop_id, breact.wire.STYLE_PROP_BORDER_TOP_WIDTH) is .Some(side) {
+        if given is .Px(px) { style.border[side] = border_width(px, scale) }
+    } else if given is .Keyword(keyword) && set_keyword(mut style, prop_id, keyword) {
+        // Sizes have keywords too, and come below.
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_GROW {
+        if given is .Number(factor) { style.grow = breact.layout.flex_factor(factor) }
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_SHRINK {
+        if given is .Number(factor) { style.shrink = breact.layout.flex_factor(factor) }
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_BASIS {
+        style.basis = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_GAP_ROW {
+        style.row_gap = padding_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_GAP_COL {
+        style.column_gap = padding_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_WIDTH {
+        style.width = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_HEIGHT {
+        style.height = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_MIN_WIDTH {
+        style.min_width = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_MIN_HEIGHT {
+        style.min_height = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_MAX_WIDTH {
+        style.max_width = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_MAX_HEIGHT {
+        style.max_height = size_of(given)
+    } else if prop_id == breact.wire.STYLE_PROP_GRID_TEMPLATE_COLUMNS {
+        if given is .Number(count) { style.grid_columns = count.to_u32() }
+    } else if prop_id == breact.wire.STYLE_PROP_GRID_TEMPLATE_ROWS {
+        if given is .Number(count) { style.grid_rows = count.to_u32() }
+    }
+}
+
+/// Returns whether the property only takes keywords.
+priv fn set_keyword(mut style: breact.layout.Style, prop_id: u16, keyword: u32) -> bool {
+    let i = keyword.to_u64() - 1
+    if prop_id == breact.wire.STYLE_PROP_DISPLAY {
+        style.display = DISPLAYS[i]
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_DIRECTION {
+        style.direction = DIRECTIONS[i]
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_WRAP {
+        style.wrap = WRAPS[i]
+    } else if prop_id == breact.wire.STYLE_PROP_JUSTIFY_CONTENT {
+        style.justify_content = DISTRIBUTES[i]
+    } else if prop_id == breact.wire.STYLE_PROP_ALIGN_ITEMS {
+        style.align_items = ALIGNS[i]
+    } else if prop_id == breact.wire.STYLE_PROP_ALIGN_SELF {
+        style.align_self = if keyword == breact.style.ALIGN_SELF_AUTO { .None } else { .Some(ALIGNS[i]) }
+    } else if prop_id == breact.wire.STYLE_PROP_ALIGN_CONTENT {
+        style.align_content = DISTRIBUTES[i]
+    } else if prop_id == breact.wire.STYLE_PROP_POSITION {
+        style.position = POSITIONS[i]
+    } else {
+        return false
+    }
+    true
+}
+
+/// `inherit` for a property that is not inherited: the computed value of the parent. Percentages stay percentages,
+/// and `currentcolor` is the color of this node.
+priv fn borrow(mut new: New, parent: Resolved, prop_id: u16) {
+    if side_of(prop_id, breact.wire.STYLE_PROP_MARGIN_TOP) is .Some(side) {
+        new.layout.margin[side] = parent.layout.margin[side]
+    } else if side_of(prop_id, breact.wire.STYLE_PROP_PADDING_TOP) is .Some(side) {
+        new.layout.padding[side] = parent.layout.padding[side]
+    } else if side_of(prop_id, breact.wire.STYLE_PROP_TOP) is .Some(side) {
+        new.layout.inset[side] = parent.layout.inset[side]
+    } else if side_of(prop_id, breact.wire.STYLE_PROP_BORDER_TOP_WIDTH) is .Some(side) {
+        new.layout.border[side] = parent.layout.border[side]
+    } else {
+        borrow_paint(mut new.paint, parent.paint, prop_id)
+        borrow_layout(mut new.layout, parent.layout, prop_id)
+    }
+}
+
+priv fn borrow_paint(mut paint: Paint, parent: Paint, prop_id: u16) {
+    if prop_id == breact.wire.STYLE_PROP_BORDER_RADIUS {
+        paint.radius = parent.radius
+    } else if prop_id == breact.wire.STYLE_PROP_BORDER_COLOR {
+        paint.border_color = parent.border_color
+        paint.is_current_border = parent.is_current_border
+    } else if prop_id == breact.wire.STYLE_PROP_BACKGROUND_COLOR {
+        paint.background = parent.background
+        paint.is_current_background = parent.is_current_background
+    } else if prop_id == breact.wire.STYLE_PROP_OPACITY {
+        paint.opacity = parent.opacity
+    } else if prop_id == breact.wire.STYLE_PROP_OVERFLOW_X {
+        paint.overflow_x = parent.overflow_x
+    } else if prop_id == breact.wire.STYLE_PROP_OVERFLOW_Y {
+        paint.overflow_y = parent.overflow_y
+    } else if prop_id == breact.wire.STYLE_PROP_Z_INDEX {
+        paint.z_index = parent.z_index
+    } else if prop_id == breact.wire.STYLE_PROP_TEXT_OVERFLOW {
+        paint.has_ellipsis = parent.has_ellipsis
+    } else if prop_id == breact.wire.STYLE_PROP_MAX_LINES {
+        paint.max_lines = parent.max_lines
+    } else if prop_id == breact.wire.STYLE_PROP_DISPLAY {
+        paint.is_inline = parent.is_inline
+    }
+}
+
+priv fn borrow_layout(mut style: breact.layout.Style, parent: breact.layout.Style, prop_id: u16) {
+    if prop_id == breact.wire.STYLE_PROP_DISPLAY {
+        style.display = parent.display
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_DIRECTION {
+        style.direction = parent.direction
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_WRAP {
+        style.wrap = parent.wrap
+    } else if prop_id == breact.wire.STYLE_PROP_JUSTIFY_CONTENT {
+        style.justify_content = parent.justify_content
+    } else if prop_id == breact.wire.STYLE_PROP_ALIGN_ITEMS {
+        style.align_items = parent.align_items
+    } else if prop_id == breact.wire.STYLE_PROP_ALIGN_SELF {
+        style.align_self = parent.align_self
+    } else if prop_id == breact.wire.STYLE_PROP_ALIGN_CONTENT {
+        style.align_content = parent.align_content
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_GROW {
+        style.grow = parent.grow
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_SHRINK {
+        style.shrink = parent.shrink
+    } else if prop_id == breact.wire.STYLE_PROP_FLEX_BASIS {
+        style.basis = parent.basis
+    } else if prop_id == breact.wire.STYLE_PROP_GAP_ROW {
+        style.row_gap = parent.row_gap
+    } else if prop_id == breact.wire.STYLE_PROP_GAP_COL {
+        style.column_gap = parent.column_gap
+    } else if prop_id == breact.wire.STYLE_PROP_WIDTH {
+        style.width = parent.width
+    } else if prop_id == breact.wire.STYLE_PROP_HEIGHT {
+        style.height = parent.height
+    } else if prop_id == breact.wire.STYLE_PROP_MIN_WIDTH {
+        style.min_width = parent.min_width
+    } else if prop_id == breact.wire.STYLE_PROP_MIN_HEIGHT {
+        style.min_height = parent.min_height
+    } else if prop_id == breact.wire.STYLE_PROP_MAX_WIDTH {
+        style.max_width = parent.max_width
+    } else if prop_id == breact.wire.STYLE_PROP_MAX_HEIGHT {
+        style.max_height = parent.max_height
+    } else if prop_id == breact.wire.STYLE_PROP_POSITION {
+        style.position = parent.position
+    } else if prop_id == breact.wire.STYLE_PROP_GRID_TEMPLATE_COLUMNS {
+        style.grid_columns = parent.grid_columns
+    } else if prop_id == breact.wire.STYLE_PROP_GRID_TEMPLATE_ROWS {
+        style.grid_rows = parent.grid_rows
+    }
+}

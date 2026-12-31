@@ -1,0 +1,699 @@
+/// Texts of trees that were built by commits, with the font of 8 px wide letters.
+namespace breact.view
+
+const VIEW: u8 = breact.wire.NODE_KIND_VIEW
+const TEXT: u8 = breact.wire.NODE_KIND_TEXT
+const SPAN: u8 = breact.wire.NODE_KIND_TEXT_SPAN
+
+/// A tree with all that is made of it.
+priv struct Texted {
+    tree: breact.core.Tree
+    styles: Styles
+    texts: Texts
+    commits: u64 = 0
+}
+
+priv fn new_texted() -> Texted {
+    Texted { tree: breact.core.Tree.new(), styles: Styles.new(1_000), texts: Texts.new() }
+}
+
+/// The bytes of a commit. All nodes have the first generation, and 0 is the null node.
+priv struct Edits {
+    bytes: Vec<u8> = []
+    count: u32 = 0
+}
+
+priv fn Edits.start(mut ops: Edits, opcode: u8, index: u32) {
+    ops.count += 1
+    ops.bytes.push_byte(opcode)
+    ops.id(index)
+}
+
+priv fn Edits.id(mut ops: Edits, index: u32) {
+    ops.bytes.push_u32_le(index)
+    ops.bytes.push_u32_le(if index == 0 { 0 } else { 1 })
+}
+
+/// `before` 0 is the end.
+priv fn Edits.place(mut ops: Edits, opcode: u8, parent: u32, index: u32, before: u32) {
+    ops.start(opcode, parent)
+    ops.id(index)
+    ops.id(before)
+}
+
+priv fn Edits.create(mut ops: Edits, index: u32, kind: u8) {
+    ops.start(breact.wire.OP_CREATE_NODE, index)
+    ops.bytes.push_u32_le(kind.to_u32())
+}
+
+priv fn Edits.hide(mut ops: Edits, index: u32, hidden: bool) {
+    ops.start(breact.wire.OP_SET_HIDDEN, index)
+    ops.bytes.push_u32_le(if hidden { 1 } else { 0 })
+}
+
+/// The values that these tests need. `.None` takes the value away.
+priv fn Edits.style(mut ops: Edits, index: u32, prop_id: u16, value: Option<breact.core.StyleValue>) {
+    ops.start(breact.wire.OP_SET_STYLE, index)
+    ops.bytes.push_u16_le(0)
+    ops.bytes.push_u16_le(1)
+    ops.bytes.push_u64_le(0)
+    ops.bytes.push_u16_le(prop_id)
+    let (kind, number) = match value {
+        .Some(.MilliPx(px)) => (breact.wire.STYLE_VAL_MILLI_PX, px.to_u32()),
+        .Some(.Enum(keyword)) => (breact.wire.STYLE_VAL_ENUM, keyword),
+        .Some(.ColorRgba8(color)) => (breact.wire.STYLE_VAL_COLOR_RGBA8, color),
+        .Some(.Int32(count)) => (breact.wire.STYLE_VAL_INT32, count.to_u32()),
+        _ => (breact.wire.STYLE_VAL_UNSET, 0u32),
+    }
+    ops.bytes.push_u16_le(kind.to_u16())
+    if kind != breact.wire.STYLE_VAL_UNSET { ops.bytes.push_u32_le(number) }
+}
+
+priv fn Edits.apply_to(ops: Edits, mut tree: breact.core.Tree, seq: u64) {
+    let valid = breact.wire.check_commit_ops(ops.bytes, ops.count) catch {
+        breact.wire.Error { .. } => {
+            assert false
+            return
+        }
+    }
+    assert tree.apply(valid, seq) is .Applied(_)
+}
+
+priv fn Edits.text(mut ops: Edits, index: u32, text: str) {
+    ops.start(breact.wire.OP_SET_TEXT, index)
+    for _ in 0..12 { ops.bytes.push_byte(0) }
+    ops.bytes.push_u32_le(text.len().to_u32())
+    ops.bytes.push_str(text)
+}
+
+/// Creates a node as the last child of `parent`.
+priv fn Edits.add(mut ops: Edits, parent: u32, index: u32, kind: u8, text: str) {
+    ops.create(index, kind)
+    if kind == TEXT { ops.text(index, text) }
+    ops.place(breact.wire.OP_INSERT_BEFORE, parent, index, 0)
+}
+
+priv fn Texted.commit(mut page: Texted, ops: Edits) needs { breact.text.Shaper } {
+    page.commits += 1
+    ops.apply_to(mut page.tree, page.commits)
+    page.texts.clear_changes()
+    page.styles.clear_changes()
+    page.styles.update(page.tree)
+    page.texts.update(page.tree, page.styles)
+    page.tree.clear_changes()
+}
+
+priv fn Texted.take_out(mut page: Texted, parent: u32, index: u32) needs { breact.text.Shaper } {
+    let ops = Edits {}
+    ops.start(breact.wire.OP_REMOVE_CHILD, parent)
+    ops.id(index)
+    page.commit(ops)
+}
+
+/// As the last child.
+priv fn Texted.put_back(mut page: Texted, parent: u32, index: u32) needs { breact.text.Shaper } {
+    let ops = Edits {}
+    ops.place(breact.wire.OP_INSERT_BEFORE, parent, index, 0)
+    page.commit(ops)
+}
+
+priv fn Texted.at(page: Texted, index: u32) -> u32 { page.tree.position(breact.wire.NodeId { index, gen: 1 }) ?? breact.core.NONE }
+
+/// The indices of nodes.
+priv fn Texted.indices(page: Texted, positions: [u32]) -> Vec<u32> {
+    let found: Vec<u32> = []
+    for at in positions { if !found.contains(page.tree.id_at(at).index) { found.push(page.tree.id_at(at).index) } }
+    found.sort()
+    found
+}
+
+/// What layout sees in a container: the width of each text, and `-1` for each box.
+priv fn Texted.boxes(mut page: Texted, index: u32) -> Vec<i64> {
+    let found: Vec<i64> = []
+    let child = page.tree.first_child_at(page.at(index))
+    while child != breact.core.NONE {
+        if page.texts.is_text(child) {
+            if page.texts.measure(child, .MaxContent) is .Ready { width, .. } { found.push(width) }
+        } else if !page.texts.is_passed(child) && page.styles.layout(child).display != .None {
+            found.push(-1)
+        }
+        child = page.tree.next_at(child)
+    }
+    found
+}
+
+/// Each item as "node:letters@x,y" with the place of its first letter in px.
+priv fn Texted.drawn(mut page: Texted, index: u32, width: i64) -> str {
+    let scene = breact.scene.Scene.new(0, 0)
+    page.texts.draw(page.tree, page.styles, page.at(index), 0, 0, width, 0, mut scene)
+    let shown: Vec<str> = []
+    for i in 0..scene.items.len() {
+        if scene.items[i] is .Text(item) {
+            let letters = ""
+            for glyph in item.from.to_u64()..item.to.to_u64() { letters.push(std.text.from_scalar(scene.glyphs[glyph].id)) }
+            let first = scene.glyphs[item.from.to_u64()]
+            shown.push("${item.node.index}:$letters@${first.x / 1_000},${first.y / 1_000}")
+        }
+    }
+    std.text.join(shown, " ")
+}
+
+/// A view 1 with `ab `, a span 3 with `cd`, and ` ef`.
+priv fn three_parts() -> Texted needs { breact.text.Shaper } {
+    let page = new_texted()
+    let ops = Edits {}
+    ops.add(0, 1, VIEW, "")
+    ops.add(1, 2, TEXT, "ab ")
+    ops.add(1, 3, SPAN, "")
+    ops.add(3, 4, TEXT, "cd")
+    ops.add(1, 5, TEXT, " ef")
+    page.commit(ops)
+    page
+}
+
+test "strings and spans that are neighbours are one text, and its first node stands for it" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        assert page.boxes(1) == [64_000]
+        assert page.texts.is_text(page.at(2)) && page.texts.is_passed(page.at(3)) && page.texts.is_passed(page.at(5))
+        assert page.indices(page.texts.changed()) == [2] && page.indices(page.texts.relisted()) == [1]
+        assert page.texts.measure(page.at(2), .MinContent) == .Ready { width: 16_000, height: 0, baseline: 0, last_baseline: 0 }
+        assert page.texts.measure(page.at(2), .Width(45_000)) == .Ready { width: 40_000, height: 40_000, baseline: 16_000, last_baseline: 36_000 }
+        assert page.drawn(2, 100_000) == "2:ab@0,16 4:cd@24,16 5:ef@48,16"
+        assert page.drawn(2, 45_000) == "2:ab@0,16 4:cd@24,16 5:ef@0,36"
+    }
+}
+
+test "in a flex container a span is a box with a text of its own" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let ops = Edits {}
+        ops.style(1, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_FLEX)))
+        page.commit(ops)
+        // The white space at the edges is gone too.
+        assert page.boxes(1) == [16_000, -1, 16_000] && page.boxes(3) == [16_000]
+        assert page.indices(page.texts.changed()) == [2, 4, 5] && page.indices(page.texts.relisted()) == [1, 3]
+        let back = Edits {}
+        back.style(1, breact.wire.STYLE_PROP_DISPLAY, .None)
+        page.commit(back)
+        assert page.boxes(1) == [64_000] && !page.texts.is_text(page.at(4))
+        assert page.indices(page.texts.changed()) == [2] && page.indices(page.texts.relisted()) == [1]
+    }
+}
+
+test "a span with a display, a place or a picture of its own is a box in a block too" {
+    provide { breact.text.Shaper.Fixed } {
+        let cases: [(u16, u32, Vec<i64>); 4] = [
+            (breact.wire.STYLE_PROP_DISPLAY, breact.style.DISPLAY_BLOCK, [16_000, -1, 16_000]),
+            (breact.wire.STYLE_PROP_DISPLAY, breact.style.DISPLAY_INLINE_FLEX, [16_000, -1, 16_000]),
+            // What is out of the flow does not end a text, and what is not displayed does not either.
+            (breact.wire.STYLE_PROP_POSITION, breact.style.POSITION_ABSOLUTE, [40_000, -1]),
+            (breact.wire.STYLE_PROP_DISPLAY, breact.style.DISPLAY_NONE, [40_000]),
+        ]
+        for item in cases {
+            let page = three_parts()
+            let ops = Edits {}
+            ops.style(3, item.0, .Some(.Enum(item.1)))
+            page.commit(ops)
+            assert page.boxes(1) == item.2
+            assert page.boxes(3) == (if item.1 == breact.style.DISPLAY_NONE { [] } else { [16_000] }) || page.styles.layout(page.at(3)).display == .None
+        }
+        let page = three_parts()
+        let ops = Edits {}
+        ops.add(3, 6, breact.wire.NODE_KIND_IMAGE, "")
+        page.commit(ops)
+        assert page.boxes(1) == [16_000, -1, 16_000] && page.boxes(3) == [16_000, -1]
+    }
+}
+
+test "white space between boxes is nothing, until it is kept" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, VIEW, "")
+        ops.add(1, 3, TEXT, " \n ")
+        ops.add(1, 4, VIEW, "")
+        page.commit(ops)
+        assert page.boxes(1) == [-1, -1] && page.texts.is_passed(page.at(3)) && page.texts.changed().is_empty()
+        let other = Edits {}
+        other.text(3, " x ")
+        page.commit(other)
+        assert page.boxes(1) == [-1, 8_000, -1] && page.indices(page.texts.relisted()) == [1]
+        let blank = Edits {}
+        blank.text(3, "  ")
+        page.commit(blank)
+        assert page.boxes(1) == [-1, -1] && page.indices(page.texts.relisted()) == [1]
+        let kept = Edits {}
+        kept.style(1, breact.wire.STYLE_PROP_WHITE_SPACE, .Some(.Enum(breact.style.WHITE_SPACE_PRE)))
+        page.commit(kept)
+        assert page.boxes(1) == [-1, 16_000, -1]
+    }
+}
+
+test "only what changed is made again" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, TEXT, "one")
+        ops.add(1, 3, VIEW, "")
+        ops.add(1, 4, TEXT, "three")
+        page.commit(ops)
+        assert page.indices(page.texts.changed()) == [2, 4]
+        let other = Edits {}
+        other.text(4, "four")
+        page.commit(other)
+        assert page.indices(page.texts.changed()) == [4] && page.texts.relisted().is_empty() && page.boxes(1) == [24_000, -1, 32_000]
+        let painted = Edits {}
+        painted.style(1, breact.wire.STYLE_PROP_COLOR, .Some(.ColorRgba8(0xFF00_00FF)))
+        painted.style(1, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(5)))
+        page.commit(painted)
+        assert page.texts.changed().is_empty() && page.texts.relisted().is_empty()
+        let clamped = Edits {}
+        clamped.style(1, breact.wire.STYLE_PROP_MAX_LINES, .Some(.Int32(1)))
+        page.commit(clamped)
+        assert page.indices(page.texts.changed()) == [2, 4]
+        let gone = Edits {}
+        gone.start(breact.wire.OP_DELETE_SUBTREE, 4)
+        page.commit(gone)
+        assert page.boxes(1) == [24_000, -1] && page.texts.kept.len() == 1
+    }
+}
+
+test "a text that changed while it was hidden is the new one when it is shown" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let hidden = Edits {}
+        hidden.hide(2, true)
+        page.commit(hidden)
+        assert page.boxes(1) == [40_000]
+        let other = Edits {}
+        other.text(2, "abcde ")
+        page.commit(other)
+        let shown = Edits {}
+        shown.hide(2, false)
+        page.commit(shown)
+        assert page.boxes(1) == [88_000] && page.drawn(2, 100_000) == "2:abcde@0,16 4:cd@48,16 5:ef@72,16"
+    }
+}
+
+test "a text in a hidden span is the new one when the span is shown" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, SPAN, "")
+        ops.add(2, 3, TEXT, "ab")
+        ops.add(1, 4, TEXT, "cd")
+        page.commit(ops)
+        let hidden = Edits {}
+        hidden.hide(2, true)
+        page.commit(hidden)
+        let other = Edits {}
+        other.text(3, "xyz")
+        page.commit(other)
+        let shown = Edits {}
+        shown.hide(2, false)
+        page.commit(shown)
+        assert page.drawn(2, 100_000) == "3:xyz@0,16 4:cd@24,16"
+    }
+}
+
+test "a span counts for the lines of the spans that are in it now" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, SPAN, "")
+        ops.add(2, 3, TEXT, "ab ")
+        ops.add(1, 4, SPAN, "")
+        ops.add(4, 5, TEXT, "cd")
+        ops.style(2, breact.wire.STYLE_PROP_LINE_HEIGHT, .Some(.MilliPx(50_000)))
+        ops.style(4, breact.wire.STYLE_PROP_LINE_HEIGHT, .Some(.MilliPx(20_000)))
+        page.commit(ops)
+        assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 70_000, .. }
+        let moved = Edits {}
+        moved.place(breact.wire.OP_MOVE_BEFORE, 2, 4, 0)
+        page.commit(moved)
+        assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 100_000, .. }
+        // An empty span counts too.
+        let empty = Edits {}
+        empty.add(1, 6, SPAN, "")
+        empty.style(6, breact.wire.STYLE_PROP_LINE_HEIGHT, .Some(.MilliPx(80_000)))
+        page.commit(empty)
+        assert page.texts.measure(page.at(2), .Width(20_000)) is .Ready { height: 130_000, .. }
+    }
+}
+
+test "each span has its own font and color, and what is not visible is not drawn" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let ops = Edits {}
+        ops.style(3, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.MilliPx(32_000)))
+        ops.style(3, breact.wire.STYLE_PROP_COLOR, .Some(.ColorRgba8(0xFF00_00AA)))
+        page.commit(ops)
+        assert page.boxes(1) == [80_000]
+        assert page.texts.measure(page.at(2), .Width(80_000)) == .Ready { width: 80_000, height: 40_000, baseline: 32_000, last_baseline: 32_000 }
+        let scene = breact.scene.Scene.new(0, 0)
+        page.texts.draw(page.tree, page.styles, page.at(2), 1_000, 2_000, 80_000, 3, mut scene)
+        let found: Vec<(u32, u32, u32)> = []
+        for item in scene.items { if item is .Text(text) { found.push((text.node.index, text.group, text.color)) } }
+        assert found == [(2, 3, 0xFF), (4, 3, 0xAA00_00FF), (5, 3, 0xFF)]
+        assert scene.glyphs[0] == breact.scene.Glyph { id: 97, x: 1_000, y: 34_000 }
+        let hidden = Edits {}
+        hidden.style(3, breact.wire.STYLE_PROP_VISIBILITY, .Some(.Enum(breact.style.VISIBILITY_HIDDEN)))
+        page.commit(hidden)
+        assert page.drawn(2, 100_000) == "2:ab@0,32 5:ef@64,32"
+    }
+}
+
+test "alignment, the ellipsis and the number of lines come from the container" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let ops = Edits {}
+        ops.style(1, breact.wire.STYLE_PROP_TEXT_ALIGN, .Some(.Enum(breact.style.TEXT_ALIGN_RIGHT)))
+        page.commit(ops)
+        assert page.drawn(2, 100_000) == "2:ab@36,16 4:cd@60,16 5:ef@84,16"
+        let clamped = Edits {}
+        clamped.style(1, breact.wire.STYLE_PROP_TEXT_ALIGN, .None)
+        clamped.style(1, breact.wire.STYLE_PROP_MAX_LINES, .Some(.Int32(1)))
+        page.commit(clamped)
+        assert page.drawn(2, 45_000) == "2:ab@0,16 4:c@24,16 1:\u{2026}@32,16"
+        assert page.texts.measure(page.at(2), .Width(45_000)) == .Ready { width: 40_000, height: 20_000, baseline: 16_000, last_baseline: 16_000 }
+        // An ellipsis at the end of a line that is too long needs a container that cuts it off.
+        let cut = Edits {}
+        cut.style(1, breact.wire.STYLE_PROP_MAX_LINES, .None)
+        cut.style(1, breact.wire.STYLE_PROP_WHITE_SPACE, .Some(.Enum(breact.style.WHITE_SPACE_NOWRAP)))
+        cut.style(1, breact.wire.STYLE_PROP_TEXT_OVERFLOW, .Some(.Enum(breact.style.TEXT_OVERFLOW_ELLIPSIS)))
+        page.commit(cut)
+        assert page.drawn(2, 45_000) == "2:ab@0,16 4:cd@24,16 5:ef@48,16"
+        let hidden = Edits {}
+        hidden.style(1, breact.wire.STYLE_PROP_OVERFLOW_X, .Some(.Enum(breact.style.OVERFLOW_X_HIDDEN)))
+        page.commit(hidden)
+        assert page.drawn(2, 45_000) == "2:ab@0,16 4:c@24,16 1:\u{2026}@32,16"
+    }
+}
+
+test "text from right to left" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, TEXT, "a \u{5D0}\u{5D1}")
+        ops.add(1, 3, SPAN, "")
+        ops.add(3, 4, TEXT, "\u{5D2} b")
+        page.commit(ops)
+        assert page.drawn(2, 100_000) == "2:a@0,16 4:\u{5D2}@16,16 2:\u{5D0}\u{5D1}@32,16 4:b@48,16"
+        assert page.texts.box_of(page.at(3)) == .Some(breact.scene.Rect { x: 16_000, y: 0, width: 40_000, height: 20_000 })
+    }
+}
+
+test "the box of a span is around all its parts, and a point finds the node of a letter" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let ops = Edits {}
+        ops.add(3, 6, SPAN, "")
+        ops.add(6, 7, TEXT, " gh")
+        page.commit(ops)
+        // "ab cd " and "gh ef"
+        assert page.texts.measure(page.at(2), .Width(45_000)) is .Ready { height: 40_000, .. }
+        assert page.texts.box_of(page.at(3)) == .Some(breact.scene.Rect { x: 0, y: 0, width: 40_000, height: 40_000 })
+        assert page.texts.box_of(page.at(6)) == .Some(breact.scene.Rect { x: 0, y: 20_000, width: 16_000, height: 20_000 })
+        assert page.texts.box_of(page.at(2)) == .Some(breact.scene.Rect { x: 0, y: 0, width: 24_000, height: 20_000 })
+        assert page.texts.box_of(page.at(1)) is .None
+        assert page.texts.node_at(page.at(2), 23_000, 19_000) == .Some(page.at(2))
+        assert page.texts.node_at(page.at(2), 24_000, 19_000) == .Some(page.at(4))
+        assert page.texts.node_at(page.at(2), 15_000, 20_000) == .Some(page.at(7))
+        assert page.texts.node_at(page.at(2), 24_000, 20_000) == .Some(page.at(5))
+        assert page.texts.node_at(page.at(2), 41_000, 20_000) is .None
+    }
+}
+
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+/// Below `count`.
+priv fn Dice.below(mut dice: Dice, count: u64) -> u64 {
+    dice.state = dice.state * 48_271 % 2_147_483_647
+    dice.state % count
+}
+
+test "a field has the size of its font, whatever it is given" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, VIEW, "")
+        ops.add(1, 2, breact.wire.NODE_KIND_INPUT, "")
+        ops.add(1, 3, breact.wire.NODE_KIND_TEXT_AREA, "")
+        page.commit(ops)
+        assert page.boxes(1) == [160_000, 160_000] && page.indices(page.texts.changed()) == [2, 3]
+        assert page.texts.measure(page.at(2), .Width(70_000)) == .Ready { width: 70_000, height: 20_000, baseline: 16_000, last_baseline: 16_000 }
+        assert page.texts.measure(page.at(3), .Width(70_000)) == .Ready { width: 70_000, height: 40_000, baseline: 16_000, last_baseline: 36_000 }
+        assert page.drawn(2, 70_000) == "" && page.texts.node_at(page.at(2), 0, 0) is .None
+        let larger = Edits {}
+        larger.style(1, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.MilliPx(32_000)))
+        page.commit(larger)
+        assert page.boxes(1) == [320_000, 320_000] && page.indices(page.texts.changed()) == [2, 3]
+        assert page.texts.field_span(page.at(1)) is .None
+        let .Some(span) = page.texts.field_span(page.at(2)) else { assert false }
+        let layout = breact.text.FieldLayout.new(mut page.texts.words, "ab", span, .Left, false, 70_000)
+        assert layout.caret_box(breact.text.Caret { at: 2, side: .Before }) == breact.text.CaretBox { x: 32_000, y: 0, height: 40_000 }
+        let other = Edits {}
+        other.style(2, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(5)))
+        page.commit(other)
+        assert page.texts.changed().is_empty() && page.boxes(1) == [320_000, 320_000]
+        // Another text is no field.
+        let text = Edits {}
+        text.add(0, 4, VIEW, "")
+        text.add(4, 5, TEXT, "ab")
+        page.commit(text)
+        assert page.drawn(5, 70_000) != "" && page.texts.field_span(page.at(5)) is .None
+    }
+}
+
+test "a text that changed while it was out of the tree is the new one when it is back" {
+    provide { breact.text.Shaper.Fixed } {
+        // A string alone, and one in a span.
+        for top in [2u32, 3] {
+            let page = new_texted()
+            let ops = Edits {}
+            ops.add(0, 1, VIEW, "")
+            if top == 3 { ops.add(1, 3, SPAN, "") }
+            ops.add(if top == 3 { 3 } else { 1 }, 2, TEXT, "aa")
+            page.commit(ops)
+            assert page.boxes(1) == [16_000]
+            page.take_out(1, top)
+            let text = Edits {}
+            text.text(2, "aaa aaa")
+            page.commit(text)
+            page.put_back(1, top)
+            assert page.boxes(1) == [56_000]
+            // The container can change too.
+            page.take_out(1, top)
+            let clamped = Edits {}
+            clamped.style(1, breact.wire.STYLE_PROP_MAX_LINES, .Some(.Int32(1)))
+            page.commit(clamped)
+            page.put_back(1, top)
+            assert page.texts.measure(page.at(top), .Width(30_000)) is .Ready { height: 20_000, .. }
+            // One that did not change is not made again.
+            page.take_out(1, top)
+            page.put_back(1, top)
+            assert page.boxes(1) == [56_000] && page.texts.changed().is_empty()
+        }
+    }
+}
+
+test "nothing is kept of a field that is deleted" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = new_texted()
+        let ops = Edits {}
+        ops.add(0, 1, breact.wire.NODE_KIND_INPUT, "")
+        page.commit(ops)
+        assert page.texts.field_span(page.at(1)) is .Some(_)
+        let gone = Edits {}
+        gone.start(breact.wire.OP_DELETE_SUBTREE, 1)
+        page.commit(gone)
+        assert page.texts.kept.is_empty()
+    }
+}
+
+test "a span with a display that it inherits is what its parent is" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let inherit = Edits {}
+        inherit.style(3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.KEYWORD_INHERIT)))
+        page.commit(inherit)
+        assert page.boxes(1) == [16_000, -1, 16_000]
+        // A span in a span, which is no block itself.
+        let inner = Edits {}
+        inner.style(3, breact.wire.STYLE_PROP_DISPLAY, .None)
+        inner.add(3, 6, SPAN, "")
+        inner.add(6, 7, TEXT, "gh")
+        inner.style(6, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.KEYWORD_INHERIT)))
+        page.commit(inner)
+        assert page.boxes(1) == [80_000]
+        // Now the outer one has a box in it, and only its display changes.
+        let split = Edits {}
+        split.add(3, 8, VIEW, "")
+        page.commit(split)
+        assert page.boxes(3) == [32_000, -1]
+        let block = Edits {}
+        block.style(3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_BLOCK)))
+        page.commit(block)
+        assert page.boxes(3) == [16_000, -1, -1]
+        let initial = Edits {}
+        initial.style(3, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.KEYWORD_INITIAL)))
+        page.commit(initial)
+        assert page.boxes(3) == [32_000, -1]
+    }
+}
+
+test "a box in nested spans is there, and they are one text again without it" {
+    provide { breact.text.Shaper.Fixed } {
+        let page = three_parts()
+        let ops = Edits {}
+        ops.add(3, 6, SPAN, "")
+        ops.add(6, 7, SPAN, "")
+        page.commit(ops)
+        assert page.boxes(1) == [64_000]
+        let box = Edits {}
+        box.add(7, 8, VIEW, "")
+        page.commit(box)
+        assert page.boxes(1) == [16_000, -1, 16_000] && page.boxes(3) == [16_000, -1] && page.boxes(6) == [-1] && page.boxes(7) == [-1]
+        page.take_out(7, 8)
+        assert page.boxes(1) == [64_000]
+        page.put_back(7, 8)
+        assert page.boxes(1) == [16_000, -1, 16_000]
+    }
+}
+
+/// Whether a node is in the tree and nothing above it is hidden.
+priv fn Texted.can_show(page: Texted, at: u32) -> bool {
+    let above = at
+    while above != breact.core.NONE && page.styles.layout(above).display != .None {
+        if above == breact.core.ROOT { return true }
+        above = page.tree.parent_at(above)
+    }
+    false
+}
+
+/// Everything that layout and drawing see of the texts.
+priv fn Texted.shown(mut page: Texted, count: u32) -> str {
+    let all = ""
+    for index in 0..=count {
+        let at = page.tree.position(if index == 0 { breact.wire.NULL_NODE_ID } else { breact.wire.NodeId { index, gen: 1 } }) ?? breact.core.NONE
+        if at == breact.core.NONE || !page.can_show(at) { continue }
+        if page.texts.is_text(at) { all.push("[$index ${page.drawn(index, 60_000)}]") }
+        else if page.texts.is_passed(at) { all.push("[$index passed]") }
+    }
+    all
+}
+
+/// After each random commit, the texts must be the ones that are made from the whole tree at once.
+@tag("native")
+test "texts stay right through random commits" {
+    provide { breact.text.Shaper.Fixed } {
+        let random = Dice { state: 41 }
+        let texts_seen: u64 = 0
+        for _ in 0..40 {
+            let page = new_texted()
+            // It keeps all changes, so a new `Styles` and `Texts` see each node.
+            let whole = breact.core.Tree.new()
+            let parents: Vec<u32> = [0]
+            let kinds: Vec<u8> = [VIEW]
+            let outs: Vec<bool> = [false]
+            for seq in 1u64..=60 {
+                let ops = Edits {}
+                for _ in 0..1 + random.below(3) { change_something(mut random, mut ops, mut parents, mut kinds, mut outs) }
+                page.commit(ops)
+                ops.apply_to(mut whole, seq)
+                let fresh = Texted { tree: whole, styles: Styles.new(1_000), texts: Texts.new() }
+                fresh.styles.update(fresh.tree)
+                fresh.texts.update(fresh.tree, fresh.styles)
+                let count = parents.len().to_u32() - 1
+                assert page.shown(count) == fresh.shown(count)
+                texts_seen += page.texts.kept.len()
+                whole = fresh.tree
+            }
+        }
+        assert texts_seen > 5_000
+    }
+}
+
+/// `parents`, `kinds` and `outs` are by index. A node is never deleted, but it can be taken out and put back.
+priv fn change_something(mut random: Dice, mut ops: Edits, mut parents: Vec<u32>, mut kinds: Vec<u8>, mut outs: Vec<bool>) {
+    let words: [str; 6] = ["ab", " cd", "ef gh ", " ", "", "i\u{5D0}\u{5D1} k"]
+    let count = parents.len()
+    let one = random.below(count)
+    let choice = random.below(12)
+    if one == 0 || (choice < 4 && count < 24) {
+        let kind = [VIEW, TEXT, TEXT, SPAN, SPAN][random.below(5)]
+        let parent = random.below(count)
+        while kinds[parent] == TEXT { parent = parents[parent].to_u64() }
+        ops.create(count.to_u32(), kind)
+        if kind == TEXT { ops.text(count.to_u32(), words[random.below(6)]) }
+        ops.place(breact.wire.OP_INSERT_BEFORE, parent.to_u32(), count.to_u32(), first_of(parents, outs, parent.to_u32(), random.below(2) == 0))
+        parents.push(parent.to_u32())
+        kinds.push(kind)
+        outs.push(false)
+    } else if choice < 6 && kinds[one] == TEXT {
+        ops.text(one.to_u32(), words[random.below(6)])
+    } else if choice < 7 {
+        // To the end or the start of its parent.
+        let before = first_of(parents, outs, parents[one], random.below(2) == 0)
+        if before != one.to_u32() && !outs[one] { ops.place(breact.wire.OP_MOVE_BEFORE, parents[one], one.to_u32(), before) }
+    } else if choice < 8 {
+        ops.hide(one.to_u32(), random.below(2) == 0)
+    } else if choice >= 10 {
+        if outs[one] {
+            ops.place(breact.wire.OP_INSERT_BEFORE, parents[one], one.to_u32(), first_of(parents, outs, parents[one], random.below(2) == 0))
+        } else {
+            ops.start(breact.wire.OP_REMOVE_CHILD, parents[one])
+            ops.id(one.to_u32())
+        }
+        outs[one] = !outs[one]
+    } else if kinds[one] != TEXT {
+        let styles: [(u16, breact.core.StyleValue); 13] = [
+            (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_FLEX)),
+            (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_BLOCK)),
+            (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_NONE)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.POSITION_ABSOLUTE)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.POSITION_FIXED)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Int32(2)),
+            (breact.wire.STYLE_PROP_FONT_SIZE, .MilliPx(20_000)),
+            (breact.wire.STYLE_PROP_WHITE_SPACE, .Enum(breact.style.WHITE_SPACE_PRE)),
+            (breact.wire.STYLE_PROP_TEXT_ALIGN, .Enum(breact.style.TEXT_ALIGN_CENTER)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Int32(1)),
+        ]
+        let item = styles[random.below(13)].clone()
+        ops.style(one.to_u32(), item.0, if random.below(3) == 0 { .None } else { .Some(item.1) })
+    }
+}
+
+/// Some child of a parent that is in it, or 0 for its end.
+priv fn first_of(parents: [u32], outs: [bool], parent: u32, at_end: bool) -> u32 {
+    if at_end { return 0 }
+    for i in 1..parents.len() { if parents[i] == parent && !outs[i] { return i.to_u32() } }
+    0
+}
+
+/// A font whose number is the scale.
+layer Scaled: breact.text.Shaper {
+    fn font(request: breact.text.FontRequest) -> u32 { request.scale }
+    fn span(font: u32) -> breact.text.Span { breact.text.Span { font, ascent: 0, descent: 0, space: 0, least_tab: 0, hyphen: 0, ellipsis: 0 } }
+    fn metrics(number: u32) -> breact.text.Metrics { breact.text.Metrics { ascent: 0, descent: 0 } }
+    fn shape(font: u32, text: str, is_right_to_left: bool, mut clusters: Vec<breact.text.Cluster>, mut glyphs: Vec<breact.text.ShapedGlyph>) {}
+}
+
+test "fonts are asked for with the scale of the screen" {
+    provide { Scaled } {
+        for scale in [1_000u32, 2_000] {
+            let texts = Texts.new()
+            assert span_in(mut texts, Styles.new(scale), TextStyle {}).font == scale
+        }
+    }
+}

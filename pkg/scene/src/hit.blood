@@ -38,6 +38,7 @@ pub fn covers(rect: Rect, radius: [i32; 4], x: i64, y: i64) -> bool {
     let (left, top) = (x - rect.x.to_i64(), y - rect.y.to_i64())
     let (right, bottom) = (rect.width.to_i64() - left, rect.height.to_i64() - top)
     if left < 0 || top < 0 || right <= 0 || bottom <= 0 { return false }
+    if radius[0] <= 0 && radius[1] <= 0 && radius[2] <= 0 && radius[3] <= 0 { return true }
     let r = fitted([radius[0].to_f64(), radius[1].to_f64(), radius[2].to_f64(), radius[3].to_f64()], rect.width.to_f64(), rect.height.to_f64())
     is_in_corner(r[0], left, top) && is_in_corner(r[1], right, top) && is_in_corner(r[2], right, bottom) && is_in_corner(r[3], left, bottom)
 }

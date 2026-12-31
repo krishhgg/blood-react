@@ -8,6 +8,7 @@ The native tree of one React root takes a whole commit or none of it. After ever
 - `tree-model` compares random commits, events, local edits and rebuilds with the reference model.
 - `tree-refusals` checks that only a live node owes an answer to an event, and that only a live input or text area takes a local edit.
 - `tree-rollback` checks that a rejected commit leaves the tree as it was and needs no memory to undo.
+- `tree-changes` checks that each changed position is noted once, none after a rejected commit, and all after a rebuild.
 - `tree-cost` measures commits that change one node in trees of 1,000, 10,000 and 100,000 nodes and commits that change up to 40,000 properties of one node, and takes a tree of 100,000 levels through a rejected commit and a deletion.
 - `tree-asan` runs the tests and the comparison under the address sanitizer.
 

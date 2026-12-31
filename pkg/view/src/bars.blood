@@ -1,0 +1,67 @@
+/// Moves what scrolls in a scene that is already there, and draws the scroll bars: as on the Mac, they lie
+/// over the content and only show while something scrolls.
+namespace breact.view
+
+const BAR_WIDTH: i32 = 7_000
+const BAR_GAP: i32 = 2_000
+const LEAST_BAR: i32 = 24_000
+
+/// Scrolls to an offset without a new scene. `sticky` boxes move along until there is one, and
+/// so do `fixed` ones in a group with an opacity.
+pub fn Scroller.move_to(mut scroller: Scroller, mut scene: breact.scene.Scene, x: i32, y: i32) {
+    let offset = (std.num.clamp(x, scroller.least.0, scroller.most.0), std.num.clamp(y, scroller.least.1, scroller.most.1))
+    scroller.offset = offset
+    scene.groups[scroller.group.to_u64()].x = stored(scroller.x.to_i64() - offset.0.to_i64())
+    scene.groups[scroller.group.to_u64()].y = stored(scroller.y.to_i64() - offset.1.to_i64())
+    if scroller.bars[0] is .Some(i) { set_rect(mut scene, i, bar_across(scroller)) }
+    if scroller.bars[1] is .Some(i) { set_rect(mut scene, i, bar_down(scroller)) }
+}
+
+priv fn set_rect(mut scene: breact.scene.Scene, item: u32, rect: breact.scene.Rect) {
+    if scene.items[item.to_u64()] is .Box(box) { scene.items[item.to_u64()] = .Box(breact.scene.Box { rect, ..box }) }
+}
+
+priv fn push_bars(scrolls: Scrolls, mut scroller: Scroller, mut scene: breact.scene.Scene) {
+    let alpha = scrolls.get(scroller.node).bars
+    if alpha == 0 { return }
+    let group = scene.groups[scroller.group.to_u64()].parent
+    if scroller.most.0 > scroller.least.0 {
+        scroller.bars[0] = .Some(scene.items.len().to_u32())
+        push_bar(mut scene, scroller.node, group, bar_across(scroller), alpha)
+    }
+    if scroller.most.1 > scroller.least.1 {
+        scroller.bars[1] = .Some(scene.items.len().to_u32())
+        push_bar(mut scene, scroller.node, group, bar_down(scroller), alpha)
+    }
+}
+
+priv fn push_bar(mut scene: breact.scene.Scene, node: breact.wire.NodeId, group: u32, rect: breact.scene.Rect, alpha: u8) {
+    let r = std.num.min(rect.width, rect.height) / 2
+    scene.items.push(.Box(breact.scene.Box { node, group, rect, radius: [r, r, r, r], fill: alpha.to_u32(), is_hit: false }))
+}
+
+priv fn bar_across(scroller: Scroller) -> breact.scene.Rect {
+    let window = scroller.window
+    let (start, length) = bar_on(window.width, corner(scroller), scroller.offset.0, scroller.least.0, scroller.most.0)
+    breact.scene.Rect { x: stored(window.x.to_i64() + start.to_i64()), y: stored(end_of(window.y, window.height) - (BAR_WIDTH + BAR_GAP).to_i64()), width: length, height: BAR_WIDTH }
+}
+
+priv fn bar_down(scroller: Scroller) -> breact.scene.Rect {
+    let window = scroller.window
+    let (start, length) = bar_on(window.height, corner(scroller), scroller.offset.1, scroller.least.1, scroller.most.1)
+    breact.scene.Rect { x: stored(end_of(window.x, window.width) - (BAR_WIDTH + BAR_GAP).to_i64()), y: stored(window.y.to_i64() + start.to_i64()), width: BAR_WIDTH, height: length }
+}
+
+/// Where two bars would meet, each leaves room for the other.
+priv fn corner(scroller: Scroller) -> i32 {
+    if scroller.most.0 > scroller.least.0 && scroller.most.1 > scroller.least.1 { BAR_WIDTH + BAR_GAP } else { 0 }
+}
+
+/// Where a bar starts and how long it is, on a side with this length.
+priv fn bar_on(side: i32, taken: i32, offset: i32, least: i32, most: i32) -> (i32, i32) {
+    let track = std.num.max(side - 2 * BAR_GAP - taken, 0).to_i64()
+    let way = most.to_i64() - least.to_i64()
+    let length = std.num.min(std.num.max(track * side.to_i64() / (side.to_i64() + way), LEAST_BAR.to_i64()), track)
+    let start = (track - length) * (offset.to_i64() - least.to_i64()) / std.num.max(way, 1)
+    (BAR_GAP + start.to_i32(), length.to_i32())
+}

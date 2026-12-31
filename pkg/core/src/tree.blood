@@ -6,10 +6,10 @@
 namespace breact.core
 
 /// The position of the root container.
-const ROOT: u32 = 0
+pub const ROOT: u32 = 0
 
 /// No sibling, no child, or the parent of a detached node.
-const NONE: u32 = 0xFFFF_FFFF
+pub const NONE: u32 = 0xFFFF_FFFF
 
 pub struct Tree {
     /// The container of the top nodes is first. An empty tree may have no slots at all.
@@ -18,12 +18,16 @@ pub struct Tree {
     priv positions: Map<u32, u32>
     priv high_water_index: u32
     priv pending_acks: Vec<PendingAck>
+    /// The positions whose slots have a `change`. There is always room for all of them.
+    priv changed: Vec<u32>
 }
 
 /// A slot and, while it is live, its node. A free slot keeps empty content.
 priv struct Slot {
     id: breact.wire.NodeId
     state: u8
+    /// What `tree_changes.blood` noted since the host last looked.
+    change: u8 = 0
     delete_commit_seq: u64 = 0
     parent: u32 = NONE
     first_child: u32 = NONE
@@ -61,15 +65,17 @@ priv struct StyleBinding {
     table_id: u32 = 0
 }
 
-priv struct StyleOverride {
-    prop_id: u16
-    value: StyleValue
+/// A value from `OP_SET_STYLE`. Nobody has checked whether the property takes it.
+pub struct StyleOverride {
+    pub prop_id: u16
+    pub value: StyleValue
 }
 
-priv enum StyleValue {
+pub enum StyleValue {
     MilliPx(i32)
     PercentMilli(i32)
     Enum(u32)
+    /// Red is in the lowest byte.
     ColorRgba8(u32)
     Float64(f64)
     Int32(i32)
@@ -100,13 +106,15 @@ pub struct PendingAck {
 }
 
 pub fn Tree.new() -> Tree {
-    Tree {
-        slots: [],
-        positions: Map.new(),
-        high_water_index: 0,
-        // The full size at once, so that recording a delivered event can't fail.
-        pending_acks: Vec.with_capacity(breact.wire.MAX_PENDING_EVENT_ACKS.to_u64()),
-    }
+    let tree = released_tree()
+    // The full size at once, so that recording a delivered event can't fail.
+    tree.pending_acks = Vec.with_capacity(breact.wire.MAX_PENDING_EVENT_ACKS.to_u64())
+    tree
+}
+
+/// A tree that holds no memory. It stands in for one that is lent or gone.
+priv fn released_tree() -> Tree {
+    Tree { slots: [], positions: Map.new(), high_water_index: 0, pending_acks: [], changed: [] }
 }
 
 /// Gives a tree without slots the container of its first nodes.
@@ -114,6 +122,7 @@ priv fn add_container(mut tree: Tree) {
     if !tree.slots.is_empty() { return }
     let container = empty_slot(breact.wire.NULL_NODE_ID, breact.wire.SLOT_STATE_LIVE)
     tree.slots.push(move container)
+    reserve_changes(mut tree)
 }
 
 /// Empties the tree for a new structural epoch. Only retired slots stay (spec §3.3).
@@ -128,6 +137,7 @@ pub fn Tree.clear_for_resync(mut tree: Tree) {
     tree.slots[0].first_child = NONE
     tree.slots[0].last_child = NONE
     tree.slots[0].child_count = 0
+    forget_changes(mut tree)
     tree.positions.clear()
     tree.high_water_index = 0
     for at in 1..tree.slots.len() {
@@ -140,10 +150,7 @@ pub fn Tree.clear_for_resync(mut tree: Tree) {
 
 /// Frees everything, without allocating. The tree is empty then, like a new one.
 priv fn release_tree(mut tree: Tree) {
-    tree.slots = []
-    tree.positions = Map.new()
-    tree.high_water_index = 0
-    tree.pending_acks = []
+    tree = released_tree()
 }
 
 /// Whether a live target asks to hold back the default action of an event. A null target can't.
@@ -181,6 +188,7 @@ pub fn Tree.record_local_edit(
     tree.slots[at.to_u64()].content.text = text.clone()
     tree.slots[at.to_u64()].content.edit.rev = edit_rev
     tree.slots[at.to_u64()].content.edit.selection = selection
+    note_change(mut tree, at, CHANGED_CONTENT)
     true
 }
 
@@ -205,6 +213,7 @@ priv fn empty_slot(id: breact.wire.NodeId, state: u8) -> Slot {
 priv fn add_slot(mut tree: Tree, id: breact.wire.NodeId, state: u8) -> u32 {
     let at = tree.slots.len().to_u32()
     tree.slots.push(empty_slot(id, state))
+    reserve_changes(mut tree)
     tree.positions.insert(id.index, at)
     tree.high_water_index = std.num.max(tree.high_water_index, id.index)
     at

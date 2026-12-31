@@ -1,17 +1,53 @@
 /// What layout and drawing read of a tree. So far only what little the checks need.
+///
+/// The functions that end in `_at` take a position. A node keeps its position until it is deleted or
+/// the tree is resynced, and the container of the top nodes is at `ROOT`.
 namespace breact.core
+
+/// All positions are below this, also those of nodes that are gone.
+pub fn Tree.position_count(tree: Tree) -> u64 { tree.slots.len() }
+
+/// `.None` if the node isn't live. The null node is the container.
+pub fn Tree.position(tree: Tree, node_id: breact.wire.NodeId) -> Option<u32> {
+    if tree.slots.is_empty() { return .None }
+    (try parent_position(tree, node_id)).ok()
+}
+
+pub fn Tree.id_at(tree: Tree, at: u32) -> breact.wire.NodeId { tree.slots[at.to_u64()].id }
+
+/// False for a node that is gone. A node that is only detached is live, and so is the container.
+pub fn Tree.is_live_at(tree: Tree, at: u32) -> bool { tree.slots[at.to_u64()].state == breact.wire.SLOT_STATE_LIVE }
+
+/// One of `breact.wire.NODE_KIND_*`, or 0 for the container.
+pub fn Tree.kind_at(tree: Tree, at: u32) -> u8 { tree.slots[at.to_u64()].content.kind }
+
+/// Sorted by property.
+pub fn Tree.style_at(tree: Tree, at: u32) -> view Vec<StyleOverride> { tree.slots[at.to_u64()].content.overrides }
+
+/// `NONE` for the container and for a node that is not in the tree.
+pub fn Tree.parent_at(tree: Tree, at: u32) -> u32 { tree.slots[at.to_u64()].parent }
+
+pub fn Tree.first_child_at(tree: Tree, at: u32) -> u32 { tree.slots[at.to_u64()].first_child }
+
+pub fn Tree.next_at(tree: Tree, at: u32) -> u32 { tree.slots[at.to_u64()].next }
+
+pub fn Tree.is_hidden_at(tree: Tree, at: u32) -> bool {
+    (tree.slots[at.to_u64()].content.flags & breact.wire.NODE_FLAG_HIDDEN) != 0
+}
+
+pub fn Tree.text_at(tree: Tree, at: u32) -> view str { tree.slots[at.to_u64()].content.text }
 
 /// `breact.wire.NULL_NODE_ID` stands for the root itself. `.None` also if the node isn't live.
 pub fn Tree.first_child(tree: Tree, parent: breact.wire.NodeId) -> Option<breact.wire.NodeId> {
     if tree.slots.is_empty() { return .None }
     let at = parent_position(tree, parent) catch { Refused { .. } => return .None }
-    id_at(tree, tree.slots[at.to_u64()].first_child)
+    live_id(tree, tree.slots[at.to_u64()].first_child)
 }
 
 /// The sibling after this node.
 pub fn Tree.next_sibling(tree: Tree, node_id: breact.wire.NodeId) -> Option<breact.wire.NodeId> {
     let at = live_position(tree, node_id) catch { Refused { .. } => return .None }
-    id_at(tree, tree.slots[at.to_u64()].next)
+    live_id(tree, tree.slots[at.to_u64()].next)
 }
 
 pub fn Tree.text(tree: Tree, node_id: breact.wire.NodeId) -> Option<str> {
@@ -19,6 +55,6 @@ pub fn Tree.text(tree: Tree, node_id: breact.wire.NodeId) -> Option<str> {
     .Some(tree.slots[at.to_u64()].content.text.clone())
 }
 
-priv fn id_at(tree: Tree, at: u32) -> Option<breact.wire.NodeId> {
+priv fn live_id(tree: Tree, at: u32) -> Option<breact.wire.NodeId> {
     if at == NONE { .None } else { .Some(tree.slots[at.to_u64()].id) }
 }

@@ -1,6 +1,6 @@
 # Scenes and painting
 
-A **scene** says what one frame shows, and what a pointer can hit. A **frame** is the same in device pixels, as tables for a renderer. Neither knows a style or a tree. Nothing makes scenes of a tree yet, and there is no renderer for a GPU yet.
+A **scene** says what one frame shows, and what a pointer can hit. A **frame** is the same in device pixels, as tables for a renderer. Neither knows a style or a tree. [`pkg/view`](view.md) makes the scene of a tree. There is no renderer for a GPU yet.
 
 ```text
 Scene (pkg/scene) ── Painter (pkg/paint) ──▶ Frame ── renderer ──▶ pixels

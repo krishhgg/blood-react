@@ -1,0 +1,193 @@
+/// The resolved style of each node of a tree: its own values, what it inherits, and initial values. Only nodes that
+/// changed are done again, and those that inherit something that changed.
+///
+/// So far a node has only the values that `OP_SET_STYLE` gives it. Style tables come later.
+namespace breact.view
+
+pub struct Styles {
+    /// By position in the tree.
+    priv nodes: Vec<Resolved> = []
+    /// Device pixels per CSS px, in thousandths.
+    priv scale: u32
+    /// The family lists that `TextStyle.families` numbers.
+    priv families: Vec<str> = []
+    priv numbers: Map<str, u32>
+    /// What changed since `clear_changes`. A position can come twice.
+    priv relaid: Vec<u32> = []
+    priv retexted: Vec<u32> = []
+    priv repaints: bool = false
+    /// Nodes that wait, only used in `update`.
+    priv work: Vec<u32> = []
+}
+
+/// The links are only used in `Styles.update`.
+priv struct Resolved {
+    layout: breact.layout.Style = breact.layout.Style {}
+    text: TextStyle = TextStyle {}
+    paint: Paint = Paint {}
+    /// Whether the rest belongs to the node that is here now.
+    is_known: bool = false
+    /// Whether a child ever took a value with `inherit` that is not inherited otherwise.
+    lends: bool = false
+    is_due: bool = false
+    is_linked: bool = false
+    /// The children that are due or have something due below them.
+    first_due: u32 = 0xFFFF_FFFF
+    next_due: u32 = 0xFFFF_FFFF
+}
+
+/// `scale` is the number of device pixels per CSS px, in thousandths.
+pub fn Styles.new(scale: u32) -> Styles {
+    assert scale > 0
+    let styles = Styles { scale, numbers: Map.new() }
+    let _ = number_of(mut styles, breact.style.INITIAL_FONT_FAMILY)
+    styles
+}
+
+/// The style for layout. Its `display` is `None` for a node that `OP_SET_HIDDEN` hides.
+pub fn Styles.layout(styles: Styles, at: u32) -> view breact.layout.Style { styles.nodes[at.to_u64()].layout }
+
+pub fn Styles.text(styles: Styles, at: u32) -> TextStyle { styles.nodes[at.to_u64()].text }
+
+pub fn Styles.paint(styles: Styles, at: u32) -> Paint { styles.nodes[at.to_u64()].paint }
+
+/// The value of `font-family` that `TextStyle.families` stands for.
+pub fn Styles.families(styles: Styles, number: u32) -> view str { styles.families[number.to_u64()] }
+
+/// Nodes whose style for layout is another one since `clear_changes`.
+pub fn Styles.relaid(styles: Styles) -> [u32] { styles.relaid.view_of() }
+
+/// Nodes whose texts are made in another way: by the `TextStyle` without its color, or by `max_lines`.
+pub fn Styles.retexted(styles: Styles) -> [u32] { styles.retexted.view_of() }
+
+/// Whether anything is another one, also a color.
+pub fn Styles.repaints(styles: Styles) -> bool { styles.repaints }
+
+pub fn Styles.clear_changes(mut styles: Styles) {
+    styles.relaid.clear()
+    styles.retexted.clear()
+    styles.repaints = false
+}
+
+/// Forgets all nodes, for a tree that is rebuilt after a resync.
+pub fn Styles.clear(mut styles: Styles) {
+    styles.nodes.clear()
+    styles.families.truncate(1)
+    styles.numbers.clear()
+    styles.numbers.insert(breact.style.INITIAL_FONT_FAMILY.clone(), 0)
+    styles.clear_changes()
+}
+
+/// Borders are whole device pixels, so another scale changes them. All nodes are done again.
+pub fn Styles.set_scale(mut styles: Styles, tree: breact.core.Tree, scale: u32) {
+    assert scale > 0
+    if scale == styles.scale { return }
+    styles.scale = scale
+    grow(mut styles, tree)
+    for i in 0..tree.position_count() { link(mut styles, tree, i.to_u32()) }
+    resolve_all(mut styles, tree)
+}
+
+/// Brings the styles up to date with the changes that the tree has noted, which stay in its list.
+pub fn Styles.update(mut styles: Styles, tree: breact.core.Tree) {
+    grow(mut styles, tree)
+    // The container of the top nodes is there from the start, so no change speaks of it.
+    if tree.position_count() > 0 && !styles.nodes[breact.core.ROOT.to_u64()].is_known { link(mut styles, tree, breact.core.ROOT) }
+    for at in tree.changed_positions() {
+        let change = tree.change_at(at)
+        if (change & breact.core.CHANGED_NODE) != 0 {
+            styles.nodes[at.to_u64()].is_known = false
+            styles.nodes[at.to_u64()].lends = false
+        }
+        // What was only taken out keeps its styles until it comes back.
+        let is_out = change == breact.core.CHANGED_PLACE && tree.parent_at(at) == breact.core.NONE
+        if (change & (255 ^ breact.core.CHANGED_CHILDREN)) != 0 && !is_out { link(mut styles, tree, at) }
+    }
+    resolve_all(mut styles, tree)
+}
+
+priv fn grow(mut styles: Styles, tree: breact.core.Tree) {
+    let (old, count) = (styles.nodes.len(), tree.position_count())
+    if old >= count { return }
+    styles.nodes.reserve(count - old)
+    for _ in old..count { styles.nodes.push(Resolved {}) }
+}
+
+/// Marks a node and puts each node above it on the list of its parent. A detached part has a top of its own.
+priv fn link(mut styles: Styles, tree: breact.core.Tree, at: u32) {
+    if !tree.is_live_at(at) { return }
+    styles.nodes[at.to_u64()].is_due = true
+    let below = at
+    while !styles.nodes[below.to_u64()].is_linked {
+        styles.nodes[below.to_u64()].is_linked = true
+        let parent = tree.parent_at(below)
+        if parent == breact.core.NONE {
+            styles.work.push(below)
+            return
+        }
+        styles.nodes[below.to_u64()].next_due = styles.nodes[parent.to_u64()].first_due
+        styles.nodes[parent.to_u64()].first_due = below
+        below = parent
+    }
+}
+
+/// Each node comes after its parent, and only once.
+priv fn resolve_all(mut styles: Styles, tree: breact.core.Tree) {
+    while (try styles.work.pop()).ok() is .Some(at) {
+        let i = at.to_u64()
+        let due = styles.nodes[i].first_due
+        styles.nodes[i].first_due = breact.core.NONE
+        styles.nodes[i].is_linked = false
+        if styles.nodes[i].is_due && resolve(mut styles, tree, at) {
+            let child = tree.first_child_at(at)
+            while child != breact.core.NONE {
+                styles.nodes[child.to_u64()].is_due = true
+                styles.work.push(child)
+                child = tree.next_at(child)
+            }
+        } else {
+            while due != breact.core.NONE {
+                styles.work.push(due)
+                due = styles.nodes[due.to_u64()].next_due
+            }
+        }
+        styles.nodes[i].is_due = false
+    }
+}
+
+/// Returns whether the children have to be done again too.
+priv fn resolve(mut styles: Styles, tree: breact.core.Tree, at: u32) -> bool {
+    let i = at.to_u64()
+    let parent = tree.parent_at(at)
+    let new = resolved(mut styles, tree, at, parent)
+    if parent != breact.core.NONE && new.borrows { styles.nodes[parent.to_u64()].lends = true }
+    let old = styles.nodes[i]
+    let is_new = !old.is_known
+    let relays = is_new || old.layout != new.layout || old.paint.is_inline != new.paint.is_inline
+    let retexts = is_new || TextStyle { color: 0, ..old.text } != TextStyle { color: 0, ..new.text } || old.paint.max_lines != new.paint.max_lines
+    let recolors = is_new || old.text.color != new.text.color || old.paint != new.paint
+    if !relays && !retexts && !recolors { return false }
+    let passes_on = is_new || old.lends || retexts || recolors && (old.text.color != new.text.color || inherits_other(old.paint, new.paint))
+    styles.nodes[i].layout = move new.layout
+    styles.nodes[i].text = new.text
+    styles.nodes[i].paint = new.paint
+    styles.nodes[i].is_known = true
+    if relays { styles.relaid.push(at) }
+    if retexts { styles.retexted.push(at) }
+    styles.repaints = true
+    passes_on
+}
+
+/// Whether a value that children inherit is another one.
+priv fn inherits_other(old: Paint, new: Paint) -> bool {
+    old.is_visible != new.is_visible || old.is_hit != new.is_hit || old.cursor != new.cursor
+}
+
+/// The number of a family list.
+priv fn number_of(mut styles: Styles, families: str) -> u32 {
+    if styles.numbers.get_cloned(families) is .Some(number) { return number }
+    let number = styles.families.len().to_u32()
+    styles.numbers.insert(families.clone(), number)
+    styles.families.push(families.clone())
+    number
+}

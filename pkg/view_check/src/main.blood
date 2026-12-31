@@ -1,0 +1,118 @@
+/// Test program: says for each page on standard input which boxes lie under the points of a grid, one line
+/// for each page. `scripts/compare-scene.mjs` compares them with `elementsFromPoint` in Chromium.
+namespace breact.view_check
+
+const WIDTH: i32 = 400
+const HEIGHT: i32 = 300
+const STEP: i32 = 20
+const START: i32 = 7
+
+/// Pages end with an empty line.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    for text in input.split("\n\n") {
+        if !text.is_empty() { std.sys.Stdio.write_out("${check_page(text)}\n")? }
+    }
+    0
+}
+
+/// The boxes under all points, or what is wrong with them.
+priv fn check_page(text: str) -> str {
+    let page = read_page(text)
+    let layout = breact.layout.Layout.new()
+    let progress = layout.run(mut page, WIDTH * 1000, HEIGHT * 1000)
+    assert progress == .Done
+    let maker = breact.view.Maker.new()
+    let scene = maker.scene(mut page, scrolls_of(page), layout, WIDTH * 1000, HEIGHT * 1000)
+    let found = under_all_points(scene)
+    let wrong = check_moves(mut page, layout, mut maker, mut scene)
+    if wrong.is_empty() { found } else { "wrong: $wrong" }
+}
+
+priv fn under_all_points(scene: breact.scene.Scene) -> str {
+    let out = ""
+    let y = START
+    while y < HEIGHT {
+        let x = START
+        while x < WIDTH {
+            if !out.is_empty() { out.push(" ") }
+            out.push(under_pixel(scene, x * 1000, y * 1000))
+            x += STEP
+        }
+        y += STEP
+    }
+    out
+}
+
+/// `?` if a round edge goes through the pixel. Browsers do not agree on those.
+priv fn under_pixel(scene: breact.scene.Scene, x: i32, y: i32) -> str {
+    let under = under_point(scene, x, y)
+    let top = if scene.hit(x, y) is .Some(i) { node_of(scene, i) } else { 0 }
+    assert top == if under.is_empty() { 0 } else { under[0] }
+    for corner in [(1000i32, 0i32), (0, 1000), (1000, 1000)] {
+        if under_point(scene, x + corner.0, y + corner.1) != under { return "?" }
+    }
+    if under.is_empty() { return "-" }
+    let out = ""
+    for index in under { out.push(if out.is_empty() { "$index" } else { ".$index" }) }
+    out
+}
+
+priv fn node_of(scene: breact.scene.Scene, item: u64) -> u32 {
+    if scene.items[item] is .Box(box) { box.node.index } else { 0 }
+}
+
+/// The slow way: for each box, goes through all groups around it. From the front to the back.
+priv fn under_point(scene: breact.scene.Scene, x: i32, y: i32) -> Vec<u32> {
+    let found: Vec<u32> = []
+    for i in 0..scene.items.len() {
+        let .Box(box) = scene.items[scene.items.len() - 1 - i] else { continue }
+        if box.is_hit && is_seen(scene, box.group, x, y) && holds(scene, box.group, box.rect, box.radius, x, y) { found.push(box.node.index) }
+    }
+    found
+}
+
+/// Whether no group from this one to the window cuts the point off.
+priv fn is_seen(scene: breact.scene.Scene, group: u32, x: i32, y: i32) -> bool {
+    let at = group
+    while at != 0 {
+        let each = scene.groups[at.to_u64()]
+        if each.clip is .Some(clip) {
+            if !holds(scene, each.parent, clip.rect, clip.radius, x, y) { return false }
+        }
+        at = each.parent
+    }
+    true
+}
+
+priv fn holds(scene: breact.scene.Scene, group: u32, rect: breact.scene.Rect, radius: [i32; 4], x: i32, y: i32) -> bool {
+    let origin = scene.origin(group)
+    breact.scene.covers(rect, radius, x.to_i64() - origin.0, y.to_i64() - origin.1)
+}
+
+priv fn is_faded(page: Page, node: Node) -> bool {
+    let above = node.parent
+    while above != NONE {
+        if page.nodes[above.to_u64()].paint.opacity < 1.0 { return true }
+        above = page.nodes[above.to_u64()].parent
+    }
+    false
+}
+
+/// A scene that is moved must show the same as a new one, as far as its margin goes.
+priv fn check_moves(mut page: Page, layout: breact.layout.Layout, mut maker: breact.view.Maker, mut scene: breact.scene.Scene) -> str {
+    for node in page.nodes {
+        if node.style.position is .Sticky || node.style.position is .Fixed && is_faded(page, node) { return "" }
+    }
+    let scrollers = maker.scrollers.clone()
+    let by = breact.view.MARGIN
+    for scroller in mut scrollers {
+        // To the end across, and halfway down.
+        let half = scroller.least.1 + (scroller.most.1 - scroller.least.1) / 2
+        scroller.move_to(mut scene, scroller.offset.0 + by, std.num.clamp(half, scroller.offset.1 - by, scroller.offset.1 + by))
+        let (x, y) = scroller.offset
+        page.nodes[scroller.at.to_u64()].scroll = breact.view.Scroll { x, y }
+    }
+    let fresh = maker.scene(mut page, scrolls_of(page), layout, WIDTH * 1000, HEIGHT * 1000)
+    if under_all_points(scene) == under_all_points(fresh) { "" } else { "a scene that was moved" }
+}
