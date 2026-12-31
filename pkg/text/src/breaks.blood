@@ -31,6 +31,8 @@ priv struct Before {
 /// Moves over the character at `at`. Returns whether a line may start there.
 priv fn allows_line(mut before: Before, text: str, at: u64, char: std.text.Decoded, properties: Properties) -> bool {
     let class = line_class(properties)
+    // As in Chromium, a carriage return after a space or a tab belongs to it.
+    if class == LINE_CR && (before.last.char == 32 || before.last.char == 9) { return false }
     let raw: u32 = char.c
     let is_mark = (class == LINE_CM || class == LINE_ZWJ) && can_carry(before.last.class)
     let allows = !is_mark && can_break(before, text, at + char.len, unit_of(char.c, properties))
@@ -92,13 +94,13 @@ priv fn can_break(before: Before, text: str, end: u64, next: Unit) -> bool {
     let last = before.last
     if last.class == NOTHING || next.class == LINE_SP { return false }
     if last.class == LINE_SP { return true }
-    if is_separator(last.char) { return true }
+    if is_separator(last.char) { return !is_control_space(next.char) }
     if is_line_end(last.class) || is_line_end(next.class) || next.class == LINE_ZW { return false }
     if last.class == LINE_ZW { return true }
     if before.is_joiner { return false }
     if is_ascii(before.char) && is_ascii(next.char) { return can_break_ascii(before, next.char) }
     if is_glued(last, next) { return false }
-    if is_quote(last) || is_quote(next) || next.class == LINE_IS { return can_break_at_quote(before, text, end, next) }
+    if next.class == LINE_IS || ((is_quote(last) || is_quote(next)) && !can_break_at_quote(before, text, end, next)) { return false }
     if last.class == LINE_CB || next.class == LINE_CB { return true }
     if is_hyphen(last) && is_letter(next) && (is_open_edge(before.second_last) || before.second_last.class == LINE_CB || before.second_last.class == LINE_GL) { return false }
     if next.class == LINE_BA || is_hyphen(next) || next.class == LINE_NS || last.class == LINE_BB || next.class == LINE_IN { return false }
@@ -111,6 +113,9 @@ priv fn can_break(before: Before, text: str, end: u64, next: Unit) -> bool {
 
 /// Characters of Unicode that end a line or a paragraph. In CSS they end none, but a line may end after them.
 priv fn is_separator(char: u32) -> bool { char == 0x85 || char == 0x2028 || char == 0x2029 }
+
+/// A vertical tab, a form feed or a carriage return.
+priv fn is_control_space(char: u32) -> bool { char >= 11 && char <= 13 }
 
 priv fn is_ascii(char: u32) -> bool { char > 32 && char < 127 }
 
@@ -146,10 +151,9 @@ priv fn is_glued(last: Unit, next: Unit) -> bool {
     (is_closing(last) && next.class == LINE_NS) || (last.class == LINE_B2 && next.class == LINE_B2)
 }
 
-/// LB15 and LB19: around quotation marks. LB15d: before a comma.
+/// LB15 and LB19: around quotation marks.
 priv fn can_break_at_quote(before: Before, text: str, end: u64, next: Unit) -> bool {
     let (last, second) = (before.last, before.second_last)
-    if next.class == LINE_IS { return false }
     if last.class == LINE_QU_PI && (is_open_edge(second) || second.class == LINE_OP || is_quote(second) || second.class == LINE_GL) { return false }
     let (after, _) = unit_after(text, end)
     if next.class == LINE_QU_PF && ends_quote(after) { return false }

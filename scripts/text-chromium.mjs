@@ -43,8 +43,11 @@ export function recordedCases() {
   return [...loadCases(), ...SEEDS.map((seed) => ({ name: `random ${seed}`, ...randomCase(seed) }))];
 }
 
-/** Changes with the texts, their styles and what the page does with them. */
-export const questionsHash = (cases) => createHash('sha256').update(JSON.stringify(cases.map(questionOf)) + ask).digest('hex').slice(0, 16);
+/** Changes with the texts, their styles, the fonts and what the page does with them. */
+export function questionsHash(cases) {
+  const fonts = FONTS.map(([name, , hash, override]) => [name, hash, override]);
+  return createHash('sha256').update(JSON.stringify([fonts, cases.map(questionOf)]) + ask).digest('hex').slice(0, 16);
+}
 
 export function loadRecord() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, RECORD_PATH), 'utf8'));
@@ -350,6 +353,11 @@ function main() {
     return;
   }
   const recorded = loadRecord();
+  if (recorded.questions !== record.questions) {
+    console.error('FAIL: the page asks something else than for the record; run scripts/text-chromium.mjs');
+    process.exitCode = 1;
+    return;
+  }
   const wrong = record.texts.filter((text, i) => JSON.stringify(text) !== JSON.stringify(recorded.texts[i]));
   if (wrong.length > 0 || recorded.texts.length !== cases.length) {
     console.error(`FAIL: ${browser} and the record of ${recorded.browser} disagree on ${wrong.map(({ name }) => name).join(', ')}`);

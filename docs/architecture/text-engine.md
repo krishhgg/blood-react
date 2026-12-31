@@ -31,7 +31,7 @@ A **span** brings what the shaper knows of its font: ascent, descent and line ga
 **White space** follows CSS Text 4.1. Spaces collapse across spans, and a space belongs to the span in which it starts. Two choices where the draft leaves one or browsers agree against it:
 
 - A line end between two CJK characters stays a space, as in Chromium. Firefox removes it.
-- `\r` is white space. In `pre` it has no width, and ends a line only together with the `\n` after it.
+- `\r` is white space. In `pre` it has no width, and ends a line only together with the `\n` after it. After a space or a tab it belongs to them, so in `pre-wrap` a line can end after it.
 
 At the end of a line, white space that collapses is dropped. In `pre-wrap` it hangs: it does not count for the smallest width, and moves the line only before a line end. With `break-spaces` it takes room and wraps.
 
@@ -44,23 +44,23 @@ At the end of a line, white space that collapses is dropped. In `pre-wrap` it ha
 Other choices:
 
 - **Soft hyphen:** A line can end there only if the hyphen has room too. If not, it ends earlier. White space may stand between the two: `ab\u00AD cd` shows the hyphen too, but not with `break-spaces`. A soft hyphen at the end of a text shows none. Chromium still counts one for the smallest and the largest width there, and we don't.
-- **The separators** U+2028, U+2029 and U+0085 end no line, but a line may end after them. A line never ends beside a vertical tab or a form feed.
+- **The separators** U+2028, U+2029 and U+0085 end no line, but a line may end after them. A line never ends between one of them or a letter and a vertical tab, a form feed or a line end. After white space it may end before a vertical tab or a form feed, as in Chromium. Several of these in a row are not exact: in `pre-wrap`, Chromium counts a form feed between white space as white space, and we don't.
 - **Tabs** go to the next multiple of 8 spaces. If less than half a `0` is left, they take the one after. That is the draft, Firefox and Chromium 161. Chromium 159 takes half a space. A tab at the end of a line hangs. At the end of a text that is centered or at the right, Chromium 159 leaves the white space out of the width of the line if the tab starts outside of the box, and counts it otherwise. We always count it, so such a line can start further left than in Chromium.
 - **The ideographic space** hangs at the end of a line, as in the draft and Firefox. In Chromium it takes room. It is never dropped, and it counts for the smallest and the largest width, as in both browsers.
 - **Other wide spaces**, such as U+2003, take room at the end of a line. The draft lets them hang, but neither browser does.
 - **Long words** stick out. The contract has no `overflow-wrap`, and without it that is what CSS asks for. A `TextArea` [cuts them](#text-fields).
 
-**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads three arrays.
+**Clusters** follow [UAX 29](https://www.unicode.org/reports/tr29/). A line never ends inside of one. All this and the directions below need 23,316 bytes of tables for 205 kinds of characters, in three levels. A lookup reads four arrays: one for each level, and the kinds.
 
 **Checked against data:** `LineBreakTest.txt` has 19,338 strings. 3,173 of them have a control character (general category Cc), which CSS treats in its own way. Of the others, 504 have a letter of a script that needs a dictionary (class SA without marks). The 15,661 that are left were broken with `pre-wrap` in a box without width, and 15,524 break as in Chromium 159, if a cluster is never cut. In 122 of the 137 others there is an ideographic space after a space or a mark, where Chromium does not end a line. The rest have a mark after a zero width space or an ideographic space, or `£(`.
 
 ### Heights
 
-A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. So does a span of which nothing is left, such as an empty one or a line end that collapsed: it is on the line of what stands before it, or after a line end in the text on the next line, as in Chromium. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
+A line is as high as the highest span in it, and at least as high as the text itself. All spans around a fragment count, also an outer one without letters there. So does a span of which nothing is left, such as an empty one or a line end that collapsed: it is on the line of what stands before it, or after a line end in the text on the next line, as in Chromium. A span that starts inside of a cluster, such as one with only a mark, counts for the line of that cluster too. What `line-height` adds is halved, and the upper half is rounded down to whole px, as in Chromium.
 
 **Other fonts:** With `line-height: normal`, each font that a line uses counts, as in Chromium and Firefox: `abc` in DejaVu Sans at 16px is 19 px high, and 24 px with `日本` from Noto Sans CJK beside it. The first font of a span always counts. With a `line-height` in px only the first one does. The line gap of another font counts as in Chromium, but not in Firefox. The font of an ellipsis or a hyphen does not count.
 
-A text without letters has no lines and no height. A line end at the end of the text does not start another line. Both are so in browsers, but wire V1 §8.6 says otherwise, see [proposals](#proposals).
+A text of which the white-space rules leave nothing has no lines and no height. White space that `pre` keeps does make lines. A line end at the end of the text does not start another line. Both are so in browsers, but wire V1 §8.6 says otherwise, see [proposals](#proposals).
 
 ## Spans, fallback, emoji
 
@@ -85,7 +85,7 @@ White space at the end of a line follows the base direction, so it is at the rig
 `lines(width, max_lines)` stops after that many lines and says if there were more. Then the last one ends in an ellipsis, whatever `text-overflow` says. With `text-overflow: ellipsis`, so does each line that is too long. Only `fragments` knows of that, so layout needs `max-lines` alone.
 
 - What does not fit beside the ellipsis goes, from the right, in either direction of the text. The ellipsis follows what is left.
-- The first character always stays. A ligature stays whole, and the hyphen of a soft hyphen goes first.
+- The first character always stays. A ligature stays whole, and the hyphen of a soft hyphen goes before the letters beside it. From right to left it is at the left, so there it stays, even without its letters. Chromium does the same.
 - The ellipsis has the font of the text itself, without `letter-spacing`, and changes no height.
 - White space that hangs does not make a line too long.
 - Carets and selections stay where they are without an ellipsis, as in Chromium.
@@ -111,7 +111,7 @@ Nothing else has to change in layout. A text without lines answers with 0 for al
 
 A shaper that sees single words cannot kern a letter with a space. In 81 comparisons with real fonts this changed no width. Firefox does the same, and shapes whole runs only for fonts that have rules for the space. That exception is open.
 
-**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, and that is fast enough: 0.62 ms for 10,000 characters, and 0.65 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
+**One keystroke** makes a new `Content` and a new `Paragraph`, and shapes one word. All but the shaping is linear in the text, except for thousands of soft hyphens between letters without a width, and that is fast enough: 0.62 ms for 10,000 characters, and 0.65 ms with 1,000 spans. That is less than 4% of a frame at 60 Hz. An incremental version would save half a millisecond and need a second way to every result.
 
 ## Carets and selection
 
@@ -134,24 +134,30 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 [`Editor`](../../pkg/text/src/editor.blood) is the state of an `Input` or a `TextArea`: the text, the selection, what an input method composes, and what can be undone. [`FieldLayout`](../../pkg/text/src/field.blood) is its text on the screen. Neither knows a window or a clipboard. An `Input` is a text with `pre`, and a `TextArea` one with `pre-wrap`. An empty text and one that ends with a line end get a zero width space, so that the caret has a line to stand on.
 
-**Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
+**Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters and never inside of a ligature. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
 
-The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 792 cases with 3,546 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 520 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 13 cases differ from both, and the script names them with a reason.
+The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 912 cases with 3,924 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 553 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 19 cases differ from both, and the script names them with a reason.
 
 - **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge, but down goes on below the start of the selection.
-- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger: Shift+Cmd+Left and then Shift+Cmd+Right select the line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
-- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column.
-- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. By words they follow the text.
+- **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger, also over several lines: Shift+Cmd+Left and then Shift+Cmd+Right select the line. That is TextKit 1's rule, and Chromium's on the Mac. TextKit 2 can make it smaller. A selection that ends after a line end is at the end of that line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
+- **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column, also when a selection ends or there is no line to go to.
+- **A caret never stands inside of a character.** One that is set there goes to its start. An edit can join what stands around it, as when a letter is typed before a mark or what stood between two halves of a flag is deleted. The caret is then before the new character.
+- **The system can name a part of the text** that a new one takes the place of, as when it corrects a word. Such a part is taken as it is, also if it starts or ends inside of a character, as the Mac does, because an input method can change a part of one. The caret still goes to an edge. If it was at another place, it stays with its text.
+- **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. With shift, the first step takes the letter that is passed. The next ones stay in its direction, and where they leave a part that runs the other way, the whole part is selected. So a selection never jumps back. By words they follow the text.
 - **Deleting** to the end of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines. Deleting to the start then does nothing. Symbols such as `=` are words when they are deleted, but not when the caret moves.
-- **A double click** selects a word, a triple click a paragraph with its line end. Dragging then goes on by words or paragraphs.
-- **Undo:** What is typed at one place is one step: letters, line ends, what is composed, and what backspace takes back. A step ends when something is typed at another place, or when a word or a selection is deleted or replaced, or a text is pasted. Each character that is deleted forward is a step. There are at most 1,000 steps and 16 MB of text.
+- **A double click** selects the word under the pointer, a triple click a paragraph with its line end. The caret is then on the next line. Dragging then goes on by words or paragraphs.
+- **Undo:** What is typed at one place is one step: letters, line ends, what is composed, and what backspace takes back. A step ends when something is typed at another place, after undo and redo, or when a word or a selection is deleted or replaced, or a text is pasted. Each character that is deleted forward is a step. There are at most 1,000 steps and 16 MB of text.
 
 **React's value wins.** `set_text` does nothing if the text is the same, so what is typed is shown at once and stays. Another value takes its place, the caret goes to the end as in browsers, and nothing can be undone. A line end becomes `\n`. An `Input` drops line ends in a value, and makes spaces of those that are pasted.
 
 Different from the Mac on purpose:
 
 - Words of Chinese and Japanese are single ideographs, because their words need a dictionary.
-- Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps.
+- Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps or stands still.
+- A motion to an edge never makes a selection smaller, and the end that it moved goes on. After it, TextKit 1 can move the other end. Shift+Down from the end of a wrapped line goes on by one line, and in TextKit 2 by two.
+- When a selection by words shrinks to nothing, the next motion goes on from there. TextKit 2 does not stop there, and TextKit 1 still knows the other end.
+- A double click within half a letter of the outer edge of a line from the right selects the word there. TextKit 1 selects the one at the other end of the line, and TextKit 2 both. No case has that, because the record has no clicks.
+- A selection takes whole characters at both ends. On the Mac, one that starts at the edge of a character can end inside of one, and typing then takes that apart.
 - A motion ends a composition. The keys that move in it go to the input method.
 - Undo gives back the caret as it was before a character was deleted forward. The Mac puts it after the character.
 
@@ -218,17 +224,17 @@ Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20
 
 ## The oracle
 
-[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 141 cases and 300 random texts with 4,008 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. Offsets with `line-height: normal` and the lines of selections were added later, and agree in 2,700 more texts with 159 and 1,800 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`. The record keeps a hash of what the page asks, so a page that asks something else needs a new record.
+[`text-chromium.mjs`](../../scripts/text-chromium.mjs) asks Chromium for the advances of each cluster, the lines, heights, widths and offsets at points, the boxes of selected parts and where a line is cut. [`compare-text.mjs`](../../scripts/compare-text.mjs) gives `pkg/text` the same advances, so only our rules are compared. The record has 150 cases and 300 random texts with 4,055 lines. They agree within 0.1 px and 1/10,000 of the width, and 1/64 px more for each part after the sixth, because Chromium rounds each part up. 12,000 more random texts agree with Chromium 159, and 6,000 with 161. Offsets with `line-height: normal` and the lines of selections were added later, and agree in 2,700 more texts with 159 and 1,800 with 161. After a check of offsets at the start of a text was made stricter, 7,000 new texts agreed with 159 and 8,000 with 161. CI uses the record. The page finds out which font a character has by the height of a line with only this character. A third of the random texts has `line-height: normal`. The record keeps a hash of what the page asks and of the fonts, so a page that asks something else needs a new record.
 
 **What it leaves out.** Lines, heights and widths are compared in all texts but those of the first two rows.
 
 | Left out | Why |
 | --- | --- |
-| texts where up to 6/64 px more or less space gives Chromium's answer (23 of the 18,000) | a line or a tab exactly fits, and Chromium rounds each part |
+| texts where up to 6/64 px more or less space gives Chromium's answer (23 of the first 18,000) | a line or a tab exactly fits, and Chromium rounds each part |
 | the smallest width, if a hyphen starts a span, or if a text from right to left has one anywhere | in `waffle<span>-1</span>` Chromium's lines can break after the hyphen, but its smallest width does not count that. Ours does, as CSS asks |
 | offsets within 0.7 px of the next one | Chromium seems to round the ends of parts to whole px |
 | offsets in texts with spans, or with letters higher than the line | letters reach into other lines, and Chromium takes the one drawn last |
-| `break-spaces`, right to left, more than one line: offsets, selections, ellipses | the side of the last space seems to depend on what comes next. We keep its direction, as Firefox does |
+| `break-spaces`, right to left, more than one line, also if `max-lines` hides it: offsets, selections, ellipses | the side of the last space seems to depend on what comes next. We keep its direction, as Firefox does |
 | `pre-wrap`, right to left: offsets but on the last line, selections that start or end between two spaces | Chromium has the order of spaces that stick out the other way around |
 | selections beside a soft hyphen; right to left, in all of the text | Chromium gives the box of the hyphen to characters near it |
 | soft hyphens in texts that can end in an ellipsis, and ligatures there | Chromium does not say where the hyphen is, or which letters are one |
@@ -236,6 +242,7 @@ Text adds 100,381 bytes to the normal build: about 41,000 of code of its own, 20
 | the ellipsis of `max-lines` in a line that does not start at the left | Chromium's sticks out, see [above](#ellipsis) |
 | `pre-wrap`: tabs in centered lines and in lines to the right, which the random texts do not have | Chromium moves a line whose white space with a tab sticks out. Firefox and the draft do not |
 | offsets inside of a Devanagari syllable | Chromium can put a caret there, and for UAX 29 it is one character |
+| an ellipsis in a line that has room, if the line and the space dropped after it are as wide as the box within 2/64 px | Chromium cuts such a line. With 1/64 px more or less space it does not |
 | an ellipsis that fits after the whole line | nothing is cut then, so the page cannot see it |
 | the ideographic space where it has no room | in Chromium it does not hang |
 | the font of a hyphen, if it is another one than the first | no recorded text has one. A page of its own showed that it changes no height |

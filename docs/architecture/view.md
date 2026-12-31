@@ -30,15 +30,16 @@ After a resync, or with another font or scale, nothing is kept.
 
 ## Texts
 
-As in CSS, neighbours that are strings or inline spans are one text ([`text_nodes.blood`](../../pkg/view/src/text_nodes.blood)). Its first node stands for it in layout, and the others are no boxes. In a flex or grid container a span is a box with a text of its own. All texts are shaped before layout asks, so none is pending. An `Input` or a `TextArea` has the size of an empty field in its font, whatever is typed.
+As in CSS, neighbours that are strings or inline spans are one text ([`text_nodes.blood`](../../pkg/view/src/text_nodes.blood)). Its first node stands for it in layout, and the others are no boxes. A span with a box in it that is displayed, at any depth, is a block itself. Such a box can also be another span, with `display: block` or out of the flow. In a flex or grid container a span is a box with a text of its own. All texts are shaped before layout asks, so none is pending. An `Input` or a `TextArea` has the size of an empty field in its font, whatever is typed.
 
 ## Scene
 
 [`Maker`](../../pkg/view/src/scene.blood) goes over the tree once and finds where each box is, what cuts it off and in which list it is painted. A [second walk](../../pkg/view/src/paint_order.blood) goes over the lists in the order of [CSS 2, appendix E](https://drafts.csswg.org/css2/#elaborate-stacking-contexts). Neither recurses, so a deep tree is no problem.
 
 - **What is far away** is left out with all that is in it. Around the visible part of a scroller the scene has a margin of 300 px, so it can be moved without a new one.
-- **Scrolling** changes the origin of one group ([`bars.blood`](../../pkg/view/src/bars.blood)). `sticky` boxes move along until the next scene.
-- **Scroll bars** lie over the content, as on the Mac.
+- **Scrolling** changes the origin of one group ([`bars.blood`](../../pkg/view/src/bars.blood)). `sticky` boxes move along until the next scene, and so do `fixed` ones in a group with an opacity.
+- **Scroll bars** lie over the content, as on the Mac. They come right after the last thing that their box cuts off, as in Chromium, so what covers the box covers them too. So does what is in the box in the tree but not cut off by it, such as a `fixed` box, if it is painted later. Those of the page are over all.
+- **Under a point** are boxes only. A text has a clear box for each of its parts, so a pointer finds the string there, and goes through a string that can't be hit.
 
 ## Measuring
 
@@ -85,8 +86,8 @@ The caret, the selection and the line below a composition have the places and si
 
 ## The checks
 
-- **Styles, texts and boxes** are changed by random commits, and must be the ones that the same tree gives from nothing. The lists of what changed must name exactly that.
-- **[`compare-scene.mjs`](../../scripts/compare-scene.mjs)** makes random pages with positioned boxes, `z-index`, opacity, `overflow`, scrolling and `sticky`, and asks which boxes are under 300 points, in their order. The answers must be the ones of Chromium's `elementsFromPoint`. 60 pages are recorded, so CI needs no browser.
+- **Styles, texts, boxes and scenes** are changed by random commits, and must be the ones that the same tree gives from nothing. In half of the runs most nodes are spans in spans. The lists of what changed must name exactly that.
+- **[`compare-scene.mjs`](../../scripts/compare-scene.mjs)** makes random pages with positioned boxes, `z-index`, opacity, `overflow`, scrolling and `sticky`, and asks which boxes are under 300 points, in their order. The answers must be the ones of Chromium's `elementsFromPoint`. Of a box with lines in it only the presence is compared, because Chromium names it where one of its lines is. 60 pages are recorded, so CI needs no browser.
 - **Fixed cases** in [`pkg/view_check`](../../pkg/view_check/src/made_tests.blood) check what a point can't tell: where the content of a text is, groups, radii, scroll bars and what is left out.
 - **Input** is checked on a real lane without JavaScript: the tests commit, draw, give input, and read what JavaScript would get, also with a lane that is full.
 
@@ -96,6 +97,8 @@ The caret, the selection and the line below a composition have the places and si
 - **Inline spans** have no background, border or padding of their own, and no boxes or pictures between their letters.
 - **A box in a group with an opacity,** whose containing block is outside of it, is cut off by a scroller between the two. In CSS it is not. `compare-scene.mjs` leaves such pages out.
 - **Round corners are circles.** A percentage of a box that is not square takes the shorter side. If only one axis clips, the clip has no round corners.
+- **Where a box scrolls on one axis and clips on the other,** a row takes its bottom edge as baseline. In Chromium only a box that scrolls down does that. For `sticky` boxes in it, see the [layout engine](layout-engine.md#sticky-boxes).
+- **An empty `relative` box** counts for how far one can scroll only where it is moved to. In Chromium its place without the insets counts too.
 - **Images** are empty boxes.
 - **`order`** for flex items is not in the wire format.
 - **A box that is entirely left of the page** still counts for how far one can scroll down.

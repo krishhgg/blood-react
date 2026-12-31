@@ -8,7 +8,8 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-inherit` checks what children take: lengths from percentages, `line-height` as a number, `currentcolor`, `visibility` and the cursor.
 - `view-changes` applies random commits, compares every style with one from nothing, and expects exactly the nodes that changed to be reported.
 - `view-layout` checks boxes, texts and text fields of small trees in px, also after another size, font or scale and after a resync.
-- `view-layout-changes` applies random commits and sizes, and compares every measure with one of a layout from nothing.
+- `view-texts` finds the texts among strings, spans and boxes, also after a text changed while it was out of the tree.
+- `view-layout-changes` applies random commits and sizes, also to spans in spans, and compares every measure and the scene with those of a layout from nothing.
 - `view-pointer` sends moves, enter and leave, down and up to the node under the pointer, keeps moves with the pressed node or what is left around it while a button is down, and sets the cursor.
 - `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away, is disabled or is hidden. Tab goes on from there, and scrolls to what gets the focus.
 - `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one. A paste that waits behind a cut gets what was cut.

@@ -16,16 +16,9 @@ const NO_WORD_CLASS: u16 = 31
 
 /// The word, the run of spaces or the single character around `at`. At the end of the text, the last one.
 pub fn word_around(text: str, at: u64) -> (u64, u64) {
-    let from = 0u64
-    // Nothing is joined across a line end, so a long text is only looked at from there.
-    let limit = std.num.min(at, text.len())
-    for i in 0..limit {
-        if text.byte(limit - 1 - i) == 10 {
-            from = limit - i
-            break
-        }
-    }
-    if from == text.len() && from > 0 { return (from - 1, from) }
+    let from = line_start(text, std.num.min(at, text.len()))
+    // After the last line end.
+    if from == text.len() && from > 0 { from = line_start(text, from - 1) }
     while from < text.len() {
         let end = segment_end(text, from)
         if at < end || end == text.len() { return (from, end) }
@@ -34,15 +27,23 @@ pub fn word_around(text: str, at: u64) -> (u64, u64) {
     (from, from)
 }
 
+/// The start of the text after the last `\n` before `at`. No word goes on across a line end, so a long text is only
+/// looked at from there.
+priv fn line_start(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0 && text.byte(from - 1) != 10 { from -= 1 }
+    from
+}
+
 /// The end of the first word that ends after `at`. Without one, the end of the text.
 pub fn next_word_end(text: str, at: u64) -> u64 { word_end_after(text, at, false) }
 
 /// For deleting, a symbol such as `=` can count as a word.
 priv fn word_end_after(text: str, at: u64, counts_symbols: bool) -> u64 {
-    let (_, end) = word_around(text, at)
+    if at >= text.len() { return text.len() }
     let from = word_around(text, at).0
-    while from < text.len() && at < text.len() {
-        end = segment_end(text, from)
+    while from < text.len() {
+        let end = segment_end(text, from)
         if end > at && (is_word(text, from, end) || (counts_symbols && is_symbol(text, from))) { return end }
         from = end
     }
@@ -55,9 +56,17 @@ pub fn previous_word_start(text: str, at: u64) -> u64 { word_start_before(text, 
 priv fn word_start_before(text: str, at: u64, counts_symbols: bool) -> u64 {
     let before = at
     while before > 0 {
-        let (from, end) = word_around(text, before - 1)
-        if is_word(text, from, end) || (counts_symbols && is_symbol(text, from)) { return from }
-        before = from
+        // The words of a line are only known from its start on.
+        let start = line_start(text, before - 1)
+        let found: Option<u64> = .None
+        let from = start
+        while from < before {
+            let end = segment_end(text, from)
+            if is_word(text, from, end) || (counts_symbols && is_symbol(text, from)) { found = .Some(from) }
+            from = end
+        }
+        if found is .Some(word) { return word }
+        before = start
     }
     0
 }

@@ -49,6 +49,8 @@ pub struct Paint {
     /// Whether a line of its text that is cut off ends in an ellipsis.
     pub has_ellipsis: bool = false
     pub max_lines: Option<u32> = .None
+    /// For a span: whether it has no `display` of its own. In the layout style it is a block then.
+    priv is_inline: bool = false
     /// For children with `inherit`: `currentcolor` is then their own color.
     priv is_current_background: bool = false
     priv is_current_border: bool = true
