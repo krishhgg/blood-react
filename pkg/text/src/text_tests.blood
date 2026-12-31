@@ -69,7 +69,7 @@ test "words wrap at spaces" {
 }
 
 test "any width is allowed" {
-    let found = paragraph(.Normal, "aa bb cc")?
+    let found = paragraph(.Normal, "aa bb cc")
     for width in [std.i64.MAX, std.i64.MAX / 64, 1_000_000_000_000] {
         let lines = found.lines(width, .None)
         assert lines.lines.len() == 1 && found.fragments(lines, .Left, .Ellipsis).len() == 1
@@ -93,22 +93,22 @@ test "line ends in the text" {
 }
 
 test "no line ends before a line end" {
-    assert broken(.PreWrap, "ab \r\ncd", 20_000)? == "ab \r\n|cd" && broken(.PreWrap, "ab\t\r\ncd", 0)? == "ab\t\r\n|cd"
-    assert broken(.BreakSpaces, "ab \r\ncd", 30_000)? == "ab \r\n|cd"
+    assert broken(.PreWrap, "ab \r\ncd", 20_000) == "ab \r\n|cd" && broken(.PreWrap, "ab\t\r\ncd", 0) == "ab\t\r\n|cd"
+    assert broken(.BreakSpaces, "ab \r\ncd", 30_000) == "ab \r\n|cd"
     for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
-        assert broken(.PreWrap, "a$separator\r\nb", 0)? == "a$separator\r\n|b"
-        assert broken(.Normal, "a$separator\u{B}b", 0)? == "a$separator\u{B}b" && broken(.Normal, "a$separator\u{C}b", 0)? == "a$separator\u{C}b"
+        assert broken(.PreWrap, "a$separator\r\nb", 0) == "a$separator\r\n|b"
+        assert broken(.Normal, "a$separator\u{B}b", 0) == "a$separator\u{B}b" && broken(.Normal, "a$separator\u{C}b", 0) == "a$separator\u{C}b"
     }
     // A carriage return alone is part of the white space before it.
-    assert broken(.PreWrap, "a \rb", 0)? == "a \r|b" && broken(.PreWrap, "a \r b", 0)? == "a \r |b"
-    assert broken(.PreWrap, "a\n\rb", 0)? == "a\n|\rb"
-    assert paragraph(.PreWrap, "ab \rcd")?.lines(20_000, .None).lines[0].width == 20_000
-    assert broken(.BreakSpaces, "a \rb", 0)? == "a \r|b" && broken(.BreakSpaces, "a\t\rb", 0)? == "a\t\r|b"
-    assert broken(.BreakSpaces, "ab \rbcd", 20_000)? == "ab \r|bcd" && broken(.BreakSpaces, "a \r\r\nb", 0)? == "a \r\r\n|b"
-    assert broken(.BreakSpaces, "a \r b", 0)? == "a \r| |b" && broken(.BreakSpaces, "a \r b", 20_000)? == "a \r| b"
-    assert broken(.BreakSpaces, "a \r\r b", 0)? == "a \r\r| |b" && broken(.BreakSpaces, "a\t\r\tb", 0)? == "a\t\r|\t|b"
+    assert broken(.PreWrap, "a \rb", 0) == "a \r|b" && broken(.PreWrap, "a \r b", 0) == "a \r |b"
+    assert broken(.PreWrap, "a\n\rb", 0) == "a\n|\rb"
+    assert paragraph(.PreWrap, "ab \rcd").lines(20_000, .None).lines[0].width == 20_000
+    assert broken(.BreakSpaces, "a \rb", 0) == "a \r|b" && broken(.BreakSpaces, "a\t\rb", 0) == "a\t\r|b"
+    assert broken(.BreakSpaces, "ab \rbcd", 20_000) == "ab \r|bcd" && broken(.BreakSpaces, "a \r\r\nb", 0) == "a \r\r\n|b"
+    assert broken(.BreakSpaces, "a \r b", 0) == "a \r| |b" && broken(.BreakSpaces, "a \r b", 20_000) == "a \r| b"
+    assert broken(.BreakSpaces, "a \r\r b", 0) == "a \r\r| |b" && broken(.BreakSpaces, "a\t\r\tb", 0) == "a\t\r|\t|b"
     // One before a line end belongs to that, also after an ideographic space.
-    assert broken(.BreakSpaces, "a\u{3000}\r\r\nb", 0)? == "a\u{3000}\r\r\n|b" && broken(.BreakSpaces, "a\u{3000}\r\nb", 0)? == "a\u{3000}\r\n|b"
+    assert broken(.BreakSpaces, "a\u{3000}\r\r\nb", 0) == "a\u{3000}\r\r\n|b" && broken(.BreakSpaces, "a\u{3000}\r\nb", 0) == "a\u{3000}\r\n|b"
 }
 
 test "a line may end after a separator of Unicode, but does not have to" {
@@ -249,15 +249,15 @@ test "a span of which nothing is left makes the line of what is before it higher
 }
 
 test "a span that starts inside of a character makes its line higher" {
-    assert heights(.Normal, [(0, "e"), (1, "\u{301}")], 90_000)? == [41]
+    assert heights(.Normal, [(0, "e"), (1, "\u{301}")], 90_000) == [41]
     // It counts again where it has letters.
-    assert heights(.Normal, [(0, "x e"), (1, "\u{301} y"), (0, " z")], 0)? == [20, 41, 41, 20]
-    assert heights(.Pre, [(0, "a\r"), (1, "\n"), (0, "b")], 90_000)? == [41, 20]
+    assert heights(.Normal, [(0, "x e"), (1, "\u{301} y"), (0, " z")], 0) == [20, 41, 41, 20]
+    assert heights(.Pre, [(0, "a\r"), (1, "\n"), (0, "b")], 90_000) == [41, 20]
     // One of which nothing is left, inside of a line end.
-    assert heights(.Pre, [(0, "a\r"), (1, ""), (0, "\n"), (0, "b")], 90_000)? == [41, 20]
-    assert heights(.Pre, [(0, "a\r"), (1, ""), (0, "\n")], 90_000)? == [41]
+    assert heights(.Pre, [(0, "a\r"), (1, ""), (0, "\n"), (0, "b")], 90_000) == [41, 20]
+    assert heights(.Pre, [(0, "a\r"), (1, ""), (0, "\n")], 90_000) == [41]
     // Together with one of which nothing is left.
-    assert heights(.Normal, [(0, "x "), (1, ""), (0, "e"), (1, "\u{301}"), (0, " z "), (1, "")], 0)? == [41, 41, 41]
+    assert heights(.Normal, [(0, "x "), (1, ""), (0, "e"), (1, "\u{301}"), (0, " z "), (1, "")], 0) == [41, 41, 41]
 }
 
 test "a line height of 0 is allowed" {
@@ -349,7 +349,7 @@ test "both ends of a line follow the base direction" {
 
 test "a caret on a line without letters" {
     for (white_space, text) in [(WhiteSpace.PreLine, "a\n\nb"), (WhiteSpace.PreWrap, "a\n\nb")] {
-        let found = paragraph(white_space, text)?
+        let found = paragraph(white_space, text)
         let lines = found.lines(90_000, .None)
         for (y, at) in [(5_000i64, 1u64), (25_000, 2), (45_000, 4)] {
             let caret = found.caret_at(lines, .Left, 50_000, y)
@@ -369,7 +369,7 @@ test "a selection has a part for each direction" {
 
 test "a selection inside of a character has all of it, and an empty one nothing" {
     for (text, inside) in [("e\u{301}x", 1u64), ("a👨‍👩‍👧b", 5)] {
-        let found = paragraph(.Normal, text)?
+        let found = paragraph(.Normal, text)
         let lines = found.lines(1_000_000, .None)
         assert found.selection(lines, .Left, inside, inside + 1).len() == 1
         assert found.selection(lines, .Left, inside, inside).is_empty() && found.selection(lines, .Left, inside + 1, inside).is_empty()
@@ -450,7 +450,7 @@ test "an ellipsis cuts what is at the right" {
     let hyphen = paragraph(.Normal, "abc\u{AD}def")
     assert drawn(hyphen, 40_000, .Some(1), .Clip) == "abc\u{AD}…" && drawn(hyphen, 50_000, .Some(1), .Clip) == "abc\u{AD}-…"
     // From right to left it is at the left, so it stays without the letters, as in Chromium.
-    let left = paragraph(.Normal, "a ב\u{AD}גד")?
+    let left = paragraph(.Normal, "a ב\u{AD}גד")
     let shown = left.fragments(left.lines(40_000, .Some(1)), .Left, .Clip)
     assert shown.len() == 3 && shown[1].from == 4 && shown[1].width == 0 && shown[1].hyphen == 10_000 && shown[2].x == 30_000
 }
