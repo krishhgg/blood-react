@@ -4,7 +4,7 @@
 
 What `packages/tailwind` can turn into the [style contract](../architecture/style-contract.md), for each of the 23286 classes that Tailwind 4.3.5 lists with its own theme: 4931 work, 2 work in part and 18353 do not.
 
-**"Work" means that a class becomes the right values at build time.** Nothing in this repository lays them out or draws them yet.
+**"Work" means that a class becomes the right values at build time.** It does not say that a window already draws them.
 
 `m-*` stands for the listed classes of that utility, such as `m-4` and `-m-4`, and `COLOR` for any color. Tailwind also accepts classes that it does not list, such as `flex-grow`, `max-w-screen-md`, `overflow-ellipsis` and `p-[3px]`. They are not counted here, and can fail where the listed ones work: `p-[50vh]` and `col-1` do.
 

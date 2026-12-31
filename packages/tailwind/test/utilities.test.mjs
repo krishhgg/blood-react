@@ -50,7 +50,7 @@ test('the page names classes that exist, and does not promise that they are draw
   const examples = ['m-4', '-m-4', 'flex-grow', 'max-w-screen-md', 'overflow-ellipsis', 'p-[3px]', 'p-[50vh]', 'col-1'];
   for (const name of examples) assert(intro.includes(`\`${name}\``) && translate([name]).get(name).isKnown, name);
   for (const name of ['p-[50vh]', 'col-1']) assert(translate([name]).get(name).gaps.length > 0, name);
-  assert.match(intro, /Nothing in this repository lays them out or draws them yet/);
+  assert.match(intro, /It does not say that a window already draws them/);
   assert(intro.includes(`Tailwind ${createRequire(import.meta.url)('tailwindcss/package.json').version} `));
 });
 
