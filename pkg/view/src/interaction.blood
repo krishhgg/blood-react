@@ -116,7 +116,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
         }
         .WindowFocus(is_gained) => user.steps.push(.WindowFocus { is_gained, time }),
         .Insert { text, replaces } => user.type_in(.Insert { text, replaces }, time),
-        .Paste { text } => user.type_in(.Insert { text, replaces: .None }, time),
+        .Paste { text } => user.type_in(.Paste { text }, time),
         .Preedit { text, selection, replaces } => user.type_in(.Preedit { text, selection, replaces }, time),
         .EndPreedit => user.type_in(.EndPreedit, time),
         .Edit(edit) => user.type_in(.Edit(edit), time),
@@ -281,6 +281,13 @@ priv fn Interaction.drop_preedits(mut user: Interaction) {
     user.steps.retain { step => !(step is .Type { typed: .Preedit { .. }, .. }) }
 }
 
+/// The window read the clipboard when the pastes came, and what was cut or copied before them was not there yet.
+priv fn Interaction.paste_instead(mut user: Interaction, copied: str) {
+    for step in mut user.steps {
+        if step is .Type { typed: .Paste { .. }, to, time } { step = .Type { typed: .Paste { text: copied.clone() }, to, time } }
+    }
+}
+
 priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u64> {
     let roots = lane.thread().roots()
     for at in 0..roots.len() {
@@ -316,6 +323,7 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
                 _ => return false,
             }
             let _ = user.steps.try_remove(0)
+            if typed is .Edit(.Copy) | .Edit(.Cut) && fields.copied is .Some(text) { user.paste_instead(text) }
         }
         .KeyDown(event) => {
             let (key, mods, time) = if event.input is .Key { key, mods, .. } { (key.clone(), mods, event.time) } else { ("", 0u32, event.time) }

@@ -64,6 +64,7 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 **Nothing is lost and nothing overtakes.** Each input becomes steps in a queue ([`interaction.blood`](../../pkg/view/src/interaction.blood)). It stops where the lane has no room for an event, or where JavaScript may still prevent what a key does.
 
 - **Moves:** only the newest one waits, and the next one goes out when JavaScript has read the last.
+- **A paste** that waits behind a cut or a copy gets the text of that. The window read the clipboard when the paste came, which was too early.
 - **Hover** is computed again after each new frame too, because content can move under a pointer that rests.
 - **A pressed node** gets the moves until all buttons are up, or it is gone.
 - **Focus** goes to the pressed node or the next one around it that can have it. Tab goes in the order of the tree and around at the end, from the focus or from where the user pressed last. If that node is gone, it goes on from its place. It selects all of an `Input` and keeps the caret of a `TextArea`.

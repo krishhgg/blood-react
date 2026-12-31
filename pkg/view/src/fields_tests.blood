@@ -324,6 +324,33 @@ test "copy, cut, paste and undo" {
     }
 }
 
+test "a paste that waited behind a cut or a copy gets the text of that, and not what the clipboard had before" {
+    provide { breact.text.Shaper.Fixed } {
+        for item in [(Edit.Cut, true, false, "one two+one two"), (.Copy, true, false, "one two+one two"), (.Cut, true, true, "OLD+OLD"), (.Cut, false, false, "one twoOLD+OLD")] {
+            let (edit, is_selected, is_prevented, expected) = item
+            let on = form(64)
+            let ops = Ops {}
+            listen(mut ops, 1, KEYS, KEYS)
+            on.commit(ops)
+            on.input(press(75, 5))
+            if is_selected { on.input(.Edit(.SelectAll)) }
+            on.input(key("x"))
+            on.input(.Edit(edit))
+            // The window reads the clipboard now, and the first key still waits for JavaScript.
+            on.input(key("v"))
+            on.input(.Paste { text: "OLD" })
+            on.input(insert("+"))
+            on.input(.Paste { text: "OLD" })
+            for prevented in [is_prevented, false] {
+                let _ = on.read()
+                let seq = on.lane.thread().roots()[0].root.tree().pending_acks()[0].event_seq
+                answer(mut on, 1, seq, prevented)
+            }
+            assert !on.view.is_waiting() && value_of(on, 1) == expected
+        }
+    }
+}
+
 test "a field that is only for reading can be selected and copied" {
     provide { breact.text.Shaper.Fixed } {
         let on = form(64)
