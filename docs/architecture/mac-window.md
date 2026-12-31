@@ -9,7 +9,7 @@
 | `renderer.blood`, `renderer.m` | drawing a frame of `pkg/paint` |
 | `driver.blood` | does what a user would do, for tests |
 
-**The input comes from a view of our own** (`BreactView` in [`view.m`](../../pkg/host/c/view.m)). It is transparent, lies over Blood's, and is the first responder. Blood hands the events of the mouse and the keyboard on to such a view and doesn't report them itself, and a test checks that. Blood's own events are not enough for a text field: they have no click counts, no commands of the key bindings, no replaced text, no `KeyDown` for a letter while a field has the focus, and they cut long texts. Blood keeps the menu, the size, closing and full screen. Modifiers are the exception: Blood keeps their events, so the view compares the flags of the last one.
+**The input comes from a view of our own** (`BreactView` in [`view.m`](../../pkg/host/c/view.m)). It is transparent, lies over Blood's, and is the first responder. Blood hands the events of the mouse and the keyboard on to such a view and doesn't report them itself, and a test checks that. Blood's own events are not enough for a text field: they have no click counts, no commands of the key bindings, no replaced text, no `KeyDown` for a letter while a field has the focus, and they cut long texts. Blood keeps the menu, the size, closing and full screen. Modifiers are the exception: Blood keeps their events. So the app is of a class of ours (`BreactApplication`), which shows them to the view as it takes them from its queue, in order with the keys and clicks.
 
 - A key goes to the text system only when the app side asks for the event after it. Until then the view may have moved the focus.
 - If Blood reports all of this itself one day, `Window.next` can read Blood's events instead, and `view.m` goes. Nothing else knows about the view. The tests stay as they are.
@@ -21,7 +21,7 @@ What the input lacks:
 - The system can't read the text around the caret, which some input methods use for better choices.
 - There is one rectangle for all of a composition, and the system can't ask which letter is at a point.
 - The letter after a dead key has its own name as `key`, "e", and not "é". The text is "é".
-- If the app is busy and a modifier goes down and up in that time, it can be missing. Keys and clicks still say which modifiers were down.
+- If something else in the program asks for the `NSApplication` before our first window opens, it is not of our class. Then a modifier only comes with the next key.
 - The last step of a real wheel, from the system to the view under the pointer, is not tested: a made event has no place in a window. The tests send it through the same queue, and hand it to the view there.
 - Not tried: a real Japanese or Chinese input method and its list, dictation, the emoji picker, and the menu with accents of a held key. The tests make the calls that these make.
 
@@ -56,6 +56,6 @@ read() -> pixels
 
 **What the GPU reads never changes.** Each frame has a new buffer. A new glyph is copied into its atlas by the GPU, in order with the frames, to a place that no glyph had before. A full atlas is replaced by a new one, and frames in flight keep the old one. So nothing has to be counted or waited for.
 
-All indexes and sizes are checked in Blood before the C side sees them. If a buffer or texture is refused, or the GPU fails, showing the frame gives an error, and the next frame sends all glyphs again.
+All indexes and sizes, those of the atlases too, are checked in Blood before the C side sees them. If a buffer or texture is refused, showing the frame gives an error. If the GPU fails, a later frame gives it, as the GPU works after us. Each error is said once. It drops all textures, and the next frame sends all glyphs again. A window whose frames come from another GPU than before gives such an error too, but that is not tested.
 
 **The check** draws random scenes with nested groups, clips, layers, borders and glyphs, and compares each pixel with a second painter that works on the CPU straight from the scene. In 6,000 pictures at scale 1 and 2, pixels without a curved edge were off by less than 3 of 255, which is the rounding of the blends. At curved edges it was at most 10.4, and less than 3 in all but 1 % of the pictures.

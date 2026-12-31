@@ -4,7 +4,7 @@ A window opens with a size and a title, reports each click, key and typed text o
 
 ## Sub-features
 
-- `window-input` checks clicks with their count, drags, the wheel with its phases, keys, modifiers and shortcuts of the menu.
+- `window-input` checks clicks with their count, drags, the wheel with its phases, keys, modifiers in their order, and shortcuts of the menu.
 - `window-text` checks typed text, dead keys, and an input method that composes, replaces and ends.
 - `window-size` checks the size, the px of displays with 1x and 2x, a dragged edge, closing, and calls after closing.
 - `window-visible` checks a window with the focus: each click, turn of the wheel, key and shortcut comes once, and the display sets the pace of the frames.
