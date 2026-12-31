@@ -674,3 +674,83 @@ test "no caret blinks in a field that is hidden" {
         assert on.view.next_change() == .None
     }
 }
+
+/// Field 1 with this text and the caret of React at this byte.
+priv fn holding(text: str, caret: u32) -> Stand needs { breact.text.Shaper } {
+    let on = form(64)
+    on.input(press(1, 5))
+    let _ = on.read()
+    let ops = Ops {}
+    op_value(mut ops, 1, 9, text, caret)
+    on.commit(ops)
+    on.draw()
+    on
+}
+
+test "JavaScript hears where the caret is if React put it inside of a character" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("e\u{301}x", 1)
+        assert selected(on) == (0, 0) && on.read() == ""
+        // The caret is at the start already, so the key moves nothing.
+        on.input(.Edit(.Move { by: .Left, extends: false }))
+        assert on.read() == "text:e\u{301}x(0-0)@1" && value_of(on, 1) == "e\u{301}x"
+        on.input(.Edit(.Move { by: .Left, extends: false }))
+        assert on.read() == ""
+        // And a selection takes the whole of it.
+        on.input(.Edit(.Move { by: .Right, extends: true }))
+        assert on.read() == "text:e\u{301}x(0-2)@1"
+    }
+}
+
+test "JavaScript, the tree and the input method have the same caret when letters join" {
+    provide { breact.text.Shaper.Fixed } {
+        // What is there, what is typed before it, and the text and the caret then.
+        for (there, typed, composes) in [("\u{301}x", "e", false), ("\u{301}x", "e", true), ("\u{200D}\u{1F4BB}", "\u{1F469}", false)] {
+            let on = holding(there, 0)
+            on.input(if composes { preedit(typed) } else { insert(typed) })
+            assert on.read() == "text:$typed$there(0-0)@1" && selected(on) == (0, 0)
+            let (_, stored) = on.lane.thread().roots()[0].root.tree().edit_at(1)
+            assert (stored.start_utf8, stored.end_utf8, stored.end_utf16) == (0, 0, 0)
+            on.draw()
+            assert on.view.text_target() is .Some(target) && target.x == 0
+            if composes {
+                // The composition goes on, although the caret is before it.
+                assert !on.view.take_end_preedit()
+                on.input(preedit("eg"))
+                assert value_of(on, 1) == "eg$there"
+                on.input(insert("o"))
+                assert value_of(on, 1) == "o$there" && !on.view.take_end_preedit()
+            }
+        }
+    }
+}
+
+test "a word that the system corrects does not take the caret, also for JavaScript" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("teh cat", 7)
+        on.input(.Insert { text: "their", replaces: .Some(Range16 { from: 0, to: 3 }) })
+        assert on.read() == "text:their cat(9-9)@1" && selected(on) == (9, 9)
+        on.input(insert("s"))
+        assert value_of(on, 1) == "their cats"
+    }
+}
+
+test "both ends of a selection that shift moves go to JavaScript" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("one two", 3)
+        on.input(.Edit(.Move { by: .LineEnd, extends: true }))
+        on.input(.Edit(.Move { by: .LineStart, extends: true }))
+        assert on.read() == "text:one two(3-7)@1 text:one two(7-0)@1"
+    }
+}
+
+test "the input method hears that a drag ended its composition" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = holding("one", 0)
+        on.input(press(1, 5))
+        on.input(preedit("ni"))
+        assert !on.view.take_end_preedit() && on.read() == "text:nione(2-2)@1"
+        on.input(.PointerMove { x: 17_000, y: 5_000, mods: PRESSED })
+        assert on.view.take_end_preedit() && value_of(on, 1) == "nione"
+    }
+}

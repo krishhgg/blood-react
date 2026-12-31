@@ -78,7 +78,7 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 
 ## Text fields
 
-[`Fields`](../../pkg/view/src/fields.blood) has an [`Editor`](text-engine.md) for each field with the undo list and the composition. The text itself is in the tree. An edit is an event and `record_local_edit` in one step, so it is drawn without waiting for React. A new selection alone is an event too, but no new edit: its `edit_rev` stays, so what React had sent before still counts. What React stores wins over what the field had, also in the middle of a composition, which then ends. The input method is told of each composition that ends without it.
+[`Fields`](../../pkg/view/src/fields.blood) has an [`Editor`](text-engine.md) for each field with the undo list and the composition. The text itself is in the tree. An edit is an event and `record_local_edit` in one step, so it is drawn without waiting for React. A new selection alone is an event too, but no new edit: its `edit_rev` stays, so what React had sent before still counts. A caret never stands inside of a character. If React stored one there, JavaScript hears with the next input where it is. What React stores wins over what the field had, also in the middle of a composition, which then ends. The input method is told of each composition that ends without it.
 
 After a rebuild all nodes are other ones, also with the same IDs. The view then lets go of focus, hover, scroll offsets, editors and all steps that wait.
 
