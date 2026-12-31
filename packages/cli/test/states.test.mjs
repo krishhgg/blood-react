@@ -168,3 +168,10 @@ test('a class list that the build did not see is an error of the component, not 
   assert.match(window.textOf(window.nodes[0]), /did not see the class list "p-1 m-7"/);
   assert.equal(window.log.length, 1);
 });
+
+test('a press on a text area shows its focus, as in a browser', async () => {
+  const window = await open(`render(<TextArea aria-label="notes" className="p-1 focus-visible:p-2" />);`);
+  const notes = window.labelled('notes');
+  await window.click(notes);
+  assert.equal(padding(window, notes), 2);
+});
