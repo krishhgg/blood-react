@@ -238,7 +238,8 @@ pub fn View.text_target(view: View) -> Option<TextTarget> { view.shown.fields.ta
 /// Whether the view ended a composition that the input method does not know to be over.
 pub fn View.take_end_preedit(mut view: View) -> bool { std.mem.replace(mut view.shown.fields.ends_preedit, false) }
 
-/// What the user copied since the last call.
+/// What the user copied since the last call. If somebody else wrote to the clipboard since the last input that was about it,
+/// the window must not write this there, because that is newer.
 pub fn View.take_copied(mut view: View) -> Option<str> { view.shown.fields.copied.take() }
 
 /// The colors of the system for selected text, in a window with the focus and in another one.

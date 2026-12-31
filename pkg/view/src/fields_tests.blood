@@ -353,6 +353,36 @@ test "a paste that waited behind a cut or a copy gets the text of that, and not 
     }
 }
 
+test "a paste after somebody else wrote to the clipboard gets that, although a cut before it still waited" {
+    provide { breact.text.Shaper.Fixed } {
+        // The other one can have written the text that was there before too. A cut after it counts again.
+        for item in [("NEW", false, "one twoNEW", Option<str>.None), ("OLD", false, "one twoOLD", .None), ("NEW", true, "one two", .Some("one two"))] {
+            let (text, cuts_again, expected, copied) = item
+            let on = form(64)
+            let ops = Ops {}
+            listen(mut ops, 1, KEYS, KEYS)
+            on.commit(ops)
+            on.input(press(5, 5))
+            on.input(.Edit(.SelectAll))
+            on.input(key("x"))
+            on.input(.Edit(.Cut))
+            on.input(.Paste { text: "OLD" })
+            on.input(.ClipboardChanged)
+            if cuts_again {
+                on.input(.Edit(.SelectAll))
+                on.input(.Edit(.Cut))
+            }
+            on.input(.Paste { text: text.clone() })
+            let _ = on.read()
+            let seq = on.lane.thread().roots()[0].root.tree().pending_acks()[0].event_seq
+            answer(mut on, 1, seq, false)
+            assert !on.view.is_waiting() && value_of(on, 1) == expected
+            // The clipboard keeps what is newer than the cut.
+            assert on.view.take_copied() == copied
+        }
+    }
+}
+
 test "a field that is only for reading can be selected and copied" {
     provide { breact.text.Shaper.Fixed } {
         let on = form(64)

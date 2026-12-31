@@ -12,7 +12,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-layout-changes` applies random commits and sizes, also to spans in spans, and compares every measure and the scene with those of a layout from nothing.
 - `view-pointer` sends moves, enter and leave, down and up to the node under the pointer, keeps moves with the pressed node or what is left around it while a button is down, and sets the cursor.
 - `view-focus` moves the focus by click, Tab and Shift+Tab, with its events, also when the node goes away, is disabled or is hidden. Tab goes on from there, and scrolls to what gets the focus.
-- `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one. A paste that waits behind a cut gets what was cut.
+- `view-keys` sends keys, and waits for the answer of JavaScript if it may prevent one. A paste that waits behind a cut gets what was cut, unless somebody else wrote to the clipboard in between.
 - `view-typing` types into fields without waiting for React: caret, selection by mouse and keys, compositions, copy, cut, paste and undo.
 - `view-between` gives input after a commit and before its frame: into new, hidden, disabled and read-only fields, to nodes that are gone, and after a rebuild.
 - `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.

@@ -67,7 +67,7 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 **Nothing is lost and nothing overtakes.** Each input becomes steps in a queue ([`interaction.blood`](../../pkg/view/src/interaction.blood)). It stops where the lane has no room for an event, or where JavaScript may still prevent what a key does.
 
 - **Moves:** only the newest one waits, and the next one goes out when JavaScript has read the last.
-- **A paste** that waits behind a cut or a copy gets the text of that. The window read the clipboard when the paste came, which was too early.
+- **A paste** that waits behind a cut or a copy gets the text of that. The window read the clipboard when the paste came, which was too early. If somebody else wrote to the clipboard in between, the pastes after that keep their text, and the clipboard keeps its own. Only the window can know this, from the count of the clipboard, so it sends `ClipboardChanged`.
 - **Hover** is computed again after each new frame and after the wheel too, because content can move under a pointer that rests.
 - **A pressed node** gets the moves until all buttons are up. If it goes away, the next one around it that is still there gets them and hears of the end.
 - **A field that no frame has shown** can have the focus already. What the user types into it waits for the frame.
