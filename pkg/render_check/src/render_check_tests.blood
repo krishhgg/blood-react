@@ -1,0 +1,242 @@
+namespace breact.render_check
+
+priv const NODE: breact.wire.NodeId = breact.wire.NodeId { index: 1, gen: 1 }
+
+/// No renderer is right on systems that have none yet, and wrong on a Mac.
+priv fn has_renderer(mut stage: Stage) -> bool needs { ui.WindowHost, breact.host.NativeRenderer, breact.paint.GlyphSource } {
+    if std.os.target_os() == 1 { return true }
+    assert !stage.window.is_open() || stage.show(plain(0xFF)) is .Err(.Unavailable)
+    false
+}
+
+priv fn check_seeds(scale: ui.BackingScale, first: u64, last: u64) needs { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint.GlyphSource, std.test.Asserts } {
+    let stage = Stage.open(scale)
+    if !has_renderer(mut stage) { return }
+    defer stage.window.close()
+    for seed in first..last + 1 {
+        let scene = breact.paint_check.random_scene(seed)
+        assert stage.show(scene) is .Ok(.Drawn)
+        let off = stage.compare(scene)
+        std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "seed $seed: $off")
+    }
+}
+
+test "random scenes have the px of the slow way at scale 1" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } { check_seeds(ui.BackingScale.Scale1x, 1, 60) }
+}
+
+test "random scenes have the px of the slow way at scale 2" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } { check_seeds(ui.BackingScale.Retina2x, 61, 100) }
+}
+
+priv fn plain(fill: u32) -> breact.scene.Scene {
+    let scene = breact.scene.Scene.new(96_000, 96_000)
+    scene.items.push(.Box(breact.scene.Box { node: NODE, rect: breact.scene.Rect { x: 0, y: 0, width: 48_000, height: 96_000 }, fill }))
+    scene
+}
+
+test "Blood 0.0.23 calls our pass once for each frame, with the target that we expect" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Retina2x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        assert stage.window.last_pass().count == 0
+        for count in 1u64..5 {
+            stage.painter.paint(plain(0xFF), stage.scale, stage.side, stage.side)
+            let _ = stage.window.draw(mut stage.painter, breact.host.PresentOptions { offscreen: true })
+            let pass = stage.window.last_pass()
+            std.test.assert_msg(pass.count == count, "Blood called the post-pass hook ${pass.count} times for $count frames. The renderer needs it: see docs/architecture/mac-window.md")
+            std.test.assert_msg(pass.format == breact.host.TARGET_FORMAT, "Blood's target has the format ${pass.format}. Colors would mix in another way: see docs/architecture/mac-window.md")
+            std.test.assert_msg(pass.width == 192 && pass.height == 192, "Blood's target has ${pass.width} by ${pass.height} px instead of 192 by 192")
+        }
+        // Colors mix as in CSS: half black on white is 128. Blood's own shapes give 188.
+        let _ = stage.show(plain(0x0000_0080))
+        assert stage.pixels[0] == 127
+        assert stage.pixels[191 * 4] == 255
+    }
+}
+
+test "frames that the GPU has not finished keep their glyphs" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        let window = breact.host.Window.open(96.0, 96.0, "paint")
+        if !window.is_open() { return }
+        let stage = Stage.on(move window)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        // Nothing waits between these frames. Each brings glyphs, and the atlas starts anew several times.
+        let versions = stage.painter.glyphs.coverage.version
+        for seed in 1u64..400 {
+            let scene = breact.paint_check.random_scene(seed)
+            for i in 0u32..60 { scene.glyphs.push(breact.scene.Glyph { id: seed.to_u32() * 60 + i, x: (i % 10).to_i32() * 9000, y: (i / 10).to_i32() * 15_000 + 15_000 }) }
+            let count = scene.glyphs.len().to_u32()
+            scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: count - 60, to: count }))
+            stage.painter.paint(scene, stage.scale, stage.side, stage.side)
+            assert stage.window.draw(mut stage.painter) is .Ok(_)
+            if seed % 50 == 0 {
+                stage.pixels = stage.window.read_pixels()
+                let off = stage.compare(scene)
+                std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "seed $seed: $off")
+            }
+        }
+        assert stage.painter.glyphs.coverage.version > versions + 2
+        assert stage.window.last_pass().error is .None
+    }
+}
+
+test "a second window gets the glyphs that the painter already has" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        let scene = breact.scene.Scene.new(96_000, 96_000)
+        for id in 0u32..20 { scene.glyphs.push(breact.scene.Glyph { id, x: (id % 5).to_i32() * 18_000, y: (id / 5).to_i32() * 24_000 + 20_000 }) }
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: 0, to: 20 }))
+        assert stage.show(scene) is .Ok(.Drawn)
+        stage.window.close()
+        stage.window = breact.host.Window.open_picture(96.0, 96.0, ui.BackingScale.Scale1x)
+        assert stage.show(scene) is .Ok(.Drawn)
+        assert stage.compare(scene).flat < FLAT_LIMIT
+        // The shaders are those of the first.
+        assert breact.host.NativeDriver.shader_sets() == 1
+    }
+}
+
+test "below 8 groups that fade, each box and glyph fades by itself" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        let scene = breact.scene.Scene.new(96_000, 96_000)
+        for parent in 0u32..10 { scene.groups.push(breact.scene.Group { parent, opacity: if parent < 8 { 0.8 } else { 0.6 } }) }
+        // They don't overlap, so this looks the same as fading the groups as a whole.
+        scene.items.push(.Box(breact.scene.Box { node: NODE, group: 10, rect: breact.scene.Rect { x: 0, y: 0, width: 96_000, height: 40_000 }, fill: 0xFF }))
+        for id in 0u32..3 { scene.glyphs.push(breact.scene.Glyph { id, x: id.to_i32() * 32_000 + 4000, y: 80_000 }) }
+        scene.items.push(.Text(breact.scene.Text { node: NODE, group: 10, font: 0, color: 0xFF, from: 0, to: 3 }))
+        assert stage.show(scene) is .Ok(.Drawn)
+        let off = stage.compare(scene)
+        std.test.assert_msg(off.flat < FLAT_LIMIT, "$off")
+    }
+}
+
+test "a scroll bar in a group that fades is under what covers it" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        for scale in [ui.BackingScale.Scale1x, ui.BackingScale.Retina2x] {
+            let stage = Stage.open(scale)
+            if !has_renderer(mut stage) { return }
+            defer stage.window.close()
+            let scene = breact.scene.Scene.new(96_000, 96_000)
+            let window = breact.scene.Rect { x: 8_000, y: 8_000, width: 80_000, height: 80_000 }
+            scene.groups.push(breact.scene.Group { opacity: 0.5 })
+            scene.groups.push(breact.scene.Group { parent: 1, y: 0 - 30_000, clip: .Some(breact.scene.Clip { rect: window, radius: [12_000, 12_000, 12_000, 12_000] }) })
+            let bar = breact.scene.Rect { x: 79_000, y: 10_000, width: 7_000, height: 60_000 }
+            for (group, rect, r, fill) in [
+                (2u32, breact.scene.Rect { x: 8_000, y: 8_000, width: 80_000, height: 200_000 }, 0i32, 0x3366CCFFu32),
+                (1, bar, 3_500, 0x80),
+                (0, breact.scene.Rect { x: 40_000, y: 30_000, width: 56_000, height: 20_000 }, 0, 0xFF0000FF),
+                // The layer goes on above the cover.
+                (1, breact.scene.Rect { x: 20_000, y: 40_000, width: 30_000, height: 30_000 }, 0, 0x00FF00FF),
+            ] {
+                scene.items.push(.Box(breact.scene.Box { node: NODE, group, rect, radius: [r, r, r, r], fill }))
+            }
+            assert stage.show(scene) is .Ok(.Drawn)
+            assert [step for step in stage.painter.frame.steps if step.kind == breact.paint.LAYER_START].len() == 2
+            let off = stage.compare(scene)
+            std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "$off")
+            // In the cover over the bar, in the bar, and beside it.
+            let px = stage.scale.to_u64() / 1000
+            assert stage.red_at(82 * px, 40 * px) == 255 && stage.red_at(82 * px, 20 * px) < stage.red_at(60 * px, 20 * px)
+        }
+    }
+}
+
+priv fn Stage.red_at(stage: Stage, x: u64, y: u64) -> u8 { stage.pixels[(y * stage.side.to_u64() + x) * 4 + 2] }
+
+test "a frame that points outside of its tables is refused" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        let scene = plain(0xFF)
+        for id in 0u32..3 { scene.glyphs.push(breact.scene.Glyph { id, x: 20_000, y: 40_000 }) }
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: 0, to: 3 }))
+        for broken in 0u32..21 {
+            stage.painter.paint(scene, stage.scale, stage.side, stage.side)
+            assert stage.painter.frame.sprites.len() > 0
+            match broken {
+                0 => { stage.painter.frame.clips.clear() }
+                1 => { stage.painter.frame.clips[0].outer = 0 }
+                2 => { stage.painter.frame.quads[0].clip = 1 }
+                3 => { stage.painter.frame.sprites[0].clip = breact.paint.NO_CLIP }
+                4 => { stage.painter.frame.steps[0].to = 2 }
+                5 => { stage.painter.frame.steps[1].from = 4 }
+                6 => { stage.painter.frame.sprites[0].u = 1020.0 }
+                7 => { stage.painter.frame.sprites[0].v = 0.0 / 0.0 }
+                8 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_END })
+                9 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_START })
+                10 => stage.painter.frame.steps.push(breact.paint.Step { kind: 6 })
+                // Metal refuses to draw nothing.
+                11 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.DRAW_QUADS })
+                12 => { stage.painter.frame.steps[1].from = stage.painter.frame.steps[1].to }
+                // An atlas without glyphs has no texture.
+                13 => {
+                    stage.painter.frame.steps[1].kind = breact.paint.DRAW_COLOR_GLYPHS
+                    stage.painter.glyphs.colors = breact.paint.Atlas.new(4)
+                }
+                14 => { stage.painter.glyphs.coverage = breact.paint.Atlas.new(1) }
+                15 => { stage.painter.glyphs.coverage.size *= 2 }
+                16 => stage.painter.glyphs.coverage.pixels.push(0)
+                17 => stage.painter.glyphs.coverage.added.push(breact.paint.Part { x: 1000, y: 0, width: 25, height: 1 })
+                18 => stage.painter.glyphs.coverage.added.push(breact.paint.Part { x: 1, y: 0, width: 0xFFFF_FFFF, height: 1 })
+                19 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.DRAW_GLYPHS })
+                _ => {
+                    for _ in 0..9 { stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_START }) }
+                    for _ in 0..9 { stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_END }) }
+                }
+            }
+            std.test.assert_msg(stage.window.draw(mut stage.painter) is .Err(.BadFrame), "case $broken")
+            if broken >= 13 { stage.painter = breact.paint.Painter.new() }
+        }
+        assert stage.window.last_pass().count == 0
+    }
+}
+
+test "each error is said once, and the frame after it has all its glyphs" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.host.NativeDriver, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        defer stage.window.close()
+        let scene = breact.paint_check.random_scene(7)
+        for id in 0u32..20 { scene.glyphs.push(breact.scene.Glyph { id, x: (id % 5).to_i32() * 18_000, y: (id / 5).to_i32() * 24_000 + 20_000 }) }
+        let count = scene.glyphs.len().to_u32()
+        scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: count - 20, to: count }))
+        assert stage.show(scene) is .Ok(.Drawn)
+        for error in [breact.host.RenderError.Shaders, .Memory, .Target, .Gpu] {
+            stage.window.drive_error(error)
+            // Looking at it doesn't end it.
+            if error == .Gpu { assert stage.window.last_pass().error == .Some(error) && stage.window.last_pass().error == .Some(error) }
+            let shown = stage.show(scene)
+            std.test.assert_msg(shown == .Err(error), "$shown instead of $error")
+            assert stage.window.last_pass().error is .None
+            let shown = stage.show(scene)
+            std.test.assert_msg(shown == .Ok(.Drawn), "$shown after $error")
+            let off = stage.compare(scene)
+            std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "after $error: $off")
+        }
+        // The glyphs of frames that fail don't pile up.
+        for _ in 0..3 {
+            stage.window.drive_error(.Shaders)
+            assert stage.show(scene) is .Err(.Shaders)
+            assert stage.window.drive_waiting() == 0
+        }
+    }
+}
+
+test "a closed window gives an error" {
+    provide { ui.WindowHost, breact.host.NativeView, breact.host.NativeRenderer, breact.paint_check.RandomGlyphs } {
+        let stage = Stage.open(ui.BackingScale.Scale1x)
+        if !has_renderer(mut stage) { return }
+        stage.window.close()
+        assert stage.show(plain(0xFF)) is .Err(.Unavailable)
+        stage.window.close()
+    }
+}

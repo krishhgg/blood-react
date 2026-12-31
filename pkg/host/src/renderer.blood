@@ -1,0 +1,160 @@
+/// Draws the frames of `breact.paint` into a window, with the C side in `c/renderer.m`.
+namespace breact.host
+
+/// None of these checks what it gets. `check_frame` does, before a frame goes there.
+pub extern service NativeRenderer {
+    fn open(host: u64) -> u64 = "breact_host_renderer_open"
+    fn close(renderer: u64, host: u64) = "breact_host_renderer_close"
+    fn restart(renderer: u64) = "breact_host_renderer_restart"
+    fn add_glyphs(renderer: u64, which: u32, version: u32, size: u32, pixels: [u8], parts: [breact.paint.Part]) = "breact_host_renderer_add_glyphs"
+    fn set_frame(
+        renderer: u64,
+        background: u32,
+        quads: [breact.paint.Quad],
+        sprites: [breact.paint.Sprite],
+        clips: [breact.paint.ClipShape],
+        steps: [breact.paint.Step],
+    ) = "breact_host_renderer_set_frame"
+    fn state(renderer: u64, mut out: [u64]) = "breact_host_renderer_state"
+}
+
+@derive(Copy, Eq, Show)
+pub enum RenderError {
+    /// No renderer for this system, or the window is closed.
+    Unavailable
+    /// A table of the frame points to outside of another one. That is a mistake of the painter.
+    BadFrame
+    Shaders
+    /// No memory for a buffer or texture.
+    Memory
+    /// The target of the window is not one that we can draw to.
+    Target
+    /// The GPU did not finish an earlier frame.
+    Gpu
+}
+
+/// What the last pass saw.
+@derive(Copy, Eq, Show)
+pub struct Pass {
+    /// Passes since the renderer was opened. Reading px of a window makes one too.
+    pub count: u64
+    /// Of the target, in px.
+    pub width: u64
+    pub height: u64
+    /// As Metal numbers it.
+    pub format: u64
+    /// `Gpu` can be about an earlier pass, and stays until `draw` has said it.
+    pub error: Option<RenderError>
+}
+
+/// `MTLPixelFormatBGRA8Unorm_sRGB`, the target that Blood 0.0.23 has.
+pub const TARGET_FORMAT: u64 = 81
+
+/// Whether a frame reached its target. A window without a free picture skips it, and it has to be shown again.
+@derive(Copy, Eq, Show)
+pub enum Shown { Drawn, Skipped }
+
+pub fn Window.last_pass(window: Window) -> Pass needs { NativeRenderer } {
+    let state = [0u64, 0, 0, 0, 0]
+    if window.renderer != 0 { NativeRenderer.state(window.renderer, mut state) }
+    let error: Option<RenderError> = match state[4] {
+        0 => .None
+        1 => .Some(.Shaders)
+        2 => .Some(.Memory)
+        3 => .Some(.Target)
+        _ => .Some(.Gpu)
+    }
+    Pass { count: state[0], width: state[1], height: state[2], format: state[3], error }
+}
+
+/// Draws the frame of the painter. Each window needs a painter of its own. After an error, the next call starts
+/// with all glyphs again.
+pub fn Window.draw(mut window: Window, mut painter: breact.paint.Painter, options: PresentOptions = PresentOptions {}) -> Result<Shown, RenderError> needs { ui.WindowHost, NativeRenderer } {
+    let handle = window.renderer
+    if handle == 0 || !window.is_open() { return .Err(.Unavailable) }
+    if !check_frame(painter.frame, painter.glyphs.coverage, painter.glyphs.colors) { return .Err(.BadFrame) }
+    window.send(0, mut painter.glyphs.coverage)
+    window.send(1, mut painter.glyphs.colors)
+    let frame = painter.frame
+    NativeRenderer.set_frame(handle, frame.background, frame.quads.view_of(), frame.sprites.view_of(), frame.clips.view_of(), frame.steps.view_of())
+    let before = window.last_pass().count
+    // Blood's own part of the frame is empty. Bit 1 says that it is not a new layout, for its statistics.
+    let flags = 2 | (if options.offscreen { ui.PRESENT_OFFSCREEN } else { 0 })
+    let _ = ui.WindowHost.present_frame(window.inner.host_handle(), [], [], [], [], [], [], [], [], flags, 0)
+    let pass = window.last_pass()
+    if pass.error is .Some(error) {
+        NativeRenderer.restart(handle)
+        window.atlas_versions = [0, 0]
+        return .Err(error)
+    }
+    .Ok(if pass.count == before { .Skipped } else { .Drawn })
+}
+
+priv fn Window.send(mut window: Window, which: u64, mut atlas: breact.paint.Atlas) needs { NativeRenderer } {
+    let whole = [breact.paint.Part { x: 0, y: 0, width: atlas.size, height: atlas.size }]
+    let is_new = window.atlas_versions[which] != atlas.version
+    if atlas.is_empty() || (!is_new && atlas.added.is_empty()) { return }
+    let parts = if is_new { whole[..] } else { atlas.added.view_of() }
+    NativeRenderer.add_glyphs(window.renderer, which.to_u32(), atlas.version, atlas.size, atlas.pixels.view_of(), parts)
+    window.atlas_versions[which] = atlas.version
+    atlas.sent()
+}
+
+/// Whether all that the tables point to is there, each step draws something, and layers are closed in order.
+priv fn check_frame(frame: breact.paint.Frame, coverage: breact.paint.Atlas, colors: breact.paint.Atlas) -> bool {
+    if !is_whole(coverage, 1) || !is_whole(colors, 4) { return false }
+    let clips = frame.clips.len()
+    if clips == 0 || clips > MAX_TABLE || frame.quads.len() > MAX_TABLE || frame.sprites.len() > MAX_TABLE { return false }
+    for at in 0..clips {
+        // Always further back, so following them ends.
+        let outer = frame.clips[at].outer
+        if outer != breact.paint.NO_CLIP && outer.to_u64() >= at { return false }
+    }
+    for quad in frame.quads { if quad.clip.to_u64() >= clips { return false } }
+    for sprite in frame.sprites { if sprite.clip.to_u64() >= clips { return false } }
+    let depth = 0u32
+    for step in frame.steps {
+        let (from, to) = (step.from.to_u64(), step.to.to_u64())
+        let is_right = match step.kind {
+            breact.paint.DRAW_QUADS => from < to && to <= frame.quads.len()
+            breact.paint.DRAW_GLYPHS => from < to && to <= frame.sprites.len() && in_atlas(frame.sprites[from..to], coverage)
+            breact.paint.DRAW_COLOR_GLYPHS => from < to && to <= frame.sprites.len() && in_atlas(frame.sprites[from..to], colors)
+            breact.paint.LAYER_START => {
+                depth += 1
+                depth <= breact.paint.MAX_LAYERS
+            }
+            breact.paint.LAYER_END => {
+                let is_open = depth > 0
+                if is_open { depth -= 1 }
+                is_open
+            }
+            _ => false
+        }
+        if !is_right { return false }
+    }
+    depth == 0
+}
+
+/// 4 million boxes or glyphs take 256 MB. No window shows that many.
+priv const MAX_TABLE: u64 = 1 << 22
+
+/// Whether the pixels and the new parts of an atlas have the sizes that it says.
+priv fn is_whole(atlas: breact.paint.Atlas, bytes: u64) -> bool {
+    let size = atlas.size.to_u64()
+    if size == 0 || atlas.size > breact.paint.MAX_ATLAS || atlas.pixels.len() != size * size * bytes { return false }
+    for part in atlas.added {
+        if part.width == 0 || part.height == 0 { return false }
+        if part.x.to_u64() + part.width.to_u64() > size || part.y.to_u64() + part.height.to_u64() > size { return false }
+    }
+    true
+}
+
+/// An atlas without glyphs has no texture.
+priv fn in_atlas(sprites: [breact.paint.Sprite], atlas: breact.paint.Atlas) -> bool {
+    if atlas.is_empty() { return false }
+    let side = atlas.size.to_f32()
+    for sprite in sprites {
+        if !(sprite.u >= 0.0 && sprite.v >= 0.0 && sprite.u + sprite.rect[2] <= side && sprite.v + sprite.rect[3] <= side) { return false }
+    }
+    true
+}

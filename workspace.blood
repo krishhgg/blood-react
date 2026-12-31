@@ -10,6 +10,8 @@ Workspace {
         "pkg/paint",
         "pkg/host",
         "pkg/paint_check",
+        "pkg/render_check",
+        "pkg/host_ime_check",
         "pkg/web_text_probe",
         "pkg/text",
         "pkg/text_check",
