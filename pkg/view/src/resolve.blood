@@ -16,7 +16,7 @@ priv fn resolved(mut styles: Styles, tree: breact.core.Tree, at: u32, parent: u3
     let new = New {
         layout: breact.layout.Style {},
         text: above,
-        paint: Paint { is_visible: around.is_visible, is_hit: around.is_hit, cursor: around.cursor },
+        paint: Paint { is_visible: around.is_visible, is_hit: around.is_hit, cursor: around.cursor, is_inline: tree.kind_at(at) == breact.wire.NODE_KIND_TEXT_SPAN },
     }
     let values = tree.style_at(at)
     // Percentages and `currentcolor` need these two.
@@ -43,6 +43,7 @@ priv fn resolved(mut styles: Styles, tree: breact.core.Tree, at: u32, parent: u3
             new.borrows = true
             borrow(mut new, styles.nodes[parent.to_u64()], item.prop_id)
         } else if !(given is .Initial) {
+            if item.prop_id == breact.wire.STYLE_PROP_DISPLAY { new.paint.is_inline = false }
             if !set_paint(mut new.paint, item.prop_id, given) { set_layout(mut new.layout, item.prop_id, given, styles.scale) }
         }
     }
@@ -98,7 +99,8 @@ priv fn length_of(length: f64) -> i32 {
 priv fn border_width(px: i32, scale: u32) -> i32 {
     if px <= 0 { return 0 }
     let pixels = std.num.max(px.to_i64() * scale.to_i64() / 1_000_000, 1)
-    std.num.min(pixels * 1_000_000 / scale.to_i64(), std.i32.MAX.to_i64()).to_i32()
+    // Rounded up, so that the painter finds the same number of pixels in it.
+    std.num.min((pixels * 1_000_000 + scale.to_i64() - 1) / scale.to_i64(), std.i32.MAX.to_i64()).to_i32()
 }
 
 /// Returns whether the property is one of text that is inherited, without the families and the color.
@@ -302,6 +304,8 @@ priv fn borrow_paint(mut paint: Paint, parent: Paint, prop_id: u16) {
         paint.has_ellipsis = parent.has_ellipsis
     } else if prop_id == breact.wire.STYLE_PROP_MAX_LINES {
         paint.max_lines = parent.max_lines
+    } else if prop_id == breact.wire.STYLE_PROP_DISPLAY {
+        paint.is_inline = parent.is_inline
     }
 }
 

@@ -161,7 +161,7 @@ priv fn resolve(mut styles: Styles, tree: breact.core.Tree, at: u32) -> bool {
     if parent != breact.core.NONE && new.borrows { styles.nodes[parent.to_u64()].lends = true }
     let old = styles.nodes[i]
     let is_new = !old.is_known
-    let relays = is_new || old.layout != new.layout
+    let relays = is_new || old.layout != new.layout || old.paint.is_inline != new.paint.is_inline
     let retexts = is_new || TextStyle { color: 0, ..old.text } != TextStyle { color: 0, ..new.text }
     let recolors = is_new || old.text.color != new.text.color || old.paint != new.paint
     if !relays && !retexts && !recolors { return false }

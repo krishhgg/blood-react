@@ -421,6 +421,19 @@ test "borders are whole device pixels" {
     assert styles.relaid() == [at]
 }
 
+/// The painter rounds down again.
+test "a border has the same number of device pixels in layout and for the painter" {
+    let differences = 0u32
+    for scale in 500u32..=4_000 {
+        for px in [1i32, 500, 1_000, 1_500, 2_000, 3_000, 5_000, 7_000, 64_000] {
+            let pixels = std.num.max(px.to_i64() * scale.to_i64() / 1_000_000, 1)
+            if border_width(px, scale).to_i64() * scale.to_i64() / 1_000_000 != pixels { differences += 1 }
+        }
+    }
+    assert differences == 0
+    assert border_width(3_000, 1_500) == 2_667
+}
+
 test "equal font families have one number, and the first is the one of the contract" {
     let tree = two_views()
     let styles = Styles.new(1_000)

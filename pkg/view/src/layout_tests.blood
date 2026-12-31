@@ -251,3 +251,64 @@ test "a string and a span that show nothing anymore have no size, although they 
         assert rect(mut boxes, 2) == "0,0,0,0" && rect(mut boxes, 3) == "0,0,0,0" && rect(mut boxes, 4) == "0,0,0,0"
     }
 }
+
+priv fn scene_of(mut boxes: Boxes) -> breact.scene.Scene {
+    let maker = Maker.new()
+    maker.scene(mut boxes.nodes, Scrolls.new(), boxes.layout, FRAME.width, FRAME.height)
+}
+
+/// The index of the node under a point in px, or 0.
+priv fn under(scene: breact.scene.Scene, x: i32, y: i32) -> u32 {
+    if scene.hit(x * 1_000, y * 1_000) is .Some(i) { if scene.items[i] is .Box(box) { return box.node.index } }
+    0
+}
+
+/// The letters of each node, and where the first one is in the window, in px.
+priv fn letters(scene: breact.scene.Scene) -> str {
+    let all = ""
+    for item in scene.items {
+        let .Text(text) = item else { continue }
+        let origin = scene.origin(text.group)
+        let first = scene.glyphs[text.from.to_u64()]
+        all.push("${text.node.index}:")
+        for i in text.from.to_u64()..text.to.to_u64() { all.push(std.text.from_scalar(scene.glyphs[i].id)) }
+        all.push("@${(origin.0 + first.x.to_i64()) / 1_000},${(origin.1 + first.y.to_i64()) / 1_000} ")
+    }
+    all
+}
+
+test "the scene of a tree has the letters of its texts, and a point finds their nodes" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = small_page()
+        assert boxes.update(FRAME)
+        let scene = scene_of(mut boxes)
+        assert letters(scene) == "2:aa@10,26 4:bbb@34,26 6:ccccdddd@10,46 "
+        assert under(scene, 11, 11) == 2 && under(scene, 35, 11) == 4 && under(scene, 11, 51) == 6
+        // Beside the letters are the boxes around them.
+        assert under(scene, 60, 11) == 1 && under(scene, 50, 35) == 5
+    }
+}
+
+test "a span can be hit where the text around it can't, and the other way around" {
+    provide { breact.text.Shaper.Fixed } {
+        let (none, auto) = (breact.style.POINTER_EVENTS_NONE, breact.style.POINTER_EVENTS_AUTO)
+        for item in [(breact.wire.STYLE_PROP_POINTER_EVENTS, none, auto), (breact.wire.STYLE_PROP_VISIBILITY, breact.style.VISIBILITY_HIDDEN, breact.style.VISIBILITY_VISIBLE)] {
+            let boxes = small_page()
+            let ops = Ops {}
+            op_style(mut ops, 1, item.0, .Some(.Enum(item.1)))
+            op_style(mut ops, 3, item.0, .Some(.Enum(item.2)))
+            commit_page(mut boxes, ops, 2)
+            assert boxes.update(FRAME)
+            let scene = scene_of(mut boxes)
+            assert under(scene, 35, 11) == 4 && under(scene, 11, 11) == 0 && under(scene, 60, 11) == 0
+            let other = Ops {}
+            op_style(mut other, 1, item.0, .None)
+            op_style(mut other, 3, item.0, .Some(.Enum(item.1)))
+            commit_page(mut boxes, other, 3)
+            assert boxes.update(FRAME)
+            let scene = scene_of(mut boxes)
+            // The pointer goes through the span to the box behind it.
+            assert under(scene, 35, 11) == 1 && under(scene, 11, 11) == 2
+        }
+    }
+}
