@@ -30,15 +30,16 @@ After a resync, or with another font or scale, nothing is kept.
 
 ## Texts
 
-As in CSS, neighbours that are strings or inline spans are one text ([`text_nodes.blood`](../../pkg/view/src/text_nodes.blood)). Its first node stands for it in layout, and the others are no boxes. In a flex or grid container a span is a box with a text of its own. All texts are shaped before layout asks, so none is pending. An `Input` or a `TextArea` has the size of an empty field in its font. What is typed is not there yet.
+As in CSS, neighbours that are strings or inline spans are one text ([`text_nodes.blood`](../../pkg/view/src/text_nodes.blood)). Its first node stands for it in layout, and the others are no boxes. A span with a box in it, at any depth, is a block itself. In a flex or grid container a span is a box with a text of its own. All texts are shaped before layout asks, so none is pending. An `Input` or a `TextArea` has the size of an empty field in its font. What is typed is not there yet.
 
 ## Scene
 
 [`Maker`](../../pkg/view/src/scene.blood) goes over the tree once and finds where each box is, what cuts it off and in which list it is painted. A [second walk](../../pkg/view/src/paint_order.blood) goes over the lists in the order of [CSS 2, appendix E](https://drafts.csswg.org/css2/#elaborate-stacking-contexts). Neither recurses, so a deep tree is no problem.
 
 - **What is far away** is left out with all that is in it. Around the visible part of a scroller the scene has a margin of 300 px, so it can be moved without a new one.
-- **Scrolling** changes the origin of one group ([`bars.blood`](../../pkg/view/src/bars.blood)). `sticky` boxes move along until the next scene.
-- **Scroll bars** lie over the content, as on the Mac.
+- **Scrolling** changes the origin of one group ([`bars.blood`](../../pkg/view/src/bars.blood)). `sticky` boxes move along until the next scene, and so do `fixed` ones in a group with an opacity.
+- **Scroll bars** lie over the content, as on the Mac. They come right after the last thing that their box cuts off, as in Chromium, so what covers the box covers them too. Those of the page are over all.
+- **Under a point** are boxes only. A text has a clear box for each of its parts, so a pointer finds the string there, and goes through a string that can't be hit.
 
 ## Measuring
 
@@ -56,6 +57,8 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 - **Inline spans** have no background, border or padding of their own, and no boxes or pictures between their letters.
 - **A box in a group with an opacity,** whose containing block is outside of it, is cut off by a scroller between the two. In CSS it is not. `compare-scene.mjs` leaves such pages out.
 - **Round corners are circles.** A percentage of a box that is not square takes the shorter side. If only one axis clips, the clip has no round corners.
+- **Where a box scrolls on one axis and clips on the other,** a row takes its bottom edge as baseline. In Chromium only a box that scrolls down does that. For `sticky` boxes in it, see the [layout engine](layout-engine.md#sticky-boxes).
+- **An empty `relative` box** counts for how far one can scroll only where it is moved to. In Chromium its place without the insets counts too.
 - **Images** are empty boxes.
 - **`order`** for flex items is not in the wire format.
 - **A box that is entirely left of the page** still counts for how far one can scroll down.
