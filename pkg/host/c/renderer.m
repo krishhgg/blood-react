@@ -447,6 +447,12 @@ void breact_host_drive_fail(uint64_t renderer, uint32_t error) {
     else r->driven = error;
 }
 
+// For tests: the bytes of glyphs that wait for the next pass.
+uint64_t breact_host_drive_waiting(uint64_t renderer) {
+    BreactRenderer *r = (__bridge BreactRenderer *)(void *)renderer;
+    return r->atlases[0]->pixels.length + r->atlases[1]->pixels.length;
+}
+
 // For tests: how often the shaders were made.
 uint32_t breact_host_drive_shader_sets(void) { return shaderSets; }
 uint32_t breact_host_drive_live_renderers(void) { return liveRenderers; }

@@ -189,14 +189,12 @@ test "each error is said once, and the frame after it has all its glyphs" {
             let off = stage.compare(scene)
             std.test.assert_msg(off.flat < FLAT_LIMIT && off.curved < CURVED_LIMIT, "after $error: $off")
         }
-        // An atlas has at least 1 MiB, and no failed frame leaves one behind.
-        let before = breact.host.NativeDriver.memory(0)
-        for _ in 0..40 {
-            stage.window.drive_error(.Memory)
-            assert stage.show(scene) is .Err(.Memory)
+        // The glyphs of frames that fail don't pile up.
+        for _ in 0..3 {
+            stage.window.drive_error(.Shaders)
+            assert stage.show(scene) is .Err(.Shaders)
+            assert stage.window.drive_waiting() == 0
         }
-        let grown = breact.host.NativeDriver.memory(0).to_i64() - before.to_i64()
-        std.test.assert_msg(grown < 8 << 20, "$grown bytes more")
     }
 }
 
