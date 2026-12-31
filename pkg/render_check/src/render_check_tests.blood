@@ -126,7 +126,7 @@ test "a frame that points outside of its tables is refused" {
         let scene = plain(0xFF)
         for id in 0u32..3 { scene.glyphs.push(breact.scene.Glyph { id, x: 20_000, y: 40_000 }) }
         scene.items.push(.Text(breact.scene.Text { node: NODE, font: 0, color: 0xFF, from: 0, to: 3 }))
-        for broken in 0u32..20 {
+        for broken in 0u32..21 {
             stage.painter.paint(scene, stage.scale, stage.side, stage.side)
             assert stage.painter.frame.sprites.len() > 0
             match broken {
@@ -154,6 +154,7 @@ test "a frame that points outside of its tables is refused" {
                 16 => stage.painter.glyphs.coverage.pixels.push(0)
                 17 => stage.painter.glyphs.coverage.added.push(breact.paint.Part { x: 1000, y: 0, width: 25, height: 1 })
                 18 => stage.painter.glyphs.coverage.added.push(breact.paint.Part { x: 1, y: 0, width: 0xFFFF_FFFF, height: 1 })
+                19 => stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.DRAW_GLYPHS })
                 _ => {
                     for _ in 0..9 { stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_START }) }
                     for _ in 0..9 { stage.painter.frame.steps.push(breact.paint.Step { kind: breact.paint.LAYER_END }) }
