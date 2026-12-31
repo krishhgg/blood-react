@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REPO_ROOT } from './style-contract.mjs';
-import { encodeCase, isRightToLeft, randomCase, spansOf, styleOf, textsOf } from './text-cases.mjs';
+import { canBeCut, encodeCase, isRightToLeft, randomCase, spansOf, styleOf, textsOf } from './text-cases.mjs';
 import { askChromium, loadRecord, questionsHash, recordedCases } from './text-chromium.mjs';
 import { buildProgram, execute } from './tree-check.mjs';
 import { WasmProgram } from './wasm-program.mjs';
@@ -90,7 +90,7 @@ function isSamePlace(text, a, b) {
   const between = all.slice(Math.min(a, b), Math.max(a, b));
   const whiteSpace = styleOf(text)['white-space'];
   // And so has white space that is dropped after other white space.
-  if (/^(normal|nowrap|pre-line)$/.test(whiteSpace) && /^[ \t\n]*$/.test(all.slice(Math.min(a, b) - 1, Math.max(a, b)))) return true;
+  if (/^(normal|nowrap|pre-line)$/.test(whiteSpace) && /^[ \t\n]*$/.test(all.slice(Math.max(Math.min(a, b) - 1, 0), Math.max(a, b)))) return true;
   return between === '' || (whiteSpace === 'pre-line' && /^[ \t]*$/.test(between) && all[Math.max(a, b)] === '\n');
 }
 
@@ -109,12 +109,14 @@ const areNear = (text, found, expected) => found.length === expected.length
  * direction and one script, between tabs and before the spaces at the end. If the last line of `max-lines` is not
  * at the left, the ellipsis of Chromium sticks out at the right.
  */
-function isSameCut(text, { cuts, lines }, line, expected) {
+function isSameCut(text, { cuts, lines }, line, expected, width) {
   const cut = cuts.find(([at]) => at === line);
-  if (isRightToLeft(text) && styleOf(text)['white-space'] === 'break-spaces' && lines.length > 1) return true;
+  if (isRightToLeft(text) && styleOf(text)['white-space'] === 'break-spaces' && (lines.length > 1 || text.style.includes('max-lines'))) return true;
   if (text.style.includes('max-lines') && line + 1 === lines.length && lines[line][1] > 0) return true;
-  if (expected === undefined) return cut === undefined || !/^[ -~][!-~]$/.test(contentOf(text).slice(cut[2] - 1, cut[2] + 1));
-  return cut !== undefined && isNear(cut[1], expected, toleranceOf(expected));
+  if (expected === undefined) return cut === undefined || (canBeCut(text) && !/^[ -~][!-~]$/.test(contentOf(text).slice(cut[2] - 1, cut[2] + 1)));
+  // Chromium also cuts a line with enough room if it just fits together with the space that is dropped after it.
+  if (cut === undefined) return text.fonts.some(({ space }) => isNear(lines[line][2] + space, width * 1000, 2 * 1000 / 64));
+  return isNear(cut[1], expected, toleranceOf(expected));
 }
 
 /** What differs from the lines of Chromium, or null. */
@@ -133,7 +135,7 @@ export function differenceOf(text, line) {
       && isNear(seen[j][3], expected[3], TOLERANCE + j * TOLERANCE_OF_LINE));
     if (!isSame) return `at ${width} px: expected ${JSON.stringify(lines)}, found ${JSON.stringify(seen)}`;
     if (!isNear(found.answers[i].height, height, TOLERANCE + lines.length * TOLERANCE_OF_LINE)) return `height at ${width} px: expected ${height}, found ${found.answers[i].height}`;
-    const wrongCut = lines.findIndex(([,,,, cut], j) => !isSameCut(text, found.answers[i], all.indexOf(seen[j]), cut));
+    const wrongCut = lines.findIndex(([,,,, cut], j) => !isSameCut(text, found.answers[i], all.indexOf(seen[j]), cut, width));
     if (wrongCut >= 0) return `at ${width} px, line ${wrongCut}: expected a cut at ${lines[wrongCut][4]}, found ${JSON.stringify(found.answers[i].cuts)}`;
     const wrong = found.answers[i].points.findIndex((at, j) => !isSamePlace(text, at, points[j][2]));
     if (wrong >= 0) return `at ${width} px, point ${points[wrong].slice(0, 2)}: expected ${points[wrong][2]}, found ${found.answers[i].points[wrong]}`;
@@ -149,7 +151,7 @@ const encode = (text) => encodeCase(text, text, text.answers);
 /**
  * Whether a little more or less space gives the lines of Chromium. Then a line is exactly as wide as its space,
  * or a tab has exactly the least room.
- * Chromium rounds each part of a line up to 1/64 px, so the sum is less exact with more spans.
+ * Chromium rounds the space down to 1/64 px and each part of a line up, so the sum is less exact with more spans.
  */
 function isAtEdge(program, text) {
   if (text.refused !== undefined) return false;
@@ -157,7 +159,8 @@ function isAtEdge(program, text) {
   const shifts = Array.from({ length: 2 * most + 1 }, (_, i) => (i - most) / 64);
   return text.answers.every((answer) => {
     const single = { ...text, answers: [answer] };
-    const widths = shifts.map((shift) => encodeCase(text, text, [{ ...answer, width: Math.max(answer.width + shift, 0) }]));
+    const spaces = [answer.width, Math.floor(answer.width * 64) / 64].flatMap((width) => shifts.map((shift) => Math.max(width + shift, 0)));
+    const widths = spaces.map((width) => encodeCase(text, text, [{ ...answer, width }]));
     const tabs = [shifts[0], -shifts[0]].map((shift) => {
       const fonts = text.fonts.map((font) => ({ ...font, least_tab: Math.round(font.least_tab + shift * 1000) }));
       return encodeCase(text, { ...text, fonts }, [answer]);
@@ -203,7 +206,8 @@ function expectedTexts() {
 function fixtureSource(texts, lines) {
   const kept = texts.map((text, i) => ({ text, line: lines[i] }))
     .filter(({ text: { name } }) => !name.startsWith('random') || Number(name.split(' ')[1]) <= 60);
-  const quoted = (text) => JSON.stringify(text).replaceAll('$', '$$$$');
+  // Blood writes control characters in another way than JSON.
+  const quoted = (text) => JSON.stringify(text).replaceAll('$', '$$$$').replace(/\\(\\|u([0-9a-f]{4}))/g, (all, _, hex) => (hex ? `\\u{${hex}}` : all));
   return [
     '/// Generated by `scripts/compare-text.mjs --write`. Do not edit manually.',
     '///',
