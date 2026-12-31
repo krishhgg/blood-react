@@ -147,7 +147,7 @@ priv fn check_typing(mut session: Session, runtime: breact.js.Runtime) -> str ne
     check_selecting(mut session, runtime, rest)
 }
 
-/// A click and an arrow key only move the caret. The app hears nothing of it.
+/// A click and an arrow key only move the caret. The app hears nothing of it, and what React sets meanwhile stays.
 priv fn check_selecting(mut session: Session, runtime: breact.js.Runtime, rest: str) -> str needs { std.sys.Clock, breact.text.Shaper, Loop } {
     let typed = session.expect(runtime, 3, "h,he,hel,hell,hello,y,yo,you,", "ABCDEXFGH123abcdeyousent:hello,$rest")
     if typed != "" { return "after typing $typed" }
@@ -155,7 +155,18 @@ priv fn check_selecting(mut session: Session, runtime: breact.js.Runtime, rest: 
     session.press_left(runtime)
     session.type_letters(runtime, "r")
     let moved = session.expect(runtime, 3, "yoru,", "ABCDEXFGH123abcdeyorusent:hello,$rest")
-    if moved != "" { "after a click, an arrow key and a letter $moved" } else { "" }
+    if moved != "" { return "after a click, an arrow key and a letter $moved" }
+    // React empties this field while the arrow key is on its way with the old text.
+    session.click(runtime, 100, 70)
+    session.page.input(runtime, .KeyDown { key: "Escape", code: "Escape", mods: 0, is_repeat: false })
+    session.press_left(runtime)
+    let emptied = session.expect(runtime, 2, "", "ABCDEXFGH123yorusent:hello,$rest")
+    if emptied != "" { return "after Escape and an arrow key $emptied" }
+    session.click(runtime, 100, 70)
+    session.type_letters(runtime, "q")
+    let again = session.expect(runtime, 2, "q,", "ABCDEXFGH123qyorusent:hello,$rest")
+    if again != "" { return "after a letter in the empty field $again" }
+    ""
 }
 
 /// Waits until nothing more happens. Then `onChange` of this field must have been called with these texts.
