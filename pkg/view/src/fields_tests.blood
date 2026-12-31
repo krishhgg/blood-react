@@ -16,14 +16,16 @@ priv fn op_value(mut ops: Ops, index: u32, ack: u64, text: str, caret: u32) {
     ops.bytes.push_u16_le(0)
 }
 
-priv fn op_true(mut ops: Ops, index: u32, prop: str) {
+priv fn op_true(mut ops: Ops, index: u32, prop: str) { op_bool(mut ops, index, prop, true) }
+
+priv fn op_bool(mut ops: Ops, index: u32, prop: str, value: bool) {
     op_start(mut ops, breact.wire.OP_SET_PROPS, index)
     ops.bytes.push_u16_le(0)
     ops.bytes.push_u16_le(1)
     ops.bytes.push_u32_le(prop.len().to_u32())
     ops.bytes.push_str(prop)
     ops.bytes.push_byte(breact.wire.PROP_VAL_SET_BOOL)
-    ops.bytes.push_byte(1)
+    ops.bytes.push_byte(if value { 1 } else { 0 })
 }
 
 priv fn add_field(mut ops: Ops, index: u32, kind: u8, text: str) {
@@ -81,7 +83,7 @@ test "a click puts the caret between two letters, and typing goes there without 
         on.input(insert("é😀"))
         assert on.read() == "text:ones!é😀 two(8-8)@1"
         let (rev, selection) = on.lane.thread().roots()[0].root.tree().edit_at(1)
-        assert rev == 4 && selection.end_utf8 == 11 && selection.end_utf16 == 8
+        assert rev == 3 && selection.end_utf8 == 11 && selection.end_utf16 == 8
     }
 }
 
@@ -106,14 +108,14 @@ test "what React stores wins over what the field had, also before the next key" 
         on.input(insert("s"))
         let _ = on.read()
         let ops = Ops {}
-        op_value(mut ops, 1, 2, "ONES TWO", 4)
+        op_value(mut ops, 1, 1, "ONES TWO", 4)
         on.commit(ops)
         // No frame was drawn since.
         on.input(insert("!"))
         assert on.read() == "text:ONES! TWO(5-5)@1"
         // An answer to an older edit is late, and changes nothing.
         let late = Ops {}
-        op_value(mut late, 1, 2, "late", 0)
+        op_value(mut late, 1, 1, "late", 0)
         on.commit(late)
         on.input(insert("?"))
         assert on.read() == "text:ONES!? TWO(6-6)@1"
@@ -525,11 +527,15 @@ test "the fields of a rebuilt tree are other ones" {
         let on = form(64)
         on.input(press(75, 5))
         on.input(preedit("ni"))
-        let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
-        on.view.draw(mut tree, Frame { structural_epoch: 2, ..FRAME }, 9)
-        let _ = on.lane.return_tree(mount_one(), move tree)
+        let ops = Ops {}
+        add_field(mut ops, 1, breact.wire.NODE_KIND_INPUT, "again")
+        on.rebuild(ops)
+        on.draw()
         assert on.view.take_end_preedit() && on.view.text_target().is_none()
-        assert !(on.view.shown.fields.all.any { entry => entry.editor.marked.is_some() })
+        let _ = on.read()
+        on.input(press(75, 5))
+        on.input(insert("!"))
+        assert value_of(on, 1) == "again!"
     }
 }
 
@@ -540,7 +546,7 @@ test "a commit can move the caret and leave the text" {
         on.input(insert("s"))
         assert selected(on) == (4, 4)
         let ops = Ops {}
-        op_value(mut ops, 1, 2, "ones two", 1)
+        op_value(mut ops, 1, 1, "ones two", 1)
         on.commit(ops)
         on.draw()
         assert selected(on) == (1, 1)
@@ -633,7 +639,7 @@ test "a key right after a text from React sees the lines of that text" {
         on.input(press(75, 5))
         let _ = on.read()
         let ops = Ops {}
-        op_value(mut ops, 1, 1, "ab", 0)
+        op_value(mut ops, 1, 0, "ab", 0)
         on.commit(ops)
         // No frame was drawn since.
         on.input(.Edit(.Move { by: .LineEnd, extends: false }))

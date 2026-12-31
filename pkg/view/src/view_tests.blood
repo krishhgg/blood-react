@@ -15,6 +15,7 @@ pub struct Stand {
     lane: breact.core.Lane
     view: View
     commits: u64 = 0
+    epoch: u64 = 1
     time: u64 = 0
 }
 
@@ -36,9 +37,40 @@ pub fn Stand.commit(mut on: Stand, ops: Ops) {
 
 pub fn Stand.draw(mut on: Stand) needs { breact.text.Shaper } {
     let .Some(tree) = on.lane.lend_tree(mount_one()) else { assert false; return }
-    on.view.draw(mut tree, FRAME, on.time)
+    on.view.draw(mut tree, Frame { structural_epoch: on.epoch, ..FRAME }, on.time)
     let _ = on.lane.return_tree(mount_one(), move tree)
     on.view.go_on(mut on.lane)
+}
+
+pub fn Stand.measure_box(mut on: Stand, index: u32) -> breact.wire.Rect needs { breact.text.Shaper } {
+    let .Some(tree) = on.lane.lend_tree(mount_one()) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
+    let rect = on.view.measure(mut tree, Frame { structural_epoch: on.epoch, ..FRAME }, breact.wire.NodeId { index, gen: 1 })
+    let _ = on.lane.return_tree(mount_one(), move tree)
+    rect
+}
+
+/// The host refuses a commit, and JavaScript starts again with a new tree.
+pub fn Stand.rebuild(mut on: Stand, ops: Ops) {
+    let epoch = breact.wire.Epoch { mount: mount_one(), structural_epoch: on.epoch }
+    assert on.lane.send_chunk(breact.core.Binding { epoch, commit_seq: .Some(1) }, [0u8]) is .Queued
+    assert on.lane.step() is .Commit { .. }
+    assert on.lane.resync(epoch) && on.lane.step() is .Resync { result: .Resynced, .. }
+    on.epoch += 1
+    let frame: Vec<u8> = []
+    frame.push_u32_le(breact.wire.WIRE_MAGIC_U32)
+    frame.push_u16_le(breact.wire.WIRE_VERSION)
+    frame.push_u16_le(breact.wire.FRAME_KIND_COMMIT)
+    frame.push_u32_le(1)
+    // The incarnation, the epoch, the commit and its group.
+    for number in [1u64, on.epoch, 1, 0] { frame.push_u64_le(number) }
+    for number in [0u32, 1, ops.count, ops.bytes.len().to_u32()] { frame.push_u32_le(number) }
+    frame.push_bytes(ops.bytes)
+    let next = breact.wire.Epoch { structural_epoch: on.epoch, ..epoch }
+    assert on.lane.send_chunk(breact.core.Binding { epoch: next, commit_seq: .Some(1) }, frame) is .Queued
+    assert on.lane.step() is .Commit { result: .Accepted(_), .. }
+    // Events count again when the frame is on the screen.
+    assert on.lane.present(breact.wire.PresentRequest { epoch: next, commit_seq: 1, resize_epoch: 1, settled: true })
+    assert on.lane.step() is .Present { result: .Authorized, .. }
 }
 
 pub fn Stand.input(mut on: Stand, move input: Input) needs { breact.text.Shaper } {
@@ -200,7 +232,8 @@ test "an event for a node that is gone goes to nobody" {
         on.input(release(5, 5))
         on.input(press(5, 5))
         on.input(key("a"))
-        assert on.read() == "leave@1"
+        // Node 1 is around it and wants to know that the button is up. The next frame says where the pointer is.
+        assert on.read() == "up@0"
         assert on.view.focus() == breact.wire.NULL_NODE_ID
         // Another node at the same position is not meant either.
         let more = Ops { gens: [1, 1, 2] }
@@ -209,7 +242,7 @@ test "an event for a node that is gone goes to nobody" {
         on.input(press(5, 5))
         assert on.read() == ""
         on.draw()
-        assert on.read() == "enter@1 enter@3"
+        assert on.read() == "enter@3"
         on.input(press(5, 25))
         assert on.read() == "leave@3 down@2 focus(0)@2"
     }
@@ -367,10 +400,17 @@ test "scroll bars show while a box moves, and then fade" {
         assert on.view.next_change() == .Some(1_800_001u64)
         on.view.tick(1_500_000)
         assert !on.view.needs_draw
-        on.view.tick(1_900_001)
-        assert on.view.needs_draw && on.view.next_change() == .Some(0u64)
-        on.view.tick(2_100_000)
-        assert on.view.next_change() == .None
+        // Each time has something new to show, so a host that waits for them does not spin.
+        let times: Vec<u64> = []
+        while on.view.next_change() is .Some(next) {
+            on.view.needs_draw = false
+            on.view.tick(next - 1)
+            assert !on.view.needs_draw
+            on.view.tick(next)
+            assert on.view.needs_draw
+            times.push(next)
+        }
+        assert times.len() == 128 && times[0] == 1_800_001 && times[127] > 1_990_000 && times[127] <= 2_000_001
         on.time = 2_100_000
         on.draw()
         assert on.view.scene.items.len() == 1
@@ -727,12 +767,7 @@ test "a box that no longer scrolls is measured where it shows" {
     }
 }
 
-priv fn top_of(mut on: Stand, index: u32) -> i32 needs { breact.text.Shaper } {
-    let .Some(tree) = on.lane.lend_tree(mount_one()) else { return -1 }
-    let rect = on.view.measure(mut tree, FRAME, breact.wire.NodeId { index, gen: 1 })
-    let _ = on.lane.return_tree(mount_one(), move tree)
-    rect.y_milli
-}
+priv fn top_of(mut on: Stand, index: u32) -> i32 needs { breact.text.Shaper } { on.measure_box(index).y_milli }
 
 priv fn wheel_across(y: i32, by: i32) -> Input { .Wheel { x: 5_000, y: y * 1_000, delta_x: by * 1_000, delta_y: 0, phase: breact.wire.SCROLL_PHASE_NONE, mods: 0 } }
 

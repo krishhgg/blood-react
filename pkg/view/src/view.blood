@@ -17,6 +17,8 @@ pub struct View {
     priv shown_epoch: u64 = 0
     /// The structural epoch of the nodes that `user` and the fields name.
     priv known_epoch: u64 = 0
+    /// Positions of nodes that `measure` laid out and that are not in the scene.
+    priv newer: Vec<u32> = []
     /// The scene is no longer what it should be, although JavaScript changed nothing.
     pub needs_draw: bool = false
     /// A box was scrolled in the scene that is there, so it can be shown without a new one.
@@ -42,19 +44,29 @@ pub fn View.anew(view: View) -> View {
 /// Makes the scene of the tree. Afterwards other things can be under the pointer, so call `go_on` too.
 pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time: u64) needs { breact.text.Shaper } {
     view.keep(tree, frame.structural_epoch)
+    let epoch = breact.wire.Epoch { mount: view.mount, structural_epoch: frame.structural_epoch }
+    view.user.check_focus(tree, epoch, mut view.shown.fields, time)
     fade_bars(mut view.user, time)
     view.boxes.swap_tree(mut tree)
     view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
     view.shown.fields.update(mut view.boxes, view.user.focus, time)
-    view.reveal(frame.structural_epoch, time)
+    view.reveal(epoch, time)
     view.shown.time = time
     std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
     view.scene = view.maker.scene(mut view.shown, view.user.scrolls, view.boxes.layout, frame.width, frame.height)
     std.mem.swap(mut view.shown.nodes, mut view.boxes.nodes)
     view.boxes.swap_tree(mut tree)
     view.shown_epoch = frame.structural_epoch
+    view.newer.clear()
     view.needs_draw = false
+    view.has_moved = false
+    view.user.has_changed = false
+    view.look_under_pointer(tree, time)
+}
+
+/// Other things can be under a pointer that rests.
+priv fn View.look_under_pointer(mut view: View, tree: breact.core.Tree, time: u64) {
     let .Some((x, y)) = view.user.pointer() else { return }
     let target = view.target_at(tree, x, y)
     view.user.hover(tree, view.epoch(), target, time)
@@ -62,10 +74,9 @@ pub fn View.draw(mut view: View, mut tree: breact.core.Tree, frame: Frame, time:
 }
 
 /// Scrolls to what got the focus by Tab.
-priv fn View.reveal(mut view: View, structural_epoch: u64, time: u64) {
+priv fn View.reveal(mut view: View, epoch: breact.wire.Epoch, time: u64) {
     let .Some(node) = view.user.reveals.take() else { return }
     let .Some(at) = view.boxes.nodes.tree.position(node) else { return }
-    let epoch = breact.wire.Epoch { mount: view.mount, structural_epoch }
     for Reveal { at: box, old, new, window } in find_reveals(mut view.boxes, at, view.user.scrolls) {
         has_scrolled(mut view.user, epoch, view.boxes.nodes.tree.id_at(box), old, new, window, breact.wire.SCROLL_PHASE_NONE, time)
     }
@@ -76,6 +87,7 @@ pub fn View.measure(mut view: View, mut tree: breact.core.Tree, frame: Frame, no
     let .Some(at) = tree.position(node) else { return breact.wire.Rect { x_milli: 0, y_milli: 0, width_milli: 0, height_milli: 0 } }
     // `update` forgets what changed.
     view.keep(tree, frame.structural_epoch)
+    for at in tree.changed_positions() { if (tree.change_at(at) & breact.core.CHANGED_NODE) != 0 { view.newer.push(at) } }
     view.boxes.swap_tree(mut tree)
     view.shown.fields.note(view.boxes)
     let _ = view.boxes.update(frame)
@@ -117,7 +129,9 @@ priv fn View.keep(mut view: View, tree: breact.core.Tree, epoch: u64) {
     }
     let focus = view.user.focus
     view.user.keep(tree)
-    if view.user.focus != focus { view.shown.fields.leave(focus) }
+    // A field that is only for reading now would not take the end of a composition either.
+    let is_read_only = if tree.position(focus) is .Some(at) { tree.has_prop_at(at, "readOnly") } else { false }
+    if view.user.focus != focus || is_read_only { view.shown.fields.leave(focus) }
 }
 
 priv fn View.epoch(view: View) -> breact.wire.Epoch { breact.wire.Epoch { mount: view.mount, structural_epoch: view.shown_epoch } }
@@ -143,6 +157,7 @@ pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time
             if scroll_by(mut view.user, epoch, mut view.maker.scrollers, mut view.scene, item, (delta_x, delta_y), phase, time) {
                 view.needs_draw = true
                 view.has_moved = true
+                view.look_under_pointer(tree, time)
             }
             return
         }
@@ -156,12 +171,12 @@ pub fn View.take(mut view: View, lane: breact.core.Lane, move input: Input, time
     let typed: Option<(breact.wire.NodeId, Typed)> = .None
     match input {
         .PointerDown { x, y, button: breact.wire.POINTER_BUTTON_LEFT, clicks, mods } => {
-            if tree.position(target) is .Some(at_target) && !tree.has_prop_at(at_target, "disabled") && view.point_in(target, x, y) is .Some((in_x, in_y, rect)) {
+            if view.point_in(target, x, y) is .Some((in_x, in_y, rect)) {
                 typed = .Some((target, .Press { x: in_x, y: in_y, rect, clicks, extends: (mods & breact.wire.MOD_SHIFT) != 0 }))
             }
         }
         .PointerMove { x, y, .. } => {
-            if view.user.selecting() is .Some(field) && view.point_in(field, x, y) is .Some((in_x, in_y, rect)) {
+            if view.user.selecting is .Some(field) && view.point_in(field, x, y) is .Some((in_x, in_y, rect)) {
                 typed = .Some((field, .Drag { x: in_x, y: in_y, rect }))
             }
         }
@@ -199,10 +214,14 @@ pub fn View.take_answers(mut view: View, answers: [breact.core.EventDisposition]
 
 /// Sends what waits to JavaScript, as far as there is room.
 pub fn View.go_on(mut view: View, mut lane: breact.core.Lane) {
-    if find_open(lane, view.mount) is .Some(at) { view.keep(tree_of(lane, at), lane.thread().roots()[at].root.state().structural_epoch) }
-    let nodes: view Nodes = view.boxes.nodes
-    let count = view.known()
-    view.user.go_on(mut lane, mut view.shown.fields, { at => at.to_u64() < count && nodes.styles.layout(at).display != .None })
+    let root = find_open(lane, view.mount)
+    if root is .Some(at) { view.keep(tree_of(lane, at), lane.thread().roots()[at].root.state().structural_epoch) }
+    view.user.go_on(mut lane, mut view.shown.fields)
+    view.shown.fields.is_open = false
+    if root is .Some(at) {
+        let tree = tree_of(lane, at)
+        if tree.position(view.user.focus) is .Some(focus) { view.shown.fields.is_open = can_edit(tree, focus) }
+    }
     if std.mem.replace(mut view.user.has_changed, false) { view.needs_draw = true }
 }
 
@@ -267,7 +286,7 @@ pub fn View.target_at(view: View, tree: breact.core.Tree, x: i32, y: i32) -> bre
         let (in_x, in_y) = (x.to_i64() - origin.0 - place.rect.x.to_i64(), y.to_i64() - origin.1 - place.rect.y.to_i64())
         let found = view.boxes.nodes.texts.node_at(at, in_x, in_y) ?? tree.parent_at(at)
         // The position can belong to a node that is newer than the frame.
-        if found != breact.core.NONE && (tree.change_at(found) & breact.core.CHANGED_NODE) == 0 { return tree.id_at(found) }
+        if found != breact.core.NONE && (tree.change_at(found) & breact.core.CHANGED_NODE) == 0 && !view.newer.contains(found) { return tree.id_at(found) }
     }
     box.node
 }

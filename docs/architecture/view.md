@@ -59,23 +59,27 @@ As in CSS, neighbours that are strings or inline spans are one text ([`text_node
 
 ## Events
 
+**What a node may do now** comes from the tree with all its commits ([`usable.blood`](../../pkg/view/src/usable.blood)): whether it can have the focus, is only for reading, or is still there. The last scene only says where things are. So a commit counts from the next input on, also if no frame has shown it yet.
+
 **The target** is what the *last scene* shows under the pointer, because the user aims at what is on the screen. It is a node ID with its generation, in the epoch of that scene. If the node is gone, the event goes to nobody.
 
 **Nothing is lost and nothing overtakes.** Each input becomes steps in a queue ([`interaction.blood`](../../pkg/view/src/interaction.blood)). It stops where the lane has no room for an event, or where JavaScript may still prevent what a key does.
 
 - **Moves:** only the newest one waits, and the next one goes out when JavaScript has read the last.
 - **A paste** that waits behind a cut or a copy gets the text of that. The window read the clipboard when the paste came, which was too early.
-- **Hover** is computed again after each new frame too, because content can move under a pointer that rests.
-- **A pressed node** gets the moves until all buttons are up, or it is gone.
+- **Hover** is computed again after each new frame and after the wheel too, because content can move under a pointer that rests.
+- **A pressed node** gets the moves until all buttons are up. If it goes away, the next one around it that is still there gets them and hears of the end.
+- **A field that no frame has shown** can have the focus already. What the user types into it waits for the frame.
+- **A node that can no longer have the focus,** because it is disabled or hidden, takes no text any more. With the next frame it loses the focus and hears of it, as in Chromium. One that is shown again by then keeps it.
 - **Focus** goes to the pressed node or the next one around it that can have it. Tab goes in the order of the tree and around at the end, from the focus or from where the user pressed last. If that node is gone, it goes on from its place. It selects all of an `Input` and keeps the caret of a `TextArea`.
 - **The new focus** is scrolled to by the next scene ([`reveal.blood`](../../pkg/view/src/reveal.blood)), as in Chromium: to the middle if nothing of it showed, else no further than needed.
 - **The wheel** scrolls the text of a field first, then the innermost box that can go on. A gesture stays with the box that it began in.
 
 ## Text fields
 
-[`Fields`](../../pkg/view/src/fields.blood) has an [`Editor`](text-engine.md) for each field with the undo list and the composition. The text itself is in the tree. An edit is an event and `record_local_edit` in one step, so it is drawn without waiting for React. What React stores wins over what the field had, also in the middle of a composition, which then ends. The input method is told of each composition that ends without it.
+[`Fields`](../../pkg/view/src/fields.blood) has an [`Editor`](text-engine.md) for each field with the undo list and the composition. The text itself is in the tree. An edit is an event and `record_local_edit` in one step, so it is drawn without waiting for React. A new selection alone is an event too, but no new edit: its `edit_rev` stays, so what React had sent before still counts. What React stores wins over what the field had, also in the middle of a composition, which then ends. The input method is told of each composition that ends without it.
 
-After a rebuild all nodes are other ones, also with the same IDs. The view then lets go of focus, hover, scroll offsets and editors.
+After a rebuild all nodes are other ones, also with the same IDs. The view then lets go of focus, hover, scroll offsets, editors and all steps that wait.
 
 The caret, the selection and the line below a composition have the places and sizes of Chrome on the Mac ([`field_look.blood`](../../pkg/view/src/field_look.blood)). A comparison with it comes with CoreText.
 
@@ -99,6 +103,7 @@ The caret, the selection and the line below a composition have the places and si
 - **Fonts** need a `Shaper` of the system, which no system has yet. The tests have one with letters of one width.
 - **Selecting:** only text in fields can be selected and copied.
 - **Compositions:** JavaScript gets their text as edits, and no events for their start and end.
+- **A shortcut that JavaScript prevents** gives up a paste from the menu too, until the next key event, press or change of the window.
 - **A key that JavaScript never answers,** although it could prevent it, holds all later input of the root. Meanwhile `text_target` says where the caret was before.
 - **Scroll bars** can't be dragged. Where Tab scrolls to, the shift of `sticky` boxes does not count. Dragging past the edge of a field scrolls only while the pointer moves.
 - **A text over 4 MiB** doesn't fit into a message, so an edit that makes one is refused.
