@@ -174,8 +174,8 @@ A text that changes from one line to another in a list ends at the row. A row th
 
 This is only right if the answers of a node are exactly those that its parent rests on. Four rules see to that:
 
-- **Users:** Each kept answer notes which answers of the parent rest on it. An answer without users is dropped. So after the window has another size, nothing is asked for the old one, and no text is measured for it.
-- **Two answers:** Containers that ask twice need two. If a third one is needed, one is pushed out, and the node notes that comparing proves nothing anymore. Then changes in it and below it climb to its parent without being compared.
+- **Users:** Each kept answer notes which answers of the parent rest on it. An answer without users is dropped. So after the window has another size, nothing is asked for the old one, and no text is measured for it. A note can be too old: if the parent goes on without a kind of question, for example because its items no longer align on their baselines, the child keeps the answer to it until the parent asks for something else of that kind. Widths have no notes. This costs work, but never leads to a wrong box: the old answer is found once more after a change, or it is pushed out as the next rule says.
+- **Two answers:** Containers that ask twice need two. If a third one is needed, one is pushed out, also one that nobody needs anymore but still has a note. Then the node notes that comparing proves nothing anymore. Then changes in it and below it climb to its parent without being compared.
 - **Hidden parts take no part:** A change below a hidden node only makes answers stale up to that node. Its text is not measured, and nobody waits for it.
 - **Pending text stops the climb:** Nothing above a node that waits for text is asked in that run. So no old answer has to be remembered from one run to the next.
 
@@ -227,12 +227,13 @@ The exception was found by asking Chromium 159 and 161 for about 41,000 combinat
 - **An `inline-block` that ends with a flex container whose first baseline lies outside of the `inline-block`:** The two give the row another height. We do what Chromium does.
 - **A grid as a flex item with a smallest size:** Chromium starts to share the space from that size, as if it were the content. Firefox and the draft start from the content, and so do we. This is mostly about grids without tracks on the main axis.
 - **How low a row can shrink around an item that is aligned at a baseline:** The distance to the shared baseline counts, as in Firefox and the draft. If the item has a smallest height of its own, Chromium leaves the distance out. Both browsers leave it out for an item that scrolls, and so do we.
-- **Rows of a grid under `max-height`:** Rows without a track shrink in Chromium if there is also a row with one, but not in Firefox and the draft. With a percentage as the row gap, they shrink in Chromium and not in Firefox. The draft does not say, so there they shrink.
+- **Rows of a grid under `max-height`:** Rows without a track shrink in Chromium if there is also a row with one, but not in Firefox and the draft. With a percentage as the row gap, they shrink in Chromium and not in Firefox. The draft does not say, so there they shrink. Around an image with a percentage as `min-height`, Chromium lets a row shrink too, but not around a box with the same style. Here neither shrinks. In a grid with `max-height:40px`, the row of an image that is 60px high, with `min-height:75%`, stays 60px high here and is 30px high in Chromium, if another row takes 10px.
 - **Items with `last baseline` and a percentage of the height that makes them higher than their row:** They start at the top of the row, as in Chromium and the draft. In Firefox they end at its bottom.
 - **A grid under `max-height` in a column:** If its flex item has just this height, Firefox shrinks the rows and Chromium does not. We do what Chromium does. If the grid has a row with a track, both shrink the others.
 - **A grid item with `width: max-content` and `min-width: fit-content`:** Chromium takes the largest width of the content as the smallest one, so a smaller `max-width` does nothing. In Firefox and the draft, `fit-content` is no more than the width of the column, and we do the same.
 - **A `none` column whose items get their width from the height of the row:** Firefox does not size it again in all cases. Chromium and the draft do.
 - **An image in a grid with `width: max-content` and a percentage as `max-width`:** In Chromium its `none` column stays as wide as the image. In Firefox and the draft it can shrink, as with any other width, and Chromium does that too in a block or a flex container.
+- **An image with a percentage as `max-width` and a content keyword as `min-width`:** Chromium does not let its container become smaller than the `width` of the image, and we do the same. Without the keyword, the image can become as small as its container. We did not ask Firefox.
 - **A margin in percent beside an image that gets its width from the height of the row:** The row becomes wider, and with it the margin. Chromium keeps the height that it gave the item with the old margin. In Firefox and here both fit in the row.
 - **The largest width of a row of inline boxes with negative margins:** It is the sum of the boxes, as in Firefox and the draft. Chromium counts from 0 again when the sum becomes negative, and gives no less than the smallest width. For the smallest width, Firefox gives less in some rows with such margins. There we do what the draft and Chromium do.
 - **An inline box without a width after a row that is too long:** It starts a new row, as in Chromium. In Firefox it stays behind the last box.
@@ -241,6 +242,7 @@ And for boxes with `absolute` and `fixed`:
 
 - **`safe` with a box that is too large for its spot:** It stands at the start, as in Firefox and the draft. Chromium ignores `safe` there. In `justify-content` both ignore it, and so do we.
 - **`align-self` at a spot in a block:** The draft aligns the box to a line without height. We do that, and so does Chromium, but it takes the line of the row for an inline box. Firefox ignores `align-self` there, and so do we for an inline box.
+- **Several boxes between a block and a row of inline boxes:** All inline ones among them stand at the start of the row, as in Firefox. In Chromium only the last one before the row does, but if they are added to a page that is shown already, it puts all of them there.
 - **An inline box after a row that is too long:** It stands at the start of the next row, as in Chromium. In Firefox it stays behind the last box. The draft leaves that open.
 - **The room for the content at a centered spot, or between insets with less than no room:** As in Chromium and the draft. Firefox gives other widths. The same holds for an image with `align-self: stretch`.
 - **A box that is too high between two insets, in a containing block that scrolls:** An `align-self` moves it into the containing block, as in Firefox and the draft. Chromium lets it stand outside where one can scroll to it.
@@ -389,6 +391,8 @@ Scrollbars take no space on any system. They are drawn over the content, so a pa
 - **Pending text** in a box does not hold up the flow. The run returns `Pending`, but the next one only looks at this box. While something waits for text, the boxes in it already ask for their widths.
 - **Hidden boxes** are due when the hidden part appears. Until then nothing in them is measured.
 
+**What has to come first.** Nothing is asked of a box while something in it still waits for text, because a question would replace the answers that a change is compared with. Such a box gets its place only after all boxes around it have theirs. `is_settled` and `is_ready` check this in one place for all callers.
+
 Only nodes that take part in this have the data for it: such a box, its containing block and what is between them. All others have an index that says that there is none.
 
 ## What overflows
@@ -427,7 +431,7 @@ In this order. Until then the test driver refuses each by its name.
 **Gaps in grids.** An image can turn the height of its row into a width, and then browsers size columns and rows again. Layout does that only in part. It notices the cases in which its boxes can be wrong, and `Layout.gaps` returns them. The test driver refuses such a page by the name of the gap:
 
 - **`GridWidth`:** The width of the grid comes from its content, and the height of the row is not known at that time, or it becomes another one. Firefox often does the same as we do here.
-- **`RowsAgain`:** A `none` column got another width from the height of its row. The rows stay as they are, which is only wrong if the height of an item depends on its width. Layout does not know that, so the driver looks for text that can break, percentages and the like in the page.
+- **`RowsAgain`:** A `none` column got another width from the height of its row. The rows stay as they are, which is only wrong if the height of an item depends on its width. Layout does not know that, so the driver looks for text that can break, percentages and the like in the page. It lets an image pass only if its height is in px, or if nothing but the height of its row gives it a width. So it also refuses pages that would be right.
 - **`PercentPadding`:** An item of a `none` column has a percentage as padding, and its width follows the height of the row. The column is not sized a second time.
 - **`BaselineInLimit`:** The height of an item depends on its row, its limits make it another one than its content, and it shares its baseline. The baseline is the one that it has without the limits.
 

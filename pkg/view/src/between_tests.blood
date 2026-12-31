@@ -1,0 +1,334 @@
+/// Input that comes after a commit and before the frame that shows it, and what a commit takes from the user.
+namespace breact.view
+
+/// Box 4 with field 5 in it, after the three fields of the form.
+priv fn nested() -> Ops {
+    let ops = Ops {}
+    add_box(mut ops, 0, 4, 20, false)
+    op_create(mut ops, 5, breact.wire.NODE_KIND_INPUT)
+    ops.bytes[ops.bytes.len() - 3] = breact.wire.NODE_FLAG_FOCUSABLE
+    op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 4, 5, 0)
+    text_op(mut ops, 5, "ab")
+    listen(mut ops, 5, KEYS | FOCUS, 0)
+    ops
+}
+
+/// The form with field 5 below it, which has the focus and a composition.
+priv fn composing() -> Stand needs { breact.text.Shaper } {
+    let on = form(64)
+    on.commit(nested())
+    on.draw()
+    on.input(press(1, 85))
+    on.input(release(1, 85))
+    on.input(preedit("ni"))
+    assert on.read() == "focus(0)@5 text:niab(2-2)@5" && !on.view.take_end_preedit()
+    on
+}
+
+priv fn revision(on: Stand, index: u32) -> u64 { on.lane.thread().roots()[0].root.tree().edit_at(position(on.lane.thread().roots()[0].root.tree(), index)).0 }
+
+test "a new selection is no edit, so a text of React that was on its way still counts" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        on.input(press(25, 5))
+        on.input(.Edit(.SelectAll))
+        on.input(.Edit(.Move { by: .Left, extends: false }))
+        let revisions: Vec<u64> = []
+        while on.lane.read(mount_one()) is .Some(message) {
+            if message is .Event(.Tree(event)) && event.input is .Text { edit_rev, .. } { revisions.push(edit_rev) }
+        }
+        assert revisions == [0u64, 0, 0] && revision(on, 1) == 0
+        let ops = Ops {}
+        op_value(mut ops, 1, 0, "REACT", 5)
+        on.commit(ops)
+        on.input(insert("!"))
+        assert value_of(on, 1) == "REACT!" && revision(on, 1) == 1
+    }
+}
+
+test "typing into a field that no frame has shown yet waits for the frame" {
+    provide { breact.text.Shaper.Fixed } {
+        for (measures, stays) in [(false, true), (true, true), (true, false)] {
+            let on = stand(64)
+            let ops = Ops {}
+            add_field(mut ops, 1, breact.wire.NODE_KIND_INPUT, "old")
+            listen(mut ops, 1, KEYS, 0)
+            on.commit(ops)
+            if measures { let _ = on.measure_box(1) }
+            assert tab(mut on, 1, 0) == 1
+            on.input(.KeyUp { key: "Tab", code: "Tab", mods: 0 })
+            on.view.needs_draw = false
+            for letter in ["h", "i"] { on.input(insert(letter)) }
+            assert value_of(on, 1) == "old" && on.view.is_waiting() && on.view.needs_draw
+            if !stays { delete(mut on, [1]) }
+            on.draw()
+            on.go_on()
+            // Tab selected what was in it.
+            assert value_of(on, 1) == (if stays { "hi" } else { "" }) && !on.view.is_waiting()
+        }
+    }
+}
+
+test "a click after a measure does not go to a node that no frame has shown" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add(mut ops, 0, 1, breact.wire.NODE_KIND_VIEW, "")
+        add(mut ops, 1, 2, breact.wire.NODE_KIND_TEXT, "aa")
+        add(mut ops, 1, 3, breact.wire.NODE_KIND_TEXT, "bb")
+        listen(mut ops, 1, DOWN, 0)
+        on.commit(ops)
+        on.draw()
+        delete(mut on, [3])
+        let again = Ops { gens: [1, 1, 1, 2] }
+        add(mut again, 1, 3, breact.wire.NODE_KIND_TEXT, "cc")
+        on.commit(again)
+        let _ = on.measure_box(1)
+        on.input(press(20, 5))
+        assert !on.read().contains("@3")
+        on.draw()
+        on.input(press(20, 5))
+        assert on.read() == "down@3"
+    }
+}
+
+test "a node that can no longer have the focus takes no text, and loses the focus in the next frame" {
+    provide { breact.text.Shaper.Fixed } {
+        for how in 0..7 {
+            let on = composing()
+            let ops = Ops {}
+            match how {
+                0 => op_style(mut ops, 5, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_NONE))),
+                1 => op_style(mut ops, 4, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_NONE))),
+                2 => op_style(mut ops, 5, breact.wire.STYLE_PROP_VISIBILITY, .Some(.Enum(breact.style.VISIBILITY_HIDDEN))),
+                3 => op_style(mut ops, 4, breact.wire.STYLE_PROP_VISIBILITY, .Some(.Enum(breact.style.VISIBILITY_HIDDEN))),
+                4 => op_hide(mut ops, 4, true),
+                5 => op_true(mut ops, 5, "disabled"),
+                _ => op_remove(mut ops, 0, 4),
+            }
+            on.commit(ops)
+            on.input(insert("SECRET"))
+            assert value_of(on, 5) == "niab" && on.view.text_target().is_none()
+            on.draw()
+            assert on.read() == "blur(0)@5"
+            assert on.view.focus() == breact.wire.NULL_NODE_ID && on.view.take_end_preedit() && !on.view.needs_draw
+            on.input(insert("SECRET"))
+            assert value_of(on, 5) == "niab"
+            // Tab goes on from there, past what cannot have the focus.
+            assert tab(mut on, 4, 0) == 1
+        }
+    }
+}
+
+test "a node that one still sees, or sees again before the next frame, keeps the focus" {
+    provide { breact.text.Shaper.Fixed } {
+        for how in 0..3 {
+            let on = composing()
+            let ops = Ops {}
+            if how == 0 {
+                op_style(mut ops, 4, breact.wire.STYLE_PROP_VISIBILITY, .Some(.Enum(breact.style.VISIBILITY_HIDDEN)))
+                op_style(mut ops, 5, breact.wire.STYLE_PROP_VISIBILITY, .Some(.Enum(breact.style.VISIBILITY_VISIBLE)))
+            } else if how == 1 {
+                op_style(mut ops, 5, breact.wire.STYLE_PROP_HEIGHT, .Some(.MilliPx(0)))
+                op_style(mut ops, 5, breact.wire.STYLE_PROP_OPACITY, .Some(.Float64(0.0)))
+            } else {
+                op_hide(mut ops, 4, true)
+                on.commit(ops)
+                on.view.go_on(mut on.lane)
+                ops = Ops {}
+                op_hide(mut ops, 4, false)
+            }
+            on.commit(ops)
+            on.draw()
+            on.input(insert("x"))
+            assert on.read() == "text:xab(1-1)@5" && on.view.focus().index == 5 && !on.view.take_end_preedit()
+        }
+    }
+}
+
+test "read-only counts from the commit on that says it" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = composing()
+        let ops = Ops {}
+        op_true(mut ops, 5, "readOnly")
+        on.commit(ops)
+        on.view.go_on(mut on.lane)
+        assert on.view.take_end_preedit() && on.view.text_target().is_none()
+        on.input(insert("x"))
+        assert value_of(on, 5) == "niab" && on.view.focus().index == 5
+        let more = Ops {}
+        op_bool(mut more, 5, "readOnly", false)
+        on.commit(more)
+        on.input(insert("x"))
+        assert value_of(on, 5) == "nixab" && on.view.text_target().is_some()
+    }
+}
+
+test "a press does not focus what is disabled when it is its turn" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = two_buttons(64)
+        let ops = Ops {}
+        listen(mut ops, 2, KEYS, KEYS)
+        on.commit(ops)
+        on.input(press(5, 5))
+        on.input(release(5, 5))
+        on.input(key("a"))
+        on.input(press(5, 25))
+        let _ = on.read()
+        let more = Ops {}
+        op_true(mut more, 3, "disabled")
+        on.commit(more)
+        answer(mut on, 2, on.lane.thread().roots()[0].root.tree().pending_acks()[0].event_seq, false)
+        assert on.read() == "enter@3 down@3 blur(0)@2" && on.view.focus() == breact.wire.NULL_NODE_ID
+    }
+}
+
+test "nothing that waited before a rebuild happens to the new nodes" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let ops = Ops {}
+        listen(mut ops, 1, KEYS, KEYS)
+        on.commit(ops)
+        on.input(press(75, 5))
+        // JavaScript does not answer the Tab, so all this waits.
+        on.input(key("Tab"))
+        on.input(press(75, 65))
+        on.input(insert("x"))
+        assert on.view.is_waiting()
+        let _ = on.read()
+        let more = Ops {}
+        add_field(mut more, 1, breact.wire.NODE_KIND_INPUT, "one")
+        add_field(mut more, 3, breact.wire.NODE_KIND_INPUT, "three")
+        listen(mut more, 1, MOVE, 0)
+        on.rebuild(more)
+        on.draw()
+        on.go_on()
+        assert !on.view.is_waiting() && on.view.focus() == breact.wire.NULL_NODE_ID
+        assert (value_of(on, 1), value_of(on, 3)) == ("one", "three")
+        // The button is still down, so the moves belong to what was pressed, which is gone.
+        on.input(.PointerMove { x: 60_000, y: 5_000, mods: PRESSED })
+        assert on.read() == ""
+        on.input(release(75, 5))
+        on.input(move_to(60, 5))
+        assert on.read() == "move@1"
+        // Nothing holds back what comes next.
+        on.input(press(75, 5))
+        on.input(.Paste { text: "!" })
+        assert value_of(on, 1) == "one!"
+    }
+}
+
+test "what a key gives up ends with a rebuild, a press or a change of the window" {
+    provide { breact.text.Shaper.Fixed } {
+        for how in 0..4 {
+            let on = form(64)
+            assert tab(mut on, 1, 0) == 1
+            match how {
+                0 => on.input(press(75, 5)),
+                1 => for is_gained in [false, true] { on.input(.WindowFocus(is_gained)) },
+                2 => {
+                    let ops = Ops {}
+                    add_field(mut ops, 1, breact.wire.NODE_KIND_INPUT, "one two")
+                    on.rebuild(ops)
+                    on.draw()
+                    on.view.user.focus = breact.wire.NodeId { index: 1, gen: 1 }
+                }
+                _ => {}
+            }
+            on.input(.Paste { text: "x" })
+            assert value_of(on, 1) == ["one twox", "x", "xone two", "one two"][how]
+        }
+    }
+}
+
+test "the field that the left button went down in is the one that is selected in" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = form(64)
+        let both = PRESSED | breact.wire.MOD_BUTTON_RIGHT
+        on.input(.PointerDown { x: 5_000, y: 5_000, button: breact.wire.POINTER_BUTTON_RIGHT, clicks: 1, mods: breact.wire.MOD_BUTTON_RIGHT })
+        on.input(.PointerDown { x: 1_000, y: 65_000, button: breact.wire.POINTER_BUTTON_LEFT, clicks: 1, mods: both })
+        let _ = on.read()
+        on.input(.PointerMove { x: 25_000, y: 65_000, mods: both })
+        assert on.read() == "text:three(0-3)@3" && selected(on) == (0, 3)
+    }
+}
+
+test "who is around a pressed node hears of the end when the node is gone" {
+    provide { breact.text.Shaper.Fixed } {
+        for (draws, y, moves) in [(false, 5i32, "move@1"), (true, 5, "move@1"), (true, -90, "leave@3 leave@1 move@1")] {
+            let on = two_buttons(64)
+            on.input(press(5, 5))
+            delete(mut on, [2])
+            if draws { on.draw() }
+            let _ = on.read()
+            on.input(.PointerMove { x: 5_000, y: y * 1_000, mods: PRESSED })
+            assert on.read() == moves
+            on.input(release(5, y))
+            assert on.read() == (if draws && y > 0 { "up@3" } else { "up@0" })
+            on.input(press(5, 5))
+            delete(mut on, [1])
+            let _ = on.read()
+            on.input(.PointerCancel)
+            assert on.read() == ""
+        }
+    }
+}
+
+test "scroll bars end with their box" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 40, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_AUTO)))
+        add_box(mut ops, 1, 2, 100, false)
+        on.commit(ops)
+        on.draw()
+        on.input(wheel(5, 30))
+        on.draw()
+        assert on.view.next_change().is_some()
+        delete(mut on, [1])
+        on.draw()
+        assert on.view.next_change() == .None
+        on.view.tick(1_000_000)
+        assert !on.view.needs_draw && on.view.user.scrolls.get(breact.wire.NodeId { index: 1, gen: 1 }) == Scroll {}
+    }
+}
+
+test "after the wheel the pointer is over what came there" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 40, false)
+        add_box(mut ops, 0, 2, 400, false)
+        op_style(mut ops, 2, breact.wire.STYLE_PROP_CURSOR, .Some(.Enum(breact.style.CURSOR_POINTER)))
+        for index in 1u32..3 { listen(mut ops, index, CROSS, 0) }
+        on.commit(ops)
+        on.draw()
+        on.input(move_to(5, 5))
+        assert on.read() == "enter@1" && on.view.cursor == breact.style.CURSOR_DEFAULT
+        on.input(wheel(5, 50))
+        assert on.read() == "leave@1 enter@2" && on.view.cursor == breact.style.CURSOR_POINTER && on.view.has_moved
+        on.draw()
+        assert !on.view.has_moved
+    }
+}
+
+test "tab scrolls a box in a box, and the outer one only by what is still missing" {
+    provide { breact.text.Shaper.Fixed } {
+        let on = stand(64)
+        let ops = Ops {}
+        add_box(mut ops, 0, 1, 150, false)
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_OVERFLOW_Y, .Some(.Enum(breact.style.OVERFLOW_Y_AUTO)))
+        add_box(mut ops, 1, 2, 200, false)
+        add_box(mut ops, 1, 3, 20, true)
+        add_box(mut ops, 0, 4, 200, false)
+        on.commit(ops)
+        on.draw()
+        assert tab(mut on, 1, 0) == 3
+        on.draw()
+        // Box 1 goes 70 px to its end, which has the button from 130 to 150 px. Then the page takes it to the middle.
+        let box = box_named(on.view.scene, 3)
+        assert on.view.user.scrolls.get(breact.wire.NodeId { index: 1, gen: 1 }).y == 70_000
+        assert on.view.scene.origin(box.group).1 + box.rect.y.to_i64() == 40_000
+    }
+}

@@ -60,8 +60,9 @@ priv fn grid_layout<S: Source>(mut layout: Layout, source: S, at: u32, given: Gi
     // As in Chromium, a percentage of the gap lets them shrink in any case.
     let can_shrink = !(given.height is .Loose(_)) || style.row_gap is .Percent(_)
     let free = size_rows(mut layout, source, grid, explicit, can_shrink)
-    if layout.cells[at.to_u64()].follows_height && explicit == 0 {
+    if follows(layout.cells[at.to_u64()]) && explicit == 0 {
         let expected = cell_height(mut layout, source, at, style, grid.definite_height)
+        if is_missing(layout) { return Placed {} }
         if expected is .Some(row) && row != layout.lines[0].cross { note(mut layout, .GridWidth) }
     }
     if columns.follows_rows {
@@ -129,9 +130,9 @@ priv fn follow_rows<S: Source>(layout: Layout, source: S, align_items: Align) ->
 /// Whether the height of its row can give an item other widths.
 priv fn follows_row<S: Source>(layout: Layout, source: S, at: u32, align_items: Align) -> bool {
     let style = source.style(at)
-    if has_percent_height(style) { return source.kind(at) == .Image || layout.cells[at.to_u64()].follows_height }
+    if has_percent_height(style) { return source.kind(at) == .Image || follows(layout.cells[at.to_u64()]) }
     if source.kind(at) == .Image { return stretches(style, ROW_AXES, align_in_cell(style, .Image, align_items)) }
-    style.height is .Auto && layout.cells[at.to_u64()].follows_height
+    style.height is .Auto && follows(layout.cells[at.to_u64()])
 }
 
 /// With `rows_are_known`, the column is sized for the second time (Grid 12.1, step 3). The rows stay as they are:
@@ -337,8 +338,11 @@ priv fn grow_rows(mut layout: Layout, first: u64, room: i64, growing: i64) -> i6
             count -= reached
             continue
         }
+        let n: i64 = 0
         for i in first..layout.lines.len() {
-            if layout.lines[i].least < layout.lines[i].cross { layout.lines[i].least += share }
+            if layout.lines[i].least >= layout.lines[i].cross { continue }
+            layout.lines[i].least += part(free, n + 1, count) - part(free, n, count)
+            n += 1
         }
         free = 0
     }
@@ -422,7 +426,8 @@ priv fn finish_item<S: Source>(mut layout: Layout, source: S, i: u64, area: Cont
     if is_stretched { stretch_height(mut item, style, (area.definite_height ?? 0) - item.cross_margins, area) }
     if item.fits_content {
         let known = Known { containing: area.definite_height, own: if is_stretched { .Some(item.cross) } else { .None }, is_stretched }
-        if width_in(mut layout, source, item.at, area.width, fills_column(source, item.at), known) is .Some(width) { item.main = width }
+        let .Some(width) = width_in(mut layout, source, item.at, area.width, fills_column(source, item.at), known) else { return }
+        item.main = width
         item.across = across_of(style, item.main, area.width)
     }
     if !is_stretched {

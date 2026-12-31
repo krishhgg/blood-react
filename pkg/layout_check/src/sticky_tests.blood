@@ -57,6 +57,13 @@ test "only what sticks out of a sticky box makes the reach around it unknown" {
     assert reach_around(";margin-bottom:-1%\n")? is .None
 }
 
+test "a box that clips on both sides keeps what sticks out of a sticky box inside" {
+    let page = read_page("1 height:20px\n2 height:10px;overflow:clip\n3 position:sticky;top:0px;height:5px;margin-bottom:-20px\n")?
+    let layout = layout_of(mut page)
+    assert layout.reach(page, 1) is .Some(_)
+    assert layout.reach(page, 2) == .Some(breact.layout.Rect { x: 0, y: 0, width: 400_000, height: 10_000 })
+}
+
 test "what sticks out of a sticky box in a row makes the reach unknown, too" {
     let page = read_page("1 overflow:hidden;height:100px\n2 height:20px\n3 height:5px\n3 display:inline-block;position:sticky;top:0px;height:5px\n4 width:10px;height:50px\n")?
     let layout = layout_of(mut page)

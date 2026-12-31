@@ -169,6 +169,11 @@ test "a selection over lines is as high as they are, and shows the line ends" {
         shown.editor.select(0, 2)
         shown.update()
         assert shown.says()[0] == "box 0 0 16 24 80bcff99" && shown.says()[1].starts_with("text")
+        // Chromium shows a space after a line that wraps between two letters too.
+        let narrow = show("abcdefgh", true, 40_000, 90_000)
+        narrow.editor.select(0, 7)
+        narrow.update()
+        assert [(box.rect.x, box.rect.width) for item in narrow.scene().items if item is .Box(box)] == [(0i32, 40_000i32), (0, 16_000), (40_000, 8_000)]
         // A space of 8.3 px goes up to the next device px.
         shown.look.span.space = 8_300
         shown.editor.select(0, 3)

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { runInThisContext } from 'node:vm';
 import { TestWindow } from '../../core/test/window.mjs';
 import { bundle } from '../dist/packages/cli/src/bundle.js';
@@ -11,7 +11,10 @@ import { bundle } from '../dist/packages/cli/src/bundle.js';
 export async function withFiles(files, use) {
   const dir = fs.mkdtempSync(join(os.tmpdir(), 'blood-react-app-'));
   try {
-    for (const [name, text] of Object.entries(files)) fs.writeFileSync(join(dir, name), text);
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(dirname(join(dir, name)), { recursive: true });
+      fs.writeFileSync(join(dir, name), text);
+    }
     return await use(dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -33,8 +36,8 @@ export const useHost = each => { Host = each; };
 export const opened = [];
 
 /** `body` is the module of the app without its imports. What it puts into `log` is in `window.log`. */
-export const open = async (body, options) =>
-  start(await build(`${imports}\nconst log = globalThis.appLog;\n${body}`, options));
+export const open = async (body, options, files) =>
+  start(await build(`${imports}\nconst log = globalThis.appLog;\n${body}`, options, files));
 
 /** `path` is that of the app's entry from the root of the repository. */
 export const openFile = async path => start(await bundle(join(import.meta.dirname, '../../..', path)));

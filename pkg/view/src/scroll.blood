@@ -70,15 +70,16 @@ priv fn fade_bars(mut user: Interaction, time: u64) -> bool {
     let .Some((node, moved)) = user.bars else { return false }
     let old = user.scrolls.get(node)
     let past = time.saturating_sub(moved)
-    let bars = if past <= BARS_STAY { BAR_ALPHA } else { (BAR_ALPHA.to_u64() * (BARS_STAY + BARS_FADE).saturating_sub(past) / BARS_FADE).to_u8() }
+    let bars = if past < BARS_STAY { BAR_ALPHA } else { (BAR_ALPHA.to_u64() * (BARS_STAY + BARS_FADE).saturating_sub(past + 1) / BARS_FADE).to_u8() }
     if bars == 0 { user.bars = .None }
     if bars == old.bars { return false }
     user.scrolls.set(node, Scroll { bars, ..old })
     true
 }
 
+/// When the scroll bars are the next bit lighter, so that `fade_bars` finds something new at this time.
 priv fn next_change(user: Interaction) -> Option<u64> {
     let .Some((node, moved)) = user.bars else { return .None }
-    // While it fades, each frame.
-    .Some(if user.scrolls.get(node).bars == BAR_ALPHA { moved + BARS_STAY } else { 0 })
+    let left = user.scrolls.get(node).bars.to_u64() * BARS_FADE
+    .Some(moved + BARS_STAY + BARS_FADE - 1 - left.saturating_sub(1) / BAR_ALPHA.to_u64())
 }

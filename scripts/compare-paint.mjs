@@ -26,9 +26,11 @@ const recordOf = (scale) => path.join(REPO_ROOT, `paint/v1/chromium-${scale}x.pn
 
 /**
  * How far a channel may be off, from 0 to 255. A px is flat if no round edge is within 2 px. Of the others, 99 % have to
- * be within a limit. Chromium's software smoothing is rough: with a border, the same outer corner looks otherwise.
+ * be within a limit, and all within a higher one. Chromium's software smoothing is rough: with a border, the same outer
+ * corner looks otherwise. In the record that is 71 at most, and in other scenes up to 173.
  */
 const [FLAT_LIMIT, CURVED_LIMIT] = [3, 30];
+const [WORST_IN_RECORD, WORST_LIVE] = [80, 190];
 
 /** Lengths are in 1/1000 px. They are whole quarters, because Chromium counts in 1/64 px. */
 function randomScene(seed) {
@@ -121,6 +123,7 @@ function main() {
   if (first !== 1 && (!options.chromium || options.write)) throw new Error('only the seeds from 1 are recorded');
   const scenes = Array.from({ length: COLUMNS * ROWS }, (_, i) => randomScene(first + i));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paint-check-'));
+  const worstLimit = options.chromium && first !== 1 ? WORST_LIVE : WORST_IN_RECORD;
   let failed = false;
   try {
     const program = path.join(dir, 'paint-check');
@@ -154,7 +157,9 @@ function main() {
         const total = counts[kind].reduce((sum, each) => sum + (each ?? 0), 0);
         const sorted = [0.5, 0.99, 1].map((part) => { let left = Math.ceil(total * part); return counts[kind].findIndex((each) => (left -= each ?? 0) <= 0); });
         console.log(`scale ${scale}: ${total} ${kind} px, off by ${sorted[0]} (median), ${sorted[1]} (99 %), ${sorted[2]} (most)`);
-        if (kind === 'curved' && sorted[1] > CURVED_LIMIT) failed = true;
+        if (kind === 'flat' || (sorted[1] <= CURVED_LIMIT && sorted[2] <= worstLimit)) continue;
+        failed = true;
+        console.error(`at scale ${scale}, px at round edges are off by too much: the limits are ${CURVED_LIMIT} for 99 % and ${worstLimit} for all`);
       }
       if (options.write && !failed) {
         fs.mkdirSync(path.dirname(recordOf(scale)), { recursive: true });

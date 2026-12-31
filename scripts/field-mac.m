@@ -72,8 +72,14 @@ static NSArray *stateOf(NSTextView *view) {
     ];
 }
 
+/// The start and the end that stand at `i` in a command, or no range.
+static NSRange rangeAt(NSArray *command, NSUInteger i) {
+    if (command.count <= i) return NSMakeRange(NSNotFound, 0);
+    NSUInteger from = [command[i] unsignedIntegerValue];
+    return NSMakeRange(from, [command[i + 1] unsignedIntegerValue] - from);
+}
+
 static void run(NSTextView *view, id command) {
-    NSRange nowhere = NSMakeRange(NSNotFound, 0);
     if ([command isKindOfClass:NSString.class]) {
         SEL selector = NSSelectorFromString(command);
         if (![view respondsToSelector:selector]) {
@@ -85,14 +91,15 @@ static void run(NSTextView *view, id command) {
     }
     NSString *name = command[0];
     if ([name isEqual:@"insertText"]) {
-        [view insertText:command[1] replacementRange:nowhere];
+        [view insertText:command[1] replacementRange:rangeAt(command, 2)];
     } else if ([name isEqual:@"setMarkedText"]) {
-        NSUInteger from = [command[2] unsignedIntegerValue], to = [command[3] unsignedIntegerValue];
-        [view setMarkedText:command[1] selectedRange:NSMakeRange(from, to - from) replacementRange:nowhere];
+        [view setMarkedText:command[1] selectedRange:rangeAt(command, 2) replacementRange:rangeAt(command, 4)];
     } else if ([name isEqual:@"unmarkText"]) {
         [view unmarkText];
     } else if ([name isEqual:@"selectAll"]) {
         [view selectAll:nil];
+    } else if ([name isEqual:@"select"]) {
+        view.selectedRange = rangeAt(command, 1);
     } else if ([name isEqual:@"undo"]) {
         if (view.undoManager.canUndo) [view.undoManager undo];
     } else if ([name isEqual:@"redo"]) {
@@ -109,11 +116,13 @@ static void run(NSTextView *view, id command) {
 
 static NSArray *stepsOf(NSDictionary *test, BOOL isNew) {
     NSString *shown = test[@"text"];
-    NSUInteger caret = [shown rangeOfString:@"|"].location, anchor = [shown rangeOfString:@"["].location;
+    // Literal, because a mark in the text joins the `|` before it.
+    NSUInteger caret = [shown rangeOfString:@"|" options:NSLiteralSearch].location, anchor = [shown rangeOfString:@"[" options:NSLiteralSearch].location;
     if (anchor == NSNotFound) anchor = caret;
     else if (anchor < caret) caret--;
     else anchor--;
-    NSString *text = [[shown stringByReplacingOccurrencesOfString:@"|" withString:@""] stringByReplacingOccurrencesOfString:@"[" withString:@""];
+    NSMutableString *text = [shown mutableCopy];
+    for (NSString *mark in @[ @"|", @"[" ]) [text replaceOccurrencesOfString:mark withString:@"" options:NSLiteralSearch range:NSMakeRange(0, text.length)];
     NSTextView *view = viewFor(text, [test[@"columns"] unsignedIntegerValue], isNew);
     __attribute__((objc_precise_lifetime)) Undoing *undoing = [Undoing new];
     undoing.manager = [NSUndoManager new];

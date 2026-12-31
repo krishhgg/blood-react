@@ -20,8 +20,11 @@ pub struct Interaction {
     priv pointer: Option<Pointer> = .None
     /// The nodes under the pointer that are told when it leaves, from the outside in.
     priv hovered: Vec<breact.wire.NodeId> = []
-    /// What was under the pointer when a button went down. It gets the moves until all buttons are up.
-    priv held: Option<breact.wire.NodeId> = .None
+    /// What was under the pointer when a button went down and all around it, from the inside out, with the null node as
+    /// the last. The first that is still there gets the moves until all buttons are up.
+    priv held: Vec<breact.wire.NodeId> = []
+    /// The field that the left button went down in, until it is up.
+    pub selecting: Option<breact.wire.NodeId> = .None
     /// The scroller that a gesture began in.
     priv scrolling: Option<breact.wire.NodeId> = .None
     /// The scroller whose bars show, and when it last moved.
@@ -33,8 +36,6 @@ pub struct Interaction {
     priv is_prevented: bool = false
     /// Whether what the system makes of the last key is given up.
     priv gives_up: bool = false
-    /// Whether the left button went down in the field that is held.
-    priv is_selecting: bool = false
     /// The focus or a field changed, so the scene has to be made again.
     pub has_changed: bool = false
 }
@@ -77,31 +78,32 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
             user.pointer = .Some(Pointer { x, y, mods })
             user.hover(tree, epoch, target, time)
             if ends_with_drag(user.steps) { user.steps.truncate(user.steps.len() - 1) }
-            user.send_move(epoch, user.held ?? target, Pointer { x, y, mods }, time)
+            user.send_move(epoch, user.holder() ?? target, Pointer { x, y, mods }, time)
         }
         .PointerDown { x, y, button, mods, .. } => {
             let pointer = Pointer { x, y, mods }
             user.pointer = .Some(pointer)
             user.hover(tree, epoch, target, time)
-            if user.held.is_none() { user.held = .Some(target) }
+            if user.held.is_empty() { user.held = path_to(tree, target) }
             send(mut user, epoch, target, target, pointer_event(breact.wire.POINTER_PHASE_DOWN, button, pointer), time)
             user.steps.push(.Focus { to: focusable_around(tree, target), pressed: target, time })
         }
         .PointerUp { x, y, button, mods } => {
             let pointer = Pointer { x, y, mods }
             user.pointer = .Some(pointer)
-            // The node that saw the press hears of the end too, if it only listens for that.
-            send(mut user, epoch, target, user.held ?? target, pointer_event(breact.wire.POINTER_PHASE_UP, button, pointer), time)
-            if (mods & BUTTONS) == 0 { user.held = .None }
-            if button == breact.wire.POINTER_BUTTON_LEFT { user.is_selecting = false }
+            // Who saw the press hears of the end too, also if the node under the pointer is gone.
+            let there = if tree.position(target).is_some() { target } else { breact.wire.NULL_NODE_ID }
+            send(mut user, epoch, there, user.holder() ?? there, pointer_event(breact.wire.POINTER_PHASE_UP, button, pointer), time)
+            if (mods & BUTTONS) == 0 { user.held.clear() }
+            if button == breact.wire.POINTER_BUTTON_LEFT { user.selecting = .None }
             user.hover(tree, epoch, target, time)
         }
         .PointerLeave => user.leave(epoch, time),
         .PointerCancel => {
             let pointer = user.pointer ?? Pointer { x: 0, y: 0, mods: 0 }
-            let from = user.held ?? target
-            user.held = .None
-            user.is_selecting = false
+            let from = user.holder() ?? target
+            user.held.clear()
+            user.selecting = .None
             send(mut user, epoch, from, from, pointer_event(breact.wire.POINTER_PHASE_CANCEL, 0, pointer), time)
             user.leave(epoch, time)
         }
@@ -116,7 +118,7 @@ pub fn Interaction.take(mut user: Interaction, tree: breact.core.Tree, epoch: br
         }
         .WindowFocus(is_gained) => user.steps.push(.WindowFocus { is_gained, time }),
         .Insert { text, replaces } => user.type_in(.Insert { text, replaces }, time),
-        .Paste { text } => user.type_in(.Insert { text, replaces: .None }, time),
+        .Paste { text } => user.type_in(.Paste { text }, time),
         .Preedit { text, selection, replaces } => user.type_in(.Preedit { text, selection, replaces }, time),
         .EndPreedit => user.type_in(.EndPreedit, time),
         .Edit(edit) => user.type_in(.Edit(edit), time),
@@ -128,12 +130,24 @@ priv fn Interaction.type_in(mut user: Interaction, move typed: Typed, time: u64)
 
 /// The left button went down in a field, or is still down there. Call it after `take`.
 pub fn Interaction.select_in(mut user: Interaction, field: breact.wire.NodeId, move typed: Typed, time: u64) {
-    user.is_selecting = true
+    user.selecting = .Some(field)
     user.steps.push(.Type { typed, to: .Some(field), time })
 }
 
-/// The field in which the user selects with the pointer.
-pub fn Interaction.selecting(user: Interaction) -> Option<breact.wire.NodeId> { if user.is_selecting { user.held } else { .None } }
+/// Who gets the moves while a button is down.
+priv fn Interaction.holder(user: Interaction) -> Option<breact.wire.NodeId> { if user.held.is_empty() { .None } else { .Some(user.held[0]) } }
+
+/// The node and all around it, from the inside out. The last one is the null node, also if the node is gone.
+priv fn path_to(tree: breact.core.Tree, node: breact.wire.NodeId) -> Vec<breact.wire.NodeId> {
+    let path: Vec<breact.wire.NodeId> = []
+    let at = tree.position(node) ?? breact.core.ROOT
+    while at != breact.core.ROOT && at != breact.core.NONE {
+        path.push(tree.id_at(at))
+        at = tree.parent_at(at)
+    }
+    path.push(breact.wire.NULL_NODE_ID)
+    path
+}
 
 const BUTTONS: u32 = 0x70
 
@@ -161,12 +175,10 @@ priv fn is_move(step: Step) -> bool {
 /// What is under the pointer now. Also for a new frame, because things can move under a pointer that rests.
 pub fn Interaction.hover(mut user: Interaction, tree: breact.core.Tree, epoch: breact.wire.Epoch, target: breact.wire.NodeId, time: u64) {
     let .Some(pointer) = user.pointer else { return }
-    let path: Vec<breact.wire.NodeId> = []
-    let at = tree.position(target) ?? breact.core.ROOT
-    while at != breact.core.ROOT && at != breact.core.NONE {
-        if wants(tree, at, breact.wire.EVENT_MASK_POINTER_ENTER_LEAVE) { path.push(tree.id_at(at)) }
-        at = tree.parent_at(at)
-    }
+    // Only the next frame knows what is where a node was that is gone.
+    if tree.position(target).is_none() { return }
+    let path = path_to(tree, target)
+    path.retain { node => wants(tree, tree.position(node) ?? breact.core.ROOT, breact.wire.EVENT_MASK_POINTER_ENTER_LEAVE) }
     path.reverse()
     let i = user.hovered.len()
     while i > 0 {
@@ -212,37 +224,33 @@ priv fn is_wanted(tree: breact.core.Tree, node: breact.wire.NodeId, bit: u32) ->
     false
 }
 
-/// The node itself or the next one around it that can have the focus, or the null node.
-priv fn focusable_around(tree: breact.core.Tree, node: breact.wire.NodeId) -> breact.wire.NodeId {
-    let at = tree.position(node) ?? breact.core.NONE
-    while at != breact.core.NONE && at != breact.core.ROOT {
-        if tree.is_focusable_at(at) { return tree.id_at(at) }
-        at = tree.parent_at(at)
-    }
-    breact.wire.NULL_NODE_ID
-}
-
 /// Tells the view what a commit left of the tree. What is gone hears nothing any more.
 pub fn Interaction.keep(mut user: Interaction, tree: breact.core.Tree) {
-    if user.focus != breact.wire.NULL_NODE_ID && focusable_around(tree, user.focus) != user.focus { user.focus = breact.wire.NULL_NODE_ID }
+    if tree.position(user.focus).is_none() { user.focus = breact.wire.NULL_NODE_ID }
     if !user.place.is_empty() && !tree.changed_positions().is_empty() && tree.position(user.place[0].node).is_some() { user.place = place_of(tree, user.place[0].node) }
-    user.hovered.retain { node => tree.position(node).is_some() }
-    if user.held is .Some(node) { if tree.position(node).is_none() { user.held = .Some(breact.wire.NULL_NODE_ID) } }
+    user.held.retain { node => node == breact.wire.NULL_NODE_ID || tree.position(node).is_some() }
+    if user.bars is .Some((node, _)) { if tree.position(node).is_none() { user.bars = .None } }
     user.scrolls.retain(tree)
 }
 
-/// The nodes of a new epoch are other ones, also if their IDs are the same. What waits is refused by its old epoch.
+/// Takes the focus from a node that can no longer have it, for a new frame. The node hears of it.
+pub fn Interaction.check_focus(mut user: Interaction, tree: breact.core.Tree, epoch: breact.wire.Epoch, mut fields: Fields, time: u64) {
+    if focusable_around(tree, user.focus) != user.focus { user.move_focus(epoch, mut fields, breact.wire.NULL_NODE_ID, false, time) }
+}
+
+/// The nodes of a new epoch are other ones, also if their IDs are the same. What waits was meant for the old ones.
 pub fn Interaction.forget(mut user: Interaction) {
     user.focus = breact.wire.NULL_NODE_ID
     user.place.clear()
     user.reveals = .None
     user.hovered.clear()
-    if user.held.is_some() { user.held = .Some(breact.wire.NULL_NODE_ID) }
-    user.is_selecting = false
+    if !user.held.is_empty() { user.held = [breact.wire.NULL_NODE_ID] }
+    user.selecting = .None
     user.scrolling = .None
     user.bars = .None
     user.scrolls = Scrolls.new()
-    user.steps.retain { step => !(step is .Focus { .. } | .Type { to: .Some(_), .. }) }
+    user.steps.clear()
+    user.gives_up = false
 }
 
 /// The answers to events that a commit brought.
@@ -257,9 +265,8 @@ pub fn Interaction.take_answers(mut user: Interaction, answers: [breact.core.Eve
 /// Whether something waits for room in the lane or for an answer. Then call `go_on` when JavaScript did something.
 pub fn Interaction.is_waiting(user: Interaction) -> bool { !user.steps.is_empty() }
 
-/// Takes as many steps as it can. `is_shown` says of a position whether the node has a box that one sees.
-/// Stops at an edit whose field is stale.
-pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut fields: Fields, is_shown: (u32) -> bool) {
+/// Takes as many steps as it can. Stops at an edit whose field is stale.
+pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut fields: Fields) {
     if fields.ends_preedit { user.drop_preedits() }
     while !user.steps.is_empty() {
         let .Some(at) = find_open(lane, user.mount) else {
@@ -271,7 +278,7 @@ pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut 
             if lane.thread().roots()[at].root.tree().pending_acks().any({ ack => ack.event_seq == seq }) { return }
             user.awaited = .None
         }
-        let goes_on = take_step(mut user, mut lane, at, mut fields, is_shown)
+        let goes_on = take_step(mut user, mut lane, at, mut fields)
         if fields.ends_preedit { user.drop_preedits() }
         if !goes_on { return }
     }
@@ -280,6 +287,13 @@ pub fn Interaction.go_on(mut user: Interaction, mut lane: breact.core.Lane, mut 
 /// The input method hears that its composition is over. So what waits of it may not begin one in the next field.
 priv fn Interaction.drop_preedits(mut user: Interaction) {
     user.steps.retain { step => !(step is .Type { typed: .Preedit { .. }, .. }) }
+}
+
+/// The window read the clipboard when the pastes came, and what was cut or copied before them was not there yet.
+priv fn Interaction.paste_instead(mut user: Interaction, copied: str) {
+    for step in mut user.steps {
+        if step is .Type { typed: .Paste { .. }, to, time } { step = .Type { typed: .Paste { text: copied.clone() }, to, time } }
+    }
 }
 
 priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u64> {
@@ -292,7 +306,7 @@ priv fn find_open(lane: breact.core.Lane, mount: breact.wire.Mount) -> Option<u6
 }
 
 /// Returns `false` if the first step has to wait.
-priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mut fields: Fields, is_shown: (u32) -> bool) -> bool {
+priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mut fields: Fields) -> bool {
     // Only the newest move or drag counts, so the next one waits until JavaScript has read the last.
     if is_move(user.steps[0]) && (user.steps.len() == 1 || (user.steps.len() == 2 && ends_with_drag(user.steps))) && has_unread_move(lane, user.mount) { return false }
     if user.steps.len() == 1 && ends_with_drag(user.steps) && has_unread_text(lane, user.mount) { return false }
@@ -304,8 +318,12 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
         }
         .Focus { to, pressed, time } => {
             let _ = user.steps.try_remove(0)
-            user.place = place_of(lane.thread().roots()[at].root.tree(), if to == breact.wire.NULL_NODE_ID { pressed } else { to })
-            user.move_focus(lane, at, mut fields, to, false, time)
+            user.gives_up = false
+            let tree: view breact.core.Tree = lane.thread().roots()[at].root.tree()
+            // It may have become disabled since the press.
+            if focusable_around(tree, to) != to { to = breact.wire.NULL_NODE_ID }
+            user.place = place_of(tree, if to == breact.wire.NULL_NODE_ID { pressed } else { to })
+            user.move_focus(epoch_at(lane, at, user.mount), mut fields, to, false, time)
         }
         .Type { typed, to, time } => {
             if to.is_none() && user.gives_up {
@@ -314,9 +332,14 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
             }
             match fields.take(mut lane, at, to ?? user.focus, typed, time) {
                 .Done { changed } => if changed { user.has_changed = true },
+                .NeedsFrame => {
+                    user.has_changed = true
+                    return false
+                }
                 _ => return false,
             }
             let _ = user.steps.try_remove(0)
+            if typed is .Edit(.Copy) | .Edit(.Cut) && fields.copied is .Some(text) { user.paste_instead(text) }
         }
         .KeyDown(event) => {
             let (key, mods, time) = if event.input is .Key { key, mods, .. } { (key.clone(), mods, event.time) } else { ("", 0u32, event.time) }
@@ -340,8 +363,11 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
             if is_composing { return true }
             user.gives_up = user.is_prevented
             if user.is_prevented || key != "Tab" || (mods & (breact.wire.MOD_CTRL | breact.wire.MOD_ALT | breact.wire.MOD_META)) != 0 { return true }
-            let to = next_focus(lane.thread().roots()[at].root.tree(), user.place, (mods & breact.wire.MOD_SHIFT) != 0, is_shown)
-            user.move_focus(lane, at, mut fields, to, true, time)
+            let tree: view breact.core.Tree = lane.thread().roots()[at].root.tree()
+            let to = next_focus(tree, user.place, (mods & breact.wire.MOD_SHIFT) != 0)
+            // As browsers do for Tab.
+            let selects = if tree.position(to) is .Some(at_to) { tree.kind_at(at_to) == breact.wire.NODE_KIND_INPUT } else { false }
+            user.move_focus(epoch_at(lane, at, user.mount), mut fields, to, selects, time)
             if to != breact.wire.NULL_NODE_ID {
                 user.place = place_of(lane.thread().roots()[at].root.tree(), to)
                 user.reveals = .Some(to)
@@ -355,6 +381,8 @@ priv fn take_step(mut user: Interaction, mut lane: breact.core.Lane, at: u64, mu
             let event = Outgoing { epoch: epoch_at(lane, at, user.mount), time, target: user.focus, input: .Focus { related: breact.wire.NULL_NODE_ID, kind } }
             if !(dispatch(mut lane, at, event, user.focus) is .Some(_)) { return false }
             let _ = user.steps.try_remove(0)
+            // The other window got the end of the key.
+            user.gives_up = false
         }
     }
     true
@@ -389,19 +417,17 @@ priv fn Interaction.aim_key(user: Interaction, lane: breact.core.Lane, at: u64, 
     Outgoing { target: user.focus, epoch: epoch_at(lane, at, user.mount), time: event.time, input }
 }
 
-/// The old node hears of it first. Each knows of the other. With `selects`, all in an `Input` is selected then, as
-/// browsers do for Tab.
-priv fn Interaction.move_focus(mut user: Interaction, lane: breact.core.Lane, at: u64, mut fields: Fields, to: breact.wire.NodeId, selects: bool, time: u64) {
+/// The old node hears of it first. Each knows of the other. With `selects`, all in the new field is selected then.
+priv fn Interaction.move_focus(mut user: Interaction, epoch: breact.wire.Epoch, mut fields: Fields, to: breact.wire.NodeId, selects: bool, time: u64) {
     let from = user.focus
     if from == to { return }
     fields.leave(from)
     user.focus = to
     user.has_changed = true
-    let epoch = epoch_at(lane, at, user.mount)
     let steps: Vec<Step> = []
     if from != breact.wire.NULL_NODE_ID { steps.push(focus_step(epoch, time, from, to, breact.wire.FOCUS_LOST)) }
     if to != breact.wire.NULL_NODE_ID { steps.push(focus_step(epoch, time, to, from, breact.wire.FOCUS_GAINED)) }
-    if selects && fields.is_line(to) { steps.push(.Type { typed: .Edit(.SelectAll), to: .Some(to), time }) }
+    if selects { steps.push(.Type { typed: .Edit(.SelectAll), to: .Some(to), time }) }
     for step in user.steps { steps.push(step.clone()) }
     user.steps = steps
 }
@@ -466,41 +492,35 @@ priv fn start_of(tree: breact.core.Tree, place: [Level]) -> Start {
     .Inside(breact.core.ROOT)
 }
 
-/// Where Tab leads: the next one in the order of the tree, and around at the end.
-priv fn next_focus(tree: breact.core.Tree, place: [Level], is_back: bool, is_shown: (u32) -> bool) -> breact.wire.NodeId {
+/// Where Tab leads: the next one in the order of the tree that can have the focus, and around at the end.
+priv fn next_focus(tree: breact.core.Tree, place: [Level], is_back: bool) -> breact.wire.NodeId {
     // Before the first commit there is not even a root.
     if tree.position_count() == 0 { return breact.wire.NULL_NODE_ID }
-    let first = breact.wire.NULL_NODE_ID
-    let before = breact.wire.NULL_NODE_ID
-    let last = breact.wire.NULL_NODE_ID
-    let after = breact.wire.NULL_NODE_ID
     let start = start_of(tree, place)
-    let is_past = start == .Inside(breact.core.ROOT)
-    // The node that hides all that is in it.
-    let hidden = breact.core.NONE
+    let found: Vec<u32> = []
+    // So many of them are before the start.
+    let before = 0u64
     let at = tree.first_child_at(breact.core.ROOT)
     while at != breact.core.NONE {
-        if hidden == breact.core.NONE && !is_shown(at) { hidden = at }
-        if hidden == breact.core.NONE && tree.is_focusable_at(at) {
-            let node = tree.id_at(at)
-            if first == breact.wire.NULL_NODE_ID { first = node }
-            last = node
-            if start != .At(at) {
-                if !is_past { before = node } else if after == breact.wire.NULL_NODE_ID { after = node }
-            }
-        }
-        if start == .At(at) || start == .Inside(at) { is_past = true }
+        if start == .At(at) { before = found.len() }
+        if tree.is_focusable_at(at) { found.push(at) }
+        if start == .Inside(at) { before = found.len() }
         let next = tree.first_child_at(at)
         while next == breact.core.NONE && at != breact.core.ROOT {
-            if start == .After(at) { is_past = true }
-            if hidden == at { hidden = breact.core.NONE }
+            if start == .After(at) { before = found.len() }
             next = tree.next_at(at)
             at = tree.parent_at(at)
         }
         at = next
     }
-    let found = if is_back { before } else { after }
-    if found != breact.wire.NULL_NODE_ID { found } else if is_back { last } else { first }
+    let count = found.len()
+    // The start itself comes last.
+    let first = if before < count && start == .At(found[before]) { before + 1 } else { before }
+    for k in 0..count {
+        let i = if is_back { before + count - 1 - k } else { first + k }
+        if can_focus(tree, found[i % count]) { return tree.id_at(found[i % count]) }
+    }
+    breact.wire.NULL_NODE_ID
 }
 
 priv fn has_unread_text(lane: breact.core.Lane, mount: breact.wire.Mount) -> bool {
