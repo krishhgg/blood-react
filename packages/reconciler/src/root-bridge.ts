@@ -48,7 +48,7 @@ export interface RootSize {
 
 /** What the host tells one root. Pass on each message in the order that spec §9.7 gives. */
 export type HostMessage = Readonly<{ root_id: number; root_incarnation: bigint } & (
-  | { kind: 'accepted'; structural_epoch: bigint; acked_delete_seq: bigint }
+  | { kind: 'accepted'; structural_epoch: bigint; commit_seq: bigint; acked_delete_seq: bigint }
   | { kind: 'rejected'; structural_epoch: bigint; commit_seq: bigint; error_code: number }
   | { kind: 'resized'; resize_epoch: bigint; size: RootSize }
   | { kind: 'closed'; close_reason: number }
@@ -232,7 +232,7 @@ export class RootBridge {
     if (message.structural_epoch !== this.structural_epoch) return;
     if (message.kind === 'accepted') {
       this.rejection = null;
-      this.record.acknowledgeDeletes(message.structural_epoch, message.acked_delete_seq);
+      this.record.acknowledgeCommit(message.structural_epoch, message.commit_seq, message.acked_delete_seq);
     } else {
       if (!this.rebuildDue) {
         const { commit_seq, error_code } = message;

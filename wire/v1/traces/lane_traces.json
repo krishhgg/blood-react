@@ -3074,6 +3074,370 @@
       ]
     },
     {
+      "id": "a_commit_drops_the_carets_it_replaced",
+      "description": "The user moves the caret in a text that JavaScript knows. A commit puts another text there, and the next one the same text again, with its own caret. JavaScript reads both acceptances first, so the event from before them is dropped. One from after them stays, and so does what the user types.",
+      "slots": 2,
+      "events": 4,
+      "steps": [
+        {
+          "action": "mount",
+          "key": "1/1"
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "1",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "node_kind": 7,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 1,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "edit",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "target_node": {
+            "index": 1,
+            "gen": 1
+          },
+          "edit_rev": "1",
+          "text": "abc",
+          "caret": 3,
+          "expect": {
+            "status": "delivered",
+            "free_events": 3
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 1,
+              "structural_epoch": "1",
+              "commit_seq": "1",
+              "acked_delete_seq": "1",
+              "released_node_count": 0,
+              "released_image_count": 0
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "event_kind": 3,
+              "event_seq": "1",
+              "edit_rev": "1"
+            },
+            "free_events": 4
+          }
+        },
+        {
+          "action": "edit",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "target_node": {
+            "index": 1,
+            "gen": 1
+          },
+          "edit_rev": "1",
+          "text": "abc",
+          "caret": 1,
+          "expect": {
+            "status": "delivered",
+            "free_events": 3
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "2",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 8,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "text_flags": 1,
+              "ack_edit_rev": "1",
+              "text": ""
+            },
+            {
+              "opcode": 12,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "ack_edit_rev": "1",
+              "edit_flags": 1,
+              "sel_start_utf8": 0,
+              "sel_end_utf8": 0,
+              "sel_start_utf16": 0,
+              "sel_end_utf16": 0
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "3",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 8,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "text_flags": 1,
+              "ack_edit_rev": "1",
+              "text": "abc"
+            },
+            {
+              "opcode": 12,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "ack_edit_rev": "1",
+              "edit_flags": 1,
+              "sel_start_utf8": 3,
+              "sel_end_utf8": 3,
+              "sel_start_utf16": 3,
+              "sel_end_utf16": 3
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted",
+            "free_events": 4
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted"
+          }
+        },
+        {
+          "action": "edit",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "target_node": {
+            "index": 1,
+            "gen": 1
+          },
+          "edit_rev": "1",
+          "text": "abc",
+          "caret": 2,
+          "expect": {
+            "status": "delivered",
+            "free_events": 3
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "4",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 1,
+              "node_id": {
+                "index": 2,
+                "gen": 1
+              },
+              "node_kind": 1,
+              "initial_flags": 0
+            },
+            {
+              "opcode": 2,
+              "parent": {
+                "index": 0,
+                "gen": 0
+              },
+              "child": {
+                "index": 2,
+                "gen": 1
+              },
+              "before_sibling": {
+                "index": 0,
+                "gen": 0
+              }
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted",
+            "free_events": 3
+          }
+        },
+        {
+          "action": "edit",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "target_node": {
+            "index": 1,
+            "gen": 1
+          },
+          "edit_rev": "2",
+          "text": "abcd",
+          "caret": 4,
+          "expect": {
+            "status": "delivered",
+            "free_events": 2
+          }
+        },
+        {
+          "action": "send_chunk",
+          "key": "1/1",
+          "structural_epoch": "1",
+          "commit_seq": "5",
+          "chunk": [
+            0,
+            1
+          ],
+          "ops": [
+            {
+              "opcode": 8,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "text_flags": 1,
+              "ack_edit_rev": "1",
+              "text": "ABC"
+            },
+            {
+              "opcode": 12,
+              "node_id": {
+                "index": 1,
+                "gen": 1
+              },
+              "ack_edit_rev": "1",
+              "edit_flags": 1,
+              "sel_start_utf8": 3,
+              "sel_end_utf8": 3,
+              "sel_start_utf16": 3,
+              "sel_end_utf16": 3
+            }
+          ],
+          "expect": {
+            "status": "queued"
+          }
+        },
+        {
+          "action": "step",
+          "expect": {
+            "status": "accepted",
+            "free_events": 2
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "ctrl_kind": 1,
+              "structural_epoch": "1",
+              "commit_seq": "5",
+              "acked_delete_seq": "5",
+              "released_node_count": 0,
+              "released_image_count": 0
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "event_kind": 3,
+              "event_seq": "3",
+              "edit_rev": "1"
+            }
+          }
+        },
+        {
+          "action": "read",
+          "key": "1/1",
+          "expect": {
+            "message": {
+              "event_kind": 3,
+              "event_seq": "4",
+              "edit_rev": "2"
+            },
+            "free_events": 4
+          }
+        }
+      ]
+    },
+    {
       "id": "a_root_is_mounted_again_before_its_last_mount_closes",
       "description": "JavaScript closes a root and mounts it again while the lane still has work for the old mount. The host finishes that work first and sends nothing back for it. An event that JavaScript had not read gives back its room at once.",
       "slots": 2,

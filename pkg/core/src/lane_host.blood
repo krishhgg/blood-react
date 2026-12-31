@@ -178,6 +178,7 @@ priv fn handle(mut lane: Lane, at: u64, move entry: Entry) -> LaneStep {
                 lane.thread.roots[at].root.abort_commit(binding)
             }
             report(mut lane.records[at], result)
+            if result is .Accepted(_) { drop_old_carets(mut lane, at) }
             frame.clear()
             lane.free_slots.push(move frame)
             .Commit { mount: binding.epoch.mount, result }
@@ -196,6 +197,21 @@ priv fn handle(mut lane: Lane, at: u64, move entry: Entry) -> LaneStep {
         }
         .Measure { .. } => .Idle,
     }
+}
+
+/// JavaScript reads the acceptance first. It must not take a caret from before the commit for one from after it.
+priv fn drop_old_carets(mut lane: Lane, at: u64) {
+    let root: view Root = lane.thread.roots[at].root
+    lane.events.retain { event => event.epoch.mount != root.state.mount || !is_old_caret(root.tree, event) }
+}
+
+/// Whether the input has another text or caret now, without a newer edit. A commit put them there, or a later event names them.
+priv fn is_old_caret(tree: Tree, event: breact.wire.TreeEvent) -> bool {
+    let .Text { edit_rev, selection, kind, text } = event.input else { return false }
+    if kind != breact.wire.INPUT_KIND_OPTIMISTIC { return false }
+    let at = live_position(tree, event.target) catch { Refused { .. } => return false }
+    let content: view Content = tree.slots[at.to_u64()].content
+    edit_rev == content.edit.rev && (selection != content.edit.selection || text != content.text)
 }
 
 /// Only a commit in parts is copied. There must be room for the whole frame before the root sees it.
