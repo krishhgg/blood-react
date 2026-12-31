@@ -271,12 +271,20 @@ priv fn stop_at(paragraph: Paragraph, at: u64) -> u64 {
     low
 }
 
-/// The caret that is nearest to a point. Above and below the text, the first and the last line count.
-pub fn Paragraph.caret_at(paragraph: Paragraph, lines: Lines, align: Align, x: i64, y: i64) -> Caret {
+/// The line at a height, or the nearest one.
+priv fn line_at(lines: Lines, y: i64) -> u64 {
     let line: u64 = 0
     while line + 1 < lines.lines.len() && lines.lines[line].top + lines.lines[line].height <= y { line += 1 }
-    let pieces = if line < lines.lines.len() { pieces_of(paragraph, lines, lines.lines[line], align) } else { [] }
-    if pieces.is_empty() { return Caret { at: 0, side: .After } }
+    line
+}
+
+/// The caret that is nearest to a point. Above and below the text, the first and the last line count.
+pub fn Paragraph.caret_at(paragraph: Paragraph, lines: Lines, align: Align, left: i64, y: i64) -> Caret {
+    let x = std.num.clamp(left, -LONGEST, LONGEST)
+    let line = line_at(lines, y)
+    if line >= lines.lines.len() { return Caret { at: 0, side: .After } }
+    let pieces = pieces_of(paragraph, lines, lines.lines[line], align)
+    if pieces.is_empty() { return Caret { at: offset_of(paragraph, lines.lines[line].from.to_u64()), side: .After } }
     let nearest: u64 = 0
     for i in 0..pieces.len() {
         if pieces[i].x <= x && pieces[i].width > 0 { nearest = i }
@@ -325,6 +333,7 @@ priv fn end_of(paragraph: Paragraph, piece: Piece) -> u64 {
 /// The parts of the lines between two offsets, from left to right in each line. Half a character counts as one.
 pub fn Paragraph.selection(paragraph: Paragraph, lines: Lines, align: Align, from: u64, to: u64) -> Vec<Selected> {
     let found: Vec<Selected> = []
+    if from >= to { return found }
     let first = stop_at(paragraph, from)
     let end = stop_at(paragraph, to)
     if end < paragraph.stops.len() && offset_of(paragraph, end) < to { end += 1 }

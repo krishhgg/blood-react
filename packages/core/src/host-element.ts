@@ -22,11 +22,12 @@ export interface ElementWindow {
 /** Where React is in the tree: inside a `Text` there can only be text. */
 export type HostContext = 'box' | 'text';
 
-const common = ['children', 'className', 'id', 'aria-label', 'ref', 'onClick', 'onKeyDown', 'onFocus', 'onBlur'];
+const text = ['children', 'className', 'id', 'aria-label', 'ref', 'onClick'];
+const common = [...text, 'onKeyDown', 'onFocus', 'onBlur'];
 const button = [...common, 'disabled'];
 const input = [...button, 'value', 'defaultValue', 'placeholder', 'readOnly', 'onChange'];
 const known: Readonly<Record<ElementType, ReadonlySet<string>>> = {
-  root: new Set(common), view: new Set(common), text: new Set(common), scroll: new Set(common),
+  root: new Set(common), view: new Set(common), text: new Set(text), scroll: new Set(common),
   button: new Set(button), input: new Set(input),
 };
 const names: Readonly<Record<ElementType, string>> = {
@@ -82,8 +83,6 @@ export class HostElement implements ElementHandle {
     this.props = props;
   }
 
-  is(state: 'hover' | 'active' | 'focus'): boolean { return (this.states & conditionBits[state]) !== 0; }
-
   setState(state: 'hover' | 'active' | 'focus' | 'focus-visible', holds: boolean): void {
     const bit = conditionBits[state];
     this.setBits(holds ? this.states | bit : this.states & ~bit, this.media);
@@ -125,7 +124,8 @@ export class HostElement implements ElementHandle {
 
   private fields(props: HostProps): NodeFields {
     for (const name in props) if (!known[this.type].has(name)) throw new Error(`${names[this.type]} has no prop "${name}"`);
-    const { type, style, isSpan } = this;
+    const { type, style } = this;
+    if (this.isSpan && props['aria-label'] !== undefined) throw new Error('A Text inside of a Text cannot have an aria-label. Set it on the outer one');
     const isDisabled = props.disabled === true;
     const holds = this.states | this.media | (isDisabled ? conditionBits.disabled : 0);
     // Bits only come and never go. Else the end of something could be missed, such as the pointer leaving.
@@ -138,7 +138,7 @@ export class HostElement implements ElementHandle {
       style: style.when(holds),
       props: propsOf(type, props),
       events: { bubble_mask: this.events, prevent_default_mask: this.preventsKeys ? wire.EVENT_MASK_KEY_DOWN : 0 },
-      a11y: type === 'button' || type === 'input' || label !== undefined && !isSpan ? {
+      a11y: type === 'button' || type === 'input' || label !== undefined ? {
         role: type === 'button' ? wire.A11Y_ROLE_BUTTON : type === 'input' ? wire.A11Y_ROLE_TEXTBOX : wire.A11Y_ROLE_GROUP,
         state_flags: (isDisabled ? wire.A11Y_STATE_DISABLED : 0) | (props.readOnly === true ? wire.A11Y_STATE_READONLY : 0),
         label,

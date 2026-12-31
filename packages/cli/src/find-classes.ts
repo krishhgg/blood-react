@@ -1,5 +1,7 @@
 /** Finds every class list that an app can give to `className`, by reading its source. */
 
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 
@@ -15,8 +17,8 @@ export interface Problem extends SourcePlace { readonly text: string }
 
 export interface ClassList extends SourcePlace { readonly className: string }
 
-/** What an expression can be: a string, or something false that gives no class. */
-type Value = string | false;
+/** What an expression can be: a string, or something that gives no class. `null` is also undefined, for `??`. */
+type Value = string | false | null;
 type Scope = { readonly checker: ts.TypeChecker; readonly open: Set<ts.Node> };
 
 /** `cond && 'a'` doubles the number of lists, so a long call can have very many. */
@@ -71,8 +73,15 @@ export function findClassLists(entry: string): Found {
       ts.forEachChild(node, visit);
     };
     visit(file);
-    for (const { fileName: text } of ts.preProcessFile(file.text).importedFiles) {
-      if (text.startsWith('.') && text.endsWith('.css')) styles.add(resolve(dirname(file.fileName), text));
+    for (const { fileName: text, pos } of ts.preProcessFile(file.text).importedFiles) {
+      if (!text.endsWith('.css')) continue;
+      try {
+        const path = text.startsWith('.') ? resolve(dirname(file.fileName), text) : createRequire(file.fileName).resolve(text);
+        if (!existsSync(path)) throw new Error('missing');
+        styles.add(path);
+      } catch {
+        problems.push({ ...placeOf(file, pos), text: `cannot find the CSS file "${text}"` });
+      }
     }
   }
   return { lists, problems, styles: [...styles] };
@@ -95,18 +104,21 @@ function classNameOf(node: ts.Node): ts.Expression | undefined {
 
 const isName = (name: ts.PropertyName, text: string): boolean => (ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === text;
 
-/** `className={className}` and `className={props.className}` in a component: every list is found where the component is used. */
+/**
+ * The `className` of an object that a function gets, as in `className={props.className}` or with `({ className })`.
+ * Every list is found where such an object is made, or where the component is used.
+ */
 function isPassedOn(value: ts.Expression, checker: ts.TypeChecker): boolean {
-  if (ts.isPropertyAccessExpression(value)) return value.name.text === 'className' && isParameter(value.expression, checker);
-  return isParameter(value, checker) && ts.isIdentifier(value) && value.text === 'className';
-}
-
-function isParameter(value: ts.Expression, checker: ts.TypeChecker): boolean {
+  if (ts.isPropertyAccessExpression(value)) {
+    if (value.name.text !== 'className' || !ts.isIdentifier(value.expression)) return false;
+    const object = declarationOf(value.expression, checker);
+    return object !== undefined && ts.isParameter(object);
+  }
   if (!ts.isIdentifier(value)) return false;
-  let declared: ts.Node | undefined = declarationOf(value, checker);
-  if (declared && ts.isBindingElement(declared) && declared.initializer) return false;
-  while (declared && (ts.isBindingElement(declared) || ts.isObjectBindingPattern(declared))) declared = declared.parent;
-  return declared !== undefined && ts.isParameter(declared);
+  const declared = declarationOf(value, checker);
+  return declared !== undefined && ts.isBindingElement(declared) && !declared.initializer && !declared.dotDotDotToken &&
+    ts.isObjectBindingPattern(declared.parent) && isName(declared.propertyName ?? declared.name as ts.Identifier, 'className') &&
+    ts.isParameter(declared.parent.parent);
 }
 
 function declarationOf(name: ts.Identifier, checker: ts.TypeChecker): ts.Declaration | undefined {
@@ -120,8 +132,13 @@ function valuesOf(node: ts.Expression, scope: Scope): Set<Value> {
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
     return valuesOf(node.expression, scope);
   }
-  if (ts.isStringLiteralLike(node)) return new Set([node.text]);
-  if (isFalse(node)) return new Set([false]);
+  if (ts.isStringLiteralLike(node)) {
+    const [entity] = ts.isJsxAttribute(node.parent) && /&(?:#\d+|#x[\da-f]+|[a-z]\w*);/i.exec(node.text) || [];
+    if (entity) throw new Unknown(node, `\`${entity}\` in a class list is not built yet. Write the character itself`);
+    return new Set([node.text]);
+  }
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return new Set([false]);
+  if (isNullish(node)) return new Set([null]);
   if (ts.isConditionalExpression(node)) return union(node, valuesOf(node.whenTrue, scope), valuesOf(node.whenFalse, scope));
   if (ts.isTemplateExpression(node)) {
     let texts = new Set([node.head.text]);
@@ -145,7 +162,7 @@ const shortText = (node: ts.Node): string => {
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
 };
 
-const isFalse = (node: ts.Expression): boolean => node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword ||
+const isNullish = (node: ts.Expression): boolean => node.kind === ts.SyntaxKind.NullKeyword ||
   ts.isIdentifier(node) && node.text === 'undefined';
 
 function limited<T>(node: ts.Node, values: Set<T>): Set<T> {
@@ -164,7 +181,7 @@ function combine(node: ts.Node, left: Set<string>, right: Set<string>, end = '')
 /** The same without values that are false: a template or `+` would write them out as `false`. */
 function textsOf(node: ts.Expression, scope: Scope): Set<string> {
   const values = valuesOf(node, scope);
-  if (values.has(false)) {
+  if (values.has(false) || values.has(null)) {
     throw new Unknown(node, `\`${shortText(node)}\` can be false, and then a class named "false" or "undefined" would come out. Use \`? :\` with '' or \`clsx\``);
   }
   return values as Set<string>;
@@ -173,11 +190,13 @@ function textsOf(node: ts.Expression, scope: Scope): Set<string> {
 function binaryValues(node: ts.BinaryExpression, scope: Scope): Set<Value> {
   const { left, right, operatorToken: { kind } } = node;
   if (kind === ts.SyntaxKind.PlusToken) return combine(node, textsOf(left, scope), textsOf(right, scope));
-  if (kind === ts.SyntaxKind.AmpersandAmpersandToken) return union(node, new Set([false]), valuesOf(right, scope));
+  // The left side can be false or nothing at all, and only the second goes on after `??`.
+  if (kind === ts.SyntaxKind.AmpersandAmpersandToken) return union(node, new Set([false, null]), valuesOf(right, scope));
   if (kind === ts.SyntaxKind.BarBarToken || kind === ts.SyntaxKind.QuestionQuestionToken) {
     const first = valuesOf(left, scope);
-    first.delete(false);
-    if (kind === ts.SyntaxKind.BarBarToken) first.delete('');
+    first.delete(null);
+    if (kind === ts.SyntaxKind.BarBarToken) for (const value of [false, ''] as const) first.delete(value);
+    // The right side counts also if the left one looks complete, because an object can lack the key.
     return union(node, first, valuesOf(right, scope));
   }
   throw new Unknown(node, unknownText(node));
@@ -193,7 +212,7 @@ function callValues(node: ts.CallExpression, scope: Scope): Set<Value> {
     if (separator && ts.isStringLiteralLike(separator) && separator.text === ' ' && ts.isCallExpression(filtered) &&
         ts.isPropertyAccessExpression(filtered.expression) && filtered.expression.name.text === 'filter' &&
         filtered.arguments.length === 1 && filtered.arguments[0]!.getText() === 'Boolean' && ts.isArrayLiteralExpression(filtered.expression.expression)) {
-      return namesOf(node, filtered.expression.expression.elements, scope);
+      return namesOf(node, filtered.expression.expression.elements, scope, namesIn);
     }
   }
   throw new Unknown(node, unknownText(node));
@@ -208,8 +227,8 @@ function isClsx(name: ts.Identifier, { checker }: Scope): boolean {
   return module.text === '@blood-react/core' && original === 'clsx' || module.text === 'clsx' && (original === 'clsx' || original === 'default');
 }
 
-/** What `clsx` makes of these values, with a space between the names. */
-function namesOf(node: ts.Node, parts: readonly ts.Expression[], scope: Scope): Set<string> {
+/** All the parts together, with a space between the names. `clsx` also takes arrays and objects as parts. */
+function namesOf(node: ts.Node, parts: readonly ts.Expression[], scope: Scope, partOf = clsxPart): Set<string> {
   let lists = new Set(['']);
   for (const part of parts) {
     const names = partOf(part, scope);
@@ -218,7 +237,7 @@ function namesOf(node: ts.Node, parts: readonly ts.Expression[], scope: Scope): 
   return new Set([...lists].map(list => list.trim()));
 }
 
-function partOf(part: ts.Expression, scope: Scope): Set<string> {
+function clsxPart(part: ts.Expression, scope: Scope): Set<string> {
   if (ts.isArrayLiteralExpression(part)) return namesOf(part, part.elements, scope);
   if (ts.isObjectLiteralExpression(part)) {
     let lists = new Set(['']);
@@ -231,8 +250,10 @@ function partOf(part: ts.Expression, scope: Scope): Set<string> {
     }
     return new Set([...lists].map(list => list.trim()));
   }
-  return new Set([...valuesOf(part, scope)].map(value => value || ''));
+  return namesIn(part, scope);
 }
+
+const namesIn = (part: ts.Expression, scope: Scope): Set<string> => new Set([...valuesOf(part, scope)].map(value => value || ''));
 
 /** The value of a `const`, from this file or the one it is imported from. */
 function constant(name: ts.Identifier, { checker }: Scope): ts.Expression {
@@ -268,5 +289,5 @@ function memberValues(node: ts.PropertyAccessExpression | ts.ElementAccessExpres
   }
   if (wanted === undefined) return union(node, ...[...values.values()].map(value => valuesOf(value, inside(node, scope))));
   const value = values.get(wanted);
-  return value ? valuesOf(value, inside(node, scope)) : new Set([false]);
+  return value ? valuesOf(value, inside(node, scope)) : new Set([null]);
 }

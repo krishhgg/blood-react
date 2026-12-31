@@ -150,20 +150,11 @@ priv fn snapped(rect: breact.scene.Rect, x: i64, y: i64, scale: u32) -> Edges {
     }
 }
 
-priv fn in_px(length: i32, scale: u32) -> f32 {
-    (std.num.max(length, 0).to_f64() * scale.to_f64() / 1_000_000.0).to_f32()
-}
-
-/// The radii in device px, made smaller together if the snapped box has no room for them.
+/// The radii in device px, as far as the snapped box has room for them.
 priv fn radii(radius: [i32; 4], edges: Edges, scale: u32) -> [f32; 4] {
-    let r = [in_px(radius[0], scale), in_px(radius[1], scale), in_px(radius[2], scale), in_px(radius[3], scale)]
-    let (width, height) = ((edges.right - edges.left).to_f32(), (edges.bottom - edges.top).to_f32())
-    let fit = 1.0f32
-    for sides in [(width, r[0] + r[1]), (width, r[2] + r[3]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
-        let (room, sum) = sides
-        if sum > room { fit = std.num.min(fit, room / sum) }
-    }
-    [r[0] * fit, r[1] * fit, r[2] * fit, r[3] * fit]
+    let by = scale.to_f64() / 1_000_000.0
+    let r = breact.scene.fitted([radius[0].to_f64() * by, radius[1].to_f64() * by, radius[2].to_f64() * by, radius[3].to_f64() * by], (edges.right - edges.left).to_f64(), (edges.bottom - edges.top).to_f64())
+    [r[0].to_f32(), r[1].to_f32(), r[2].to_f32(), r[3].to_f32()]
 }
 
 /// Whole px, but at least one if there is a border at all.
@@ -215,8 +206,9 @@ pub fn Painter.new() -> Painter {
 /// Makes `painter.frame`. `scale` is device px per CSS px in thousandths, `width` and `height` are the size of
 /// the target in device px.
 pub fn Painter.paint(mut painter: Painter, scene: breact.scene.Scene, scale: u32, width: u32, height: u32) needs { GlyphSource } {
-    // Each new start but the first makes an atlas larger, and there is a largest one. So this ends.
-    let restarts = [0u32, 0]
+    // Each new start but the first makes an atlas larger, and there is a largest one. So this ends. An empty atlas has
+    // nothing from older frames to forget, so it grows at once.
+    let restarts = [if painter.glyphs.coverage.is_empty() { 1u32 } else { 0 }, if painter.glyphs.colors.is_empty() { 1u32 } else { 0 }]
     while !painter.try_paint(scene, scale, width, height, mut restarts) {}
 }
 
@@ -255,7 +247,7 @@ priv fn Painter.place_groups(mut painter: Painter, scene: breact.scene.Scene, sc
             let edges = snapped(clip.rect, place.x, place.y, scale)
             let bounds = edges.within(place.bounds)
             let radius = radii(clip.radius, edges, scale)
-            let is_round = !edges.is_empty() && (radius[0] > 0.0 || radius[1] > 0.0 || radius[2] > 0.0 || radius[3] > 0.0)
+            let is_round = (radius[0] > 0.0 || radius[1] > 0.0 || radius[2] > 0.0 || radius[3] > 0.0)
             let around = painter.frame.clips[place.clip.to_u64()]
             let outer = if around.is_round == 1 { place.clip } else { around.outer }
             place.bounds = bounds
@@ -281,8 +273,9 @@ priv fn Painter.place_groups(mut painter: Painter, scene: breact.scene.Scene, sc
     }
 }
 
-/// Closes and opens layers until `group` is the innermost one. Items of a layer follow each other in the scene.
-/// If others are between them, the layer is drawn in two parts.
+/// Closes and opens layers until `group` is the innermost one. Something has to be drawn right after it, so that no
+/// layer is empty. Items of a layer follow each other in the scene. If others that show are between them, the layer is
+/// drawn in two parts.
 priv fn Painter.enter_layer(mut painter: Painter, group: u32) {
     let shared = 0u64
     let depth = if group == 0 { 0u64 } else { painter.places[group.to_u64()].depth.to_u64() }
@@ -298,11 +291,6 @@ priv fn Painter.enter_layer(mut painter: Painter, group: u32) {
     while painter.open.len() > shared {
         let closed = painter.open[painter.open.len() - 1]
         painter.open.truncate(painter.open.len() - 1)
-        if closed.step + 1 == painter.frame.steps.len() {
-            // Nothing came after its start.
-            painter.frame.steps.truncate(closed.step)
-            continue
-        }
         let bounds = closed.bounds.as_bounds()
         painter.frame.steps[closed.step].bounds = bounds
         painter.frame.steps.push(Step { kind: LAYER_END, opacity: painter.places[closed.group.to_u64()].opacity, bounds })
@@ -351,7 +339,7 @@ priv fn Painter.add_box(mut painter: Painter, box: breact.scene.Box, scale: u32)
     painter.frame.quads.push(Quad {
         rect: edges.as_rect()
         radius: radii(box.radius, edges, scale)
-        border
+        border: if has_border { border } else { [0.0, 0.0, 0.0, 0.0] }
         fill: box.fill
         border_color: if has_border { box.border_color } else { 0 }
         clip: place.clip
@@ -368,8 +356,8 @@ priv fn faded(color: u32, fade: f32) -> u32 {
 priv fn Painter.add_text(mut painter: Painter, scene: breact.scene.Scene, text: breact.scene.Text, scale: u32, mut restarts: [u32; 2]) -> bool needs { GlyphSource } {
     let place = painter.places[text.group.to_u64()]
     if place.fade == 0.0 || place.bounds.is_empty() || is_clear(text.color) { return true }
-    painter.enter_layer(place.layer)
     let color = faded(text.color, place.fade)
+    if is_clear(color) { return true }
     let shade = GlyphSource.shade((color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8())
     for at in text.from..text.to {
         let glyph = scene.glyphs[at.to_u64()]
@@ -391,6 +379,7 @@ priv fn Painter.add_text(mut painter: Painter, scene: breact.scene.Scene, text: 
         let edges = Edges { left, top, right: left + mask.width.to_i32(), bottom: top + mask.height.to_i32() }
         let seen = edges.within(place.bounds)
         if seen.is_empty() { continue }
+        painter.enter_layer(place.layer)
         painter.cover(seen)
         painter.draw(if mask.is_color { DRAW_COLOR_GLYPHS } else { DRAW_GLYPHS }, painter.frame.sprites.len())
         painter.frame.sprites.push(Sprite { rect: edges.as_rect(), u: placed.x.to_f32(), v: placed.y.to_f32(), color, clip: place.clip })

@@ -4,11 +4,11 @@ App developers write React 19 components with Tailwind classes and build them in
 
 ## Sub-features
 
-- `app-classes` finds every class list in the source and stops with file, line and column where it cannot.
+- `app-classes` finds every class list in the source and stops with file, line and column where it cannot. It reads `@theme` from the CSS that the app imports, also from a package.
 - `app-gaps` warns about each class that the host cannot show, with the reason.
 - `app-states` changes the style for `hover:`, `active:`, `focus:`, `focus-visible:`, `disabled:`, `sm:` to `2xl:` and `dark:` without rendering a component.
 - `app-events` runs `onClick`, `onKeyDown`, `onFocus`, `onBlur` and `onChange`, for controlled and uncontrolled inputs.
-- `app-errors` gives an error in the host's log its file, line and column in the source.
+- `app-errors` gives an error in the host's log its file, line and column in the source. Code of packages keeps its place in the built file.
 
 ## How to get to it (user POV)
 
@@ -22,6 +22,7 @@ Preconditions: Use Node 22.18 or newer with Corepack. Install and build `package
 - **The same in QuickJS and Blood:** Install `packages/reconciler/adapters/react19`, put `blood` on `PATH`, and run `corepack pnpm test:native` in `packages/cli`. Expect one line, `ok: N tests make the same steps in Node, in QuickJS and in Blood`, in under two minutes.
 - **The first app:** Run `demos/first-app/build.sh`, then `corepack pnpm test` and `corepack pnpm test:native` in `demos/first-app`. Expect no warning from the build, no failures, and `ok: N tests make the same steps in Node, in QuickJS and in Blood`.
 - **A mistake in an app:** Build a file with `<View className={'p-' + Math.random()} />`. Expect exit code 1, no output file, and one line `FILE:LINE:COLUMN: error: the build cannot know the classes of ...`.
+- **A wrong call:** Run `blood-react build APP.tsx --wrong`. Expect exit code 2, the reason, and the line `usage: ...`, without a stack.
 - **A class that the host cannot show:** Build one with `className="shadow-md"`. Expect exit code 0 and the warning ``FILE:LINE:COLUMN: warning: `shadow-md` does not all work: V1 has no box-shadow``.
 
 ## Gotchas
