@@ -313,3 +313,54 @@ test "a change after the scene was drawn asks for another turn, but only if that
         runtime.close()
     }
 }
+
+test "what the user did before a commit is not drawn until JavaScript asks for a frame of that commit" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame()
+        // The last frame was just now, however slow this runs. So what the pointer changes waits for the display.
+        page.last_frame = .Some(0xffff_ffff_ffff_ffff)
+        page.view.needs_draw = true
+        page.turn(runtime)
+        assert !page.take_frame() && page.wants_frames(runtime)
+        commit(runtime, mount, 2)
+        page.frame(runtime)
+        assert !page.take_frame() && page.view.needs_draw
+        present(runtime, mount, 1, 2)
+        page.frame(runtime)
+        assert page.take_frame() && !page.view.needs_draw
+        page.close(runtime)
+        runtime.close()
+    }
+}
+
+test "what the user does after a commit is not drawn until JavaScript asks for a frame of that commit" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, breact.js.Engine, breact.text.Shaper.Fixed } {
+        let runtime = breact.js.Runtime.start(breact.js.Config { lane: breact.core.LaneConfig { slots: 1, events: 4 } })?
+        let page = Page.open(runtime, 1, wide(200))
+        let mount = page.mount
+        commit(runtime, mount, 1)
+        present(runtime, mount, 1, 1)
+        page.turn(runtime)
+        assert page.take_frame()
+        // A new size is drawn at once, without JavaScript, if it may be.
+        page.resize(runtime, wide(250))
+        assert page.take_frame()
+        assert read_size(runtime, mount) == .Some(wide(250))
+        commit(runtime, mount, 2)
+        page.turn(runtime)
+        assert !page.take_frame()
+        page.resize(runtime, wide(300))
+        assert !page.take_frame() && page.view.needs_draw
+        present(runtime, mount, 3, 2)
+        page.frame(runtime)
+        assert page.take_frame() && !page.view.needs_draw
+        page.close(runtime)
+        runtime.close()
+    }
+}

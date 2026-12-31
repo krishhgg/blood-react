@@ -14,4 +14,10 @@ uint64_t page_check_sleep(uint32_t most_ms);
 uint64_t page_check_now_us(void);
 void page_check_pass(uint64_t us);
 
+/* The clock is at 0 again, and no wake came yet. Only without a runtime. */
+void page_check_reset(void);
+
+/* Milliseconds of a real clock that only goes forward. */
+uint64_t page_check_real_ms(void);
+
 #endif

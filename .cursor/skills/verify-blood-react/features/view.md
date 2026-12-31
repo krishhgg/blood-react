@@ -18,6 +18,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-look` checks where the caret, the selection, the line below a composition and the placeholder are.
 - `view-wheel` scrolls the text of a field or the scroller under the pointer, and shows its bars.
 - `view-page` runs a small React app in `pkg/page` without a window: clicks, measures, animation frames, a hidden window, closing, and no work when nothing happens. It also types without a pause while React is slow, into fields that turn the text to upper case, keep only digits or five letters, or become empty with Enter.
+- `view-page-races` lets a random React app and a random user work on one page, and compares the page after each turn with one that is made from the same tree without a past, for the size that the window has. React must also hear of each press, scroll and change of the focus, at the right node. What the user types, cuts and pastes is compared with a small model.
 
 ## How to get to it (user POV)
 
@@ -31,6 +32,7 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - **When a frame goes out:** Run `blood test --timeout 60 pkg/page/`. It checks the table of the clock, and a page whose JavaScript is played by the test: new sizes, a held font, a hidden page, a rejected commit, and a frame that takes long.
 - **A React app:** Install React as in [Bridge recovery](./bridge-recovery.md), and run `node adapters/quickjs/run-page.mjs` in `packages/reconciler`. Expect `ok: react18 in a page` and `ok: react19 in a page`. It also clicks into a field, presses an arrow key and types a letter, and `onChange` must run once. A text that React sets meanwhile must stay. Add `--asan` or `--tsan` for a sanitizer.
 - **Input against React:** `run-races.mjs` in [JavaScript thread](./javascript-thread.md) uses the real view in a third of its runs.
+- **A random app and user:** Run `node adapters/quickjs/run-page-races.mjs` in `packages/reconciler`. Expect `ok: 400 seeds from 1` and how often each thing happened. Use `--seeds` for more, and `--asan` or `--tsan` for a sanitizer, with 40 seeds. A failure names the last inputs and the command that repeats it. A run that goes on for ever fails after 40 seconds, and one that hangs after 90. The tool stops after 10 failures. The threads meet as they like, so the same seed can need many tries, for example with `for i in $(seq 40)`.
 
 ## Gotchas
 
@@ -41,3 +43,4 @@ Preconditions: Use Blood 0.0.23. No packages and no GPU are needed.
 - The names of font families are not checked.
 - [Native bridge](../../../../docs/architecture/native-bridge.md#limits) lists what works differently from a browser.
 - `pkg/page_check` fails if nothing wakes its loop within 20 seconds, although the right picture comes then. So a failure can take that long.
+- The random app uses the renderer of the tests, and not the one of `packages/core`. Its fields are left out of the comparison of typed text while React hides them in a `Suspense`, because React then puts the old text back.

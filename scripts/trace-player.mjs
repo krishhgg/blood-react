@@ -177,6 +177,12 @@ export function openLaneTrace(trace, makeRoot = newRoot, lane = new LaneSim(trac
     font: (_, { dpi_scale_milli }) => lane.changeFont({ dpi_scale_milli }),
     dispatch: (key, { target_node }, { structural_epoch }) =>
       lane.dispatch(key, { event_kind: C.EV_KEY, phase: C.KEY_PHASE_DOWN, structural_epoch, target_node }),
+    edit: (key, { target_node, edit_rev, text, caret }, { structural_epoch }) => {
+      const edit = { edit_rev: BigInt(edit_rev), text, sel_start_utf8: caret, sel_end_utf8: caret, sel_start_utf16: caret, sel_end_utf16: caret };
+      const res = lane.dispatch(key, { event_kind: C.EV_INPUT, input_kind: C.INPUT_KIND_OPTIMISTIC, structural_epoch, target_node, ...edit });
+      if (res.status === 'delivered') lane.recordLocalEdit(key, target_node, edit);
+      return res;
+    },
     close_root: (key, { close_reason }) => lane.closeRoot(key, close_reason),
   };
 

@@ -110,6 +110,8 @@ class Player {
     if (acks.length > 0 && (sim.blocked_tree_event || random.chance(0.3))) {
       return encodeAll(acks.map(([event_seq, ack]) => ({ opcode: C.OP_EVENT_ACK, ...ack, event_seq, prevented: true })));
     }
+    const typed = this.lane.roots.get(js.key)?.events.find(({ event_kind, target_node }) => event_kind === C.EV_INPUT && tree.liveNode(target_node));
+    if (typed && random.chance(0.4)) return encodeAll(answer(typed, random.pick(['', 'a', 'é漢'])));
     if (random.chance(0.1)) return encodeAll([]);
     return randomCommit(random, tree, this.shape);
   }
@@ -355,6 +357,10 @@ const shortFrame = (random, frame) => {
   if (short.length > 0 && random.chance(0.7)) short[random.below(Math.min(8, short.length))] ^= 1 << random.below(8);
   return short;
 };
+const answer = ({ target_node: node_id, edit_rev: ack_edit_rev }, text) => [
+  { opcode: C.OP_SET_TEXT, node_id, text_flags: C.SET_TEXT_FLAG_HAS_ACK_EDIT_REV, ack_edit_rev, text },
+  { opcode: C.OP_SET_EDIT_STATE, node_id, ack_edit_rev, edit_flags: C.EDIT_FLAG_HAS_SELECTION },
+];
 const encodeAll = (ops) => ({ payload: encodeOpsPayload(ops), op_count: ops.length });
 
 const HOST = [[400, 'step'], [60, 'size'], [20, 'font'], [100, 'event'], [40, 'type'], [10, 'retry'], [6, 'closeRoot']];
@@ -409,6 +415,7 @@ const EXPECTED = {
     'a root is mounted again before its last mount is free',
     'a root closes on its own',
     'a closed root is freed',
+    'a commit drops an old caret',
   ],
 };
 

@@ -238,8 +238,23 @@ pub fn Interaction.keep(mut user: Interaction, tree: breact.core.Tree) {
 
 /// Takes the focus from a node that can no longer have it, for a new frame. The node hears of it.
 pub fn Interaction.check_focus(mut user: Interaction, tree: breact.core.Tree, epoch: breact.wire.Epoch, mut fields: Fields, time: u64) {
-    if focusable_around(tree, user.focus) != user.focus { user.move_focus(epoch, mut fields, breact.wire.NULL_NODE_ID, false, time) }
+    if focusable_around(tree, user.focus) == user.focus { return }
+    // It goes before all that waits, and so it may not have a later time.
+    let first = time
+    for step in user.steps { if time_of(step) is .Some(own) { first = std.num.min(first, own) } }
+    user.move_focus(epoch, mut fields, breact.wire.NULL_NODE_ID, false, first)
 }
+
+priv fn time_of(step: Step) -> Option<u64> {
+    match step {
+        .Send { event, .. } | .KeyDown { event } | .KeyUp { event } => .Some(event.time),
+        .Focus { time, .. } | .KeyDefault { time, .. } | .Type { time, .. } | .WindowFocus { time, .. } => .Some(time),
+        .ClipboardChanged => .None,
+    }
+}
+
+/// Whether a composition still waits for its field.
+pub fn Interaction.has_preedit(user: Interaction) -> bool { user.steps.any { step => step is .Type { typed: .Preedit { .. }, .. } } }
 
 /// The nodes of a new epoch are other ones, also if their IDs are the same. What waits was meant for the old ones.
 pub fn Interaction.forget(mut user: Interaction) {

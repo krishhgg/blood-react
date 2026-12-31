@@ -250,7 +250,7 @@ const options: RootBridgeOptions = {
   root_id: 1, root_incarnation: 1n, transport, flushSync: work => work(), schedule: queueMicrotask, onResize() {}, onClose() {},
 };
 const bridge = new RootBridge(options);
-bridge.receive({ kind: 'accepted', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, acked_delete_seq: 1n });
+bridge.receive({ kind: 'accepted', root_id: 1, root_incarnation: 1n, structural_epoch: 1n, commit_seq: 1n, acked_delete_seq: 1n });
 const size: RootSize = { width_milli: 800_000, height_milli: 600_000, dpi_scale_milli: 2000 };
 bridge.receive({ kind: 'resized', root_id: 1, root_incarnation: 1n, resize_epoch: 2n, size });
 // @ts-expect-error A new size comes with its epoch.

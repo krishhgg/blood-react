@@ -1,0 +1,138 @@
+/// What React has to hear of the user: presses, scrolling, and where the focus goes.
+///
+/// Each input has a time of its own, and its events carry that time. So an event is found again among those that
+/// page-race.mjs says it got, also when it had to wait for room in the lane.
+namespace breact.page_check.races
+
+@derive(Copy)
+priv struct Expected {
+    time: u64
+    /// One of `breact.wire.EVENT_MASK_*`.
+    bit: u32
+    node: breact.wire.NodeId
+    epoch: u64
+    /// Whether the page may still have it.
+    waits: bool = true
+    /// Whether somebody wanted it all the time that it waited. Otherwise it may get lost.
+    is_due: bool = true
+}
+
+pub struct Hearing {
+    priv expected: Vec<Expected> = []
+    /// "time:bit:index:gen"
+    priv heard: Vec<str> = []
+}
+
+/// Gives the page an input. Returns what is wrong at once, or an empty string.
+pub fn Hearing.give(mut hearing: Hearing, mut page: breact.page.Page, runtime: breact.js.Runtime, input: breact.view.Input) -> str
+needs { std.sys.Clock, breact.page_check.Loop, breact.text.Shaper } {
+    breact.page_check.Loop.pass(1)
+    let time = breact.page_check.Loop.now_us()
+    let (had_all, from) = (!page.is_waiting(), page.focus())
+    // The page looks for the node before it draws anything new.
+    let target = if input is .PointerDown { x, y, .. } | .PointerUp { x, y, .. } { page.target_at(runtime, x, y) } else { breact.wire.NULL_NODE_ID }
+    page.input(runtime, input.clone())
+    let epoch = runtime.call { mut lane => if lane.thread().roots().is_empty() { 0u64 } else { lane.thread().roots()[0].root.state().structural_epoch } }
+    let events: Vec<(u32, breact.wire.NodeId)> = []
+    match input {
+        .PointerDown { .. } => events.push((breact.wire.EVENT_MASK_POINTER_DOWN, target)),
+        .PointerUp { .. } => events.push((breact.wire.EVENT_MASK_POINTER_UP, target)),
+        .Wheel { .. } => if page.last_scrolled() is .Some((node, at)) && at == time { events.push((breact.wire.EVENT_MASK_SCROLL, node)) },
+        .WindowFocus(is_gained) => if had_all { events.push((if is_gained { breact.wire.EVENT_MASK_FOCUS } else { breact.wire.EVENT_MASK_BLUR }, from)) },
+        _ => {}
+    }
+    let to = page.focus()
+    // If something was waiting, the focus moved for that, and the events have its time.
+    if had_all && from != to {
+        events.push((breact.wire.EVENT_MASK_BLUR, from))
+        events.push((breact.wire.EVENT_MASK_FOCUS, to))
+    }
+    for (bit, node) in events { hearing.expected.push(Expected { time, bit, node, epoch }) }
+    hearing.follow(page, runtime)
+    if had_all && !page.is_waiting() && input is .PointerDown { .. } {
+        let wanted = runtime.call { mut lane => if is_running(lane) { focusable_around(lane, target) } else { to } }
+        if to != wanted { return "a press on ${target.index} gives the focus to ${to.index} instead of ${wanted.index}" }
+    }
+    ""
+}
+
+/// Call it whenever a commit may have come: nobody has to hear of what React no longer wants.
+pub fn Hearing.follow(mut hearing: Hearing, page: breact.page.Page, runtime: breact.js.Runtime) {
+    let is_waiting = page.is_waiting()
+    runtime.call { mut lane =>
+        for i in 0..hearing.expected.len() {
+            let each: view Expected = hearing.expected[i]
+            if !each.waits { continue }
+            if each.is_due && !is_wanted(lane, each) { hearing.expected[i].is_due = false }
+            hearing.expected[i].waits = is_waiting
+        }
+    }
+}
+
+/// What JavaScript got, "time:bit:index:gen" with commas.
+pub fn Hearing.note(mut hearing: Hearing, events: str) { for event in std.text.split(events, ",") { hearing.heard.push(event.clone()) } }
+
+/// Call it when both sides rest. Returns what React never heard of, or an empty string. `count` grows with what it did.
+pub fn Hearing.compare(mut hearing: Hearing, mut count: u32) -> str {
+    let expected = std.mem.replace(mut hearing.expected, [])
+    let heard = std.mem.replace(mut hearing.heard, [])
+    for each in expected {
+        if !each.is_due { continue }
+        if !heard.contains("${each.time}:${each.bit}:${each.node.index}:${each.node.gen}") {
+            let same = [event.clone() for event in heard if std.text.starts_with(event, "${each.time}:")]
+            return "React never heard of ${name_of(each.bit)} at the node ${each.node.index}. At that time it heard: ${std.text.join(same, ", ")}"
+        }
+        count += 1
+    }
+    ""
+}
+
+priv fn name_of(bit: u32) -> str {
+    match bit {
+        breact.wire.EVENT_MASK_POINTER_DOWN => "a press",
+        breact.wire.EVENT_MASK_POINTER_UP => "the end of a press",
+        breact.wire.EVENT_MASK_SCROLL => "scrolling",
+        breact.wire.EVENT_MASK_FOCUS => "the focus that came",
+        _ => "the focus that went",
+    }
+}
+
+/// Whether the node is there, and it or one around it listens.
+priv fn is_wanted(lane: breact.core.Lane, event: Expected) -> bool {
+    if !is_running(lane) || lane.thread().roots()[0].root.state().structural_epoch != event.epoch { return false }
+    let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
+    let at = tree.position(event.node) ?? breact.core.NONE
+    while at != breact.core.NONE {
+        if (tree.masks_at(at).bubble & event.bit) != 0 { return true }
+        at = tree.parent_at(at)
+    }
+    false
+}
+
+priv fn focusable_around(lane: breact.core.Lane, node: breact.wire.NodeId) -> breact.wire.NodeId {
+    let tree: view breact.core.Tree = lane.thread().roots()[0].root.tree()
+    let at = tree.position(node) ?? breact.core.NONE
+    while at != breact.core.NONE && at != breact.core.ROOT {
+        if is_usable(tree, at) { return tree.id_at(at) }
+        at = tree.parent_at(at)
+    }
+    breact.wire.NULL_NODE_ID
+}
+
+/// Whether a node can have the focus: nothing hides or disables it. The app gives each style as a keyword.
+priv fn is_usable(tree: breact.core.Tree, node: u32) -> bool {
+    if !tree.is_focusable_at(node) { return false }
+    let visibility = 0u32
+    let at = node
+    while at != breact.core.NONE && at != breact.core.ROOT {
+        if tree.is_hidden_at(at) { return false }
+        for item in tree.style_at(at).view_of() {
+            let .Enum(keyword) = item.value else { continue }
+            if item.prop_id == breact.wire.STYLE_PROP_DISPLAY && keyword == breact.style.DISPLAY_NONE { return false }
+            // The nearest one counts.
+            if item.prop_id == breact.wire.STYLE_PROP_VISIBILITY && visibility == 0 { visibility = keyword }
+        }
+        at = tree.parent_at(at)
+    }
+    visibility != breact.style.VISIBILITY_HIDDEN
+}
