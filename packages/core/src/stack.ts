@@ -1,6 +1,6 @@
 /** Gives errors the place in the app's source. The build puts this before everything else in the file. */
 
-/** The parts of a line of the file that come from the app: column, source, line and column there, for one after the other. */
+/** The parts of a line of the file that come from the app: column, source, line and column there, for one after the other. The source is -1 where they end. */
 export interface SourceMapTable {
   readonly sources: readonly string[];
   readonly lines: Readonly<Record<number, readonly number[]>>;
@@ -26,7 +26,7 @@ export function mapStacks({ sources, lines }: SourceMapTable): void {
     if (parts) {
       let at = -1;
       for (let i = 0; i < parts.length && parts[i]! <= column; i += 4) at = i;
-      if (at !== -1) return `${sources[parts[at + 1]!]!}:${parts[at + 2]!}:${parts[at + 3]!}`;
+      if (at !== -1 && parts[at + 1] !== -1) return `${sources[parts[at + 1]!]!}:${parts[at + 2]!}:${parts[at + 3]!}`;
     }
     return `${file}:${line}:${column}`;
   };

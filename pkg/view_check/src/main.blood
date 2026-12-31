@@ -90,10 +90,19 @@ priv fn holds(scene: breact.scene.Scene, group: u32, rect: breact.scene.Rect, ra
     breact.scene.covers(rect, radius, x.to_i64() - origin.0, y.to_i64() - origin.1)
 }
 
+priv fn is_faded(page: Page, node: Node) -> bool {
+    let above = node.parent
+    while above != NONE {
+        if page.nodes[above.to_u64()].paint.opacity < 1.0 { return true }
+        above = page.nodes[above.to_u64()].parent
+    }
+    false
+}
+
 /// A scene that is moved must show the same as a new one, as far as its margin goes.
 priv fn check_moves(mut page: Page, layout: breact.layout.Layout, mut maker: breact.view.Maker, mut scene: breact.scene.Scene) -> str {
     for node in page.nodes {
-        if node.style.position is .Sticky { return "" }
+        if node.style.position is .Sticky || node.style.position is .Fixed && is_faded(page, node) { return "" }
     }
     let scrollers = maker.scrollers.clone()
     let by = breact.view.MARGIN

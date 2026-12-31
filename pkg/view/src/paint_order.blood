@@ -52,6 +52,7 @@ priv fn paint<P: Drawn + breact.layout.Source>(mut maker: Maker, mut page: P, sc
                 match draw.what {
                     .Atom(other) => start(mut maker, other),
                     .Content(placed) => push_content(mut maker, mut page, layout, mut scene, placed),
+                    .Bars(scroller) => push_bars(scrolls, mut maker.scrollers[scroller.to_u64()], mut scene),
                     .Box(_) => {}
                 }
             }

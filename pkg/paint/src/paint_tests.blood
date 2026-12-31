@@ -251,3 +251,73 @@ test "the largest atlas does not grow" {
         assert cache.coverage.version == 1
     }
 }
+
+test "a clip without a size has no radii" {
+    provide { Squares } {
+        let painter = Painter.new()
+        for (width, radius) in [(0i32 - 10_000, 0i32), (0 - 10_000, 5_000), (0, 5_000), (0, 0)] {
+            for is_flat in [false, true] {
+                let scene = breact.scene.Scene.new(100_000, 100_000)
+                let rect = breact.scene.Rect { x: 10_000, y: 10_000, width: if is_flat { 10_000 } else { width }, height: if is_flat { width } else { 10_000 } }
+                scene.groups.push(breact.scene.Group { clip: .Some(breact.scene.Clip { rect, radius: [radius, radius, radius, radius] }) })
+                scene.items.push(box(1, 0, 0, 50_000, 50_000))
+                painter.paint(scene, 1000, 100, 100)
+                assert painter.frame.clips[1].radius == [0.0, 0.0, 0.0, 0.0] && painter.frame.clips[1].is_round == 0
+                assert painter.frame.quads.is_empty()
+            }
+        }
+    }
+}
+
+test "what does not show leaves the layer around it whole" {
+    provide { Squares } {
+        let hidden = breact.scene.Text { node: NODE, font: 4, color: 0xFF, from: 0, to: 0 }
+        let texts = [
+            hidden
+            // Outside of the window, a glyph without pixels, and one in a clear color.
+            breact.scene.Text { to: 1, ..hidden }
+            breact.scene.Text { font: 0, from: 1, to: 2, ..hidden }
+            breact.scene.Text { color: 0x11223300, from: 1, to: 2, ..hidden }
+        ]
+        let painter = Painter.new()
+        for text in texts {
+            let scene = breact.scene.Scene.new(100_000, 100_000)
+            scene.groups.push(breact.scene.Group { opacity: 0.5 })
+            scene.glyphs.push(breact.scene.Glyph { id: 0, x: 500_000, y: 0 })
+            scene.glyphs.push(breact.scene.Glyph { id: 0, x: 10_000, y: 10_000 })
+            scene.items.push(box(1, 0, 0, 10_000, 10_000))
+            scene.items.push(.Text(text))
+            scene.items.push(box(1, 5_000, 0, 10_000, 10_000))
+            painter.paint(scene, 1000, 100, 100)
+            assert kinds(painter) == [LAYER_START, DRAW_QUADS, LAYER_END]
+            // Alone in a group, it makes no layer.
+            scene.items.clear()
+            scene.items.push(.Text(breact.scene.Text { group: 1, ..text }))
+            painter.paint(scene, 1000, 100, 100)
+            assert painter.frame.steps.is_empty() && painter.frame.layers == 0
+        }
+    }
+}
+
+test "a border in a clear color has no width" {
+    provide { Squares } {
+        let scene = breact.scene.Scene.new(100_000, 100_000)
+        let rect = breact.scene.Rect { x: 0, y: 0, width: 10_000, height: 10_000 }
+        for border_color in [0x11223300u32, 0x112233FF] {
+            scene.items.push(.Box(breact.scene.Box { node: NODE, rect, fill: 0xFF, border: [1_000, 2_000, 0, 0], border_color }))
+        }
+        let painter = Painter.new()
+        painter.paint(scene, 1000, 100, 100)
+        assert painter.frame.quads[0].border == [0.0, 0.0, 0.0, 0.0] && painter.frame.quads[0].border_color == 0
+        assert painter.frame.quads[1].border == [1.0, 2.0, 0.0, 0.0]
+    }
+}
+
+test "an atlas that is empty grows at once if a frame has too much for it" {
+    provide { Squares } {
+        let painter = Painter.new()
+        painter.paint(squares(0, 40), 1000, 900, 900)
+        assert painter.glyphs.coverage.size == 2048 && painter.glyphs.coverage.version == 2
+        assert painter.frame.sprites.len() == 40
+    }
+}

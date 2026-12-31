@@ -5,9 +5,10 @@ Painting turns a scene of boxes, texts, groups and clips into pixels with Metal.
 ## Sub-features
 
 - `paint-random` compares random scenes at scale 1 and 2: rounded boxes, borders of different widths, clips within clips, groups that fade as a whole, and glyphs with and without colors.
+- `paint-parts` draws a scroll bar in a group that fades, with a box of another group over it. So the layer has two parts.
 - `paint-hook` checks that Blood calls our pass once for each frame, with the target that we expect, and that half black on white is 127 as in CSS.
 - `paint-in-flight` shows 399 frames without waiting, each with new glyphs, and compares every fiftieth.
-- `paint-refused` checks that broken frames and closed windows give an error.
+- `paint-refused` checks that broken frames and closed windows give an error, and that a frame after an error is whole again.
 
 ## How to get to it (user POV)
 
@@ -27,5 +28,5 @@ Preconditions:
 
 ## Gotchas
 
-- Linux and Windows have no renderer yet. There `render-check` prints `no renderer: Unavailable` and exits `1`, and the tests of `pkg/render_check` only check that.
+- Linux and Windows have no renderer yet. There `render-check` prints `seed 1: Unavailable`, with the first seed of the input, and exits `1`, and the tests of `pkg/render_check` only check that.
 - `flat` means pixels without a curved edge. A larger number there is a wrong color, order or position, not smoothing.
