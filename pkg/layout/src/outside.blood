@@ -338,13 +338,15 @@ priv fn is_ready(layout: Layout, box: u64) -> bool {
     outer == NONE || (is_box(layout, outer) && !layout.extras[layout.cells[outer.to_u64()].extra.to_u64()].is_due)
 }
 
-/// `at` does not wait for its children outside of the flow, but their text can be asked for now.
+/// `at` does not wait for its children outside of the flow, but their text can be asked for now. If something in such a
+/// box has not settled yet, the question would replace the answers that it has to be compared with.
 priv fn ask_outside<S: Source>(mut layout: Layout, source: S, at: u32) {
     if source.kind(at) != .Box { return }
     let blocks = layout.blocks
     let child = source.first_child(at)
     while child != NONE {
-        if is_out(source.style(child)) && source.style(child).display != .None { let _ = ask_widths(mut layout, child, .None) }
+        let style = source.style(child)
+        if is_out(style) && style.display != .None && layout.cells[child.to_u64()].waiting == 0 { let _ = ask_widths(mut layout, child, .None) }
         child = source.next(child)
     }
     layout.blocks = blocks

@@ -323,3 +323,17 @@ const BOXES: str = "1 position:relative;height:120px\n2 display:inline-block;wid
 test "random changes of boxes outside of the flow, part 1" { assert changes(BOXES, [0, 1, 2, 3], 26)? == "" }
 test "random changes of boxes outside of the flow, part 2" { assert changes(BOXES, [4, 5, 6, 7], 26)? == "" }
 test "random changes of boxes outside of the flow, part 3" { assert changes(BOXES, [8, 9, 10, 11], 26)? == "" }
+
+/// A box outside of the flow with more than one text, beside texts in the flow.
+const TEXTS: str = "1 min-width:max-content\n2 \ta longer some some some longer\n2 width:120%;position:absolute;display:inline-flex\n3 \tcontent content on words\n3 flex-shrink:0\ta a words longer longer longer\n3 \tthe content the the the\n3 \ton content content words words\n2 \ta content the\n1 \n2 \twords some content longer words\n"
+
+test "text in a box outside of the flow arrives one answer at a time" {
+    for seed in [840u64, 1822] {
+        let page = read_page(TEXTS)?
+        page.delays = true
+        page.trickles = true
+        let layout = breact.layout.Layout.new()
+        let _ = lay_out(mut page, mut layout)
+        assert check_edits(mut page, mut layout, true, seed, 26) == ""
+    }
+}

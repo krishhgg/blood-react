@@ -23,7 +23,7 @@ Preconditions: Use Node 22 and Blood 0.0.23. No packages and no GPU are needed. 
 - **Live Chromium:** Set `CHROMIUM` to a Chromium, Chrome or `chrome-headless-shell` executable. Run `node scripts/layout-chromium.mjs "$CHROMIUM" --check`, then `node scripts/compare-layout.mjs --chromium "$CHROMIUM"`. Expect `ok` from both. The second one compares 2,000 pages in a few seconds. Use `--first` for other seeds. It also prints how many pages were refused, by the names of the [gaps in grids](../../../../docs/architecture/layout-engine.md#what-is-missing), and what random pages never have.
 - **What random pages have:** Run `node --test scripts/layout-pages.test.mjs`. Expect 2 tests to pass.
 - **New cases:** Add them to `layout/v1/cases.json`. Run `node scripts/layout-chromium.mjs "$CHROMIUM"` and `node scripts/compare-layout.mjs --write`, and review the changed lines.
-- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 94 tests to pass on each, with zero skips and refusals.
+- **Blood:** Run `BLOOD_NO_VERDICT_CACHE=1 blood test pkg/layout/ pkg/layout_check/` and the same with `--engine vm`. Expect 96 tests to pass on each, with zero skips and refusals.
 - **Times:** Run `node scripts/compare-layout.mjs --measure`.
 
 ## Gotchas

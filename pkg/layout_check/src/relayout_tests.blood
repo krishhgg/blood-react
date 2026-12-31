@@ -178,6 +178,19 @@ test "an item whose width is missing is not placed yet" {
     assert places == [7, 7]
 }
 
+test "a text is not measured for the old width when the box around it gets another one" {
+    let page = read_page("1 width:100px\n2 \ta few words\n")?
+    let layout = breact.layout.Layout.new()
+    let _ = lay_out(mut page, mut layout)
+    let before = page.nodes[2].measured
+    text_changed(mut page, mut layout, 2, "some words")
+    page.nodes[1].style.width = .Px(50_000)
+    layout.mark_style(1)
+    let _ = lay_out(mut page, mut layout)
+    assert page.nodes[2].measured - before == 1
+    assert is_as_from_nothing(mut page, layout)
+}
+
 test "the height of the window changes alone" {
     let page = read_page("1 display:flex;height:100%\n2 height:50%\t\t80 40\n2 align-self:flex-end\ta\n")?
     let layout = breact.layout.Layout.new()
