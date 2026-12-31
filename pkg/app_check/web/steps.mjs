@@ -132,6 +132,10 @@ const fieldSteps = [
   { name: 'message: redo of the composition', actions: key('shift+cmd+z') },
   { name: 'message: sent it', actions: key('Enter') },
 
+  // This field has a handler for keys, so the cut waits for JavaScript.
+  { name: 'message: cut and pasted', actions: [...letters('cut'), ...key('cmd+a'), ...key('cmd+x'), ...key('cmd+v', 2)] },
+  { name: 'message: sent that too', actions: key('Enter') },
+
   { name: 'message: typed on right after Enter', actions: inHurry([...letters('one'), ...key('Enter'), ...letters('two')]) },
 
   { name: 'free: selected all', actions: [...click('free'), ...key('cmd+a')] },
@@ -167,8 +171,8 @@ const UNDO_IN_FIELD = 'each field has its own undo, and Chromium has one list fo
 /**
  * `record` is the file for what Chromium shows, and `pictures` are the files for its pixels after some steps.
  * `findings` are known mistakes of the host: what is wrong after a step, and how each difference looks. A step
- * without its mistake fails too, so that none stays here. `others` are the same for what differs on purpose, because
- * the Mac is not as Chromium on Linux, or better for the user.
+ * without its mistake fails too, so that none stays here. `all` has every difference instead, and each has to be there.
+ * `others` are the same for what differs on purpose, because the Mac is not as Chromium on Linux, or better for the user.
  */
 export const APPS = [
   {
@@ -190,7 +194,23 @@ export const APPS = [
       Home: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 5 to 5, in Chromium .*0 to 0$/ },
       End: { what: HOME_AND_END, looks: /("abxcd" from|has the selection) 0 to 0, in Chromium .*5 to 5$/ },
       'undo beyond the first change of a field': {
-        what: UNDO_IN_FIELD, looks: /^field 1: "abxcd" from 0 to 0, |^field 5: "second\\nthird linefirst line\\n" from 3 to 3, |^event \d+: (none|(change|keydown) free .*), in Chromium /,
+        what: UNDO_IN_FIELD, all: [
+          'field 1: "abxcd" from 0 to 0, in Chromium "abxcd" from 5 to 5',
+          'field 5: "second\\nthird linefirst line\\n" from 3 to 3, in Chromium "second\\nthird linefirst line\\n" from 17 to 17',
+          'event 7: change free "new text", in Chromium change notes "first line\\n"',
+          'event 8: keydown free "new text" z meta, in Chromium blur free "nemow text"',
+          'event 9: change free "one two", in Chromium focus notes "first line\\n"',
+          'event 10: keydown free "one two" z shift meta, in Chromium keydown notes "first line\\n" z meta',
+          'event 11: change free "new text", in Chromium change notes "first line\\nsecond\\nthird line"',
+          'event 12: keydown free "new text" z shift meta, in Chromium keydown notes "first line\\nsecond\\nthird line" z shift meta',
+          'event 13: change free "nemow text", in Chromium change notes "first line\\n"',
+          'event 14: keydown free "nemow text" z shift meta, in Chromium keydown notes "first line\\n" z shift meta',
+          'event 15: change free "second third linefirst line", in Chromium change notes "second\\nthird linefirst line\\n"',
+          'event 16: none, in Chromium keydown notes "second\\nthird linefirst line\\n" z shift meta',
+          'event 17: none, in Chromium change free "second third linefirst line"',
+          'event 18: none, in Chromium blur notes "second\\nthird linefirst line\\n"',
+          'event 19: none, in Chromium focus free "second third linefirst line"',
+        ],
       },
     },
   },

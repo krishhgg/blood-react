@@ -438,6 +438,7 @@ jobs:
           (cd packages/cli && corepack pnpm test:native)
           demos/first-app/build.sh
           (cd demos/first-app && corepack pnpm test:native)
+          node --test scripts/pictures.test.mjs
           node scripts/compare-app.mjs
 
   wasm-check:

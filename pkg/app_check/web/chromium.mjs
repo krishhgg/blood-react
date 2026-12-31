@@ -38,7 +38,7 @@ const OWN = `
 * { scrollbar-width: none; caret-color: transparent; outline: none !important }
 html, body { height: 100%; margin: 0 }`;
 
-/** Runs in the page. All elements and texts in the order of the tree. Lengths are in 1/1000 px. */
+/** Runs in the page. All elements and texts in the order of the tree, each with the index of its parent. Lengths are in 1/1000 px. */
 function look(hasTestFont) {
   const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
   const colorOf = css => {
@@ -58,26 +58,27 @@ function look(hasTestFont) {
     const width = hasTestFont ? Math.min((field.value || field.placeholder).length * parseFloat(style.fontSize) / 2, room) : room;
     return { x: rect.x + side('Left'), y: rect.y + side('Top'), width, height: rect.height - side('Top') - side('Bottom') };
   };
-  const visit = node => {
+  const visit = (node, parent) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const range = document.createRange();
       range.selectNodeContents(node);
       const style = getComputedStyle(node.parentElement);
-      nodes.push({ text: node.data, rect: milli(range.getBoundingClientRect()), color: colorOf(style.color), size: parseFloat(style.fontSize), weight: Number(style.fontWeight) });
+      nodes.push({ parent, text: node.data, rect: milli(range.getBoundingClientRect()), color: colorOf(style.color), size: parseFloat(style.fontSize), weight: Number(style.fontWeight) });
       return;
     }
     const style = getComputedStyle(node);
+    const at = nodes.length;
     nodes.push({
-      kind: node.localName, rect: milli(node.getBoundingClientRect()), fill: colorOf(style.backgroundColor), radius: parseFloat(style.borderTopLeftRadius),
+      parent, kind: node.localName, rect: milli(node.getBoundingClientRect()), fill: colorOf(style.backgroundColor), radius: parseFloat(style.borderTopLeftRadius),
       border: ['Top', 'Right', 'Bottom', 'Left'].map(side => parseFloat(style[`border${side}Width`])), border_color: colorOf(style.borderTopColor),
       ...(isField(node) ? { value: node.value, selection: [node.selectionStart, node.selectionEnd], placeholder: node.placeholder, text_rect: milli(textRectOf(node, style)) } : {}),
       ...(node === document.activeElement ? { has_focus: true } : {}),
       ...(style.overflowY === 'auto' ? { scrolls: true } : {}),
       ...(node.scrollTop > 0 ? { scrolled: node.scrollTop } : {}),
     });
-    node.childNodes.forEach(visit);
+    node.childNodes.forEach(child => { visit(child, at); });
   };
-  visit(document.getElementById('root'));
+  visit(document.getElementById('root'), null);
   return nodes;
 }
 

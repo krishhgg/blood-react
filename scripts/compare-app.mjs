@@ -137,7 +137,8 @@ function compareApp(program, { entry, record: file, pictures, findings, others =
       if (wrong) differences.push(`${pictures[name]}: ${wrong}`);
     }
     const known = findings[name] ?? others[name];
-    const unknown = known ? differences.filter((each) => !known.looks.test(each)) : differences;
+    const unknown = differences.filter((each) => !(known?.all?.includes(each) ?? known?.looks.test(each)));
+    for (const each of known?.all ?? []) if (!differences.includes(each)) unknown.push(`this difference is gone: ${each}`);
     if (known && differences.length === 0) unknown.push(`as in Chromium now, so it should not be listed any more: ${known.what}`);
     else if (known) console.log(`${findings[name] ? 'known mistake' : 'different on purpose'} after "${name}": ${known.what} (${differences.length} differences)`);
     else count += nodes.length;

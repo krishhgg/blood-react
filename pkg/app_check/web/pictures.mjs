@@ -85,15 +85,12 @@ export function comparePictures(found, expected, nodes, { scale = 1, leftOut = [
   return { summary, wrong: `${wrong.length} px differ, by ${Math.max(...wrong.map(([, , by]) => by))} of 255 at most, between ${Math.min(...xs)},${Math.min(...ys)} and ${Math.max(...xs)},${Math.max(...ys)}` };
 }
 
-/** The record names only elements and texts. This adds the box that scrolls a node, and the line that a text is in. */
+/** Adds the box that scrolls a node, and for a text the line that it is in. The record has each node after its parent. */
 export function addSurroundings(nodes) {
-  let window = null;
-  let line = null;
-  return nodes.map((node) => {
-    if (node.text !== undefined) return { ...node, window, line };
-    line = node.rect;
-    const own = { ...node, window };
-    if (node.scrolls) window = node.rect;
-    return own;
+  const windows = [];
+  return nodes.map((node, i) => {
+    const around = nodes[node.parent];
+    windows[i] = around?.scrolls ? around.rect : windows[node.parent] ?? null;
+    return { ...node, window: windows[i], ...(node.text === undefined ? {} : { line: around.rect }) };
   });
 }
