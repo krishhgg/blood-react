@@ -57,6 +57,7 @@ pub struct FieldEntry {
 /// Something that changes a field or what is selected in it.
 pub enum Typed {
     Insert { text: str, replaces: Option<Range16> }
+    Paste { text: str }
     Preedit { text: str, selection: Range16, replaces: Option<Range16> }
     EndPreedit
     Edit(Edit)
@@ -311,7 +312,7 @@ priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root:
         }
         assert lane.record_local_edit(epoch.mount, node, rev + 1, editor.text, selection)
     }
-    if was_composing && editor.marked.is_none() && !(typed is .Insert { .. } | .Preedit { .. } | .EndPreedit) { fields.ends_preedit = true }
+    if was_composing && editor.marked.is_none() && !(typed is .Insert { .. } | .Paste { .. } | .Preedit { .. } | .EndPreedit) { fields.ends_preedit = true }
     if copied is .Some(text) { fields.copied = .Some(text.clone()) }
     fields.all[i].editor = editor
     fields.all[i].stored = selection
@@ -323,6 +324,7 @@ priv fn Fields.try_take(mut fields: Fields, mut lane: breact.core.Lane, at_root:
 priv fn apply(mut editor: breact.text.Editor, field: Field, typed: Typed) -> Option<str> {
     match typed {
         .Insert { text, replaces } => editor.insert(text, in_utf8(editor.text, replaces)),
+        .Paste { text } => editor.insert(text, .None),
         .Preedit { text, selection, replaces } => {
             let (from, to) = (breact.text.utf8_offset(text, selection.from.to_u64()), breact.text.utf8_offset(text, selection.to.to_u64()))
             editor.compose(text, from, to, in_utf8(editor.text, replaces))
@@ -372,7 +374,7 @@ priv fn needs_layout(typed: Typed) -> bool { typed is .Press { .. } | .Drag { ..
 
 priv fn changes_text(typed: Typed) -> bool {
     match typed {
-        .Insert { .. } | .Preedit { .. } | .EndPreedit => true,
+        .Insert { .. } | .Paste { .. } | .Preedit { .. } | .EndPreedit => true,
         .Edit(edit) => edit is .Delete(_) | .NewLine | .Cut | .Undo | .Redo,
         _ => false,
     }
