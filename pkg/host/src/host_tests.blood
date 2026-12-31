@@ -823,7 +823,12 @@ test "many wakes at once are one" {
         for is_picture in [false, true] {
             let window = if is_picture { Window.open_picture(64.0, 64.0, ui.BackingScale.Scale1x) } else { Window.open(64.0, 64.0, "test") }
             defer window.close()
-            window.wait(0)
+            // macOS sends a new window an event about 105 ms after it opened. That must not end the wait below.
+            for _ in 0..20 {
+                let start = std.perf.now_ns()
+                window.wait(200)
+                if std.perf.now_ns() - start >= 200_000_000 { break }
+            }
             let waker = window.waker()
             // More than Blood keeps.
             for _ in 0..300 { waker.wake() }
