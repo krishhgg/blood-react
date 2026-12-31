@@ -136,11 +136,12 @@ Offsets inside are UTF-8. `utf16_offset` and `utf8_offset` translate for JavaScr
 
 **Long words** are cut in a `TextArea`, as in browsers, where `overflow-wrap: break-word` is the default there. A word that does not fit in a line of its own starts on a new line and goes on in the next ones, cut between clusters and never inside of a ligature. The kept paragraph is only for one width then. The tests have 17 texts that are cut where Chromium 159 cuts them. The caret after white space that sticks out stays inside of the line.
 
-The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 828 cases with 3,731 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 548 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 19 cases differ from both, and the script names them with a reason.
+The rules are those of the Mac. [`compare-field.mjs`](../../scripts/compare-field.mjs) runs 846 cases with 3,790 commands and compares the text, the selection and the caret after each one with what an `NSTextView` of macOS 26.2.0 did ([record](../../text/v1/field-mac.json)). The system has two halves for text, TextKit 1 and 2, which differ in 553 of the cases, mostly in the side of a caret where a line wraps. Ours has to be as one of them. 19 cases differ from both, and the script names them with a reason.
 
 - **Without shift**, left and right go to the edge of a selection. Longer motions start from that edge, but down goes on below the start of the selection.
 - **With shift**, the end of the selection moves. A motion to the edge of a line, a paragraph or the text only makes a selection larger, also over several lines: Shift+Cmd+Left and then Shift+Cmd+Right select the line. That is TextKit 1's rule, and Chromium's on the Mac. TextKit 2 can make it smaller. A selection that ends after a line end is at the end of that line. By words and paragraphs, the end stops where the selection started before it grows on the other side. A click with shift moves the nearer end.
 - **Up** on the first line goes to the start of the text, and down on the last one to its end. Several in a row keep their column, also when a selection ends or there is no line to go to.
+- **A caret never stands inside of a character.** One that is set there goes to its start. An edit can join what stands around it, as when a letter is typed before a mark or what stood between two halves of a flag is deleted. The caret is then before the new character.
 - **Left and right** follow the screen. In a line with both directions they pass one letter at each step, whatever its direction. With shift, the first step takes the letter that is passed. The next ones stay in its direction, and where they leave a part that runs the other way, the whole part is selected. So a selection never jumps back. By words they follow the text.
 - **Deleting** to the end of a line or a paragraph deletes one character if the caret is there already. So Ctrl+K joins two lines. Deleting to the start then does nothing. Symbols such as `=` are words when they are deleted, but not when the caret moves.
 - **A double click** selects the word under the pointer, a triple click a paragraph with its line end. The caret is then on the next line. Dragging then goes on by words or paragraphs.
@@ -152,10 +153,10 @@ Different from the Mac on purpose:
 
 - Words of Chinese and Japanese are single ideographs, because their words need a dictionary.
 - Where the direction of a text changes, a selection still goes on letter by letter. The one of the Mac jumps or stands still.
-- A motion to an edge never makes a selection smaller, and the end at that edge moves next. After it, TextKit 1 can move the other end.
-- When a selection by words shrinks to nothing, the next motion goes on from there. The Mac still knows the other end.
+- A motion to an edge never makes a selection smaller, and the end that it moved goes on. After it, TextKit 1 can move the other end. Shift+Down from the end of a wrapped line goes on by one line, and in TextKit 2 by two.
+- When a selection by words shrinks to nothing, the next motion goes on from there. TextKit 2 does not stop there, and TextKit 1 still knows the other end.
 - A double click within half a letter of the outer edge of a line from the right selects the word there. TextKit 1 selects the one at the other end of the line, and TextKit 2 both. No case has that, because the record has no clicks.
-- A caret can be set inside of a character, and the next motion leaves it. The Mac puts it at the start of the character.
+- A selection takes whole characters at both ends. On the Mac, one that starts at the edge of a character can end inside of one, and typing then takes that apart.
 - A motion ends a composition. The keys that move in it go to the input method.
 - Undo gives back the caret as it was before a character was deleted forward. The Mac puts it after the character.
 

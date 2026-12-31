@@ -93,6 +93,9 @@ static void run(NSTextView *view, id command) {
         [view unmarkText];
     } else if ([name isEqual:@"selectAll"]) {
         [view selectAll:nil];
+    } else if ([name isEqual:@"select"]) {
+        NSUInteger from = [command[1] unsignedIntegerValue], to = [command[2] unsignedIntegerValue];
+        view.selectedRange = NSMakeRange(from, to - from);
     } else if ([name isEqual:@"undo"]) {
         if (view.undoManager.canUndo) [view.undoManager undo];
     } else if ([name isEqual:@"redo"]) {
@@ -109,11 +112,13 @@ static void run(NSTextView *view, id command) {
 
 static NSArray *stepsOf(NSDictionary *test, BOOL isNew) {
     NSString *shown = test[@"text"];
-    NSUInteger caret = [shown rangeOfString:@"|"].location, anchor = [shown rangeOfString:@"["].location;
+    // Literal, because a mark in the text joins the `|` before it.
+    NSUInteger caret = [shown rangeOfString:@"|" options:NSLiteralSearch].location, anchor = [shown rangeOfString:@"[" options:NSLiteralSearch].location;
     if (anchor == NSNotFound) anchor = caret;
     else if (anchor < caret) caret--;
     else anchor--;
-    NSString *text = [[shown stringByReplacingOccurrencesOfString:@"|" withString:@""] stringByReplacingOccurrencesOfString:@"[" withString:@""];
+    NSMutableString *text = [shown mutableCopy];
+    for (NSString *mark in @[ @"|", @"[" ]) [text replaceOccurrencesOfString:mark withString:@"" options:NSLiteralSearch range:NSMakeRange(0, text.length)];
     NSTextView *view = viewFor(text, [test[@"columns"] unsignedIntegerValue], isNew);
     __attribute__((objc_precise_lifetime)) Undoing *undoing = [Undoing new];
     undoing.manager = [NSUndoManager new];

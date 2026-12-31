@@ -47,6 +47,9 @@ priv fn run_command(mut editor: breact.text.Editor, layout: breact.text.FieldLay
         let text = unescaped(fields[1])
         editor.compose(text, breact.text.utf8_offset(text, number(fields[2])?.to_u64()), breact.text.utf8_offset(text, number(fields[3])?.to_u64()), .None)
     }
+    else if name == "select" {
+        editor.select(breact.text.utf8_offset(editor.text, number(fields[1])?.to_u64()), breact.text.utf8_offset(editor.text, number(fields[2])?.to_u64()))
+    }
     else if name == "unmarkText" { editor.stop_composing() }
     else if name == "selectAll" { editor.select_all() }
     else if name == "undo" { let _ = editor.undo() }

@@ -72,11 +72,16 @@ pub fn Editor.selection(editor: Editor) -> (u64, u64) {
     (std.num.min(editor.anchor, editor.caret.at), std.num.max(editor.anchor, editor.caret.at))
 }
 
-/// Selects from `anchor` to `at`. An offset inside of a code point goes to its start.
+/// Selects from `anchor` to `at`. A caret inside of a character goes to its start, and a selection takes whole ones.
 pub fn Editor.select(mut editor: Editor, anchor: u64, at: u64) {
     editor.marked = .None
-    editor.anchor = character_start(editor.text, anchor)
-    editor.caret = Caret { at: character_start(editor.text, at), side: .After }
+    editor.select_whole(anchor, at)
+}
+
+priv fn Editor.select_whole(mut editor: Editor, anchor: u64, at: u64) {
+    let (first, last) = (cluster_around(editor.text, anchor), cluster_around(editor.text, at))
+    editor.anchor = if anchor > at { first.1 } else { first.0 }
+    editor.caret = caret_after(if anchor < at { last.1 } else { last.0 })
     editor.goal = .None
 }
 
@@ -127,8 +132,8 @@ pub fn Editor.compose(mut editor: Editor, text: str, from: u64, to: u64, replace
         return
     }
     editor.marked = .Some((start, start + new.len()))
-    editor.anchor = start + character_start(new, from)
-    editor.caret = Caret { at: start + character_start(new, to), side: .After }
+    // The caret can end up before what is composed, if a mark stands after it.
+    editor.select_whole(start + std.num.min(from, new.len()), start + std.num.min(to, new.len()))
 }
 
 /// The composition ends and its text stays, with the caret after it.
@@ -156,15 +161,18 @@ pub fn Editor.move_by(mut editor: Editor, layout: FieldLayout, motion: Motion, e
     if extends && is_to_edge(motion) {
         // Each end only moves outward, so the selection never gets smaller, and one motion after the other moves both.
         let is_back = motion is .LineLeft | .LineStart | .ParagraphStart | .TextStart
-        editor.anchor = if is_back { to } else { from }
         // A selection ends on the line of its last letter, also after the end of a line.
         let ends_line = from < to && editor.text.byte(to - 1) == 10
-        if ends_line && motion is .LineRight | .LineEnd | .ParagraphEnd {
-            editor.caret = caret_after(to)
-            return
+        let caret = if ends_line && motion is .LineRight | .LineEnd | .ParagraphEnd {
+            caret_after(to)
+        } else {
+            let start = if from == to { editor.caret } else if is_back { caret_after(from) } else { caret_before(editor.text, to) }
+            target_of(layout, editor.text, start, motion, 0)
         }
-        let start = if from == to { editor.caret } else if is_back { caret_after(from) } else { caret_before(editor.text, to) }
-        editor.caret = target_of(layout, editor.text, start, motion, 0)
+        // At the edge of the line already, nothing changes, and the end that moved before goes on.
+        if from < to && motion is .LineLeft | .LineRight | .LineStart | .LineEnd && caret.at == (if is_back { from } else { to }) { return }
+        editor.anchor = if is_back { to } else { from }
+        editor.caret = caret
         return
     }
     let x = goal ?? { place_of(layout, editor.caret).x }
@@ -218,8 +226,8 @@ pub fn Editor.delete(mut editor: Editor, layout: FieldLayout, motion: Motion) {
         let at = editor.caret.at
         let x = place_of(layout, editor.caret).x
         let target = match motion {
-            .WordLeft | .WordBack => word_start_before(editor.text, at, true),
-            .WordRight | .WordForward => word_end_after(editor.text, at, true),
+            .WordLeft | .WordBack => cluster_around(editor.text, word_start_before(editor.text, at, true)).0,
+            .WordRight | .WordForward => cluster_around(editor.text, word_end_after(editor.text, at, true)).1,
             _ => target_of(layout, editor.text, editor.caret, motion, x).at,
         }
         if target == at && motion is .LineRight | .LineEnd | .ParagraphEnd | .TextEnd { target = neighbor_of(layout, at, false) }
@@ -274,7 +282,10 @@ priv fn Editor.unit_at(editor: Editor, layout: FieldLayout, x: i64, y: i64) -> (
             let at = layout.caret_at(x, y).at
             (at, at)
         }
-        .Word => word_around(editor.text, layout.char_at(x, y)),
+        .Word => {
+            let (from, to) = word_around(editor.text, layout.char_at(x, y))
+            (cluster_around(editor.text, from).0, cluster_around(editor.text, to).1)
+        }
         .Paragraph => {
             let (from, to) = paragraph_around(editor.text, layout.char_at(x, y))
             // With its line end, as on the Mac.
@@ -383,15 +394,31 @@ priv fn Editor.put(mut editor: Editor, from: u64, to: u64, text: str) {
     editor.unit = .Char
 }
 
-priv fn Editor.put_caret(mut editor: Editor, at: u64) {
-    editor.anchor = at
-    editor.caret = Caret { at, side: .After }
-    editor.goal = .None
-}
+/// An edit can join what stands around it to one character. The caret is before it then, as on the Mac.
+priv fn Editor.put_caret(mut editor: Editor, at: u64) { editor.select_whole(at, at) }
 
 /// A caret beside the letter before it. After a line end there is none.
 priv fn caret_before(text: str, at: u64) -> Caret {
     Caret { at, side: if at > 0 && text.byte(at - 1) != 10 { .Before } else { .After } }
+}
+
+/// Where the character around an offset starts and ends. At the edge of one, both are the offset.
+priv fn cluster_around(text: str, at: u64) -> (u64, u64) {
+    if at >= text.len() { return (text.len(), text.len()) }
+    // A line end joins with nothing.
+    let from = line_start(text, at)
+    let (start, next) = (from, from)
+    let clusters = Clusters {}
+    while next < text.len() {
+        let char = std.text.decode_char(text, next)
+        if starts_cluster(mut clusters, properties(char.c), next == from) {
+            if next > at { return (start, next) }
+            if next == at { return (at, at) }
+            start = next
+        }
+        next += char.len
+    }
+    (start, next)
 }
 
 /// The end of the first character.
