@@ -178,8 +178,11 @@ test "the first app" {
 
         // Nothing takes text any more when the app closes its root, also in the middle of a composition.
         app.click(field)
+        app.type_text("x")
+        // The click is handled then. It would end a composition that starts before.
+        app.expect(letters, app.shown(letters).replace("Whatisnext?", "x"))
         app.window.drive_preedit("に", 1, 1)
-        app.expect(letters, app.shown(letters).replace("Whatisnext?", "に"))
+        app.expect(letters, app.shown(letters).replace("|x|", "|xに|"))
         assert app.window.drive_is_composing()
         app.runtime.run_source("close.js", std.bytes.of_str("bloodLane.close(1, 1n)"))
         assert app.run_until({ app => !app.page.is_open() }) is .None
