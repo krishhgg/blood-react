@@ -654,18 +654,22 @@ priv fn change_something(mut random: Dice, mut ops: Edits, mut parents: Vec<u32>
         }
         outs[one] = !outs[one]
     } else if kinds[one] != TEXT {
-        let styles: [(u16, breact.core.StyleValue); 9] = [
+        let styles: [(u16, breact.core.StyleValue); 13] = [
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.KEYWORD_INHERIT)),
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_FLEX)),
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_BLOCK)),
             (breact.wire.STYLE_PROP_DISPLAY, .Enum(breact.style.DISPLAY_NONE)),
             (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.POSITION_ABSOLUTE)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.POSITION_FIXED)),
+            (breact.wire.STYLE_PROP_POSITION, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Enum(breact.style.KEYWORD_INHERIT)),
+            (breact.wire.STYLE_PROP_MAX_LINES, .Int32(2)),
             (breact.wire.STYLE_PROP_FONT_SIZE, .MilliPx(20_000)),
             (breact.wire.STYLE_PROP_WHITE_SPACE, .Enum(breact.style.WHITE_SPACE_PRE)),
             (breact.wire.STYLE_PROP_TEXT_ALIGN, .Enum(breact.style.TEXT_ALIGN_CENTER)),
             (breact.wire.STYLE_PROP_MAX_LINES, .Int32(1)),
         ]
-        let item = styles[random.below(9)].clone()
+        let item = styles[random.below(13)].clone()
         ops.style(one.to_u32(), item.0, if random.below(3) == 0 { .None } else { .Some(item.1) })
     }
 }

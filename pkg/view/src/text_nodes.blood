@@ -5,7 +5,7 @@
 /// `text-align`, the least line height, the ellipsis and `max-lines` come from the container, the rest from each span.
 ///
 /// Not there yet: boxes and pictures inside of an inline span that has other content, the backgrounds, borders and
-/// paddings of inline spans, and a `white-space` of their own.
+/// paddings of inline spans, and a `white-space` of their own. A span with a box in it is a block instead.
 namespace breact.view
 
 /// A field for typing answers layout too, with the size that it has without a style. What is typed is not here.
@@ -23,8 +23,10 @@ pub struct Texts {
     priv relisted: Vec<u32> = []
     /// How often `update` ran.
     priv updates: u64 = 0
-    /// Only used in `update`: containers that wait, and spans that got their first box or lost their last one.
+    /// Only used in `update`: containers that wait, spans that may have got their first box or lost their last one, and
+    /// those that did.
     priv due: Vec<u32> = []
+    priv asked: Vec<u32> = []
     priv turned: Vec<u32> = []
 }
 
@@ -40,9 +42,9 @@ priv struct Font {
 /// An app that animates its font size makes many of them.
 const MOST_FONTS: u64 = 4_096
 
-/// What a node is among its siblings.
+/// What a node is among its siblings. `Nested` is one in an inline span, so layout never comes to it.
 @derive(Copy, Eq)
-priv enum Role { Unknown, Inline, Box, OutOfFlow, Gone }
+priv enum Role { Unknown, Inline, Nested, Box, OutOfFlow, Gone }
 
 @derive(Copy)
 priv struct Part {
@@ -51,9 +53,9 @@ priv struct Part {
     head: u32 = 0xFFFF_FFFF
     /// Of the container when its texts were made.
     is_flex: bool = false
-    max_lines: Option<u32> = .None
     is_due: bool = false
-    /// For a span: whether something else than strings and spans is in it, at any depth.
+    is_asked: bool = false
+    /// For a span: whether something that is shown in it is a box, at any depth.
     has_box: bool = false
     /// The last update that changed what its texts are made of. It can be out of the tree then.
     changed_in: u64 = 0
@@ -117,9 +119,10 @@ pub fn Texts.update(mut texts: Texts, tree: breact.core.Tree, styles: Styles) ne
         if (change & (breact.core.CHANGED_NODE | breact.core.CHANGED_CHILDREN)) != 0 { is_restructured = true }
         if (change & breact.core.CHANGED_NODE) != 0 { texts.parts[at.to_u64()] = Part { changed_in: texts.updates } }
     }
-    for at in tree.changed_positions() { if (tree.change_at(at) & breact.core.CHANGED_CHILDREN) != 0 { find_boxes(mut texts, tree, at) } }
+    for at in tree.changed_positions() { if (tree.change_at(at) & breact.core.CHANGED_CHILDREN) != 0 { ask(mut texts, tree, at) } }
     // These are all nodes if nothing was kept.
-    for at in styles.relaid() { find_boxes(mut texts, tree, at) }
+    for at in styles.relaid() { if tree.is_live_at(at) { ask(mut texts, tree, tree.parent_at(at)) } }
+    find_boxes(mut texts, tree, styles)
     while (try texts.turned.pop()).ok() is .Some(at) { note(mut texts, tree, styles, at, true, false) }
     for at in tree.changed_positions() {
         let change = tree.change_at(at)
@@ -134,23 +137,34 @@ pub fn Texts.update(mut texts: Texts, tree: breact.core.Tree, styles: Styles) ne
     if is_restructured { drop_gone(mut texts, tree) }
 }
 
-/// Finds out again whether a span has boxes in it, and then the spans around it if that is new.
-priv fn find_boxes(mut texts: Texts, tree: breact.core.Tree, from: u32) {
-    let at = from
-    let has_box = false
-    while at != breact.core.NONE && tree.is_live_at(at) && tree.kind_at(at) == breact.wire.NODE_KIND_TEXT_SPAN {
-        has_box = has_box || has_box_below(texts, tree, at)
-        if texts.parts[at.to_u64()].has_box == has_box { return }
-        texts.parts[at.to_u64()].has_box = has_box
-        texts.turned.push(at)
-        at = tree.parent_at(at)
-    }
+/// `find_boxes` has to look at this node, if it is a span.
+priv fn ask(mut texts: Texts, tree: breact.core.Tree, at: u32) {
+    if at == breact.core.NONE || !tree.is_live_at(at) || tree.kind_at(at) != breact.wire.NODE_KIND_TEXT_SPAN || texts.parts[at.to_u64()].is_asked { return }
+    texts.parts[at.to_u64()].is_asked = true
+    texts.asked.push(at)
 }
 
-priv fn has_box_below(texts: Texts, tree: breact.core.Tree, at: u32) -> bool {
+/// Finds out again whether spans have boxes in them, and then the spans around them if that is new. Those come after
+/// all that wait already, so that a span is not looked at again for each of its children.
+priv fn find_boxes(mut texts: Texts, tree: breact.core.Tree, styles: Styles) {
+    let next = 0u64
+    while next < texts.asked.len() {
+        let at = texts.asked[next]
+        next += 1
+        texts.parts[at.to_u64()].is_asked = false
+        let has_box = has_box_below(texts, tree, styles, at)
+        if texts.parts[at.to_u64()].has_box == has_box { continue }
+        texts.parts[at.to_u64()].has_box = has_box
+        texts.turned.push(at)
+        ask(mut texts, tree, tree.parent_at(at))
+    }
+    texts.asked.clear()
+}
+
+priv fn has_box_below(texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32) -> bool {
     let child = tree.first_child_at(at)
     while child != breact.core.NONE {
-        if !is_textual(tree, child) || texts.parts[child.to_u64()].has_box { return true }
+        if styles.layout(child).display != .None && !is_inline(texts, tree, styles, child) { return true }
         child = tree.next_at(child)
     }
     false
@@ -160,10 +174,9 @@ priv fn has_box_below(texts: Texts, tree: breact.core.Tree, at: u32) -> bool {
 priv fn note(mut texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32, has_other_children: bool, is_stale: bool) {
     if !tree.is_live_at(at) { return }
     let part = texts.parts[at.to_u64()]
-    let is_reclamped = styles.paint(at).max_lines != part.max_lines
-    if is_stale || is_reclamped { texts.parts[at.to_u64()].changed_in = texts.updates }
+    if is_stale { texts.parts[at.to_u64()].changed_in = texts.updates }
     let container = container_of(texts, tree, styles, at)
-    let is_other = is_stale || is_reclamped || has_other_children || is_flex(styles, at) != part.is_flex
+    let is_other = is_stale || has_other_children || is_flex(styles, at) != part.is_flex
     if container != at || is_other { wait(mut texts, container) }
     let parent = tree.parent_at(at)
     if container == at && parent != breact.core.NONE && role_of(texts, tree, styles, at) != part.role { wait(mut texts, container_of(texts, tree, styles, parent)) }
@@ -175,14 +188,11 @@ priv fn wait(mut texts: Texts, at: u32) {
     texts.due.push(at)
 }
 
-/// The node whose children make the text that a node is in, or the node itself if it is in none.
+/// The node whose children make the text that a node is in, or the node itself if it is in none. In a hidden span it is
+/// that span, which is looked at again when it shows.
 priv fn container_of(texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32) -> u32 {
     let found = at
-    let above = at
-    while is_textual(tree, above) && tree.parent_at(above) != breact.core.NONE {
-        if role_of(texts, tree, styles, above) == .Inline { found = tree.parent_at(above) }
-        above = tree.parent_at(above)
-    }
+    while is_textual(tree, found) && tree.parent_at(found) != breact.core.NONE && role_of(texts, tree, styles, found) == .Inline { found = tree.parent_at(found) }
     found
 }
 
@@ -201,7 +211,14 @@ priv fn role_of(texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32) -
     let parent = tree.parent_at(at)
     if parent != breact.core.NONE && is_flex(styles, parent) { return .Box }
     if style.position is .Absolute | .Fixed { return .OutOfFlow }
-    if kind == breact.wire.NODE_KIND_TEXT_SPAN && styles.paint(at).is_inline && !texts.parts[at.to_u64()].has_box { .Inline } else { .Box }
+    if is_inline(texts, tree, styles, at) { .Inline } else { .Box }
+}
+
+/// Whether a node that is displayed can be a part of a text, if its container is no flex or grid.
+priv fn is_inline(texts: Texts, tree: breact.core.Tree, styles: Styles, at: u32) -> bool {
+    let kind = tree.kind_at(at)
+    if kind == breact.wire.NODE_KIND_TEXT { return true }
+    kind == breact.wire.NODE_KIND_TEXT_SPAN && styles.paint(at).is_inline && !texts.parts[at.to_u64()].has_box && !(styles.layout(at).position is .Absolute | .Fixed)
 }
 
 /// Finds the texts among the children of a container, and makes those that are new or changed.
@@ -211,7 +228,6 @@ priv fn find_texts(mut texts: Texts, tree: breact.core.Tree, styles: Styles, con
         return
     }
     texts.parts[container.to_u64()].is_flex = is_flex(styles, container)
-    texts.parts[container.to_u64()].max_lines = styles.paint(container).max_lines
     let is_other = false
     let run = Run {}
     let child = tree.first_child_at(container)
@@ -219,7 +235,7 @@ priv fn find_texts(mut texts: Texts, tree: breact.core.Tree, styles: Styles, con
         let role = role_of(texts, tree, styles, child)
         let part = texts.parts[child.to_u64()]
         if role != part.role {
-            is_other = is_other || role == .Inline || part.role == .Inline
+            is_other = is_other || role == .Inline || part.role is .Inline | .Nested
             texts.parts[child.to_u64()].role = role
         }
         if role == .Inline {
@@ -317,7 +333,7 @@ priv fn end_run(mut texts: Texts, tree: breact.core.Tree, styles: Styles, mut ru
         let at = found.nodes[i].to_u64()
         is_other = is_other || (texts.parts[at].head == found.nodes[i]) != (new == found.nodes[i])
         texts.parts[at].head = new
-        if found.parents[i] != 0 { texts.parts[at].role = .Unknown }
+        if found.parents[i] != 0 { texts.parts[at].role = .Nested }
         if texts.parts[at].head != found.nodes[i] { let _ = texts.kept.remove(found.nodes[i]) }
     }
     is_other
@@ -343,8 +359,8 @@ priv fn make_text(mut texts: Texts, tree: breact.core.Tree, styles: Styles, run:
         spans.push(breact.text.Span { parent: run.parents[i], line_height: style.line_height, ..span_in(mut texts, styles, style) })
         if tree.kind_at(at) == breact.wire.NODE_KIND_TEXT {
             strings.push((i.to_u32(), tree.text_at(at).to_owned()))
-        } else if i > 0 && tree.first_child_at(at) == breact.core.NONE {
-            // An empty span makes its line higher too.
+        } else if i > 0 && (i + 1 == run.nodes.len() || run.parents[i + 1] != i.to_u32()) {
+            // A span in which nothing is shown makes its line higher too.
             strings.push((i.to_u32(), ""))
         }
     }

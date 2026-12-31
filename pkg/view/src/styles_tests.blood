@@ -571,7 +571,7 @@ priv fn check_random(seed: u64) -> u32 {
             assert styles.paint(at) == fresh.paint(at)
             let is_first = is_new[at.to_u64()] || at.to_u64() >= before.nodes.len()
             assert has(styles.relaid(), at) == (is_first || before.layout(at) != styles.layout(at))
-            let looks_other = is_first || TextStyle { color: 0, ..before.text(at) } != TextStyle { color: 0, ..styles.text(at) }
+            let looks_other = is_first || TextStyle { color: 0, ..before.text(at) } != TextStyle { color: 0, ..styles.text(at) } || before.paint(at).max_lines != styles.paint(at).max_lines
             assert has(styles.retexted(), at) == looks_other
             if paints_other(before, styles, at, is_first) { assert styles.repaints() }
         }

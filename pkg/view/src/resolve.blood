@@ -47,7 +47,9 @@ priv fn resolved(mut styles: Styles, tree: breact.core.Tree, at: u32, parent: u3
             if !set_paint(mut new.paint, item.prop_id, given) { set_layout(mut new.layout, item.prop_id, given, styles.scale) }
         }
     }
-    finish(mut new, tree.is_hidden_at(at))
+    // React puts nothing into a string or a field, but a commit can. It does not show, and layout never comes to it.
+    let is_in_leaf = parent != breact.core.NONE && (tree.kind_at(parent) == breact.wire.NODE_KIND_TEXT || is_field(tree, parent))
+    finish(mut new, tree.is_hidden_at(at) || is_in_leaf)
     new
 }
 

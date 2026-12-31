@@ -150,10 +150,240 @@ test "after a resync, a new font or a new scale nothing is kept" {
     }
 }
 
+/// Three children of view 1: a text, a span with a text and another span, and a text.
+priv fn nested_spans() -> Ops {
+    let ops = Ops {}
+    let (view, text, span) = (breact.wire.NODE_KIND_VIEW, breact.wire.NODE_KIND_TEXT, breact.wire.NODE_KIND_TEXT_SPAN)
+    add(mut ops, 0, 1, view, "")
+    add(mut ops, 1, 2, text, "aa")
+    add(mut ops, 1, 3, span, "")
+    add(mut ops, 3, 4, text, "bb")
+    add(mut ops, 1, 5, text, "cc")
+    add(mut ops, 3, 6, span, "")
+    add(mut ops, 6, 7, text, "gh")
+    ops
+}
+
+test "a span in a span can be a block or out of the flow, from the start and later" {
+    provide { breact.text.Shaper.Fixed } {
+        for is_later in [false, true] {
+            let boxes = Boxes.new()
+            let ops = nested_spans()
+            let seq = 1u64
+            if is_later {
+                commit_page(mut boxes, ops, seq)
+                assert boxes.update(FRAME)
+                assert rect(mut boxes, 6) == "32,0,16,20" && rect(mut boxes, 5) == "48,0,16,20"
+                ops = Ops {}
+                seq += 1
+            }
+            op_style(mut ops, 6, breact.wire.STYLE_PROP_DISPLAY, .Some(.Enum(breact.style.DISPLAY_BLOCK)))
+            op_style(mut ops, 6, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(100_000)))
+            op_style(mut ops, 6, breact.wire.STYLE_PROP_HEIGHT, .Some(.MilliPx(50_000)))
+            op_style(mut ops, 6, breact.wire.STYLE_PROP_BACKGROUND_COLOR, .Some(.ColorRgba8(0xFF00_00FF)))
+            commit_page(mut boxes, ops, seq)
+            assert boxes.update(FRAME)
+            // The span around it is a block then.
+            assert rect(mut boxes, 3) == "0,20,200,70" && rect(mut boxes, 4) == "0,20,16,20"
+            assert rect(mut boxes, 6) == "0,40,100,50" && rect(mut boxes, 5) == "0,90,16,20"
+            assert under(scene_of(mut boxes), 90, 80) == 6
+            let out = Ops {}
+            op_style(mut out, 6, breact.wire.STYLE_PROP_DISPLAY, .None)
+            op_style(mut out, 6, breact.wire.STYLE_PROP_POSITION, .Some(.Enum(breact.style.POSITION_ABSOLUTE)))
+            op_style(mut out, 6, breact.wire.STYLE_PROP_TOP, .Some(.MilliPx(40_000)))
+            op_style(mut out, 6, breact.wire.STYLE_PROP_LEFT, .Some(.MilliPx(40_000)))
+            commit_page(mut boxes, out, seq + 1)
+            assert boxes.update(FRAME)
+            assert rect(mut boxes, 6) == "40,40,100,50" && rect(mut boxes, 7) == "40,40,16,20" && rect(mut boxes, 5) == "0,40,16,20"
+            let back = Ops {}
+            op_style(mut back, 6, breact.wire.STYLE_PROP_POSITION, .None)
+            commit_page(mut boxes, back, seq + 2)
+            assert boxes.update(FRAME)
+            assert rect(mut boxes, 6) == "32,0,16,20" && rect(mut boxes, 5) == "48,0,16,20"
+        }
+    }
+}
+
+test "a box that is not displayed leaves the span around it in the line" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = Boxes.new()
+        let ops = nested_spans()
+        add(mut ops, 6, 8, breact.wire.NODE_KIND_VIEW, "")
+        op_hide(mut ops, 8, true)
+        commit_page(mut boxes, ops, 1)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 5) == "48,0,16,20"
+        let more = Ops {}
+        op_hide(mut more, 8, false)
+        commit_page(mut boxes, more, 2)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 3) == "0,20,200,40" && rect(mut boxes, 5) == "0,60,16,20"
+    }
+}
+
+test "a new number of lines reaches the texts that inherit it" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = Boxes.new()
+        let ops = Ops {}
+        add(mut ops, 0, 1, breact.wire.NODE_KIND_VIEW, "")
+        add(mut ops, 1, 2, breact.wire.NODE_KIND_VIEW, "")
+        add(mut ops, 2, 3, breact.wire.NODE_KIND_TEXT, "aaa aaa")
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(30_000)))
+        op_style(mut ops, 1, breact.wire.STYLE_PROP_MAX_LINES, .Some(.Int32(1)))
+        op_style(mut ops, 2, breact.wire.STYLE_PROP_MAX_LINES, .Some(INHERIT))
+        commit_page(mut boxes, ops, 1)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 2) == "0,0,30,20"
+        let more = Ops {}
+        op_style(mut more, 1, breact.wire.STYLE_PROP_MAX_LINES, .None)
+        commit_page(mut boxes, more, 2)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 2) == "0,0,30,40" && rect(mut boxes, 3) == "0,0,24,40"
+    }
+}
+
+test "a span with only a hidden child is as high as an empty one" {
+    provide { breact.text.Shaper.Fixed } {
+        for is_later in [false, true] {
+            let boxes = Boxes.new()
+            let ops = Ops {}
+            add(mut ops, 0, 1, breact.wire.NODE_KIND_VIEW, "")
+            add(mut ops, 1, 2, breact.wire.NODE_KIND_TEXT, "a")
+            add(mut ops, 1, 3, breact.wire.NODE_KIND_TEXT_SPAN, "")
+            op_style(mut ops, 3, breact.wire.STYLE_PROP_FONT_SIZE, .Some(.MilliPx(40_000)))
+            let seq = 1u64
+            if is_later {
+                commit_page(mut boxes, ops, seq)
+                assert boxes.update(FRAME)
+                ops = Ops {}
+                seq += 1
+            }
+            add(mut ops, 3, 4, breact.wire.NODE_KIND_TEXT, "x")
+            op_hide(mut ops, 4, true)
+            commit_page(mut boxes, ops, seq)
+            let _ = boxes.update(FRAME)
+            assert rect(mut boxes, 1) == "0,0,200,50"
+        }
+    }
+}
+
+test "a text that changed in a hidden span is the new one when it moves out" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = Boxes.new()
+        let ops = Ops {}
+        let (span, text) = (breact.wire.NODE_KIND_TEXT_SPAN, breact.wire.NODE_KIND_TEXT)
+        add(mut ops, 0, 1, breact.wire.NODE_KIND_VIEW, "")
+        add(mut ops, 1, 2, span, "")
+        add(mut ops, 2, 3, span, "")
+        add(mut ops, 3, 4, span, "")
+        add(mut ops, 4, 5, text, "a")
+        op_style(mut ops, 4, breact.wire.STYLE_PROP_POSITION, .Some(.Enum(breact.style.POSITION_ABSOLUTE)))
+        commit_page(mut boxes, ops, 1)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 4) == "0,0,8,20"
+        let hidden = Ops {}
+        op_hide(mut hidden, 3, true)
+        commit_page(mut boxes, hidden, 2)
+        assert boxes.update(FRAME)
+        let changed = Ops {}
+        text_op(mut changed, 5, "aaa")
+        commit_page(mut boxes, changed, 3)
+        let _ = boxes.update(FRAME)
+        let moved = Ops {}
+        op_place(mut moved, breact.wire.OP_MOVE_BEFORE, 1, 4, 0)
+        commit_page(mut boxes, moved, 4)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 4) == "0,0,24,20"
+    }
+}
+
+test "what a commit puts into a string does not show" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = Boxes.new()
+        let ops = Ops {}
+        let (view, text, span) = (breact.wire.NODE_KIND_VIEW, breact.wire.NODE_KIND_TEXT, breact.wire.NODE_KIND_TEXT_SPAN)
+        add(mut ops, 0, 1, view, "")
+        add(mut ops, 1, 2, text, "aa")
+        add(mut ops, 1, 3, span, "")
+        add(mut ops, 3, 4, text, "bbb")
+        add(mut ops, 1, 5, view, "")
+        op_style(mut ops, 5, breact.wire.STYLE_PROP_HEIGHT, .Some(.MilliPx(10_000)))
+        commit_page(mut boxes, ops, 1)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 1) == "0,0,200,30" && rect(mut boxes, 4) == "16,0,24,20"
+        let more = Ops {}
+        op_place(mut more, breact.wire.OP_MOVE_BEFORE, 2, 3, 0)
+        op_place(mut more, breact.wire.OP_MOVE_BEFORE, 2, 5, 0)
+        commit_page(mut boxes, more, 2)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 1) == "0,0,200,20" && rect(mut boxes, 2) == "0,0,16,20"
+        for id in [3u32, 4, 5] { assert rect(mut boxes, id).ends_with(",0,0") }
+    }
+}
+
+test "positioned boxes that a commit moves into a field are gone" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = Boxes.new()
+        let ops = Ops {}
+        let view = breact.wire.NODE_KIND_VIEW
+        add(mut ops, 0, 10, breact.wire.NODE_KIND_INPUT, "")
+        add(mut ops, 0, 1, view, "")
+        add(mut ops, 1, 9, view, "")
+        op_style(mut ops, 9, breact.wire.STYLE_PROP_POSITION, .Some(INHERIT))
+        op_style(mut ops, 9, breact.wire.STYLE_PROP_WIDTH, .Some(.MilliPx(10_000)))
+        commit_page(mut boxes, ops, 1)
+        assert boxes.update(FRAME)
+        let placed = Ops {}
+        op_style(mut placed, 1, breact.wire.STYLE_PROP_POSITION, .Some(.Enum(breact.style.POSITION_ABSOLUTE)))
+        commit_page(mut boxes, placed, 2)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 9).ends_with(",10,0")
+        let moved = Ops {}
+        op_place(mut moved, breact.wire.OP_MOVE_BEFORE, 10, 1, 0)
+        commit_page(mut boxes, moved, 3)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 9).ends_with(",0,0")
+    }
+}
+
+test "a span that loses the box in it is measured again" {
+    provide { breact.text.Shaper.Fixed } {
+        let boxes = Boxes.new()
+        let ops = Ops {}
+        let (view, span) = (breact.wire.NODE_KIND_VIEW, breact.wire.NODE_KIND_TEXT_SPAN)
+        op_create(mut ops, 12, span)
+        add(mut ops, 0, 1, view, "")
+        op_create(mut ops, 10, span)
+        op_place(mut ops, breact.wire.OP_INSERT_BEFORE, 10, 12, 0)
+        commit_page(mut boxes, ops, 1)
+        // The spans are not in the page yet.
+        assert boxes.update(FRAME)
+        let shown = Ops {}
+        op_place(mut shown, breact.wire.OP_INSERT_BEFORE, 0, 10, 0)
+        op_style(mut shown, 12, breact.wire.STYLE_PROP_MARGIN_BOTTOM, .Some(.PercentMilli(50_000)))
+        commit_page(mut boxes, shown, 2)
+        assert boxes.update(FRAME)
+        let more = Ops {}
+        add(mut more, 12, 5, span, "")
+        add(mut more, 5, 3, view, "")
+        op_style(mut more, 10, breact.wire.STYLE_PROP_DISPLAY, .Some(INHERIT))
+        commit_page(mut boxes, more, 3)
+        assert boxes.update(FRAME)
+        assert rect(mut boxes, 10) == "0,0,200,100"
+        let less = Ops {}
+        op_start(mut less, breact.wire.OP_DELETE_SUBTREE, 5)
+        commit_page(mut boxes, less, 4)
+        assert boxes.update(FRAME)
+        // It is a part of a text then, and those have no margin.
+        assert rect(mut boxes, 10) == "0,0,200,0"
+    }
+}
+
 /// Properties that move boxes or texts, some of them twice.
 const MOVERS: [u16; 28] = [1, 1, 1, 2, 3, 4, 5, 6, 8, 10, 11, 13, 14, 15, 19, 22, 23, 26, 27, 36, 38, 38, 39, 42, 45, 47, 50, 53]
 
-priv fn random_kind(mut random: Random) -> u8 {
+priv fn random_kind(mut random: Random, is_text_page: bool) -> u8 {
+    if is_text_page && below(mut random, 2) == 0 { return breact.wire.NODE_KIND_TEXT_SPAN }
     match below(mut random, 8) {
         0 | 1 | 2 => breact.wire.NODE_KIND_VIEW,
         3 => breact.wire.NODE_KIND_TEXT_SPAN,
@@ -163,7 +393,7 @@ priv fn random_kind(mut random: Random) -> u8 {
 }
 
 /// One operation, which the tree may refuse.
-priv fn random_page_op(mut random: Random, mut ops: Ops) {
+priv fn random_page_op(mut random: Random, mut ops: Ops, is_text_page: bool) {
     let at = 1 + below(mut random, NODES.to_u64()).to_u32()
     let other = below(mut random, NODES.to_u64() + 1).to_u32()
     match below(mut random, 20) {
@@ -171,9 +401,27 @@ priv fn random_page_op(mut random: Random, mut ops: Ops) {
         1 | 2 => op_remove(mut ops, other, at),
         3 => op_hide(mut ops, at, below(mut random, 2) == 0),
         4 | 5 => op_place(mut ops, breact.wire.OP_MOVE_BEFORE, other, at, 0),
-        6 | 7 => op_create(mut ops, at, random_kind(mut random)),
+        6 | 7 => op_create(mut ops, at, random_kind(mut random, is_text_page)),
         8 | 9 | 10 | 11 => op_place(mut ops, breact.wire.OP_INSERT_BEFORE, other, at, if below(mut random, 2) == 0 { 0 } else { 1 + below(mut random, NODES.to_u64()).to_u32() }),
         12 | 13 | 14 => text_op(mut ops, at, ["", " ", "a", "bb cc", "dd ", "a longer text"][below(mut random, 6)]),
+        15 => {
+            // What decides whether a span is a box, or is there at all.
+            let (display, place) = (breact.wire.STYLE_PROP_DISPLAY, breact.wire.STYLE_PROP_POSITION)
+            let cases: [(u16, breact.core.StyleValue); 6] = [
+                (display, .Enum(breact.style.DISPLAY_BLOCK)), (display, .Enum(breact.style.DISPLAY_NONE)), (display, INHERIT),
+                (place, .Enum(breact.style.POSITION_ABSOLUTE)), (place, .Enum(breact.style.POSITION_FIXED)), (place, INHERIT),
+            ]
+            let item = cases[below(mut random, 6)].clone()
+            op_style(mut ops, at, item.0, if below(mut random, 3) == 0 { .None } else { .Some(item.1) })
+        }
+        16 => {
+            // Each property that a node can take from its parent.
+            op_style(mut ops, at, 1 + below(mut random, breact.wire.STYLE_PROP_MAX_V1.to_u64()).to_u16(), .Some(INHERIT))
+        }
+        17 => {
+            let prop_id = 1 + below(mut random, breact.wire.STYLE_PROP_MAX_V1.to_u64()).to_u16()
+            op_style(mut ops, at, prop_id, random_value(mut random, prop_id))
+        }
         _ => {
             let prop_id = MOVERS[below(mut random, 28)]
             op_style(mut ops, at, prop_id, random_value(mut random, prop_id))
@@ -191,7 +439,7 @@ priv fn check_page(seed: u64) -> u32 needs { breact.text.Shaper } {
     let compared = 0u32
     for seq in 1u64..=400 {
         let ops = Ops { gens: gens.clone() }
-        random_page_op(mut random, mut ops)
+        random_page_op(mut random, mut ops, seed % 2 == 0)
         if tree_takes(ops, mut boxes.nodes.tree, seq) { count_gens(boxes.nodes.tree, mut gens, mut lives) }
         if below(mut random, 20) == 0 { frame.width = (below(mut random, 3) * 50_000 + 20_000).to_i32() }
         if below(mut random, 3) != 0 || !boxes.update(frame) { continue }
@@ -214,7 +462,40 @@ priv fn count_gens(tree: breact.core.Tree, mut gens: Vec<u32>, mut lives: Vec<bo
     }
 }
 
-/// The answers to measures. The tree is in one of them at a time.
+/// A scene without the groups that nothing is in. Which boxes are left out before that may depend on the past.
+priv fn packed(scene: breact.scene.Scene) -> breact.scene.Scene {
+    let numbers = Vec.filled(scene.groups.len(), breact.core.NONE)
+    let items = scene.items.clone()
+    for item in items { numbers[group_of(item).to_u64()] = 0 }
+    // A group comes after the one that it is in.
+    for i in 1..numbers.len() {
+        let at = numbers.len() - i
+        if numbers[at] == 0 { numbers[scene.groups[at].parent.to_u64()] = 0 }
+    }
+    let groups: Vec<breact.scene.Group> = []
+    for i in 0..numbers.len() {
+        if numbers[i] != 0 { continue }
+        numbers[i] = groups.len().to_u32()
+        groups.push(breact.scene.Group { parent: numbers[scene.groups[i].parent.to_u64()], ..scene.groups[i] })
+    }
+    for item in mut items {
+        let group = numbers[group_of(item).to_u64()]
+        item = match item {
+            .Box(box) => .Box(breact.scene.Box { group, ..box }),
+            .Text(text) => .Text(breact.scene.Text { group, ..text }),
+        }
+    }
+    breact.scene.Scene { width: scene.width, height: scene.height, background: scene.background, groups, items, glyphs: scene.glyphs.clone() }
+}
+
+priv fn group_of(item: breact.scene.Item) -> u32 {
+    match item {
+        .Box(box) => box.group,
+        .Text(text) => text.group,
+    }
+}
+
+/// The answers to measures, and the scenes. The tree is in one of them at a time.
 priv fn compare_rects(mut boxes: Boxes, mut fresh: Boxes) {
     let nodes = attached(boxes.nodes.tree)
     let kept = [boxes.rect_of(at, { _ => (0i32, 0i32) }) for at in nodes]
@@ -222,14 +503,19 @@ priv fn compare_rects(mut boxes: Boxes, mut fresh: Boxes) {
     let new = [fresh.rect_of(at, { _ => (0i32, 0i32) }) for at in nodes]
     fresh.swap_tree(mut boxes.nodes.tree)
     assert kept == new
+    let old_scene = packed(scene_of(mut boxes))
+    fresh.swap_tree(mut boxes.nodes.tree)
+    let new_scene = packed(scene_of(mut fresh))
+    fresh.swap_tree(mut boxes.nodes.tree)
+    assert old_scene == new_scene
 }
 
 @tag("native")
 test "after random commits and sizes the boxes are the ones from nothing" {
     provide { breact.text.Shaper.Fixed } {
         let compared = 0u32
-        for seed in 1u64..=200 { compared += check_page(seed * 7_919) }
-        assert compared > 14_000
+        for seed in 1u64..=600 { compared += check_page(seed * 7_919) }
+        assert compared > 44_000
     }
 }
 

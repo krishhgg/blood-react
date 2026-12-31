@@ -57,7 +57,7 @@ pub fn Styles.families(styles: Styles, number: u32) -> view str { styles.familie
 /// Nodes whose style for layout is another one since `clear_changes`.
 pub fn Styles.relaid(styles: Styles) -> [u32] { styles.relaid.view_of() }
 
-/// Nodes whose `TextStyle` is another one, not counting its color.
+/// Nodes whose texts are made in another way: by the `TextStyle` without its color, or by `max_lines`.
 pub fn Styles.retexted(styles: Styles) -> [u32] { styles.retexted.view_of() }
 
 /// Whether anything is another one, also a color.
@@ -162,7 +162,7 @@ priv fn resolve(mut styles: Styles, tree: breact.core.Tree, at: u32) -> bool {
     let old = styles.nodes[i]
     let is_new = !old.is_known
     let relays = is_new || old.layout != new.layout || old.paint.is_inline != new.paint.is_inline
-    let retexts = is_new || TextStyle { color: 0, ..old.text } != TextStyle { color: 0, ..new.text }
+    let retexts = is_new || TextStyle { color: 0, ..old.text } != TextStyle { color: 0, ..new.text } || old.paint.max_lines != new.paint.max_lines
     let recolors = is_new || old.text.color != new.text.color || old.paint != new.paint
     if !relays && !retexts && !recolors { return false }
     let passes_on = is_new || old.lends || retexts || recolors && (old.text.color != new.text.color || inherits_other(old.paint, new.paint))

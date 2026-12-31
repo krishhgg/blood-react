@@ -9,7 +9,7 @@ Contributors can check what the host makes of a tree before it draws: the resolv
 - `view-changes` applies random commits, compares every style with one from nothing, and expects exactly the nodes that changed to be reported.
 - `view-layout` checks boxes, texts and text fields of small trees in px, also after another size, font or scale and after a resync.
 - `view-texts` finds the texts among strings, spans and boxes, also after a text changed while it was out of the tree.
-- `view-layout-changes` applies random commits and sizes, and compares every measure with one of a layout from nothing.
+- `view-layout-changes` applies random commits and sizes, also to spans in spans, and compares every measure and the scene with those of a layout from nothing.
 
 ## How to get to it (user POV)
 
