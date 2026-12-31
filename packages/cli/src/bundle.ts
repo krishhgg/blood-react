@@ -26,19 +26,26 @@ export interface Bundle {
 
 const blank = (text: string): string => text.replace(/[^\n]/g, ' ');
 
+/** What is no code in CSS: a comment, a string, and a character after a backslash. */
+const quiet = /\/\*[^]*?\*\/|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|\\[^]/g;
+
 /** The app's own CSS is for Tailwind: `@theme` and `@utility`. Tailwind itself is there without its `@import`. */
 function themeOf(files: readonly string[]): { theme: string; problems: Problem[] } {
   const problems: Problem[] = [];
   const texts = files.map(file => {
-    // A string goes first, because the pattern of a `@source` can look like a comment. All else stays in its place.
-    const css = readFileSync(file, 'utf8')
-      .replace(/"[^"\n]*"|'[^'\n]*'|\/\*[^]*?\*\//g, part => part.startsWith('/*') ? blank(part) : part)
-      .replace(/@import\s+(['"])tailwindcss\1\s*;/g, blank);
-    for (const { index, 0: found } of css.matchAll(/@import\b[^;]*/g)) {
+    const css = readFileSync(file, 'utf8');
+    let theme = css;
+    // Everything stays in its place when it is blank, so the statements of `css` are where those of the code are.
+    for (const { index, 0: { length } } of css.replace(quiet, blank).matchAll(/@import\b[^;]*;?/g)) {
+      const found = css.slice(index, index + length);
+      if (/^@import\s+(['"])tailwindcss\1\s*;$/.test(found)) {
+        theme = theme.slice(0, index) + blank(found) + theme.slice(index + length);
+        continue;
+      }
       const before = css.slice(0, index).split('\n');
-      problems.push({ file, line: before.length, column: before.at(-1)!.length + 1, text: `\`${found}\` is not built yet. Import the file from the app itself` });
+      problems.push({ file, line: before.length, column: before.at(-1)!.length + 1, text: `\`${found.replace(/;$/, '')}\` is not built yet. Import the file from the app itself` });
     }
-    return css;
+    return theme;
   });
   return { theme: texts.join('\n'), problems };
 }

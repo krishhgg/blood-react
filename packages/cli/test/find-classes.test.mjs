@@ -22,6 +22,12 @@ test('every list that an expression can give is found', async () => {
     [`on ? 'a' : undefined`, 'a'],
     [`(on ? 'a' : null) ?? 'b'`, 'a', 'b'],
     [`(on ? 'a' : '') || 'b'`, 'a', 'b'],
+    [`clsx('p', (on ? 'a' : false) ?? 'b')`, 'p a', 'p', 'p b'],
+    [`clsx('p', (on ? 'a' : undefined) ?? 'b')`, 'p a', 'p b'],
+    [`clsx('p', (on && 'a') ?? 'b')`, 'p', 'p a', 'p b'],
+    [`['p', (on && 'a') ?? 'b'].filter(Boolean).join(' ')`, 'p', 'p a', 'p b'],
+    [`big[size] ?? 'b'`, 'text-sm', 'text-lg', 'b'],
+    [`clsx('p', big.xl ?? 'b')`, 'p b'],
     [`'a-' + ((on ? 'b' : '') || 'c')`, 'a-b', 'a-c'],
     [`on && 'a' || null`, 'a'],
     [`false`],
@@ -48,6 +54,7 @@ test('what only running the app would tell is an error with its place', async ()
     [`clsx('a', props.color)`, 'props.color', /cannot know/],
     ['`text-${props.size}`', 'props.size', /cannot know/],
     ["`a ${on && 'b'}`", "on && 'b'", /a class named "false"/],
+    ["`a ${(on && 'b') ?? 'c'}`", "(on && 'b') ?? 'c'", /a class named "false"/],
     [`['a', on && 'b'].join(' ')`, `['a', on && 'b'].join(' ')`, /cannot know/],
     [`clsx({ ['a' + size]: on })`, `['a' + size]: on`, /cannot know/],
     [`loop`, 'other', /cannot know/],
@@ -110,5 +117,6 @@ test('a call with too many lists is refused, and quickly', async () => {
 test('a mistake in the syntax has its place, and CSS files are found', async () => {
   const { problems } = await find(`const a = ;`);
   assert.deepEqual(problems.map(({ line, text }) => [line, text]), [[4, 'Expression expected.']]);
-  assert.match((await find(`import './app.css';`)).styles[0], /app\.css$/);
+  const { styles: found } = await withFiles({ 'app.tsx': `import './app.css';`, 'app.css': '' }, dir => findClassLists(join(dir, 'app.tsx')));
+  assert.match(found[0], /app\.css$/);
 });
