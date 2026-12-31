@@ -165,13 +165,15 @@ priv fn find_stops(mut paragraph: Paragraph) fails { Refused } {
     }
 }
 
-/// As in Chromium, an empty span stays on the line of what is before it, but not after a line end in the text.
+/// As in Chromium, an empty span stays on the line of what is before it, but not after a line end in the text. One
+/// between the two characters of a line end is not after it.
 priv fn place_empty_spans(mut paragraph: Paragraph) {
     let stop: u64 = 0
     for i in 0..paragraph.content.empty.len() {
         let Run { from, span, .. } = paragraph.content.empty[i]
         while stop < paragraph.stops.len() && paragraph.stops[stop].at < from { stop += 1 }
-        let is_after = stop > 0 && paragraph.stops[stop - 1].kind != .Newline
+        let next = if stop < paragraph.stops.len() { paragraph.stops[stop].at } else { paragraph.content.text.len().to_u32() }
+        let is_after = stop > 0 && (from < next || paragraph.stops[stop - 1].kind != .Newline)
         paragraph.empty_spans.push(EmptySpan { stop: (if is_after { stop - 1 } else { stop }).to_u32(), span })
     }
     paragraph.empty_spans.sort()
@@ -243,11 +245,12 @@ priv fn find_segments(mut paragraph: Paragraph) {
     }
 }
 
-/// With `break-spaces` a line may end after each white space, but not before a newline.
+/// With `break-spaces` a line may end after each white space, but not before a newline or a carriage return that belongs
+/// to it.
 priv fn breaks_spaces(paragraph: Paragraph, next: u64) -> bool {
     if !(paragraph.content.white_space is .BreakSpaces) || paragraph.stops[next].kind == .Newline { return false }
     let char = char_at(paragraph, next - 1)
-    char == 32 || char == 9 || char == IDEOGRAPHIC_SPACE
+    if char == 32 || char == 9 { char_at(paragraph, next) != 13 } else { char == IDEOGRAPHIC_SPACE }
 }
 
 priv fn char_at(paragraph: Paragraph, stop: u64) -> u32 {
